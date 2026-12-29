@@ -172,3 +172,4 @@ include tools/build_blob.mk
 include tools/proposal_cli.mk
 include tools/self_build.mk
 include tools/izar_envelope.mk
+include tools/build_columns.mk
