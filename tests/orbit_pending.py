@@ -3,7 +3,7 @@
 """Resolve missing terminal envelopes on both branches of the Orb 133–135 capture."""
 import argparse
 from hashlib import sha256
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import subprocess
@@ -39,6 +39,10 @@ def run(args, tmp):
             files[prefix + "0x" + f.read(32).hex()] = path
 
     class Source(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
+        timeout = 60
+
         def log_message(self, *_):
             pass
 
@@ -63,7 +67,7 @@ def run(args, tmp):
 
     out = tmp / "checkpoint.ssz"
     queries = []
-    with HTTPServer(("127.0.0.1", 0), Source) as source, server(args, tmp / "db", genesis) as (engine, read):
+    with ThreadingHTTPServer(("127.0.0.1", 0), Source) as source, server(args, tmp / "db", genesis) as (engine, read):
         Thread(target=source.serve_forever, args=(0.01,), daemon=True).start()
         url = f"http://127.0.0.1:{source.server_port}"
 

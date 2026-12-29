@@ -95,6 +95,23 @@ The driver checks the pinned hashes of `cl/config.yaml` under `--cache` and five
 
 All selected suites run even if one fails. Each gets a private temporary workspace. The driver prints elapsed time per suite and total wall time. It preserves combined output and errors in a unique run directory under `BUILD/orb-tests/`. Use `--logs DIR` to change the parent. A failure line identifies the relevant log.
 
+### Loopback connection use
+
+One busy macOS sanitizer run exhausted local TCP source ports. The REST test reported `EADDRNOTAVAIL` and the Bogota mock saw connection failures. Both passed in isolation once sockets drained. Five mock servers now use HTTP/1.1 with bounded idle reads and concurrent connections. This lets the client reuse each curl connection while other workers handle Engine calls or prefetches. The tests still check the same payloads, rejection paths and checkpoint bytes.
+
+The following counts come from instrumenting the Python mock servers' handler setup and successful request parsing on the Mac. Both passes used the same release client, `--jobs 1 --threads 2` and identical fixtures. The first pass used the handlers at `513831e`. All five suites passed in both runs.
+
+| Suite | Requests in each pass | Connections before | Connections after |
+| --- | ---: | ---: | ---: |
+| `network` | 1,639 | 1,639 | 87 |
+| `orbit_follow` | 818 | 818 | 44 |
+| `orbit_pending` | 273 | 273 | 19 |
+| `bogota_engine` | 214 | 214 | 62 |
+| `orb_missed_anchor` | 51 | 51 | 11 |
+| Total | 2,995 | 2,995 | 223 |
+
+The counts exclude the execution client's own sockets. The two passes took 27.93 and 29.05 seconds while an unrelated execution replay was running. This comparison measures connection use only. It provides no evidence of a wall-time speedup.
+
 ## Development runs with unchanged inputs
 
 Add `--changed` to a local development command to reuse successful suites whose inputs match. Leave it off for CI and release verification. Ordinary runs always execute every selected suite, even if a previous development run passed.

@@ -4,7 +4,7 @@
 import argparse
 from contextlib import contextmanager
 from hashlib import sha256
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import socket
@@ -68,6 +68,10 @@ def beacon_api(cache):
         files[BLOCKS + str(slot)] = files[BLOCKS + ROOTS[slot]] = cache / f"blocks/{slot}.ssz"
 
     class Source(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
+        timeout = 60
+
         def log_message(self, *_):
             pass
 
@@ -89,7 +93,7 @@ def beacon_api(cache):
             self.end_headers()
             self.wfile.write(raw)
 
-    with HTTPServer(("127.0.0.1", 0), Source) as server:
+    with ThreadingHTTPServer(("127.0.0.1", 0), Source) as server:
         worker = Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         worker.start()
         try:

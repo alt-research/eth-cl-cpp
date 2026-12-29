@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 binary, folder = sys.argv[1:]
 data = pathlib.Path(folder)
@@ -25,11 +25,24 @@ for file in (data / "envelopes").glob("*.ssz"):
     envelopes["0x" + body[116:148].hex()] = body
 
 class Server(BaseHTTPRequestHandler):
+    # Beacon and Engine each keep their own curl connection open. Service
+    # them concurrently even in a serial replay, with bounded idle reads.
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
+    timeout = 30
     verdict = "VALID"
     methods = []
     fault = ""
     update = False
     heads = []
+
+    @classmethod
+    def begin(cls, fault):
+        cls.fault = fault
+        cls.verdict = fault if fault.isupper() else "VALID"
+        cls.methods.clear()
+        cls.heads.clear()
+
     def log_message(self, *_):
         pass
 
@@ -153,8 +166,9 @@ class PrefetchServer(Server):
         return super().do_GET()
 
 
-with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Server) as server:
-    threading.Thread(target=server.serve_forever, daemon=True).start()
+with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0), Server) as server:
+    worker = threading.Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+    worker.start()
     url = "http://127.0.0.1:" + str(server.server_port)
     out = pathlib.Path(tmp) / "after.ssz"
     jwt = pathlib.Path(tmp) / "jwt.hex"
@@ -170,8 +184,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Server) 
     assert Server.methods.count("engine_newPayloadV4") == 15
     assert Server.methods.count("engine_newPayloadV5") == 24
     for fault in ("SYNCING", "INVALID", "signature", "envelope", "missing", "no-v5", "bad-method", "bad-id", "wrong-hash"):
-        Server.fault = fault
-        Server.verdict = fault if fault.isupper() else "VALID"
+        Server.begin(fault)
         out.write_bytes(b"last-good")
         result = subprocess.run(cmd, capture_output=True, timeout=30)
         assert result.returncode == 1 and out.read_bytes() == b"last-good", fault
@@ -182,9 +195,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Server) 
     assert subprocess.run(update, capture_output=True, timeout=30).returncode != 0
     update[2:2] = ["--state-root", trusted]
     for fault in ("", "no-fcu", "fcu-invalid", "fcu-hash", "fcu-id", "target", "signature", "state", "fork", "unfinalized", "optimistic", "missing-flags"):
-        Server.fault = fault
-        Server.methods.clear()
-        Server.heads.clear()
+        Server.begin(fault)
         out.write_bytes(b"last-good")
         result = subprocess.run(update, capture_output=True, timeout=30)
         sent = Server.methods.count("engine_forkchoiceUpdatedV4")
@@ -193,9 +204,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Server) 
         assert out.read_bytes() == (b"last-good" if fault else expected), fault
         print("forkchoice", fault or "valid", result.stderr.decode().strip())
     for fault in ("terminal-404", "terminal-503", "terminal-empty", "terminal-corrupt", "included-404"):
-        Server.fault = fault
-        Server.methods.clear()
-        Server.heads.clear()
+        Server.begin(fault)
         out.write_bytes(b"last-good")
         result = subprocess.run(update, capture_output=True, timeout=30)
         pending = fault == "terminal-404"
@@ -205,17 +214,17 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Server) 
         assert (f"pending_envelope 39 {head}\n".encode() in result.stdout) == pending
     print("Gloas terminal 404 deferred, included 404 and invalid terminal responses rejected")
     server.shutdown()
+    worker.join()
 
     with ThreadingHTTPServer(("127.0.0.1", 0), PrefetchServer) as parallel:
-        threading.Thread(target=parallel.serve_forever, args=(0.01,), daemon=True).start()
+        worker = threading.Thread(target=parallel.serve_forever, args=(0.01,), daemon=True)
+        worker.start()
         endpoint = f"http://127.0.0.1:{parallel.server_port}"
         replay = [endpoint if arg == url else arg for arg in update]
         parallel.first, parallel.second = threading.Event(), threading.Event()
         try:
             for fault in ("", "overlap", "gap", "missing", "unavailable", "signature"):
-                Server.fault = fault
-                Server.methods.clear()
-                Server.heads.clear()
+                Server.begin(fault)
                 parallel.slots = []
                 out.write_bytes(b"last-good")
                 flags = ["--prefetch", "2" if fault == "overlap" else "4"]
@@ -241,6 +250,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Server) 
             print("Prefetch overlap, slot order, gap limit, failures and checkpoint checks passed")
         finally:
             parallel.shutdown()
+            worker.join()
 
     # A local blocks import explicitly requests the terminal envelope.
     files = pathlib.Path(tmp) / "payloads"

@@ -6,7 +6,7 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import hmac
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
@@ -128,6 +128,10 @@ def respond(server, request):
 
 
 class Handler(BaseHTTPRequestHandler):
+    protocol_version = "HTTP/1.1"
+    disable_nagle_algorithm = True
+    timeout = 60
+
     def log_message(self, *args):
         pass
 
@@ -226,7 +230,7 @@ def run(args):
     # Each worker reuses its own mock, JWT and checkpoint. Pass the original
     # case index so serial and parallel runs test identical checkpoint states.
     def worker(group):
-        with tempfile.TemporaryDirectory() as directory, HTTPServer(("127.0.0.1", 0), Handler) as server:
+        with tempfile.TemporaryDirectory() as directory, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
             thread = Thread(target=server.serve_forever, args=(0.01,), daemon=True)
             thread.start()
             try:

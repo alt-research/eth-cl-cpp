@@ -67,7 +67,7 @@ class EnvelopeProbe:
         if slot == self.wave[-1]:
             self.sent.set()
 
-    def forward(self, handler):
+    def forward(self, handler, upstream=None):
         # Observe calls on the way to the same isolated eth-cpp. Do not
         # manufacture Engine results or depend on the CL trace alone.
         body = handler.rfile.read(int(handler.headers["Content-Length"]))
@@ -76,14 +76,15 @@ class EnvelopeProbe:
             self.submitted.append(int(call["params"][0]["slotNumber"], 16))
         if call["method"].startswith("engine_forkchoiceUpdated"):
             self.updates.append(call["params"][0]["headBlockHash"])
-        conn = HTTPConnection("127.0.0.1", self.port, timeout=60)
+        conn = upstream or HTTPConnection("127.0.0.1", self.port, timeout=60)
         try:
             conn.request("POST", "/", body, {"Content-Type": "application/json",
                                              "Authorization": handler.headers["Authorization"]})
             response = conn.getresponse()
             handler.reply(response.read(), response.status)
         finally:
-            conn.close()
+            if upstream is None:
+                conn.close()
 
 
 def check_prefetch(source, cmd, read, tmp):
@@ -176,12 +177,18 @@ def run(args, tmp):
         files[ENVELOPE + root] = path
 
     class Source(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
+        timeout = 60
+        upstream = None
+
         def log_message(self, *_):
             pass
 
         def do_GET(self):
-            if self.path.startswith(ENVELOPE) and self.server.probe:
-                return self.server.probe.get(self, files.get(self.path))
+            probe = self.server.probe
+            if self.path.startswith(ENVELOPE) and probe:
+                return probe.get(self, files.get(self.path))
             if self.path == "/eth/v1/beacon/headers/finalized":
                 msg = dict(slot=str(end), state_root=expected)
                 data = dict(canonical=True, root=head, header=dict(message=msg))
@@ -194,9 +201,21 @@ def run(args, tmp):
             self.reply(raw)
 
         def do_POST(self):
-            if not self.server.probe:
+            probe = self.server.probe
+            if not probe:
                 return self.send_error(405)
-            self.server.probe.forward(self)
+            # One upstream connection per incoming HTTP connection, never
+            # shared by worker threads or retained across Engine restarts.
+            if self.upstream is None:
+                self.upstream = HTTPConnection("127.0.0.1", probe.port, timeout=60)
+            probe.forward(self, self.upstream)
+
+        def finish(self):
+            try:
+                super().finish()
+            finally:
+                if self.upstream is not None:
+                    self.upstream.close()
 
         def reply(self, raw, status=200):
             self.send_response(status)
