@@ -18,6 +18,12 @@ root = Path(__file__).resolve().parents[1]
 name = Path(__file__).stem
 with (root / "runs").open("a") as trace:
     print(name, file=trace)
+if name == "orbit_availability":
+    assert sys.argv[1:] == [str(root / "bin/beacon"), "--cache", str(root / "capture"),
+                           "--columns", str(root / "columns"), "--setup", str(root / "setup")]
+if name == "build_columns":
+    assert sys.argv[1:] == [str(root / "bin/column-subset-test"), "--vectors", str(root / "vectors"),
+                           "--setup", str(root / "setup"), "--threads", "1"]
 if (root / ("fail-" + name)).exists():
     sys.exit(1)
 if (root / "slow").exists():
@@ -38,11 +44,12 @@ class OrbCache(unittest.TestCase):
             (self.root / directory).mkdir(parents=True)
         for name in ("check-orb.py", "orb_cache.py"):
             shutil.copyfile(SOURCE / name, self.root / "tools" / name)
-        for name in ("network", "range_engine", "orbit_engine", "orb_missed_anchor",
-                     "build_blob", "range_light", "availability_engine"):
+        for name in ("network", "range_engine", "orbit_engine", "orb_missed_anchor", "column_sync",
+                     "deposit_check", "orbit_availability", "build_columns", "build_blob",
+                     "range_light", "availability_engine"):
             (self.root / "tests" / (name + ".py")).write_text(DRIVER)
         for name in ("beacon", "range-sync", "eth-cpp", "libp2p-peer", "build-blob-test",
-                     "availability-engine-test"):
+                     "availability-engine-test", "column-sync", "deposit-check", "column-subset-test"):
             binary = self.build / name
             binary.write_text("test")
             binary.chmod(0o755)
@@ -50,7 +57,7 @@ class OrbCache(unittest.TestCase):
                      "capture/blocks/1.ssz", "capture/envelopes/1.ssz", "capture/execution/genesis-spec.json",
                      "setup", "blob"):
             (self.root / name).write_text("data")
-        self.command = [sys.executable, "-B", "tools/check-orb.py", "--build", "bin", "--jobs", "2",
+        self.command = [sys.executable, "-E", "-B", "tools/check-orb.py", "--build", "bin", "--jobs", "2",
                         "--threads", "1", "--cache", "capture", "--devnet", "devnet",
                         "--execution", "bin/eth-cpp", "--libp2p", "bin/libp2p-peer",
                         "--setup", "setup", "--blob-fixture", "blob"]
@@ -138,6 +145,102 @@ class OrbCache(unittest.TestCase):
         for options in (["--devnet", "bin"], ["--devnet", "capture"], ["--logs", "devnet/logs"]):
             with self.subTest(options=options):
                 self.invoke("network", options=options, executed=[], code=2)
+
+    def test_column_selection(self):
+        columns = self.root / "columns"
+        columns.mkdir()
+        for stem in ("parent", "block", "envelope", "first", "second", "blobs", "columns", "child"):
+            (columns / (stem + ".ssz")).write_text("data")
+        flags = ["--columns", "columns", "--deposit", "columns"]
+        self.invoke("column_sync", options=flags, executed=["column_sync"])
+        message = self.invoke("orbit_availability", options=flags, executed=[], code=2)
+        self.assertIn("parent-envelope.ssz", message)
+        (columns / "parent-envelope.ssz").touch()
+        # A parent envelope opts a full run into the new suite, including strict preflight.
+        proc = subprocess.run([*self.command, *flags], cwd=self.root, capture_output=True, text=True, timeout=10)
+        self.assertEqual(proc.returncode, 2)
+        self.assertIn("orbit_availability needs file", proc.stderr)
+        self.assertIn("parent-columns.ssz", proc.stderr)
+        (columns / "parent-columns.ssz").touch()
+        names = ("column_sync", "orbit_availability", "deposit_check")
+        self.invoke(*names, options=flags, executed=["orbit_availability", "deposit_check"])
+        self.invoke(*names, options=flags, executed=[])
+        for file, affected in (
+                ("columns/parent-envelope.ssz", ["orbit_availability"]),
+                ("columns/parent-columns.ssz", ["orbit_availability"]),
+                ("capture/blocks/1.ssz", ["orbit_availability"]),
+                ("capture/envelopes/1.ssz", ["orbit_availability"]),
+                ("columns/child.ssz", ["deposit_check"]),
+                ("columns/first.ssz", ["column_sync"]),
+                ("columns/columns.ssz", ["column_sync", "orbit_availability"]),
+                ("setup", ["column_sync", "orbit_availability"]),
+                ("bin/beacon", ["orbit_availability", "deposit_check"]),
+                ("capture/cl/config.yaml", names),
+                ("capture/blocks/2.ssz", [])):
+            with self.subTest(file=file):
+                (self.root / file).write_text("edited")
+                self.invoke(*names, options=flags, executed=affected)
+
+        # The availability suite itself needs neither an execution client nor the other column drivers.
+        self.command = [sys.executable, "-B", "tools/check-orb.py", "--build", "bin",
+                        "--cache", "capture", "--columns", "columns", "--setup", "setup"]
+        for name in ("eth-cpp", "column-sync", "deposit-check"):
+            (self.build / name).unlink()
+        for stem in ("first", "second", "child", "blobs"):
+            (columns / (stem + ".ssz")).unlink()
+        self.invoke("orbit_availability", executed=["orbit_availability"])
+        self.invoke("orbit_availability", executed=[])
+        (self.root / "capture/blocks/1.ssz").unlink()
+        self.invoke("orbit_availability", executed=[], code=2)
+
+    def test_stale_python_bytecode(self):
+        def edit(path, old, new):
+            path.write_text(old)
+            before = path.stat()
+            subprocess.run([sys.executable, "-E", "-B", "-c",
+                            "import py_compile as p, sys; p.compile(sys.argv[1], doraise=True, "
+                            "invalidation_mode=p.PycInvalidationMode.TIMESTAMP)", path],
+                           check=True, timeout=10)
+            self.assertEqual(len(old), len(new))
+            path.write_text(new)
+            os.utime(path, ns=(before.st_atime_ns, before.st_mtime_ns))
+
+        driver = self.root / "tests/network.py"
+        driver.write_text(DRIVER + "\nfrom orbit import OK\nassert OK\n")
+        helper = self.root / "tests/orbit.py"
+        helper.write_text("OK = 1")
+        self.invoke("network", executed=["network"])
+        edit(helper, "OK = 1", "OK = 0")
+        self.invoke("network", executed=["network"], code=1)
+        self.invoke("network", executed=["network"], code=1)
+
+        cache = self.root / "tools/orb_cache.py"
+        rules = cache.read_text() + "\nif 0:\n    def selected(*args): raise ValueError('new rules')\n"
+        edit(cache, rules, rules.replace("if 0:", "if 1:"))
+        self.assertIn("new rules", self.invoke("network", executed=[], code=2))
+
+    def test_column_subset(self):
+        fixtures = []
+        for fork in ("gloas", "izar"):
+            base = self.root / "vectors/minimal" / fork / "networking/gossip_data_column_sidecar/pyspec_tests"
+            for case in ("valid", "valid_slot_within_clock_disparity"):
+                folder = base / ("gossip_data_column_sidecar__" + case)
+                folder.mkdir(parents=True)
+                fixture = folder / "state.ssz_snappy"
+                fixture.write_text("vector")
+                fixtures.append(fixture)
+        flags = ["--vectors", "vectors"]
+        self.invoke("column_subset", options=flags, executed=["build_columns"])
+        self.invoke("column_subset", options=flags, executed=[])
+        for path in (*fixtures, self.build / "column-subset-test", self.root / "setup"):
+            path.write_text("edited")
+            self.invoke("column_subset", options=flags, executed=["build_columns"])
+        (self.root / "tests/build_columns.py").touch()
+        self.invoke("column_subset", options=flags, executed=["build_columns"])
+        fixtures[0].unlink()
+        self.invoke("column_subset", options=flags, executed=["build_columns"])
+        fixtures[0].parent.rmdir()
+        self.invoke("column_subset", options=flags, executed=[], code=2)
 
     def test_vector_scope_and_invalid_records(self):
         folder = self.root / "vectors/minimal/fulu/light_client/data_collection/pyspec_tests/light_client_data_collection"

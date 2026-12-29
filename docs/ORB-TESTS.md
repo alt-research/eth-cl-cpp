@@ -42,14 +42,14 @@ Use only public fixture directories. Paths are relative to the directory where y
 - `izar_envelope` [assembles execution payload envelopes](IZAR-ENVELOPE.md) from checked blocks and execution requests and verifies the archived signatures.
 - `inclusion` checks signed Izar votes, participant bits and branch anchors.
 
-The full run has 39 suites. Add the following options to the command above to enable the other 13.
+The full run has 41 suites. Add the following options to the command above with the extended column capture to enable all 15 optional suites.
 
 | Option | Additional checks |
 | --- | --- |
 | `--bogota` | `build_payload` checks V6 payload construction with a Bogota-capable eth-cpp. |
 | `--blob-fixture ../eth-c++/tests/blob.json` | `build_blob` checks the [complete bundle](BUILD-PAYLOAD.md#blob-fixture) for a pinned transaction on disposable chain 31337. `get_blobs` checks [Engine retrieval](GET-BLOBS.md). `availability_engine` checks [availability recovery](AVAILABILITY-ENGINE.md) against two disposable execution clients. |
-| `--vectors ../eth-cl-refs/vectors/tests` | `build_columns`, `recover_columns` and `column_responder` cover [production](BUILD-COLUMNS.md), [recovery](RECOVER-COLUMNS.md) and [serving](COLUMN-RESPONDER.md). `light_req` and `range_light` check the four [light client protocols](LIGHT-REQ.md) and stream negotiation. `availability` combines [Engine cells and peer columns](AVAILABILITY.md). This also enables signed proposer and PTC vectors. |
-| `--columns build/columns-7814` | `column_sync` uses the [public sidecars and parent state](COLUMN-SYNC.md#public-orb-check) to reconstruct Orb blobs. |
+| `--vectors ../eth-cl-refs/vectors/tests` | `build_columns`, `recover_columns` and `column_responder` cover [production](BUILD-COLUMNS.md), [recovery](RECOVER-COLUMNS.md) and [serving](COLUMN-RESPONDER.md). `column_subset` verifies requested subsets using the minimal Gloas and Izar vectors. `light_req` and `range_light` check the four [light client protocols](LIGHT-REQ.md) and stream negotiation. `availability` combines [Engine cells and peer columns](AVAILABILITY.md). This also enables signed proposer and PTC vectors. |
+| `--columns build/columns-7814` | `column_sync` uses the [public sidecars and parent state](COLUMN-SYNC.md#public-orb-check) to reconstruct Orb blobs. An extended capture with `parent-envelope.ssz` also enables `orbit_availability` for the signed blocks at slots 7813 and 7814. |
 | `--deposit build/columns-7814` | `deposit_check` verifies [pending deposit inclusion](DEPOSIT-CHECK.md) against the same public capture and the signed child at slot 7815. |
 | `--siblings build/peer-siblings` | `orbit_siblings` replays [two signed children of slot 8113](ORB-SIBLINGS.md) and compares with the finalized checkpoint at 8128. |
 
@@ -61,6 +61,16 @@ Focused runs require only the chosen executables and inputs. For example, to che
 make -j6 build/archive-req-test build/range-sync-test
 tools/check-orb.py --only archive_req range_sync --cache build/orb-devnet-1 --devnet ../eth-cl-refs/devnet
 ```
+
+To check availability on the public Orb capture with just the `beacon` executable and no execution client, run
+
+```sh
+tools/check-orb.py --only orbit_availability --build build \
+  --cache build/orb-devnet-1 --columns build/columns-7814 \
+  --setup .deps/c-kzg/src/trusted_setup.txt
+```
+
+The availability check uses `parent.ssz`, `parent-envelope.ssz`, `parent-columns.ssz`, `block.ssz`, `envelope.ssz` and `columns.ssz` from the public column capture. The separate capture tool `tests/column_sync.py` accepts `--download --with-parent-columns` to include both parent responses in a new capture. The offline runner checks the network configuration and the blob-free control with `cl/config.yaml`, `cl/genesis.ssz`, `blocks/1.ssz` and `envelopes/1.ssz` under `--cache`. Selecting `--only orbit_availability` requires all these files. A standard capture without the parent envelope continues to select just `column_sync` through `--columns`.
 
 All selected suites run even if one fails. Each gets a private temporary workspace. The driver prints elapsed time per suite and total wall time. It preserves combined output and errors in a unique run directory under `BUILD/orb-tests/`. Use `--logs DIR` to change the parent. A failure line identifies the relevant log.
 
@@ -83,7 +93,7 @@ Run `python3 -B tests/orb_cache.py` to exercise cache invalidation and failure h
 
 ### Measured development runs
 
-One local run used an 11-core Apple M3 Pro, 18 GiB RAM, macOS 27.2.1 arm64, Python 3.9.6 and prebuilt release binaries. The command below uses environment variables for the local `eth-cpp` executable and the public duty snapshot. Run it twice with the same initially empty log directory. The first pass starts with no saved test results. The OS file cache was left alone.
+One local run used an 11-core Apple M3 Pro, 18 GiB RAM, macOS 27.2.1 arm64, Python 3.9.6 and prebuilt release binaries. This measurement covered the 39 suites available before `column_subset` and `orbit_availability` were added. The command below uses environment variables for the local `eth-cpp` executable and the public duty snapshot. Run it twice with the same initially empty log directory. The first pass starts with no saved test results. The OS file cache was left alone.
 
 ```sh
 tools/check-orb.py --build build-duties --logs build-duties/cache-all \

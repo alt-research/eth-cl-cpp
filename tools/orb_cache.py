@@ -11,6 +11,23 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 STORE = ".orb-passes-v1.json"
+COLUMN_VECTORS = ("column_responder", "build_columns", "availability", "recover_columns", "column_subset")
+COLUMN_FILES = {
+    "column_sync": ("parent", "block", "envelope", "first", "second", "blobs", "columns"),
+    "deposit_check": ("parent", "block", "envelope", "child"),
+    "orbit_availability": ("parent", "block", "envelope", "columns", "parent-envelope", "parent-columns"),
+}
+
+
+def column_inputs(args, name):
+    """Exact public files for validation and incremental checks, including shared capture directories."""
+    directory = args.deposit if name == "deposit_check" else args.columns
+    for stem in COLUMN_FILES[name]:
+        yield directory / (stem + ".ssz")
+    yield args.cache / "cl/config.yaml"
+    if name == "orbit_availability":
+        for control in ("cl/genesis.ssz", "blocks/1.ssz", "envelopes/1.ssz"):
+            yield args.cache / control
 
 
 def vectors(base, name):
@@ -30,8 +47,8 @@ def vectors(base, name):
             for group in ("on_payload_attestation_message", "payload_boost", "payload_timeliness",
                           "payload_data_availability"):
                 yield root / "izar/fork_choice" / group / "pyspec_tests"
-        elif name in ("availability", "build_columns", "column_responder", "recover_columns"):
-            if name == "availability" and preset == "mainnet":
+        elif name in COLUMN_VECTORS:
+            if name in ("availability", "column_subset") and preset == "mainnet":
                 continue
             for fork in ("gloas", "izar"):
                 folder = root / fork / "networking/gossip_data_column_sidecar/pyspec_tests"
@@ -46,14 +63,17 @@ def inputs(args, name, cmd, binaries):
     for path in cmd:
         if not isinstance(path, Path):
             continue
-        if path == args.cache:
+        if name in COLUMN_FILES and path in (args.columns, args.deposit):
+            yield from column_inputs(args, name)
+        elif path == args.cache:
+            if name in COLUMN_FILES:
+                continue  # column_inputs includes the relevant files under --cache.
             # The Orb capture can share its parent with unrelated outputs.
             yield path / "cl/config.yaml"
-            if name != "column_sync":
-                yield path / "cl/genesis.ssz"
-                yield path / "blocks"
-                if name not in ("ptc_pool", "izar_pool"):
-                    yield path / "envelopes"
+            yield path / "cl/genesis.ssz"
+            yield path / "blocks"
+            if name not in ("ptc_pool", "izar_pool"):
+                yield path / "envelopes"
             if args.execution in cmd:
                 yield path / "execution/genesis-spec.json"
             if name == "rest" and (path / "payload1.json").exists():
@@ -68,11 +88,6 @@ def inputs(args, name, cmd, binaries):
         elif path == args.siblings:
             for part in ("config.yaml", "check-8096.ssz", "headers", "blocks", "envelopes"):
                 yield path / part
-        elif path in (args.deposit, args.columns):
-            stems = ("parent", "block", "envelope", "child") if name == "deposit_check" else (
-                "parent", "block", "envelope", "first", "second", "blobs", "columns")
-            for stem in stems:
-                yield path / (stem + ".ssz")
         else:
             yield path
 

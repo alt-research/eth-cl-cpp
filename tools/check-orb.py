@@ -11,11 +11,21 @@ import sys
 import tempfile
 import time
 
-from orb_cache import selected as run_selected
+# Always execute the cache rules from source. Even -B reads old timestamp-based
+# bytecode after an edit that preserves file length and modification time.
+with tempfile.TemporaryDirectory(prefix="orb-cache-import-") as prefix:
+    previous_prefix = sys.pycache_prefix
+    try:
+        sys.pycache_prefix = prefix
+        from orb_cache import COLUMN_FILES, COLUMN_VECTORS, column_inputs, selected as run_selected
+    finally:
+        sys.pycache_prefix = previous_prefix
 
 TESTS = Path(__file__).resolve().parents[1] / "tests"
 CPUS = os.cpu_count() or 1
 BLOB_SUITES = ("build_blob", "get_blobs", "availability_engine")
+DRIVERS = {"head_engine": "range_engine", "resume_engine": "range_engine",
+           "column_subset": "build_columns"}
 NATIVE = {"archive_req": "archive-req-test", "range_sync": "range-sync-test",
           "light_req": "light-req-test"}
 
@@ -74,16 +84,18 @@ def suites(args):
     if args.vectors or "range_light" in selected:
         tasks.append(("range_light", [args.build, args.devnet, minimal,
                                       *(["--cache", args.cache] if args.cache else [])]))
-    for name in ("column_responder", "build_columns", "availability", "recover_columns"):
+    for name in COLUMN_VECTORS:
         if args.vectors or name in selected:
             binary = args.build / (name.replace("_", "-") + "-test")
             argv = [binary, "--vectors", args.vectors, "--setup", args.setup]
-            if name in ("build_columns", "recover_columns"):
+            if name in ("build_columns", "recover_columns", "column_subset"):
                 argv.extend(["--threads", jobs])
             tasks.insert(1, (name, argv))
+    columns = ["--cache", args.cache, "--columns", args.columns, "--setup", args.setup]
     if args.columns or "column_sync" in selected:
-        tasks.insert(2, ("column_sync", [args.build / "column-sync", "--cache", args.cache,
-                                        "--columns", args.columns, "--setup", args.setup]))
+        tasks.insert(2, ("column_sync", [args.build / "column-sync", *columns]))
+    if "orbit_availability" in selected or (args.columns and (args.columns / "parent-envelope.ssz").exists()):
+        tasks.insert(3, ("orbit_availability", [beacon, *columns]))
     if args.deposit or "deposit_check" in selected:
         tasks.append(("deposit_check", [args.build / "deposit-check", "--capture", args.deposit,
                                         "--config", args.cache and args.cache / "cl/config.yaml"]))
@@ -112,21 +124,21 @@ def suites(args):
                 raise ValueError(f"{name} needs --{flag} directory {path}")
         if name in ("light_req", "range_light") and not minimal.is_dir():
             raise ValueError(f"{name} needs directory {minimal}")
+        if name in COLUMN_FILES:
+            for path in column_inputs(args, name):
+                if not path.is_file():
+                    raise ValueError(f"{name} needs file {path}")
         if name in NATIVE:
             bins = [args.build / NATIVE[name]]
         elif name == "deposit_check":
             bins = [beacon, argv[0]]
-            for path in (argv[-1], *(args.deposit / f"{name}.ssz" for name in
-                                     ("parent", "block", "envelope", "child"))):
-                if not path.is_file():
-                    raise ValueError(f"deposit_check needs file {path}")
         elif name in ("range_light", "orb_missed_anchor"):
             bins = [beacon, args.build / "range-sync"]
         elif name in ("proposal_cli", "izar_envelope"):
             bins = argv[:2]
         elif name == "build_payload":
             bins = [*argv[:2], args.build / "izar-proposal"]
-        elif name in ("build_columns", "recover_columns", "column_responder", "column_sync", "availability"):
+        elif name in COLUMN_VECTORS or name in ("column_sync", "orbit_availability"):
             bins = [argv[0]]
             if not args.setup.is_file():
                 raise ValueError(f"{name} needs file {args.setup}")
@@ -152,8 +164,12 @@ def suites(args):
         if name in NATIVE:
             cmd = [args.build / NATIVE[name], *argv]
         else:
-            driver = "range_engine" if name in ("head_engine", "resume_engine") else name
-            cmd = [sys.executable, "-E", "-B", "-u", TESTS / (driver + ".py"), *argv]
+            driver = DRIVERS.get(name, name)
+            # -B still reads timestamp-based bytecode. Start each driver with
+            # an empty cache under its fresh working directory so same-size
+            # helper edits within one second cannot run stale Python.
+            cmd = [sys.executable, "-E", "-B", "-X", "pycache_prefix=.orb-pyc", "-u",
+                   TESTS / (driver + ".py"), *argv]
         prepared.append((name, cmd, bins))
     return prepared
 
@@ -235,7 +251,8 @@ def main():
     parser.add_argument("--cache", type=Path, help="cached Orb 1–322 inputs and EL genesis")
     parser.add_argument("--execution", type=Path, help="Orbit-capable eth-cpp binary")
     parser.add_argument("--vectors", type=Path, help="add column, light client, proposal and PTC fixtures")
-    parser.add_argument("--columns", type=Path, help="public Orb slot 7814 data column capture")
+    parser.add_argument("--columns", type=Path,
+                        help="public Orb slot 7814 column capture, optionally with slot 7813 parent data")
     parser.add_argument("--deposit", type=Path, help="public Orb 7813–7815 deposit inclusion capture")
     parser.add_argument("--siblings", type=Path, help="public Orb 8096–8128 sibling branch capture")
     parser.add_argument("--libp2p", type=Path, help="interpose the independent Go test transport")
