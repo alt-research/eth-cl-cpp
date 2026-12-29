@@ -18,12 +18,15 @@ COLUMN_FILES = {
     "deposit_check": ("parent", "block", "envelope", "child"),
     "orbit_availability": EXTENDED_COLUMNS,
     "range_columns": EXTENDED_COLUMNS,
+    "range_column_selection": ("parent", "block", "envelopes/8033", "columns/8032", "columns/8033"),
 }
 
 
 def column_inputs(args, name):
     """Exact public files for validation and incremental checks, including shared capture directories."""
     directory = args.deposit if name == "deposit_check" else args.columns
+    if name == "range_column_selection":
+        directory = args.selection
     for stem in COLUMN_FILES[name]:
         yield directory / (stem + ".ssz")
     yield args.cache / "cl/config.yaml"
@@ -65,7 +68,7 @@ def inputs(args, name, cmd, binaries):
     for path in cmd:
         if not isinstance(path, Path):
             continue
-        if name in COLUMN_FILES and path in (args.columns, args.deposit):
+        if name in COLUMN_FILES and path in (args.columns, args.deposit, args.selection):
             yield from column_inputs(args, name)
         elif path == args.cache:
             if name in COLUMN_FILES:
@@ -107,7 +110,7 @@ def fingerprints(args, tasks):
     # aliases before a full fixture could be mistaken for a narrower capture.
     roots = {}
     groups = ((args.build, args.logs), (args.devnet, args.snapshot, args.next, args.ptc),
-              (args.cache,), (args.columns, args.deposit), (args.siblings,),
+              (args.cache,), (args.columns, args.deposit), (args.selection,), (args.siblings,),
               (args.vectors, args.vectors and args.vectors / "minimal"))
     for role, paths in enumerate(groups):
         for path in paths:

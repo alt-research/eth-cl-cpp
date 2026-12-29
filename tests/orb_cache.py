@@ -26,6 +26,10 @@ if name == "range_columns":
                             "--cache", str(root / "capture"), "--columns", str(root / "columns"),
                             "--setup", str(root / "setup")]
     (root / "range-args").write_text("\\n".join(sys.argv[9:]))
+if name == "range_column_selection":
+    assert sys.argv[1:] == ["--beacon", str(root / "bin/beacon"), "--client", str(root / "bin/range-sync"),
+                           "--config", str(root / "capture/cl/config.yaml"), "--fixture", str(root / "selection"),
+                           "--setup", str(root / "setup")]
 if name == "build_columns":
     assert sys.argv[1:] == [str(root / "bin/column-subset-test"), "--vectors", str(root / "vectors"),
                            "--setup", str(root / "setup"), "--threads", "1"]
@@ -51,7 +55,7 @@ class OrbCache(unittest.TestCase):
             shutil.copyfile(SOURCE / name, self.root / "tools" / name)
         for name in ("network", "range_engine", "orbit_engine", "orb_missed_anchor", "column_sync",
                      "deposit_check", "orbit_availability", "build_columns", "build_blob",
-                     "range_light", "range_columns", "availability_engine"):
+                     "range_light", "range_columns", "range_column_selection", "availability_engine"):
             (self.root / "tests" / (name + ".py")).write_text(DRIVER)
         for name in ("beacon", "range-sync", "eth-cpp", "libp2p-peer", "build-blob-test",
                      "availability-engine-test", "column-sync", "deposit-check", "column-subset-test"):
@@ -239,6 +243,45 @@ class OrbCache(unittest.TestCase):
             binary.chmod(0o644)
             message = self.invoke(suite, executed=[], code=2)
             self.assertIn("needs executable", message)
+            binary.chmod(0o755)
+
+    def test_range_column_selection(self):
+        suite = "range_column_selection"
+        self.command = [sys.executable, "-E", "-B", "tools/check-orb.py", "--build", "bin",
+                        "--cache", "capture", "--setup", "setup"]
+        self.invoke(suite, executed=[], code=2)
+        self.command.extend(["--selection", "selection"])
+        fixture = self.root / "selection"
+        files = [fixture / part for part in ("parent.ssz", "block.ssz", "envelopes/8033.ssz",
+                                             "columns/8032.ssz", "columns/8033.ssz")]
+        for path in files:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("data")
+        self.invoke(suite, executed=[suite])
+        self.invoke(suite, executed=[])
+        (fixture / "columns/unrelated.ssz").touch()
+        (self.root / "capture/blocks/1.ssz").unlink()
+        (self.build / "eth-cpp").unlink()
+        self.invoke(suite, executed=[])
+        helpers = [self.root / "tests" / (name + ".py") for name in
+                   ("range_column_selection", "range_columns", "orbit_availability", "range_light")]
+        config = self.root / "capture/cl/config.yaml"
+        setup = self.root / "setup"
+        for path in (*files, config, setup, self.build / "beacon", self.build / "range-sync", *helpers):
+            with self.subTest(changed=path.name):
+                with path.open("a") as out:
+                    out.write("\n# changed\n")
+                self.invoke(suite, executed=[suite])
+        for path in (*files, config, setup):
+            with self.subTest(missing=path.name):
+                path.unlink()
+                message = self.invoke(suite, executed=[], code=2)
+                self.assertIn(str(path.resolve()), message)
+                path.write_text("data")
+        for name in ("beacon", "range-sync"):
+            binary = self.build / name
+            binary.chmod(0o644)
+            self.invoke(suite, executed=[], code=2)
             binary.chmod(0o755)
 
     def test_stale_python_bytecode(self):

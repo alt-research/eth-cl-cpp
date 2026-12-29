@@ -100,6 +100,11 @@ def suites(args):
         tasks.insert(3, ("orbit_availability", [beacon, *columns]))
     if extended or "range_columns" in selected:
         tasks.insert(4, ("range_columns", [beacon, args.build / "range-sync", *columns, *bridge]))
+    if args.selection or "range_column_selection" in selected:
+        tasks.append(("range_column_selection", [
+            "--beacon", beacon, "--client", args.build / "range-sync",
+            "--config", args.cache and args.cache / "cl/config.yaml",
+            "--fixture", args.selection, "--setup", args.setup]))
     if args.deposit or "deposit_check" in selected:
         tasks.append(("deposit_check", [args.build / "deposit-check", "--capture", args.deposit,
                                         "--config", args.cache and args.cache / "cl/config.yaml"]))
@@ -122,7 +127,8 @@ def suites(args):
     for name, argv in tasks:
         if None in argv:
             raise ValueError(f"{name} is missing a required fixture or executable argument")
-        for flag in ("cache", "devnet", "snapshot", "ptc", "next", "vectors", "columns", "siblings", "deposit"):
+        for flag in ("cache", "devnet", "snapshot", "ptc", "next", "vectors",
+                     "columns", "selection", "siblings", "deposit"):
             path = getattr(args, flag)
             if path in argv and not path.is_dir():
                 raise ValueError(f"{name} needs --{flag} directory {path}")
@@ -143,7 +149,7 @@ def suites(args):
         elif name == "build_payload":
             bins = [*argv[:2], args.build / "izar-proposal"]
         elif name in COLUMN_VECTORS or name in COLUMN_FILES:
-            bins = [argv[0]]
+            bins = [beacon, args.build / "range-sync"] if name == "range_column_selection" else [argv[0]]
             if not args.setup.is_file():
                 raise ValueError(f"{name} needs file {args.setup}")
         elif name in BLOB_SUITES:
@@ -257,6 +263,8 @@ def main():
     parser.add_argument("--vectors", type=Path, help="add column, light client, proposal and PTC fixtures")
     parser.add_argument("--columns", type=Path,
                         help="public Orb slot 7814 column capture, optionally with slot 7813 parent data")
+    parser.add_argument("--selection", type=Path,
+                        help="public Orb slots 8032–8033 column selection capture")
     parser.add_argument("--deposit", type=Path, help="public Orb 7813–7815 deposit inclusion capture")
     parser.add_argument("--siblings", type=Path, help="public Orb 8096–8128 sibling branch capture")
     parser.add_argument("--libp2p", type=Path, help="interpose the independent Go test transport")
