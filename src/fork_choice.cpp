@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Based on ethereum/consensus-specs and eth-cl-rattle crates/fork_choice. See NOTICE.
 #include "cl/fork_choice.hpp"
+#include <type_traits>
 namespace cl {
 namespace {
 void advance(Checkpoint &dest, const Checkpoint &from) {
@@ -38,6 +39,124 @@ usize ForkChoice::find(const Root &root) const {
     auto it = index.find(root);
     ensure(it != index.end(), "unknown beacon block");
     return it->second;
+}
+usize ForkChoice::prune() {
+    const auto anchor = index.find(finalized_.root);
+    if (anchor == index.end() || !contains(justified_.root))
+        return 0;
+    const auto base = anchor->second;
+    // Empty ePBS branches can inherit a payload from several ancestors
+    // back. A pending verdict on the anchor's own payload can also need
+    // its predecessor when the Engine names the last valid execution hash.
+    const auto inherited = prior_payload(base);
+    if (entries[base].optimistic || (inherited != none && entries[inherited].optimistic))
+        return 0;
+
+    // Insertion order is topological. Keep that order so the reverse tally
+    // and forward best-child pass can still use the same traversal.
+    std::vector<usize> moved(entries.size(), none);
+    auto place = [&](usize i) { return i < moved.size() ? moved[i] : none; };
+    usize kept = 0;
+    for (usize i = base; i < entries.size(); ++i)
+        if (i == base || place(entries[i].parent) != none)
+            moved[i] = kept++;
+    auto stays = [&](const Root &root) {
+        auto it = index.find(root);
+        return it != index.end() && place(it->second) != none;
+    };
+    if (!stays(justified_.root))
+        return 0;
+    auto next_j = future_j, next_f = future_f;
+    auto preserve = [&](Checkpoint &next, const Checkpoint &realized) {
+        if (next.epoch >= finalized_.epoch && stays(next.root))
+            return true;
+        if (next.epoch > realized.epoch)
+            return false;
+        next = realized;
+        return true;
+    };
+    if (!preserve(next_j, justified_) || !preserve(next_f, finalized_))
+        return 0;
+
+    // confirm_slot() dereferences observations from earlier epochs and
+    // slots. Only replace observations superseded by consensus finality.
+    auto observed = confirmation_;
+    for (auto cp : {&observed.previous, &observed.current, &observed.greatest}) {
+        if (cp->epoch < finalized_.epoch)
+            *cp = finalized_;
+        else if (!stays(cp->root))
+            return 0;
+    }
+    const auto boundary = first(finalized_.epoch);
+    for (auto root : {&observed.previous_head, &observed.current_head, &observed.confirmed}) {
+        if (stays(*root))
+            continue;
+        auto it = index.find(*root);
+        if (it == index.end() || entries[it->second].slot >= boundary)
+            return 0;
+        *root = finalized_.root;
+        if (root == &observed.confirmed)
+            observed.safe = split() ? entries[base].execution_parent : entries[base].execution;
+    }
+
+    const auto removed = entries.size() - kept;
+    // Retain only enough evidence to detect a second proposal, including
+    // a sibling that first arrives after this call.
+    const auto oldest = entries[base].slot;
+    auto start = prior_proposals.lower_bound({oldest, 0});
+    decltype(prior_proposals) proposals(start, prior_proposals.end());
+    for (usize i = 0; i < entries.size(); ++i) {
+        const auto &e = entries[i];
+        if (moved[i] == none && e.slot >= oldest)
+            proposals[{e.slot, e.proposer}] |= e.ptc_timely;
+    }
+    std::vector<decltype(checkpoints)::iterator> stale;
+    for (auto it = checkpoints.begin(); it != checkpoints.end(); ++it)
+        if (it->first.second < finalized_.epoch || !stays(it->first.first))
+            stale.push_back(it);
+
+    // All validation and allocation precede mutation. Discard the common
+    // prefix cheaply and move only entries following a hole in the deque.
+    static_assert(std::is_nothrow_move_assignable_v<Entry>);
+    for (auto it : stale)
+        checkpoints.erase(it);
+    if (!removed)
+        return 0;
+    for (auto it = index.begin(); it != index.end();) {
+        auto dest = place(it->second);
+        if (dest == none)
+            it = index.erase(it);
+        else {
+            it->second = dest;
+            ++it;
+        }
+    }
+    for (usize i = 0; i < base; ++i)
+        entries.pop_front();
+    for (usize i = 0; i < entries.size(); ++i) {
+        auto dest = moved[base + i];
+        if (dest == none)
+            continue;
+        entries[i].parent = place(entries[i].parent);
+        if (dest != i)
+            entries[dest] = std::move(entries[i]);
+    }
+    while (entries.size() > kept)
+        entries.pop_back();
+    entries.front().kind = pending;
+    for (auto &m : messages)
+        if (m.place != none) {
+            m.place = place(m.place);
+            m.detached = m.place == none;
+        }
+    boosted = place(boosted);
+    prior_proposals.swap(proposals);
+    future_j = next_j;
+    future_f = next_f;
+    confirmation_ = observed;
+    scores.clear();
+    dirty = true;
+    return removed;
 }
 usize ForkChoice::ancestor(usize i, u64 target) const {
     while (i != none && entries[i].slot > target)
@@ -129,9 +248,9 @@ void ForkChoice::vote(const Attestation &a, BeaconState *included) {
         if (id >= messages.size())
             messages.resize(id + 1);
         auto &m = messages[id];
-        if (!m.equivocating &&
-            (m.place == none || (split() ? m.slot < d.slot : epoch(m.slot) < d.target.epoch)))
-            m = {i, d.slot, d.index == 1, false};
+        if (!m.equivocating && ((m.place == none && !m.detached) ||
+                                (split() ? m.slot < d.slot : epoch(m.slot) < d.target.epoch)))
+            m = {i, d.slot, d.index == 1, false, false};
     }
     dirty = true;
 }
@@ -384,6 +503,9 @@ void ForkChoice::verdict(const Root &r, Verdict answer) {
 }
 bool ForkChoice::equivocation(usize i, bool timely_only) const {
     auto &e = entries[i];
+    auto prior = prior_proposals.find({e.slot, e.proposer});
+    if (prior != prior_proposals.end() && (!timely_only || prior->second))
+        return true;
     for (auto &other : entries)
         if (&other != &e && other.proposer == e.proposer && other.slot == e.slot &&
             (!timely_only || other.ptc_timely))
@@ -450,7 +572,7 @@ void ForkChoice::tally() {
     if (boosted != none) {
         auto parent = entries[boosted].parent;
         bool suppressed =
-            split() && entries[parent].slot + 1 == entries[boosted].slot &&
+            parent != none && split() && entries[parent].slot + 1 == entries[boosted].slot &&
             scores[parent].weight[pending] < per_slot * spec.reorg_head_weight_threshold / 100 &&
             equivocation(parent, true);
         if (!suppressed) {

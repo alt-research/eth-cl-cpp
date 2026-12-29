@@ -33,6 +33,8 @@ The [parallel release driver](DEVELOPMENT.md#scheduling-the-full-release) checks
 
 The [networking generator](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/tests/core/pyspec/eth_consensus_specs/test/helpers/gossip.py#L215-L221) puts each object's full SSZ root in its filename. The [gossip runner](../tests/gossip.inc) now checks these roots before evaluating the expected verdict. The check includes the outer signature of a signed block. Fork choice still uses the unsigned block message root. The [negative test](../tests/gossip_roots.py) changes six filename roots in temporary copies of two Izar timelines while preserving the SSZ bytes. These extra checks are separate from the 3,629 release cases.
 
+The [pruning comparison](PRUNING.md) reruns six Fulu, Gloas and Izar timelines and adds synthetic probes after the official expectations pass. These repeats and the signed Orb replay are outside the release count.
+
 ## Supplemental suites
 
 The [download script](../tools/extra-vectors.sh) checks SHA-256 digests before extraction. It requires `unzip` in addition to the release prerequisites. The combined runner checks the suite counts to catch partial downloads. A separate extracted compliance directory may be passed as the fifth argument.

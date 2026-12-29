@@ -64,7 +64,7 @@ The light client stores the beacon header and a verified execution commitment in
 
 ## Branches and gossip validation
 
-The fixed-fork store tracks state snapshots for competing branches, realized and unrealized checkpoints, latest votes, equivocations, proposer boost, payload status, optimistic execution and confirmation. Empty and full payload choices split below a pending block from Gloas onward. The store retains full branch states and is intended for bounded runs. A production service still needs pruning, persistent recovery, fork-boundary handling in the store and a network event loop.
+The fixed-fork store tracks state snapshots for competing branches, realized and unrealized checkpoints, latest votes, equivocations, proposer boost, payload status, optimistic execution and confirmation. Empty and full payload choices split below a pending block from Gloas onward. A caller can [prune finalized history](PRUNING.md) between operations. Retained entries still own full snapshots. Stalled finality, a large recent branch set and deferred pruning can exhaust memory. Persistent recovery, fork-boundary handling in the store and a network event loop remain open.
 
 `ForkChoice::attestation_data()` prepares an unsigned vote at the store clock from Electra onward. It takes the [justified source and epoch boundary](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/phase0/validator.md#attestation-data) from the selected branch. When empty slots cross an epoch, the store advances a private copy to its start. Within one epoch, neither checkpoint changes during empty slots, so this path avoids copying the state.
 

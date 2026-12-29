@@ -1,0 +1,9 @@
+{"platform": "macOS-27.2.1-arm64-arm-64bit", "sha256": "868bb30ae7da72409209c833a9e12cd4d093eae682de0ecbc3ccb2497461b934", "threads": 3, "slots": 192}
+{"pair": 1, "mode": "reference", "peak_rss_bytes": 1520435200, "output": "reference blocks 177 envelopes 176 cuts 0 peak 178 removed 0 retained 178 finalized_epoch 4"}
+{"pair": 1, "mode": "pruned", "peak_rss_bytes": 1297416192, "output": "pruned blocks 177 envelopes 176 cuts 3 peak 119 removed 118 retained 60 finalized_epoch 4"}
+{"pair": 2, "mode": "pruned", "peak_rss_bytes": 1288093696, "output": "pruned blocks 177 envelopes 176 cuts 3 peak 119 removed 118 retained 60 finalized_epoch 4"}
+{"pair": 2, "mode": "reference", "peak_rss_bytes": 1914224640, "output": "reference blocks 177 envelopes 176 cuts 0 peak 178 removed 0 retained 178 finalized_epoch 4"}
+{"pair": 3, "mode": "reference", "peak_rss_bytes": 1770995712, "output": "reference blocks 177 envelopes 176 cuts 0 peak 178 removed 0 retained 178 finalized_epoch 4"}
+{"pair": 3, "mode": "pruned", "peak_rss_bytes": 1272823808, "output": "pruned blocks 177 envelopes 176 cuts 3 peak 119 removed 118 retained 60 finalized_epoch 4"}
+{"pair": 4, "mode": "pruned", "peak_rss_bytes": 1285881856, "output": "pruned blocks 177 envelopes 176 cuts 3 peak 119 removed 118 retained 60 finalized_epoch 4"}
+{"pair": 4, "mode": "reference", "peak_rss_bytes": 1875771392, "output": "reference blocks 177 envelopes 176 cuts 0 peak 178 removed 0 retained 178 finalized_epoch 4"}

@@ -140,6 +140,14 @@ $(BUILD)/tests/branches.o: CPPFLAGS += -I.deps -I.deps/yaml/include
 $(BUILD)/tests/branches.o: .deps/json.hpp | .deps/yaml.ready
 $(BUILD)/branches: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o fork_choice.o confirmation.o gossip.o topics.o light.o proof.o collection.o kzg.o ckzg.o) $(BUILD)/tests/branches.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
+$(BUILD)/prune-test: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o fork_choice.o confirmation.o) $(BUILD)/tests/prune.o $(LIBS)
+	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
+.PHONY: test-prune
+PRUNE_VECTORS ?= ../eth-cl-refs/vectors/tests
+PRUNE_ORB ?= ../eth-cl-refs/orb-devnet-1
+test-prune: $(BUILD)/branches $(BUILD)/prune-test
+	$(BUILD)/branches --prune "$(PRUNE_VECTORS)"
+	$(BUILD)/prune-test "$(PRUNE_ORB)"
 $(BUILD)/attestation-data-test: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o fork_choice.o confirmation.o network.o) $(COLUMN_VERIFICATION) $(BUILD)/tests/attestation_data.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(NET_LIBS) -o $@
 

@@ -28,6 +28,7 @@ struct Tip {
 class ForkChoice {
     friend class Gossip;
     friend struct FixtureStore;
+    friend struct PruneFixture;
     static constexpr usize none = SIZE_MAX;
     static constexpr usize pending = usize(Branch::Pending);
     struct Entry {
@@ -46,6 +47,8 @@ class ForkChoice {
         usize place = none;
         u64 slot = 0;
         bool full = false, equivocating = false;
+        // A vote whose block was pruned still has a valid slot, including 0.
+        bool detached = false;
     };
     struct Scores {
         std::array<u64, 3> weight{};
@@ -58,6 +61,9 @@ class ForkChoice {
     void merge(const BeaconBlock &) const;
     std::map<Root, usize> index;
     std::deque<Entry> entries;
+    // Removed proposals by slot and proposer. The value records whether
+    // at least one was timely for the payload timeliness committee.
+    std::map<std::pair<u64, u64>, bool> prior_proposals;
     std::map<std::pair<Root, u64>, BeaconState> checkpoints;
     std::vector<Message> messages;
     std::vector<Scores> scores;
@@ -88,6 +94,14 @@ class ForkChoice {
 
   public:
     ForkChoice(const Spec &, BeaconState, const BeaconBlock &);
+    usize size() const { return entries.size(); }
+    // Keep the finalized block and its descendants. Defer if a required
+    // checkpoint or confirmation would be lost or if the finalized block
+    // has an optimistic payload of its own or inherits one. Returns the
+    // number removed, or zero on deferral or no change. A nonzero result
+    // invalidates all previously borrowed state() and votes() references
+    // and pointers into them. Call only between complete store operations.
+    usize prune();
     u64 slot() const { return (now - origin) / spec.slot_duration_ms; }
     u64 time_ms() const { return now; }
     u64 genesis_ms() const { return origin; }

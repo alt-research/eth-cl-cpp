@@ -4,8 +4,123 @@
 #include "cl/collection.hpp"
 #include "cl/gossip.hpp"
 #include "fixtures.hpp"
+#include <tuple>
 using namespace cl;
 using namespace cl::fixtures;
+
+namespace cl {
+// Only the opt-in pass inspects internal indices. Run the official timeline
+// unchanged before comparing its store with a compacted copy.
+struct PruneFixture {
+    static auto observation(const Confirmation &c) {
+        return std::tie(c.previous, c.current, c.greatest, c.previous_head, c.current_head, c.confirmed,
+                        c.safe);
+    }
+    static void dropped_vote(ForkChoice &original, const Attestation &vote) {
+        Shared cache;
+        Step step(original.spec, original.checkpoint(vote.data.target), cache);
+        auto id = step.attesters(vote).at(0);
+        // Model a lost side branch. A same-slot vote cannot replace a detached
+        // message. A later vote can, unless the validator equivocated.
+        for (auto [slot, equivocated] :
+             {std::pair{vote.data.slot, false}, std::pair{u64(0), false}, std::pair{u64(0), true}}) {
+            auto copy = original;
+            usize place = 0;
+            if (slot) {
+                // A timely conflicting proposal outside the finalized subtree.
+                auto sibling = copy.entries.at(copy.find(vote.data.beacon_block_root));
+                sibling.root[0] ^= 1;
+                sibling.parent = 0;
+                sibling.ptc_timely = true;
+                place = copy.size();
+                ensure(copy.index.emplace(sibling.root, place).second, "duplicate probe root");
+                copy.entries.push_back(std::move(sibling));
+            }
+            copy.messages.at(id) = {place, slot, false, equivocated};
+            copy.dirty = true;
+            ensure(copy.prune() > 0, "vote probe failed to prune");
+            auto &m = copy.messages.at(id);
+            ensure(m.place == ForkChoice::none && m.detached && m.slot == slot &&
+                       m.equivocating == equivocated,
+                   "lost latest vote or equivocation");
+            copy.attest(vote);
+            const auto &after = copy.messages.at(id);
+            auto voted = copy.find(vote.data.beacon_block_root);
+            if (slot)
+                ensure(copy.equivocation(voted) && copy.equivocation(voted, true),
+                       "lost timely proposal evidence");
+            if (equivocated || slot == vote.data.slot)
+                ensure(after.detached && after.place == ForkChoice::none, "revived discarded vote");
+            else
+                ensure(!after.detached && after.place == voted, "ignored newer vote after pruning");
+        }
+    }
+    static void check(ForkChoice &original, const Attestation *last) {
+        const auto tip = original.head();
+        auto copy = original;
+        const auto base = original.find(original.finalized().root);
+        const auto &anchor = original.entries.at(base);
+        auto kept = [&](usize i) { return original.ancestor(i, anchor.slot) == base; };
+        for (auto i : {base, original.prior_payload(base)}) {
+            if (i == ForkChoice::none)
+                continue;
+            copy.entries.at(i).optimistic = true;
+            ensure(copy.prune() == 0 && copy.size() == original.size() && copy.optimistic(anchor.root),
+                   "pruned unresolved execution dependency");
+            copy.entries.at(i).optimistic = false;
+        }
+        const auto removed = copy.prune();
+        ensure(removed && copy.size() + removed == original.size() && copy.prune() == 0,
+               "wrong prune count or non-idempotent prune");
+        ensure(copy.head() == tip && copy.leaves() == original.leaves() &&
+                   copy.proposer_head() == original.proposer_head() &&
+                   copy.boost_root() == original.boost_root() && copy.time_ms() == original.time_ms() &&
+                   copy.finalized() == original.finalized() && copy.justified() == original.justified(),
+               "prune changed fork choice");
+        for (const auto &[root, i] : original.index) {
+            ensure(copy.contains(root) == kept(i), "incorrect finalized subtree");
+            if (!kept(i))
+                continue;
+            auto j = copy.find(root);
+            ensure(copy.state(root) == original.state(root) &&
+                       copy.votes(root) == original.votes(root) &&
+                       copy.scores.at(j).weight == original.scores.at(i).weight &&
+                       copy.equivocation(j) == original.equivocation(i) &&
+                       copy.equivocation(j, true) == original.equivocation(i, true),
+                   "changed snapshot, score or proposal evidence");
+        }
+        usize active = 0;
+        for (usize i = 0; i < original.messages.size(); ++i) {
+            const auto &m = original.messages[i], &next = copy.messages.at(i);
+            ensure(next.equivocating == m.equivocating && next.slot == m.slot && next.full == m.full,
+                   "changed latest message");
+            if (m.place != ForkChoice::none && kept(m.place)) {
+                ensure(next.place == copy.find(original.entries.at(m.place).root) && !next.detached,
+                       "wrong vote destination");
+                active += !m.equivocating;
+            } else
+                ensure(next.place == ForkChoice::none && next.detached == (m.place != ForkChoice::none),
+                       "vote points outside retained subtree");
+        }
+        ensure(active, "fixture lacks active votes");
+        if (last) {
+            ensure(observation(copy.confirmation_) == observation(original.confirmation_),
+                   "changed live confirmation");
+            dropped_vote(original, *last);
+            auto time = add(original.time_ms(), original.spec.slot_duration_ms);
+            original.tick(time);
+            copy.tick(time);
+            ensure(observation(copy.confirm_slot()) == observation(original.confirm_slot()),
+                   "confirmation diverged on next slot");
+        } else {
+            const auto &c = copy.confirmation_;
+            ensure(c.confirmed == anchor.root &&
+                       c.safe == (copy.split() ? anchor.execution_parent : anchor.execution),
+                   "stale confirmation after reanchoring");
+        }
+    }
+};
+} // namespace cl
 namespace {
 Checkpoint point(const J &v) {
     return {num(v.at("epoch")), fixed(v.at("root"))};
@@ -207,7 +322,7 @@ bool available(const Spec &s, const J &row, const fs::path &dir, const Root &roo
 }
 #include "gossip.inc"
 #include "collection.inc"
-void spec_case(Spec s, const fs::path &dir, bool check_attestations) {
+void spec_case(Spec s, const fs::path &dir, bool check_attestations, bool prune = false) {
     if (fs::exists(dir / "config.yaml"))
         configure(s, dir / "config.yaml");
     else
@@ -298,6 +413,12 @@ void spec_case(Spec s, const fs::path &dir, bool check_attestations) {
         }
         ++i;
     }
+    if (prune) {
+        std::optional<Attestation> last;
+        if (steps.back().at("checks").contains("confirmed_root"))
+            last = load<Attestation>(s, dir, steps.at(steps.size() - 2).at("attestation"));
+        PruneFixture::check(store, last ? &*last : nullptr);
+    }
 }
 void teku_case(const fs::path &dir, const fs::path &file) {
     Spec s(true);
@@ -347,7 +468,8 @@ void teku_case(const fs::path &dir, const fs::path &file) {
 } // namespace
 int main(int argc, char **argv) {
     if (argc < 3) {
-        std::cerr << "usage: branches TESTS preset/fork/suite[/handler] | branches --teku RESOURCES\n";
+        std::cerr << "usage: branches TESTS preset/fork/suite[/handler] | branches --teku RESOURCES"
+                     " | branches --prune TESTS\n";
         return 2;
     }
     set_threads(1);
@@ -361,7 +483,17 @@ int main(int argc, char **argv) {
             std::cerr << path.string() << " " << e.what() << "\n";
         }
     };
-    if (string(argv[1]) == "--teku") {
+    if (string(argv[1]) == "--prune") {
+        if (argc != 3)
+            return 2;
+        for (auto fork : {Fork::Fulu, Fork::Gloas, Fork::Izar})
+            for (auto name : {"fork_choice/on_block/pyspec_tests/on_block_finalized_skip_slots",
+                              "fast_confirmation/variables/pyspec_tests/"
+                              "observed_justified_checkpoints_properties_across_epochs"}) {
+                auto dir = fs::path(argv[2]) / "minimal" / names[usize(fork)] / name;
+                run(dir, [&] { spec_case(Spec(true, fork), dir, false, true); });
+            }
+    } else if (string(argv[1]) == "--teku") {
         fs::path base = argv[2];
         for (auto kind : {"valid_block", "invalid_block", "valid_attestation", "invalid_attestation"})
             for (auto &f : fs::directory_iterator(base / kind))
