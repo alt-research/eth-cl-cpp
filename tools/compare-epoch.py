@@ -34,10 +34,13 @@ def sample(binary, args):
         raise ValueError("did not reach target slot")
     roots = {key: fields[fields.index(key) + 1] for key in ("state_root", "block_root")}
     elapsed = float(fields[fields.index("process_s") + 1])
+    load = float(fields[fields.index("load_s") + 1])
+    if not math.isfinite(load) or load <= 0:
+        raise ValueError("invalid checkpoint load time")
     if not math.isfinite(elapsed) or elapsed <= 0:
         raise ValueError("invalid processing time")
     scale = 1 if platform.system() == "Darwin" else 1024
-    return roots, dict(process_s=elapsed, wall_s=wall, peak_bytes=usage.ru_maxrss * scale)
+    return roots, dict(load_s=load, process_s=elapsed, wall_s=wall, peak_bytes=usage.ru_maxrss * scale)
 
 
 def run(args):

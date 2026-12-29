@@ -164,6 +164,6 @@ python3 tools/check-clients.py build ../refs
 build/reqresp ../refs
 ```
 
-The [client audit](docs/CONFORMANCE.md#client-repositories) passed **74 grouped checks** and **32 Teku fork-choice scenarios**. It verified coverage of 665 selected SSZ files across 11 client repositories and all 19 paired JSON and SSZ examples from the pinned builder specification. The counts include expected rejections and test-only compatibility checks. They describe the imported fixtures and leave much of each upstream client's native test suite outside this run.
+The [client audit](docs/CONFORMANCE.md#client-repositories) passed **76 grouped checks** and **32 Teku fork-choice scenarios**. It verified coverage of 665 selected SSZ files across 11 client repositories and all 19 paired JSON and SSZ examples from the pinned builder specification. The counts include expected rejections and test-only compatibility checks. They describe the imported fixtures and leave much of each upstream client's native test suite outside this run.
 
 See [design and references](docs/DESIGN.md) for the implementation and test strategy. [NOTICE](NOTICE) describes the port from eth-cl-rattle. The source is licensed under [GPL-3.0-only](LICENSE).

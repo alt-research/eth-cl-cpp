@@ -59,13 +59,15 @@ The EIP-3076 fixture adapter implements the minimal history policy. It rejects t
 
 ## Client repositories
 
-The [reference manifest](../tools/references.tsv) pins 28 checkouts, including two revisions each of eth-cl-rattle and eth-cpp. The [C++ fixture runner](../tests/clients.cpp) passed **74 grouped checks**. The [fork-choice runner](../tests/branches.cpp) separately passed **32 Teku scenarios**. The audit verified **665 client SSZ files** across 11 repositories and **19 builder-specs SSZ examples**. Files, grouped checks and scenarios measure different things and overlap. They are all separate from the 97,952-case total.
+The [reference manifest](../tools/references.tsv) pins 28 checkouts, including two revisions each of eth-cl-rattle and eth-cpp. The [C++ fixture runner](../tests/clients.cpp) passed **76 grouped checks**. The [fork-choice runner](../tests/branches.cpp) separately passed **32 Teku scenarios**. The audit verified **665 client SSZ files** across 11 repositories and **19 builder-specs SSZ examples**. Files, grouped checks and scenarios measure different things and overlap. They are all separate from the 97,952-case total.
 
 These checks exercise C++ code using upstream inputs and assertions. They cover only part of the clients' native unit, integration, database, validator, networking and fuzz suites. Many of those tests require a client-specific process, API, storage engine or language runtime.
 
 The [Beacon API light client checks](LIGHT-JSON.md#test-coverage) replay seven pinned Ethrex Sepolia JSON files in 43 CLI runs. They also cross-check the JSON decoder against 4,096 existing SSZ cases from Altair to Heze. The Ethrex files are separate from the SSZ inventory and the 4,096 cases already count toward the release total.
 
 The [validator shuffle adapter](UPSTREAM-EXTRA.md) adds 214 expected permutations from Caplin, Prysm and Lodestar, 30 empty-list checks and 60 list-versus-index comparisons from Lighthouse. These checks are separate from the SSZ inventory and official release totals.
+
+Two of the grouped checks use Ream's [Beacon API serialization examples](https://github.com/ReamLabs/ream/blob/56ce00936406169e19ab2da0772e12608a2ed404/testing/beacon-api/tests/serialization.rs). The [C++ adapter](../tests/ream_api.inc) checks the JSON digests, the complete SSZ round trip, hash tree roots and proofs. The Electra signed block encodes to 4,420 bytes and the Fulu state to 2,738,380 bytes. These synthetic examples exercise serialization. The Sepolia test separately checks signed transitions. The two JSON inputs are required companion files and do not change the SSZ inventory count.
 
 ### Reproduce the audit
 
@@ -75,9 +77,12 @@ Build with zlib development headers (`zlib1g-dev` on Ubuntu). The audit needs Py
 make -j6 all test
 tools/references.sh ../refs
 python3 tools/check-clients.py build ../refs --save-inventory build/fixtures.json
+python3 -B tests/ream_vectors.py ../refs
 build/reqresp ../refs
 make test-upstream-extra UPSTREAM_EXTRA_REFS=../refs
 ```
+
+The [Python reference encoder](../tests/ream_vectors.py) regenerates the expected SSZ digests and roots independently of C++ from Ream's `testing/beacon-api/tests/assets/block.json` and `state.json`.
 
 The [audit script](../tools/check-clients.py) checks repository revisions, reads each selected file's Git blob ID from the pinned tree and verifies the bytes on disk. It compares the inventory against successful file reads recorded by `build/clients ../refs --trace` and the compressed genesis checks below. It fails on an unread file, a content mismatch or a changed number of grouped checks or Teku scenarios. The recorded inventory SHA-256 is `6b0a7db527c83db5890270c29a5f9510dd87c39f5fd00f6a3db9da9cab9dadad`.
 

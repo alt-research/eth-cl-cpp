@@ -4,7 +4,9 @@
 #include "cl/execution.hpp"
 #include "cl/light.hpp"
 #include "cl/kzg.hpp"
+#include "fixtures.hpp"
 #include <iostream>
+#include <limits>
 #include <set>
 #include <sstream>
 #include <map>
@@ -198,6 +200,7 @@ void ream(const fs::path &dir, const fs::path &config) {
     chain.apply(read_file(dir / "blocks/child_9552076.ssz_snappy"), 9552076);
     chain.finish();
 }
+#include "ream_api.inc"
 } // namespace
 void builder_examples(const fs::path &, Fork);
 void ethlambda_builder(const fs::path &);
@@ -386,6 +389,9 @@ int main(int argc, char **argv) {
         ream(dir / "ream/testing/gossip-validation/tests/assets/sepolia",
              dir / "lighthouse/common/eth2_network_config/built_in_network_configs/sepolia/config.yaml");
     });
+    const auto api = dir / "ream/testing/beacon-api/tests/assets";
+    test("Ream Electra Beacon API block", [&] { ream_block(api / "block.json"); });
+    test("Ream Fulu Beacon API state", [&] { ream_state(api / "state.json"); });
     Kzg kzg(".deps/c-kzg/src/trusted_setup.txt");
     test("Caplin Deneb blob service", [&] { caplin_blob(cl_dir, kzg); });
     const auto nethermind = dir / "nethermind/src/Nethermind";

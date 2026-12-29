@@ -116,7 +116,11 @@ def run(args):
             loaded.add(line[5:])
         else:
             print(line)
-    require(lines[-1] == '74 passed, 0 failed', 'client selection changed')
+    require(lines[-1] == '76 passed, 0 failed', 'client selection changed')
+    # The two Ream serialization fixtures are SHA-256 pinned in the C++ tests
+    # and tracked separately from the exported SSZ inventory.
+    for name in ('block', 'state'):
+        require(f'ream/testing/beacon-api/tests/assets/{name}.json' in loaded, 'unread Ream ' + name)
     if MAINNET in loaded:
         loaded.add(NIMBUS)
     missing = set(expected) - loaded

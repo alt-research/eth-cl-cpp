@@ -3,6 +3,8 @@
 import argparse
 import hashlib
 import json
+import math
+import os
 import pathlib
 import platform
 import statistics
@@ -16,6 +18,36 @@ def digest(file):
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+def measure(cmd, metrics):
+    if not metrics:
+        start = time.monotonic()
+        subprocess.run(cmd, stdout=subprocess.DEVNULL, check=True)
+        return {"seconds": time.monotonic() - start}
+
+    # A replay can print a line per block. A file cannot fill a pipe while
+    # wait4 is waiting for this specific child and its own high-water mark.
+    with tempfile.TemporaryFile() as output:
+        start = time.monotonic()
+        with subprocess.Popen(cmd, stdout=output) as child:
+            _, status, usage = os.wait4(child.pid, 0)
+            child.returncode = os.waitstatus_to_exitcode(status)
+            if child.returncode:
+                raise subprocess.CalledProcessError(child.returncode, cmd)
+        elapsed = time.monotonic() - start
+        scale = 1 if platform.system() == "Darwin" else 1024
+        values = {"seconds": elapsed, "peak_bytes": usage.ru_maxrss * scale}
+        output.seek(0)
+        for line in output:
+            if not line.startswith(b"load_s "):
+                continue
+            fields = line.split()
+            if len(fields) == 4 and fields[2] == b"process_s":
+                load, process = float(fields[1]), float(fields[3])
+                if "load_s" in values or not all(math.isfinite(v) and v >= 0 for v in (load, process)):
+                    raise ValueError("invalid or duplicate replay timings")
+                values.update(load_s=load, process_s=process)
+        return values
 
 def run():
     p = argparse.ArgumentParser()
@@ -32,9 +64,13 @@ def run():
     p.add_argument("--hegota-devnet-0", action="store_true",
                    help="Use the C++ legacy schema and a matching patched Rattle binary.")
     p.add_argument("--expected", help="Saved reference SSZ post-state")
+    p.add_argument("--metrics", action="store_true",
+                   help="Record peak RSS bytes on Linux/macOS and load_s/process_s if both clients report them.")
     args = p.parse_args()
     if args.runs < 1:
         p.error("need a positive number of runs")
+    if args.metrics and platform.system() not in ("Linux", "Darwin"):
+        p.error("--metrics supports Linux and macOS only")
     names = ["cpp", args.reference_label]
     binaries = dict(zip(names, [args.client, args.reference]))
     samples = {name: [] for name in names}
@@ -47,7 +83,8 @@ def run():
                       "last": pathlib.Path(args.blocks[-1]).name, "start": digest(args.state)}), flush=True)
     with tempfile.TemporaryDirectory() as tmp:
         for i in range(args.runs):
-            for n in names[::(-1 if i % 2 else 1)]:
+            order = names[::(-1 if i % 2 else 1)]
+            for n in order:
                 out = pathlib.Path(tmp) / (n + ".ssz")
                 cmd = [binaries[n], "blocks", "--config", args.config, "--threads", str(args.threads),
                        "--out", str(out)]
@@ -56,18 +93,32 @@ def run():
                 if args.payload_dir:
                     cmd += ["--payload-dir", args.payload_dir]
                 cmd += [args.state, *args.blocks]
-                start = time.monotonic()
-                subprocess.run(cmd, stdout=subprocess.DEVNULL, check=True)
-                elapsed = time.monotonic() - start
+                values = measure(cmd, args.metrics)
                 actual = digest(out)
                 out.unlink()
                 if expected is not None and expected != actual:
                     raise RuntimeError("post-states differ")
                 expected = actual
-                samples[n].append(elapsed)
-                print(json.dumps({"run": i+1, "client": n, "seconds": elapsed, "post": actual}), flush=True)
-    result = {name: statistics.median(values) for name, values in samples.items()}
-    print(json.dumps({"median_seconds": result, "speedup": result[args.reference_label]/result["cpp"]}))
+                row = {"run": i+1, "client": n, **values, "post": actual}
+                samples[n].append(row)
+                if not args.metrics:
+                    print(json.dumps(row), flush=True)
+            if args.metrics:
+                pair = [samples[n][-1] for n in order]
+                comparable = all("load_s" in row for row in pair)
+                for row in pair:
+                    if not comparable:
+                        row.pop("load_s", None)
+                        row.pop("process_s", None)
+                    print(json.dumps(row), flush=True)
+    summary = {}
+    for field in ("seconds", "peak_bytes", "load_s", "process_s"):
+        if all(field in row for rows in samples.values() for row in rows):
+            summary["median_" + field] = {n: statistics.median(row[field] for row in rows)
+                                          for n, rows in samples.items()}
+    result = summary["median_seconds"]
+    summary["speedup"] = result[args.reference_label] / result["cpp"]
+    print(json.dumps(summary))
 
 if __name__ == "__main__":
     run()
