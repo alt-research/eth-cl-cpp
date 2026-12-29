@@ -25,9 +25,24 @@ The peer replays the archive before serving. The client independently loads the 
 
 ## Transport and limits
 
-By default each method gets a fresh `AF_UNIX`, `SOCK_STREAM` pair. The requester pipelines the version and method name. The peer independently selects the method from the supported archive and Status methods. Each side checks the multistream-select version and varint lengths. Tokens are capped at 1,024 bytes including the newline. The responder answers unsupported offers with `na` for up to 32 attempts. The requester sends SSZ-snappy bytes and half-closes its write side. The responder streams ordinary req/resp chunks and closes its endpoint. Reads handle fragmentation and coalescing using the response code, fork context, varint and Snappy frame lengths. The codec validates the decoded payload and its request association.
+By default each method gets a fresh `AF_UNIX`, `SOCK_STREAM` pair. The requester pipelines the version and method name. The peer independently selects the method from the supported archive, Status and control methods. Each side checks the multistream-select version and varint lengths. Tokens are capped at 1,024 bytes including the newline. The responder answers unsupported offers with `na` for up to 32 attempts. The requester sends SSZ-snappy bytes and half-closes its write side. The responder streams ordinary req/resp chunks and closes its endpoint. Reads handle fragmentation and coalescing using the response code, fork context, varint and Snappy frame lengths. The codec validates the decoded payload and its request association.
 
 The two endpoints use nonblocking I/O and share an absolute per-exchange deadline. `--timeout-ms` defaults to 30000 and accepts 1 through 300000. This bounds socket I/O. Archive opening, local verification and Engine calls have separate lifetimes. Request data is capped at 64 KiB and response buffers are bounded by the network payload limit plus framing overhead. Use `--slots-per-request`, `--max-buffered-bytes` and `--max-gap` to tune the client limits.
+
+## Local peer metadata and liveness
+
+The listener handles these methods with or without light client collection. After negotiation the requester must close its write side, including for a request with no body. Replies use one SSZ-snappy chunk without a fork digest. The stream deadline and 64 KiB request limit apply. Malformed control requests receive `InvalidRequest` when the stream remains writable.
+
+| Method under `/eth2/beacon_chain/req/` | Request | Local response |
+| --- | --- | --- |
+| `ping/1/ssz_snappy` | Remote sequence as uint64 | Local metadata sequence 0 |
+| `metadata/2/ssz_snappy` | No bytes | Sequence 0, zero attestation and sync subnet bitfields |
+| `metadata/3/ssz_snappy` | No bytes | Same fields followed by a custody group count of 0 |
+| `goodbye/1/ssz_snappy` | Reason as uint64 | Acknowledgement 0, then stream closure |
+
+The [Phase 0 protocol](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#ping-v1) starts the metadata sequence at zero. This archive has fixed settings, so its sequence stays at zero. The [Altair fields](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/p2p-interface.md#metadata) reflect the absence of gossip subscriptions. The archive has no PeerDAS custody. [Fulu peers](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/p2p-interface.md#metadata) may reject its count below `CUSTODY_REQUIREMENT`. The responder offers only the v2 and v3 layouts. It declines [Izar v4](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/p2p-interface.md#metadata), which would require advertising attestation subnet 0.
+
+[Goodbye](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#goodbye-v1) uses a single uint64 reply following [Lodestar's zero acknowledgement](https://github.com/ChainSafe/lodestar/blob/f11afa9f565b31ac42039bf17119d20b1973f711/packages/beacon-node/src/network/reqresp/ReqRespBeaconNode.ts#L347-L356). Each Unix stream represents one request. Goodbye leaves the listener running and has no effect on other streams.
 
 ## Historical Status exchange
 
@@ -73,7 +88,7 @@ The server then negotiates v1 bootstrap, updates by range, finality and optimist
 
 Both server modes negotiate `/eth2/beacon_chain/req/beacon_blocks_by_head/1/ssz_snappy`. Send the selected block root and a positive little-endian uint64 count in a framed SSZ request. The responder starts with the named block and follows parent links toward the archive anchor, skipping missed slots. It stops at the requested count, the retention limit or the last available signed block. Unknown roots return no chunks.
 
-The [local integration test](../tests/range_light.py) uses Python's standard library to check negotiation, frame lengths, CRC32C, fork digests, upstream SSZ and ordinary range sync with and without light collection. The optional Orb cache adds rejection of light collection on Izar and descending block requests across missed slots 131 and 132.
+The [local integration test](../tests/range_light.py) uses Python's standard library to check negotiation, a Lodestar Ping fixture, both metadata layouts, Goodbye, malformed requests, frame lengths, CRC32C, fork digests, upstream SSZ and ordinary range sync with and without light collection. The optional Orb cache adds rejection of light collection on Izar and descending block requests across missed slots 131 and 132.
 
 ```sh
 make -j4 build/beacon build/range-sync

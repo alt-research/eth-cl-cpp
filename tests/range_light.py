@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Negotiate historical light client and descending block requests on private Unix streams."""
+"""Negotiate archive control, historical light client and block requests on private Unix streams."""
 import argparse
 from contextlib import contextmanager
 from hashlib import sha256
@@ -13,11 +13,15 @@ from orbit import GENESIS, SLOTS, require
 from range_peer import exchange, handshake_tests, process, token
 
 
-def method(name):
-    return token(f"/eth2/beacon_chain/req/{name}/1/ssz_snappy")
+def method(name, version=1):
+    return token(f"/eth2/beacon_chain/req/{name}/{version}/ssz_snappy")
 
 
 VERSION = token("/multistream/1.0.0")
+PING = method("ping")
+GOODBYE = method("goodbye")
+METADATA2 = method("metadata", 2)
+METADATA3 = method("metadata", 3)
 HEAD = method("beacon_blocks_by_head")
 BOOT = method("light_client_bootstrap")
 PERIODS = method("light_client_updates_by_range")
@@ -69,6 +73,36 @@ def query(path, name, request=b"", *, fallback=()):
     selected = token("na") * len(fallback) + name
     require(reply.startswith(selected), f"negotiation failed for {name!r}")
     return reply[len(selected):]
+
+
+def control(path):
+    # A response has one success byte and a single SSZ payload, without a
+    # fork digest. Use the Lodestar Ping(1) fixture from Rattle messages.rs.
+    lodestar = bytes.fromhex("08 ff060000734e61507059 010c00000175de410100000000000000")
+    require(frame(u64(1)) == lodestar, "independent Ping encoder mismatch")
+    zero = b"\0" + frame(u64(0))
+    require(exchange(path, VERSION + PING + lodestar) == PING + zero, "echoed remote sequence")
+    require(query(path, PING, u64(2**64 - 1)) == zero, "incorrect local sequence")
+    metadata = u64(0) + bytes(8) + b"\0"  # sequence, attnets, syncnets
+    require(query(path, METADATA2) == b"\0" + frame(metadata), "unexpected subscriptions")
+    require(query(path, METADATA3, fallback=(method("metadata", 4),)) ==
+            b"\0" + frame(metadata + u64(0)), "unexpected column custody")
+    # Wrong sizes, bad CRC, a trailing message and a body on a bodyless
+    # method must each return just one InvalidRequest response.
+    bad_crc = bytearray(lodestar)
+    bad_crc[-1] ^= 1
+    for method_id in (PING, GOODBYE):
+        for raw in (b"", frame(bytes(7)), frame(bytes(9)), lodestar[:-1], bad_crc,
+                    lodestar * 2, bytes(65536), bytes(65537)):
+            require(exchange(path, VERSION + method_id + raw) == method_id + b"\1\0",
+                    "malformed control request")
+    for method_id in (METADATA2, METADATA3):
+        for raw in (b"\0", lodestar):
+            require(exchange(path, VERSION + method_id + raw) == method_id + b"\1\0",
+                    "accepted metadata request body")
+    for reason in (1, 2, 3, 128, 2**64 - 1):
+        require(query(path, GOODBYE, u64(reason)) == zero, "wrong Goodbye acknowledgement")
+    require(query(path, PING, u64(9)) == zero, "Goodbye changed listener state")
 
 
 def unpack(wire, *contexts):
@@ -147,6 +181,7 @@ def devnet(build, data, tmp):
     for enabled in (False, True):
         with serve(cli, state, source, light=enabled) as path:
             handshake_tests(path)
+            control(path)
             # When the optional methods are disabled, reject all four on
             # this stream before accepting the baseline descending request.
             fallback = () if enabled else (BOOT, PERIODS, FINAL, OPT)
@@ -174,7 +209,7 @@ def devnet(build, data, tmp):
             update, = unpack(query(path, method_id), fulu)
             offset = int.from_bytes(update[:4], "little")
             require(update[offset-8:offset+8] == u64(16) + u64(15), "wrong Fulu attestation at fork")
-    print("Range peer passed opt-in, fallback, descending blocks, ordinary sync and Fulu to Gloas")
+    print("Range peer passed Ping, Metadata v2/v3, Goodbye, fallback, descending blocks and Fulu to Gloas sync")
 
 
 def upstream(build, minimal, tmp):
@@ -219,6 +254,7 @@ def orb(build, cache, tmp):
     except RuntimeError as error:
         require("Izar has no sync committees" in str(error), str(error))
     with serve(cli, state, source, light=False) as path:
+        control(path)
         wire = query(path, HEAD, bytes.fromhex(head[2:]) + u64(5), fallback=(BOOT, PERIODS, FINAL, OPT))
         prefix = bytes.fromhex("008f08b7c1")
         expected = b"".join(prefix + frame(files[i].read_bytes()) for i in (135, 134, 133, 130, 129))

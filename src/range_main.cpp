@@ -116,15 +116,20 @@ class Stream {
         ensure(shutdown(fd, SHUT_WR) == 0, "cannot finish range request");
     }
     Buffer request() const {
-        Buffer raw(65537);
+        // Small control, status and range requests avoid a full 64 KiB
+        // allocation. Read one extra byte to detect an oversized message.
+        constexpr usize limit = 65536;
+        Buffer raw(128);
         usize size = 0;
         while (size < raw.size()) {
             auto n = read(std::span(raw).subspan(size));
             if (!n)
                 break;
             size += n;
+            if (size == raw.size() && size <= limit)
+                raw.resize(limit + 1);
         }
-        ensure(size < raw.size(), "oversize range request");
+        ensure(size <= limit, "oversize range request");
         raw.resize(size);
         return raw;
     }
@@ -184,24 +189,61 @@ class Stream {
     }
 };
 
-void respond(const Stream &server, const ArchiveResponder &peer, const LightResponder *light = nullptr) {
-    using enum rpc::Protocol;
-    // Keep optional protocols together so a normal archive peer rejects them
-    // during negotiation and the requester can offer a different method.
-    constexpr std::array supported{StatusV1,        StatusV2,       BlocksByRange,   BlocksByRoot,
-                                   PayloadsByRange, PayloadsByRoot, BlocksByRangeV1, BlocksByRootV1,
-                                   BlocksByHead,    LightBootstrap, LightUpdates,    LightFinality,
-                                   LightOptimistic};
-    auto first_light = std::ranges::find(supported, LightBootstrap);
-    auto methods = std::span(supported.begin(), light ? supported.end() : first_light);
-    auto method = rpc::multistream::negotiate(server, methods);
-    auto input = server.request();
-    auto send = [&](View chunk) { server.write(chunk); };
-    if (light && std::find(first_light, supported.end(), method) != supported.end())
-        light->respond(method, input, send);
-    else
-        peer.respond(method, input, send);
-}
+struct ArchivePeer {
+    const ArchiveResponder &blocks;
+    const Spec &network;
+    Root genesis;
+    const LightResponder *light = nullptr;
+
+    Buffer control(rpc::Protocol method, const Stream &server) const {
+        using enum rpc::Protocol;
+        // A static archive has no gossip subscriptions, custody or changing
+        // metadata. Both metadata versions and Ping use the same sequence.
+        constexpr wire::Metadata local{};
+        rpc::Request query{method};
+        try {
+            query = rpc::Request::read(network, method, server.request());
+        } catch (const Invalid &) {
+            // There is no decoded request to bind a Response to.
+            Buffer error{1}; // InvalidRequest, empty ErrorMessage
+            wire::append_message(error, {}, network.max_payload_size);
+            return error;
+        }
+        rpc::Response response(network, genesis, std::move(query));
+        Buffer reply;
+        if (method == MetadataV2 || method == MetadataV3)
+            reply = response.write(local);
+        else
+            // Acknowledge Goodbye with zero as in Lodestar. Closing this
+            // one-shot stream has no effect on the listener or other peers.
+            reply = response.write(method == Ping ? local.seq_number : u64{0});
+        response.finish();
+        return reply;
+    }
+    void respond(const Stream &server) const {
+        using enum rpc::Protocol;
+        // Keep optional protocols together so a normal archive peer rejects them
+        // during negotiation and the requester can offer a different method.
+        constexpr std::array supported{
+            StatusV1,        StatusV2,       Ping,         Goodbye,         MetadataV2,
+            MetadataV3,      BlocksByRange,  BlocksByRoot, PayloadsByRange, PayloadsByRoot,
+            BlocksByRangeV1, BlocksByRootV1, BlocksByHead, LightBootstrap,  LightUpdates,
+            LightFinality,   LightOptimistic};
+        auto first_light = std::ranges::find(supported, LightBootstrap);
+        auto methods = std::span(supported.begin(), light ? supported.end() : first_light);
+        auto method = rpc::multistream::negotiate(server, methods);
+        if (method == Ping || method == Goodbye || method == MetadataV2 || method == MetadataV3) {
+            server.write(control(method, server));
+            return;
+        }
+        auto input = server.request();
+        auto send = [&](View chunk) { server.write(chunk); };
+        if (light && std::find(first_light, supported.end(), method) != supported.end())
+            light->respond(method, input, send);
+        else
+            blocks.respond(method, input, send);
+    }
+};
 struct LocalSocket {
     int fd;
     explicit LocalSocket(int value) : fd(value) { ensure(fd >= 0, "cannot open stream socket"); }
@@ -210,7 +252,7 @@ struct LocalSocket {
 };
 // Require an inherited Unix stream listener. This never creates a network
 // listener, manages a peer identity, or removes a caller's socket path.
-void serve(int fd, const ArchiveResponder &peer, u64 timeout_ms, const LightResponder *light = nullptr) {
+void serve(int fd, const ArchivePeer &peer, u64 timeout_ms) {
     sockaddr_un address{};
     socklen_t size = sizeof(address);
     ensure(getsockname(fd, reinterpret_cast<sockaddr *>(&address), &size) == 0 &&
@@ -235,8 +277,7 @@ void serve(int fd, const ArchiveResponder &peer, u64 timeout_ms, const LightResp
             continue;
         LocalSocket socket(next);
         try {
-            respond(Stream(socket.fd, Clock::now() + std::chrono::milliseconds(timeout_ms)), peer,
-                    light);
+            peer.respond(Stream(socket.fd, Clock::now() + std::chrono::milliseconds(timeout_ms)));
         } catch (const Invalid &e) {
             std::cerr << "archive stream " << e.what() << "\n";
         }
@@ -252,7 +293,7 @@ void remote(const fs::path &path, rpc::Protocol method, View request,
     client.responses(method, maximum, receive);
 }
 
-void transfer(const ArchiveResponder &peer, rpc::Protocol method, View request,
+void transfer(const ArchivePeer &peer, rpc::Protocol method, View request,
               const std::function<void(View)> &receive, usize maximum, u64 timeout_ms) {
     SocketPair sockets;
     auto end = Clock::now() + std::chrono::milliseconds(timeout_ms);
@@ -260,7 +301,7 @@ void transfer(const ArchiveResponder &peer, rpc::Protocol method, View request,
     std::exception_ptr failure;
     std::thread worker([&] {
         try {
-            respond(server, peer);
+            peer.respond(server);
         } catch (...) {
             failure = std::current_exception();
         }
@@ -423,16 +464,17 @@ int main(int argc, char *argv[]) {
                 ensure(!relative.empty() && *relative.begin() == "..", "output inside source ranges");
             }
         }
+        const auto genesis = state.genesis_validators_root;
         std::optional<ArchiveResponder> peer;
         if (listener) {
             Buffer{}.swap(initial);
             if (collect_light) {
                 auto [archive, light] =
                     LightResponder::open(spec, std::move(state), *trusted, *head, ranges);
-                serve(*listener, archive, timeout, &light);
+                serve(*listener, {archive, spec, genesis, &light}, timeout);
             } else {
                 ArchiveResponder archive(spec, std::move(state), *trusted, *head, ranges);
-                serve(*listener, archive, timeout);
+                serve(*listener, {archive, spec, genesis}, timeout);
             }
             return 0;
         }
@@ -444,7 +486,8 @@ int main(int argc, char *argv[]) {
         auto exchange = [&](rpc::Protocol method, View request,
                             const std::function<void(View)> &receive) {
             if (peer)
-                transfer(*peer, method, request, receive, spec.max_payload_size, timeout);
+                transfer({*peer, spec, genesis}, method, request, receive, spec.max_payload_size,
+                         timeout);
             else
                 remote(endpoint, method, request, receive, spec.max_payload_size, timeout);
         };
