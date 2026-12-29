@@ -3,6 +3,7 @@
 """Exercise Bogotá Engine negotiation and rejection using cached Orb slots 1 and 2."""
 import argparse
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -146,23 +147,22 @@ class Handler(BaseHTTPRequestHandler):
         self.wfile.write(raw)
 
 
-def run(args, tmp, server):
-    config, state, blocks = capture(args.cache, True)
+def run_group(args, tmp, server, fixture, group):
+    config, state, blocks = fixture
+    threads = min(4, max(1, (os.cpu_count() or 1) // args.jobs))
     server.key = secrets.token_bytes(32)
     secret = tmp / "jwt.hex"
     secret.write_text(server.key.hex())
     output = tmp / "checkpoint.ssz"
-    cmd = [args.beacon, "blocks", "--state-root", GENESIS, "--config", config, "--threads", "4",
+    cmd = [args.beacon, "blocks", "--state-root", GENESIS, "--config", config, "--threads", str(threads),
            "--payload-dir", args.cache / "envelopes", "--out", output, "--quiet",
            "--update-forkchoice", "--execution-endpoint", f"http://127.0.0.1:{server.server_port}",
            "--execution-jwt-secret", secret]
     env = dict(os.environ, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1")
     failures = []
-    passed = 0
 
-    def check(name, pair=BOGOTA, capabilities=LEGACY + BOGOTA, activation=None, target=0,
+    def check(index, name, pair=BOGOTA, capabilities=LEGACY + BOGOTA, activation=None, target=0,
               fault=None, first=None, uppercase=None):
-        nonlocal passed
         server.calls, server.failure = [], None
         server.uppercase = uppercase
         server.capabilities, server.target, server.fault = capabilities, target, fault
@@ -172,7 +172,7 @@ def run(args, tmp, server):
         flags = [] if activation is None else ["--bogota-time", str(activation)]
         output.unlink(missing_ok=True)
         # Alternate fresh output and an existing checkpoint to check both failure paths.
-        existing = target and passed % 2 == 0
+        existing = target and index % 2 == 0
         if existing:
             output.write_bytes(b"prior checkpoint")
         proc = subprocess.run([*cmd, *flags, state, *blocks[:2]], env=env,
@@ -189,42 +189,67 @@ def run(args, tmp, server):
                         and "blocks 2 envelopes 2 engine enabled" in proc.stdout, "wrong replay")
                 require(hashlib.sha256(output.read_bytes()).hexdigest() == CHECKPOINT_SHA,
                         "wrong checkpoint")
-            passed += 1
         except (ValueError, OSError) as exc:
             failures.append(f"{name} {exc} {proc.stderr.strip()}")
 
-    check("Bogotá")
-    check("legacy", LEGACY, LEGACY)
-    check("pre-activation", LEGACY, activation=9999999999)
-    check("activation at second block", activation=TIMESTAMPS[1], first=LEGACY[0])
-    check("activation from genesis", capabilities=BOGOTA, activation=0)
-    check("missing V6", capabilities=LEGACY, activation=0, target=1)
-    check("missing FCUV5", capabilities=LEGACY + [BOGOTA[0]], target=3)
-    check("capabilities error", target=1, fault="rpc")
-    check("first payload", target=2, fault="false")
+    for index, (name, options) in group:
+        check(index, name, **options)
+    return failures
+
+
+def run(args):
+    fixture = capture(args.cache, True)
+    cases = []
+
+    def add(name, **options):
+        cases.append((name, options))
+
+    add("Bogotá")
+    add("legacy", pair=LEGACY, capabilities=LEGACY)
+    add("pre-activation", pair=LEGACY, activation=9999999999)
+    add("activation at second block", activation=TIMESTAMPS[1], first=LEGACY[0])
+    add("activation from genesis", capabilities=BOGOTA, activation=0)
+    add("missing V6", capabilities=LEGACY, activation=0, target=1)
+    add("missing FCUV5", capabilities=LEGACY + [BOGOTA[0]], target=3)
+    add("capabilities error", target=1, fault="rpc")
+    add("first payload", target=2, fault="false")
     for target, method in [(3, BOGOTA[0]), (4, BOGOTA[1])]:
-        check(f"{method} uppercase hash digits", uppercase=method)
+        add(f"{method} uppercase hash digits", uppercase=method)
         for fault in ("false", "null", "absent", "integer", "string", "array", "object", "INVALID",
                       "SYNCING", "hash", "hash-unprefixed", "hash-wrong-prefix", "hash-short",
                       "hash-odd", "hash-long", "hash-nonhex", "validation-error",
                       "empty-validation-error", "rpc", "rpc+result", "id", "string-id",
                       "float-id", "version", "missing-version"):
-            check(f"{method} {fault}", target=target, fault=fault)
-    check("unexpected payload-id", target=4, fault="payload-id")
+            add(f"{method} {fault}", target=target, fault=fault)
+    add("unexpected payload-id", target=4, fault="payload-id")
+
+    # Each worker reuses its own mock, JWT and checkpoint. Pass the original
+    # case index so serial and parallel runs test identical checkpoint states.
+    def worker(group):
+        with tempfile.TemporaryDirectory() as directory, HTTPServer(("127.0.0.1", 0), Handler) as server:
+            thread = Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+            thread.start()
+            try:
+                return run_group(args, Path(directory), server, fixture, group)
+            finally:
+                server.shutdown()
+                thread.join()
+
+    indexed = list(enumerate(cases))
+    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+        results = pool.map(worker, [indexed[i::args.jobs] for i in range(args.jobs)])
+        failures = [failure for group in results for failure in group]
     require(not failures, "\n".join(failures))
-    print(f"{passed} Bogotá and legacy Engine cases passed on cached Orb slots 1 and 2")
+    print(f"{len(cases)} Bogotá and legacy Engine cases passed on cached Orb slots 1 and 2")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("beacon", type=Path)
     parser.add_argument("--cache", required=True, type=Path)
+    parser.add_argument("--jobs", type=int, default=min(4, os.cpu_count() or 1),
+                        help="concurrent loopback Engines (1–32, default up to 4)")
     args = parser.parse_args()
-    with tempfile.TemporaryDirectory() as directory, HTTPServer(("127.0.0.1", 0), Handler) as server:
-        thread = Thread(target=server.serve_forever, daemon=True)
-        thread.start()
-        try:
-            run(args, Path(directory), server)
-        finally:
-            server.shutdown()
-            thread.join()
+    if not 1 <= args.jobs <= 32:
+        parser.error("--jobs must be between 1 and 32")
+    run(args)

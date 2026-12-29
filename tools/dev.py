@@ -1,0 +1,105 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""Build just the requested runners and run selected checks on every edit."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+import os
+import subprocess
+import sys
+import time
+
+ROOT = Path(__file__).resolve().parents[1]
+SMOKE = ("minimal/izar/operations/block_header", "minimal/izar/operations/attestation",
+         "minimal/izar/networking/gossip_beacon_block")
+GROUPS = {"unit", "journal", "attestation", "xmss", "keystore", "deposit", "reqresp",
+          "changed", "signing"}
+BRANCH = {"fork_choice", "fork_choice_compliance", "fast_confirmation", "sync"}
+
+
+def plan(args):
+    targets, checks = set(), []
+    if "changed" in args.selectors and any(name in GROUPS - {"changed"} for name in args.selectors):
+        raise ValueError("run changed separately from the uncached standalone test groups")
+    build = "build" if args.release else "build-dev"
+    for name in args.selectors or SMOKE:
+        if name in GROUPS:
+            targets.add("test-" + name)
+            continue
+        path = Path(name)
+        if path.is_absolute() or ".." in path.parts or len(path.parts) < 3:
+            raise ValueError("use a relative preset/fork/suite path or a test group: " + name)
+        if path.parts[0] not in ("mainnet", "minimal", "general"):
+            raise ValueError("expected minimal, mainnet or general: " + name)
+        if not (args.vectors / path).is_dir():
+            raise ValueError("missing fixture directory: " + str(args.vectors / path))
+        suite = path.parts[2]
+        handler = path.parts[3] if len(path.parts) > 3 else ""
+        branches = suite in BRANCH or (suite == "networking" and handler.startswith("gossip_")) or (
+            suite == "light_client" and handler == "data_collection")
+        if not handler and suite in ("networking", "light_client"):
+            raise ValueError("choose a specific handler for " + name)
+        binary = f"{build}/" + ("branches" if branches else "conformance")
+        targets.add(binary)
+        checks.append((binary, str(args.vectors), str(path)))
+    return ["make", "-sj" + str(args.jobs), "DEV=" + str(int(not args.release)),
+            "BUILD=" + build, *sorted(targets)], checks
+
+
+def run_case(command):
+    proc = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    print(command[-1], proc.stdout.strip(), flush=True)
+    return proc.returncode
+
+
+def run(args):
+    start = time.monotonic()
+    make, checks = plan(args)
+    status = subprocess.run(make).returncode
+    if status == 0 and checks:
+        with ThreadPoolExecutor(min(args.jobs, len(checks))) as pool:
+            statuses = list(pool.map(run_case, checks))
+            status = int(any(statuses))
+    print("FAILED" if status else "OK", f"{time.monotonic() - start:.3f}s", flush=True)
+    return status
+
+
+def sources():
+    files = [ROOT / "Makefile"]
+    for base in ("include", "src", "tests", "tools"):
+        files.extend((ROOT / base).rglob("*"))
+    return {p: p.stat().st_mtime_ns for p in files if p.is_file() and
+            p.suffix in ("", ".mk", ".cpp", ".hpp", ".inc", ".sh", ".py")}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("selectors", nargs="*", help="fixture paths or " + ", ".join(sorted(GROUPS)))
+    parser.add_argument("-j", "--jobs", type=int, default=min(os.cpu_count() or 4, 8))
+    parser.add_argument("--release", action="store_true", help="use the optimized release build")
+    parser.add_argument("--watch", action="store_true", help="recheck when local source files change")
+    parser.add_argument("--vectors", type=Path,
+                        default=Path(os.environ.get("CL_VECTORS", "../eth-cl-refs/vectors/tests")))
+    args = parser.parse_args()
+    if args.jobs < 1:
+        parser.error("jobs must be positive")
+    args.vectors = args.vectors.resolve()
+    os.chdir(ROOT)
+    last = None
+    try:
+        while True:
+            current = sources() if args.watch else {}
+            if current != last:
+                last = current
+                result = run(args)
+                if not args.watch:
+                    return result
+            time.sleep(0.25)
+    except (ValueError, OSError) as error:
+        parser.error(str(error))
+    except KeyboardInterrupt:
+        return 130
+
+
+if __name__ == "__main__":
+    sys.exit(main())

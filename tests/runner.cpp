@@ -10,20 +10,32 @@ void check_static(const Spec &, const fs::path &, const std::string &);
 } // namespace cl
 int main(int argc, char **argv) {
     using namespace cl;
-    if (argc < 2) {
-        std::cerr << "usage: conformance TESTS [preset/fork/suite[/handler]]\n";
+    if (argc < 2 || argc > 3) {
+        std::cerr << "usage: conformance TESTS [preset/fork/suite[/handler[/group[/case]]]]\n";
         return 2;
     }
     fs::path base = argv[1];
+    const std::string filter = argc == 3 ? argv[2] : "";
+    // Retain handler-prefix selection and also allow a path to one failing case.
+    auto matches = [&](const fs::path &relative) {
+        if (filter.empty())
+            return true;
+        auto value = relative.generic_string();
+        return value.starts_with(filter) || filter.starts_with(value + "/");
+    };
     set_threads(1);
     usize ok = 0, failed = 0;
     for (auto preset : {"minimal", "mainnet", "general"})
         for (auto fork : FORKS) {
-            Spec s(std::string_view(preset) == "minimal", fork);
             auto prefix = fs::path(preset) / names[usize(fork)];
+            if (!matches(prefix))
+                continue;
+            Spec s(std::string_view(preset) == "minimal", fork);
             for (std::string suite : {"ssz_static", "epoch_processing", "sanity", "random", "finality",
                                       "operations", "fork", "transition", "rewards", "shuffling",
                                       "genesis", "merkle_proof", "light_client", "networking", "bls"}) {
+                if (!matches(prefix / suite))
+                    continue;
                 auto p = base / prefix / suite;
                 if (!fs::is_directory(p))
                     continue;
@@ -36,12 +48,18 @@ int main(int argc, char **argv) {
                         continue;
                     if (suite == "light_client" && name == "data_collection")
                         continue;
-                    if (argc > 2 && !(prefix / suite / name).string().starts_with(argv[2]))
+                    if (!matches(prefix / suite / name))
                         continue;
+                    auto selected = fs::path(filter);
+                    bool narrow = !filter.empty() &&
+                                  filter.starts_with((prefix / suite / name).generic_string() + "/");
                     for (auto &group : fs::directory_iterator(handler.path()))
-                        if (group.is_directory())
+                        if (group.is_directory() &&
+                            (!narrow || matches(group.path().lexically_relative(base))))
                             for (auto &entry : fs::directory_iterator(group.path()))
-                                if (entry.is_directory()) {
+                                if (entry.is_directory() &&
+                                    (!narrow || entry.path() == base / selected ||
+                                     group.path() == base / selected)) {
                                     try {
                                         if (suite == "bls")
                                             check_bls(entry.path(), name);

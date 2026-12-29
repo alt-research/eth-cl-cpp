@@ -1,0 +1,10 @@
+{"pair": 1, "mode": "dev", "seconds": 0.4148546249999999, "result": "6 passed, 0 failed"}
+{"pair": 1, "mode": "release", "seconds": 4.461677333, "result": "6 passed, 0 failed"}
+{"pair": 2, "mode": "release", "seconds": 3.779307208999999, "result": "6 passed, 0 failed"}
+{"pair": 2, "mode": "dev", "seconds": 0.42088820800000093, "result": "6 passed, 0 failed"}
+{"pair": 3, "mode": "dev", "seconds": 0.48149387499999996, "result": "6 passed, 0 failed"}
+{"pair": 3, "mode": "release", "seconds": 3.9742511250000003, "result": "6 passed, 0 failed"}
+{"pair": 4, "mode": "release", "seconds": 3.8041224999999983, "result": "6 passed, 0 failed"}
+{"pair": 4, "mode": "dev", "seconds": 0.3262032089999991, "result": "6 passed, 0 failed"}
+{"pair": 5, "mode": "dev", "seconds": 0.2006656669999991, "result": "6 passed, 0 failed"}
+{"pair": 5, "mode": "release", "seconds": 3.8283212910000017, "result": "6 passed, 0 failed"}

@@ -21,6 +21,18 @@ make test
 build/beacon --help
 ```
 
+## Fast development checks
+
+```sh
+tools/dev.py
+tools/dev.py minimal/izar/operations/block_header/pyspec_tests/invalid_parent_root
+tools/dev.py --watch minimal/izar/operations/attestation
+tools/dev.py unit journal
+make -j6 test-changed
+```
+
+The [development build](docs/DEVELOPMENT.md) uses a separate directory, splits the transition rules and uses sccache when available. The default smoke test runs 118 Izar cases. Set `CL_VECTORS` or pass `--vectors` for a different path to the extracted tests. Run the full release checks before shipping.
+
 ## Run
 
 Start with a trusted SSZ state and a network config from an independent source. The default preset and fork schedule are for mainnet. Use a matching Ethereum `config.yaml` on other networks. The loader reads fork epochs, versions and blob and gas limit schedules. A custom network file needs to declare each active fork. Inputs ending in `.ssz_snappy` use raw Snappy. Saved states are uncompressed SSZ.

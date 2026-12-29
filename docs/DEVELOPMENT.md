@@ -1,0 +1,43 @@
+# Fast development checks
+
+Run `tools/dev.py` from a checkout with the build dependencies listed in the README. Python 3.9 or newer is required. For consensus fixtures, set `CL_VECTORS` to the extracted release's `tests` directory. The default is `../eth-cl-refs/vectors/tests`. The test groups below can run without any external vectors.
+
+```sh
+tools/dev.py unit reqresp
+tools/dev.py signing deposit attestation
+tools/dev.py --watch journal
+```
+
+The first command for each test family compiles its runner. With `--watch`, the runner executes again after source or build script edits. Use Ctrl+C to stop. The watcher reports failed checks and waits for another edit. It starts no validator or public network client.
+
+## Focus on a failing case
+
+```sh
+tools/dev.py
+tools/dev.py --release minimal/izar/operations/block_header
+tools/dev.py minimal/izar/operations/block_header/pyspec_tests/invalid_parent_root
+tools/dev.py --watch minimal/izar/networking/gossip_beacon_block
+```
+
+The default selection checks six block header cases, 71 attestations and 41 gossip cases on v1.7.3. Pass multiple fixture directories to run them concurrently. Choose the handler for networking and light-client suites so the command can select the correct binary. A nonexistent directory, failed build, empty selection in a runner or failed test produces a nonzero exit status in single-run mode. The command does not download missing fixtures.
+
+## Builds and caches
+
+`make DEV=1` uses `build-dev`, low optimization, and a precompiled transition header. It extracts the rules from the same include list as the release build. An edit to a single rule compiles just that unit before linking. A shared header edit invalidates all dependent units. Use the normal release build for client performance measurements.
+
+For development, Make detects `.deps/sccache/bin/sccache` or a system `sccache`. Ordinary C and C++ compilation uses that cache. The precompiled header and its rule objects compile directly. With no sccache, builds still work. Set `COMPILER_CACHE=` to disable it. Use a fresh build directory after changing compilers or flags.
+
+`make -j6 test-changed` reuses successful standalone test results when the executable, driver and Makefile are unchanged. A failed run removes its stamp before the next attempt. The stamp does not cover external environment changes. `make test` always executes all standalone groups. Separate targets include `test-unit`, `test-journal`, `test-attestation`, `test-deposit`, `test-reqresp`, `test-keystore` and `test-xmss`.
+
+## Measurement
+
+On an M3 Pro, five alternating pairs forced recompilation of `src/rules_block.inc` with `make -W`, linked the runner and executed the same six Izar header tests. Median wall time was 3.828 seconds in release and 0.415 seconds in development, a 9.23× improvement. [Raw samples](results/dev-loop.jsonl) include both compile and test time. The benchmark uses existing build directories.
+
+```sh
+make -sj8 -W src/rules_block.inc build/conformance
+build/conformance "$CL_VECTORS" minimal/izar/operations/block_header
+make -sj8 DEV=1 -W src/rules_block.inc build-dev/conformance
+build-dev/conformance "$CL_VECTORS" minimal/izar/operations/block_header
+```
+
+For full validation use the [release and client checks](CONFORMANCE.md). The focused tests do not establish release coverage.
