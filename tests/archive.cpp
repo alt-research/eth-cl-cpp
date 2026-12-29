@@ -180,25 +180,14 @@ static BeaconState caplin_deneb(const Spec &s, const fs::path &p) {
         rejected = std::string_view(e.what()) == "noncanonical SSZ head";
     }
     ensure(rejected, "noncanonical Deneb header accepted");
-    auto offset = [&](usize pos, usize old = 0, usize next = 0) {
-        ensure(pos + 4 <= raw.size(), "missing offset");
-        usize n = 0;
-        for (usize i = 0; i < 4; ++i)
-            n |= usize(raw[pos + i]) << (8 * i);
-        if (old) {
-            ensure(n == old, "unexpected archive offset");
-            for (usize i = 0; i < 4; ++i)
-                raw[pos + i] = u8(next >> (8 * i));
-        }
-        return n;
-    };
-    const auto fixed = offset(176 + 64 * 8192);
+    const auto fixed = offset_at(raw, 176 + 64 * 8192);
     ensure(fixed == 2736653, "wrong Deneb state schema");
-    const auto header = offset(fixed - 24);
-    const auto summaries = offset(fixed - 4);
-    ensure(header + 600 <= summaries && summaries <= raw.size(), "wrong header layout");
-    offset(header + 436, 600, 584);
-    offset(fixed - 4, summaries, summaries - 16);
+    const usize header = offset_at(raw, fixed - 24);
+    const usize summaries = offset_at(raw, fixed - 4);
+    ensure(header + 600 <= summaries && summaries <= raw.size() && offset_at(raw, header + 436) == 600,
+           "wrong header layout");
+    offset_to(raw, header + 436, 584);
+    offset_to(raw, fixed - 4, summaries - 16);
     raw.erase(raw.begin() + header + 584, raw.begin() + header + 600);
     auto state = decode<BeaconState>(s, raw);
     ensure(encode(s, state) == raw, "normalized Deneb SSZ");

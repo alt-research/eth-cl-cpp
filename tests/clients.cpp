@@ -192,6 +192,8 @@ void ream(const fs::path &dir, const fs::path &config) {
     chain.finish();
 }
 } // namespace
+void builder_examples(const fs::path &, Fork);
+void ethlambda_builder(const fs::path &);
 void teku_benchmarks(const fs::path &);
 void teku_truncated(const fs::path &);
 void teku_transition(const fs::path &);
@@ -236,6 +238,10 @@ int main(int argc, char **argv) {
             ++failed;
         }
     };
+    for (auto f : {Fork::Bellatrix, Fork::Capella, Fork::Deneb, Fork::Electra, Fork::Fulu, Fork::Gloas})
+        test("Builder specs " + string(names[usize(f)]),
+             [&] { builder_examples(dir / "builder-specs/examples", f); });
+    test("Ethlambda builder example parity", [&] { ethlambda_builder(dir); });
     auto archives = dir / "teku/eth-benchmark-tests/src";
     test("Teku 3368 benchmark block encodings and parent links", [&] { teku_benchmarks(archives); });
     test("Teku truncated benchmark rejected", [&] { teku_truncated(archives); });

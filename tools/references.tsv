@@ -25,3 +25,4 @@ ethrex	https://github.com/lambdaclass/ethrex.git	bf2962772cfb218d11bd0379dc0b341
 eth-cpp	https://github.com/jiayaoqijia/eth-cpp.git	330108f8ceb96b09094b6ac0c923bea8e18b43d9
 c-kzg-4844	https://github.com/ethereum/c-kzg-4844.git	e125905e5e01186e6ccb7a0ced4845bf7eddbcfe
 eth-cpp-orbit	https://github.com/jiayaoqijia/eth-cpp.git	442fe2544b7eeb82bfc03a1a47f07df913a71bf5
+builder-specs	https://github.com/ethereum/builder-specs.git	fce64468a81a87892d7cb9b4858272bb3d010e50

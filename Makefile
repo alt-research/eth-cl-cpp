@@ -27,7 +27,7 @@ $(BUILD)/differential: $(BASE) $(BUILD)/tests/differential.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 ZLIB_LIBS ?= -lz
 $(BUILD)/tests/archive.o: CPPFLAGS += $(NET_INCLUDES)
-$(BUILD)/clients: $(BUILD)/src/kzg.o $(BUILD)/src/ckzg.o $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,light.o proof.o node.o) $(addprefix $(BUILD)/tests/,clients.o corpus.o archive.o other_fixtures.o states.o) $(LIBS)
+$(BUILD)/clients: $(BUILD)/src/kzg.o $(BUILD)/src/ckzg.o $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,light.o proof.o node.o) $(addprefix $(BUILD)/tests/,clients.o corpus.o builder.o archive.o other_fixtures.o states.o) $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) $(ZLIB_LIBS) -o $@
 $(BUILD)/unit: $(BASE) $(EXECUTION) $(BUILD)/src/node.o $(BUILD)/tests/unit.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
@@ -99,8 +99,8 @@ $(BUILD)/yaml/%.o: .deps/yaml.ready
 	@mkdir -p $(@D)
 	$(CC) -O3 -std=c11 -D_POSIX_C_SOURCE=200809L -I.deps/yaml/include -DYAML_VERSION_MAJOR=0 -DYAML_VERSION_MINOR=2 -DYAML_VERSION_PATCH=5 -DYAML_VERSION_STRING='"0.2.5"' -c .deps/yaml/src/$*.c -o $@
 $(BUILD)/clients: $(BUILD)/src/fork_choice.o $(BUILD)/src/confirmation.o $(BUILD)/src/topics.o $(BUILD)/src/wire.o $(BUILD)/tests/wire.o
-$(BUILD)/tests/other_fixtures.o: CPPFLAGS += -I.deps -I.deps/yaml/include
-$(BUILD)/tests/other_fixtures.o: .deps/json.hpp | .deps/yaml.ready
+$(BUILD)/tests/builder.o $(BUILD)/tests/other_fixtures.o: CPPFLAGS += -I.deps -I.deps/yaml/include
+$(BUILD)/tests/builder.o $(BUILD)/tests/other_fixtures.o: .deps/json.hpp | .deps/yaml.ready
 $(BUILD)/tests/branches.o: CPPFLAGS += -I.deps -I.deps/yaml/include
 $(BUILD)/tests/branches.o: .deps/json.hpp | .deps/yaml.ready
 $(BUILD)/branches: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o fork_choice.o confirmation.o gossip.o topics.o light.o proof.o collection.o kzg.o ckzg.o) $(BUILD)/tests/branches.o $(LIBS)

@@ -63,7 +63,9 @@ enum class Shape {
     CurrentSyncCommitteeBranch,
     NextSyncCommitteeBranch,
     FinalityBranch,
-    ExecutionBranch
+    ExecutionBranch,
+    BuilderAuthData,
+    BuilderProofs
 };
 struct Bounds {
     u64 limit;
@@ -194,6 +196,16 @@ inline Bounds bounds(Shape shape, const Spec &s) {
         return vec(g ? 11 : e ? 6 : 5);
     case FinalityBranch:
         return vec(g ? 9 : e ? 7 : 6);
+    case BuilderAuthData:
+        return {4096};
+    case BuilderProofs:
+        if (s.has(Fork::Fulu)) {
+            ensure(s.field_elements_per_ext_blob &&
+                       s.max_blob_commitments_per_block <= UINT64_MAX / s.field_elements_per_ext_blob,
+                   "invalid proof bound");
+            return {s.max_blob_commitments_per_block * s.field_elements_per_ext_blob};
+        }
+        return {s.max_blob_commitments_per_block};
     case ExecutionBranch:
         return vec(g ? 11 : 4);
     }
