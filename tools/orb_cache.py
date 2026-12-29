@@ -42,6 +42,8 @@ def vectors(base, name):
         forks = ("altair", "bellatrix", "capella", "deneb", "electra", "fulu")
         for fork in (forks if name == "light_req" else ("fulu",)):
             yield base / "minimal" / fork / "light_client/data_collection/pyspec_tests/light_client_data_collection"
+        if name == "range_light":
+            yield base / "minimal/izar/sanity/slots/pyspec_tests/slots_1/config.yaml"
         return
     for preset in ("minimal", "mainnet"):
         root = base / preset

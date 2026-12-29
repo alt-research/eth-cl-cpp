@@ -2,6 +2,22 @@
 
 [`LightResponder`](../include/cl/light_req.hpp) serves a selected historical branch through the four light client protocols in [the request and response codec](REQRESP.md). The [checkpoint REST server](REST.md#historical-light-client-data) uses the same collection with `--archive-light`. The C++ library accepts negotiated methods and complete request bytes. It opens no sockets and performs no peer discovery.
 
+## Sync over negotiated streams
+
+The [C++ requester](../src/light_sync.cpp) supports the four [light client request protocols](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/light-client/p2p-interface.md) through a Unix stream socket. A separate [archive process](RANGE-CLI.md#historical-light-client-and-descending-block-requests) or transport bridge must be listening on the supplied path.
+
+```sh
+make -j4 build/light
+build/light --stream-socket "$SOCKET" --timeout-ms 10000 config.yaml \
+  "$GENESIS_VALIDATORS_ROOT" "$TRUSTED_BLOCK_ROOT" "$CURRENT_SLOT"
+```
+
+Use an independently trusted beacon **block** root and a current slot from a trusted clock. The client requests that bootstrap, then up to 128 consecutive periods per request through the current period. A short prefix resumes at the first missing period. A gap or empty page fails. The client then requests finality and optimistic updates. Supply [explicit actions](LIGHT-JSON.md#sync-from-a-beacon-api) after the current slot to select a different sequence. An explicit range requires the exact count. Use `bootstrap` alone to stop after checking the anchor.
+
+Each request opens a fresh connection, negotiates one multistream-select protocol, writes the request and closes the write half. Finality and optimistic requests have empty bodies. The deadline covers connection, negotiation and all response chunks for one request. The default is 30,000 ms and the allowed range is 1–300,000 ms. A peer error, invalid context, truncated frame, failed proof or bad signature terminates the run without printing either head.
+
+The client uses the fork and blob parameters at the attested slot to verify the response context. It checks the trusted root, sync committees, finality branches and signatures in the same store as the HTTP reader. Izar has no sync committees and fails before opening a socket. The command does not discover peers, establish a libp2p session itself, download a beacon state or select a new trust anchor.
+
 ## Open once and reuse
 
 Supply a network configuration, an initial state with its independently trusted state root, an independently selected terminal block root and contiguous [archive range directories](ARCHIVE.md) in forward order. Use the fork set by `load_state`. Keep signature checks enabled.
@@ -41,8 +57,10 @@ The supplied branch defines the historical view. Replay does not establish live 
 ## Offline tests
 
 ```sh
-make -j4 build/light-req-test
+make -j4 build/light-req-test test-light-stream
 build/light-req-test ../eth-cl-refs/vectors/tests/minimal ../eth-cl-refs/devnet
 ```
 
-The test follows the final selected branch from each upstream `light_client/data_collection` fixture from Altair through Fulu. It decodes framed responses and checks 54 bootstraps, 12 period updates and 12 latest updates byte for byte against the original SSZ. A second replay through Gloas checks the Fulu context for slot 15 signed at slot 16. Negative tests include disabled signature checks, incorrect anchors and heads, corrupt archive files, invalid committee proofs and signatures, no participation, malformed frames and interrupted output.
+The [Ethrex Sepolia stream test](../tests/ethrex_stream.py) checks the exact negotiation and request bytes on a separate Python peer. It verifies six successful sequences and 35 rejections including a stalled response, a short explicit range, wrong fork contexts and altered signatures. The [archive integration test](RANGE-CLI.md#historical-light-client-and-descending-block-requests) also compares both heads with replay and runs the four methods through an optional loopback libp2p bridge.
+
+The native responder test follows the final selected branch from each upstream `light_client/data_collection` fixture from Altair through Fulu. It decodes framed responses and checks 54 bootstraps, 12 period updates and 12 latest updates byte for byte against the original SSZ. A second replay through Gloas checks the Fulu context for slot 15 signed at slot 16. Negative tests include disabled signature checks, incorrect anchors and heads, corrupt archive files, invalid committee proofs and signatures, no participation, malformed frames and interrupted output.

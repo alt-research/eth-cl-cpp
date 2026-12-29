@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
-#include "light_http.hpp"
+#include "light_sync.hpp"
+#include "local_stream.hpp"
 #include "cl/io.hpp"
 #include "cl/light_binary.hpp"
 #include "cl/light_json.hpp"
@@ -87,7 +88,7 @@ struct Reply {
         ensure(!version || *version == fork, "conflicting light client versions");
     }
 };
-class Source {
+class HttpSource {
     const Spec &network;
     const Root &genesis;
     string base;
@@ -105,7 +106,7 @@ class Source {
     }
 
   public:
-    Source(const Spec &s, const Root &root, string url, bool ssz)
+    HttpSource(const Spec &s, const Root &root, string url, bool ssz)
         : network(s), genesis(root), base(std::move(url)), binary(ssz) {
         ensure((base.starts_with("https://") || base.starts_with("http://")) &&
                    base.find_first_of("?#@") == string::npos,
@@ -169,10 +170,69 @@ class Source {
         publish(output, raw);
     }
 };
-} // namespace
 
-LightHeads sync_light(const Spec &s, const Root &genesis, const Root &trusted, u64 now, std::string url,
-                      bool binary, std::span<const std::string_view> actions, const fs::path &output) {
+class StreamSource {
+    const Spec &network;
+    const Root &genesis;
+    const fs::path &path;
+    u64 timeout_ms;
+
+    template <class Take> void exchange(rpc::Request request, Take take) {
+        auto data = request.write(network);
+        rpc::Response response(network, genesis, request);
+        stream_exchange(path, timeout_ms, network, request.method, data, [&](View packet) {
+            auto chunk = response.read(packet);
+            ensure(packet.empty(), "trailing light client response data");
+            if (auto *error = std::get_if<rpc::Error>(&chunk))
+                throw Invalid("light peer returned error " + std::to_string(error->code));
+            take(chunk);
+        });
+        response.finish();
+    }
+    Fork schema(const LightClientHeader &header) const {
+        return network.fork_at(header.beacon.slot / network.slots_per_epoch);
+    }
+
+  public:
+    StreamSource(const Spec &s, const Root &root, const fs::path &socket, u64 timeout)
+        : network(s), genesis(root), path(socket), timeout_ms(timeout) {
+        ensure(valid_socket_path(path), "invalid stream socket path");
+        ensure(timeout_ms && timeout_ms <= 300000, "invalid stream timeout");
+        ensure(s.max_payload_size && s.max_payload_size <= (64u << 20), "invalid payload size");
+    }
+    std::pair<Fork, LightClientBootstrap> bootstrap(const Root &trusted) {
+        LightClientBootstrap seed;
+        exchange({rpc::Protocol::LightBootstrap, trusted},
+                 [&](rpc::Chunk &chunk) { seed = std::move(std::get<LightClientBootstrap>(chunk)); });
+        return {schema(seed.header), std::move(seed)};
+    }
+    std::vector<std::pair<Fork, LightClientUpdate>> updates(Query query) {
+        using enum rpc::Protocol;
+        std::vector<std::pair<Fork, LightClientUpdate>> results;
+        if (query.kind == Query::Range) {
+            exchange({LightUpdates, rpc::Range{query.start, query.count}}, [&](rpc::Chunk &chunk) {
+                auto &update = std::get<LightClientUpdate>(chunk);
+                results.emplace_back(schema(update.attested_header), std::move(update));
+            });
+        } else {
+            auto add = [&](auto &update) {
+                auto fork = schema(update.attested_header);
+                results.emplace_back(fork, expand_light_update(network.at(fork), std::move(update)));
+            };
+            if (query.kind == Query::Finality)
+                exchange({LightFinality},
+                         [&](rpc::Chunk &c) { add(std::get<LightClientFinalityUpdate>(c)); });
+            else
+                exchange({LightOptimistic},
+                         [&](rpc::Chunk &c) { add(std::get<LightClientOptimisticUpdate>(c)); });
+        }
+        return results;
+    }
+};
+
+template <class Source>
+LightHeads verify_light(Source &source, const Spec &s, const Root &genesis, const Root &trusted, u64 now,
+                        std::span<const std::string_view> actions) {
     // Parse the whole plan before contacting the source.
     std::vector<Query> plan;
     for (auto action : actions) {
@@ -181,7 +241,8 @@ LightHeads sync_light(const Spec &s, const Root &genesis, const Root &trusted, u
                "bootstrap must be the only action");
         plan.push_back(query);
     }
-    Source source(s, genesis, std::move(url), binary);
+    ensure(s.checks_signatures && s.slots_per_epoch && s.epochs_per_sync_committee_period,
+           "invalid light client configuration");
     auto [schema, seed] = source.bootstrap(trusted);
     const auto anchor = seed.header.beacon.slot;
     auto fork_at = [&](u64 at) { return s.fork_at(at / s.slots_per_epoch); };
@@ -206,7 +267,7 @@ LightHeads sync_light(const Spec &s, const Root &genesis, const Root &trusted, u
         return updates.size();
     };
     if (plan.empty()) {
-        // An API can return a shorter consecutive prefix. Resume at the first
+        // A peer can return a shorter consecutive prefix. Resume at the first
         // missing period and never skip an absent committee or force finality.
         const auto last = period(now);
         u64 start = period(anchor);
@@ -223,8 +284,28 @@ LightHeads sync_light(const Spec &s, const Root &genesis, const Root &trusted, u
         for (auto query : plan)
             if (query.kind != Query::Bootstrap)
                 apply(query);
-    if (!output.empty())
-        source.checkpoint(store.finalized().beacon, output);
     return {store.finalized(), store.optimistic()};
+}
+} // namespace
+
+LightHeads sync_light(const Spec &s, const Root &genesis, const Root &trusted, u64 now, std::string url,
+                      bool binary, std::span<const std::string_view> actions, const fs::path &output) {
+    HttpSource source(s, genesis, std::move(url), binary);
+    auto heads = verify_light(source, s, genesis, trusted, now, actions);
+    if (!output.empty())
+        source.checkpoint(heads.finalized.beacon, output);
+    return heads;
+}
+
+LightHeads sync_light_stream(const Spec &s, const Root &genesis, const Root &trusted, u64 now,
+                             const fs::path &path, u64 timeout_ms,
+                             std::span<const std::string_view> actions) {
+    ensure(s.slots_per_epoch, "invalid slots per epoch");
+    const auto fork = s.fork_at(now / s.slots_per_epoch);
+    ensure(fork < Fork::Izar, "Izar has no sync committee updates");
+    ensure(fork >= Fork::Altair, "sync committees require Altair");
+    const auto network = s.at(fork);
+    StreamSource source(network, genesis, path, timeout_ms);
+    return verify_light(source, network, genesis, trusted, now, actions);
 }
 } // namespace cl

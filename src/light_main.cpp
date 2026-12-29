@@ -2,7 +2,7 @@
 #include "cl/io.hpp"
 #include "cl/light.hpp"
 #include "cl/light_json.hpp"
-#include "light_http.hpp"
+#include "light_sync.hpp"
 #include <charconv>
 #include <fstream>
 #include <iostream>
@@ -64,7 +64,8 @@ int main(int argc, char *argv[]) {
     auto args = std::span<const std::string_view>(options);
     auto mode = args.empty() ? std::string_view{} : args.front();
     const bool binary = mode == "--ssz-source";
-    const bool remote = binary || mode == "--source";
+    const bool stream = mode == "--stream-socket";
+    const bool remote = stream || binary || mode == "--source";
     const bool json = mode == "--beacon-json";
     if (mode == "--help" || args.size() < (remote || json ? 6u : 5u)) {
         std::cout
@@ -73,6 +74,8 @@ int main(int argc, char *argv[]) {
                "light --beacon-json CONFIG GENESIS_VALIDATORS_ROOT TRUSTED_BLOCK_ROOT CURRENT_SLOT "
                "BOOTSTRAP.json [UPDATE.json ...]\n"
                "light (--source URL | --ssz-source URL) [--out NEW_FILE] CONFIG GENESIS_VALIDATORS_ROOT "
+               "TRUSTED_BLOCK_ROOT CURRENT_SLOT [ACTION ...]\n"
+               "light --stream-socket PATH [--timeout-ms N] CONFIG GENESIS_VALIDATORS_ROOT "
                "TRUSTED_BLOCK_ROOT CURRENT_SLOT [ACTION ...]\n"
                "  --out creates an uncompressed SSZ state at the verified finalized header.\n"
                "  Default: sync committee periods, finality and optimistic updates.\n"
@@ -85,13 +88,23 @@ int main(int argc, char *argv[]) {
             url = args[1];
         args = args.subspan(remote ? 2 : json ? 1 : 0);
         fs::path output;
-        if (remote && args.front() == "--out") {
+        u64 timeout_ms = 30000;
+        if (stream && args.front() == "--timeout-ms") {
+            ensure(args.size() >= 6, "expected --timeout-ms N and network arguments");
+            const auto token = args[1];
+            auto end = token.data() + token.size();
+            auto result = std::from_chars(token.data(), end, timeout_ms);
+            ensure(result.ec == std::errc{} && result.ptr == end, "invalid stream timeout");
+            args = args.subspan(2);
+        }
+        if (remote && !stream && args.front() == "--out") {
             ensure(args.size() >= 6 && !args[1].empty(), "expected --out FILE and network arguments");
             output = args[1];
             ensure(output.extension() != ".ssz_snappy", "checkpoint is uncompressed SSZ");
             ensure(!fs::exists(fs::symlink_status(output)), "checkpoint output already exists");
             args = args.subspan(2);
         }
+        ensure(!args.front().starts_with("--"), "unexpected light client option");
         Spec s = read_network(text(args[0]));
         auto genesis = root_arg(args[1]), trusted = root_arg(args[2]);
         u64 now = 0;
@@ -100,8 +113,9 @@ int main(int argc, char *argv[]) {
         ensure(result.ec == std::errc{} && result.ptr == slot.data() + slot.size(),
                "invalid current slot");
         LightHeads heads =
-            remote ? sync_light(s, genesis, trusted, now, url, binary, args.subspan(4), output)
-                   : local(s, genesis, trusted, now, json, args.subspan(4));
+            stream   ? sync_light_stream(s, genesis, trusted, now, url, timeout_ms, args.subspan(4))
+            : remote ? sync_light(s, genesis, trusted, now, url, binary, args.subspan(4), output)
+                     : local(s, genesis, trusted, now, json, args.subspan(4));
         auto fork_at = [&](u64 at) { return s.fork_at(at / s.slots_per_epoch); };
         auto print = [&](const char *type, const LightHead &h) {
             std::cout << type << " slot " << h.beacon.slot << " block_root "

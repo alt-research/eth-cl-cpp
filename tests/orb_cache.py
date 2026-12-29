@@ -57,7 +57,7 @@ class OrbCache(unittest.TestCase):
                      "deposit_check", "orbit_availability", "build_columns", "build_blob",
                      "range_light", "range_columns", "range_column_selection", "availability_engine"):
             (self.root / "tests" / (name + ".py")).write_text(DRIVER)
-        for name in ("beacon", "range-sync", "eth-cpp", "libp2p-peer", "build-blob-test",
+        for name in ("beacon", "range-sync", "light", "eth-cpp", "libp2p-peer", "build-blob-test",
                      "availability-engine-test", "column-sync", "deposit-check", "column-subset-test"):
             binary = self.build / name
             binary.write_text("test")
@@ -338,12 +338,16 @@ class OrbCache(unittest.TestCase):
         folder.mkdir(parents=True)
         raw = folder / "update.ssz_snappy"
         raw.write_text("vector")
+        config = self.root / "vectors/minimal/izar/sanity/slots/pyspec_tests/slots_1/config.yaml"
+        config.parent.mkdir(parents=True)
+        config.write_text("config")
         flags = ["--vectors", "vectors"]
         self.invoke("range_light", options=flags, executed=["range_light"])
         (self.root / "vectors/unrelated").touch()
         self.invoke("range_light", options=flags, executed=[])
-        raw.write_text("edited")
-        self.invoke("range_light", options=flags, executed=["range_light"])
+        for path in (raw, config, self.build / "light", self.build / "libp2p-peer"):
+            path.write_text("edited")
+            self.invoke("range_light", options=flags, executed=["range_light"])
         (self.build / "orb-tests/.orb-passes-v1.json").write_text("{")
         self.invoke("range_light", options=flags, executed=["range_light"])
         raw.unlink()

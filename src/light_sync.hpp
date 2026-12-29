@@ -8,4 +8,7 @@ struct LightHeads {
 };
 LightHeads sync_light(const Spec &, const Root &genesis, const Root &trusted, u64 now, std::string url,
                       bool binary, std::span<const std::string_view> actions, const fs::path &output);
+LightHeads sync_light_stream(const Spec &, const Root &genesis, const Root &trusted, u64 now,
+                             const fs::path &path, u64 timeout_ms,
+                             std::span<const std::string_view> actions);
 } // namespace cl

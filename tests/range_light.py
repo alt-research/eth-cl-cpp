@@ -4,7 +4,9 @@
 import argparse
 from contextlib import contextmanager
 from hashlib import sha256
+import os
 from pathlib import Path
+from select import select
 import socket
 import subprocess
 import tempfile
@@ -152,7 +154,97 @@ def archive(build, directory, state, trusted, head, blocks, target, *extra):
     return [build / "range-sync", *common], source
 
 
-def devnet(build, data, tmp):
+def light(build, path, config, genesis, trusted, now, *actions, error=None, timeout=None):
+    cmd = [build / "light", "--stream-socket", path]
+    if timeout:
+        cmd.extend(["--timeout-ms", str(timeout)])
+    cmd.extend([config, genesis, trusted, str(now), *actions])
+    result = subprocess.run(cmd, text=True, capture_output=True, timeout=25)
+    require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, result.stderr)
+    if error is not None:
+        require(result.returncode == 1 and not result.stdout and error in result.stderr
+                and result.stderr.startswith("light: "), result)
+        return
+    require(result.returncode == 0 and len(result.stdout.splitlines()) == 2, result)
+    return result.stdout.splitlines()
+
+
+class CheckHeads:
+    """Compare the stream client's two heads to the full beacon replay and raw SSZ responses."""
+
+    def __init__(self, build, directory, state, source):
+        self.build = build
+        self.config = directory / "config.yaml"
+        with state.open("rb") as f:
+            self.genesis = "0x" + f.read(40)[8:].hex()
+        first, _, *entries = (source / "manifest.tsv").read_text().splitlines()
+        _, slot, block, root, *_ = first.split("\t")
+        self.roots = {int(slot): (block, root)}
+        for entry in entries:
+            slot, block, _, root, _ = entry.split("\t")
+            self.roots[int(slot)] = block, root
+        self.headers = {}
+
+    def remember(self, slot, payload, *, gloas=False):
+        # Bootstrap and optimistic update both start with LightClientHeader.
+        # Fulu has a variable-size execution header and Gloas a fixed hash.
+        start = 0 if gloas else int.from_bytes(payload[:4], "little")
+        header = payload[start:]
+        require(header[:8] == u64(slot) and "0x" + header[48:80].hex() == self.roots[slot][1],
+                f"unexpected witness for slot {slot}")
+        self.headers[slot] = gloas, header
+
+    def run(self, path, anchor, now, *actions, expected=None, error=None, timeout=None):
+        require((expected is None) != (error is None), "specify either expected heads or a rejection")
+        trusted = self.roots[anchor][0] if anchor is not None else "0x" + "00" * 32
+        lines = light(self.build, path, self.config, self.genesis, trusted, now, *actions,
+                      error=error, timeout=timeout)
+        if expected is None:
+            return
+        for label, line, slot in zip(("finalized", "optimistic"), lines, expected):
+            block, root = self.roots[slot]
+            gloas, header = self.headers[slot]
+            prefix = f"{label} slot {slot} block_root {block} state_root {root}"
+            if gloas:
+                require(line == f"{prefix} execution_hash 0x{header[112:144].hex()}", line)
+                continue
+            prefix += " execution_root 0x"
+            require(line.startswith(prefix) and len(line) == len(prefix) + 64, line)
+            # Validate the reported Fulu payload root with the four siblings
+            # after the BeaconBlockHeader and the execution field's offset.
+            node = bytes.fromhex(line[len(prefix):])
+            index = 25
+            for pos in range(116, 244, 32):
+                sibling = header[pos:pos+32]
+                node = sha256(sibling + node if index & 1 else node + sibling).digest()
+                index >>= 1
+            require(node == header[80:112], f"unproved execution root at {slot}")
+        return lines
+
+
+def bridge_test(executable, peer, client, direct):
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        path = Path(tmp) / "client"
+        cmd = [executable, path, peer, "--request-hashes"]
+        with process(cmd, Path(tmp) / "bridge.log") as (ready, bridge):
+            require(ready == "ready tcp /noise /yamux/1.0.0", ready)
+            result = client.run(path, 0, 39, expected=(16, 38), timeout=10000)
+            require(result == direct, "different light heads over libp2p")
+            requests = [(BOOT, frame(bytes.fromhex(client.roots[0][0][2:]))),
+                        (PERIODS, frame(u64(0) + u64(1))), (FINAL, b""), (OPT, b"")]
+            trace = b""
+            while trace.count(b"\n") < len(requests):
+                require(select([bridge.stdout], [], [], 5)[0], "missing libp2p stream")
+                chunk = os.read(bridge.stdout.fileno(), 4096)
+                require(chunk, "libp2p bridge exited early")
+                trace += chunk
+            expected = [f"{n} {method[1:-1].decode()} {sha256(body).hexdigest()}"
+                        for n, (method, body) in enumerate(requests, 1)]
+            require(trace.decode().splitlines() == expected, f"unexpected libp2p requests {trace!r}")
+    print("Light client verified all four requests over loopback libp2p TCP, Noise and Yamux")
+
+
+def devnet(build, data, tmp, libp2p):
     trusted = "0x1ceb10e6edb3d765b73433d0c88ab43b96096fbbe6b37d10e9622a6c546a6778"
     head = "0xa5f4d79c70ab5efaa909187fbfd2dfa466264ea133103e870eba72320757099e"
     target = "0xbc4306906789f6a09a9aec5e16214bcf85af54896e6c4c9249a16af95c4c99ed"
@@ -162,6 +254,8 @@ def devnet(build, data, tmp):
     blocks = sorted((data / "blocks").glob("*.ssz"))
     payloads = ["--payload-dir", data / "envelopes"]
     cli, source = archive(build, data, state, trusted, head, blocks, tmp / "all", *payloads)
+    client = CheckHeads(build, data, state, source)
+    anchor = bytes.fromhex(client.roots[0][0][2:])
     root18 = blocks[18].read_bytes()[116:148]  # signed block 19's parent
     by_head = root18 + u64(5)
     request = [*cli, "--target-slot", "39", "--target-state-root", target, "--out", tmp / "result"]
@@ -197,9 +291,26 @@ def devnet(build, data, tmp):
                 require(not query(path, OPT, b"bad"), "accepted optimistic request body")
                 boot, = unpack(query(path, BOOT, bytes.fromhex(fork_root[2:])), gloas)
                 require(boot[:8] == u64(16), "wrong finalized bootstrap")
+                seed, = unpack(query(path, BOOT, anchor), fulu)
+                client.remember(0, seed)
+                client.remember(16, boot, gloas=True)
                 for method_id in (FINAL, OPT):
                     update, = unpack(query(path, method_id), gloas)
                     require(update[:8] == u64(38) and update[-8:] == u64(39), "wrong latest slots")
+                client.remember(38, update, gloas=True)
+                direct = client.run(path, 0, 39, expected=(16, 38))
+                client.run(path, 0, 39, "finality", expected=(16, 38))
+                client.run(path, 0, 39, "optimistic", expected=(0, 38))
+                client.run(path, 16, 39, "bootstrap", expected=(16, 16))
+                client.run(path, None, 39, "bootstrap", error="light peer returned error 3")
+                client.run(path, 16, 15, "bootstrap", error="bootstrap is in the future")
+                # An explicit range must return every requested period.
+                client.run(path, 0, 39, "updates:1:1", error="wrong light client update count")
+                client.run(path, 0, 39, "updates:0:2", error="wrong light client update count")
+                if libp2p:
+                    bridge_test(libp2p, path, client, direct)
+            else:
+                client.run(path, 0, 39, "bootstrap", error="no mutual multistream protocol")
             # A stock range client still completes status and all ordinary
             # block and envelope queries, also after malformed light requests.
             sync("--stream-socket", path, state)
@@ -209,6 +320,9 @@ def devnet(build, data, tmp):
             update, = unpack(query(path, method_id), fulu)
             offset = int.from_bytes(update[:4], "little")
             require(update[offset-8:offset+8] == u64(16) + u64(15), "wrong Fulu attestation at fork")
+        client.remember(15, update)
+        client.run(path, 0, 16, "finality", "optimistic", expected=(0, 15), timeout=5000)
+        client.run(path, 0, 15, "optimistic", error="invalid update slots")
     print("Range peer passed Ping, Metadata v2/v3, Goodbye, fallback, descending blocks and Fulu to Gloas sync")
 
 
@@ -219,9 +333,12 @@ def upstream(build, minimal, tmp):
     state = folder / "initial_state.ssz_snappy"
     slots = (1, 3, 7, 13, *range(24, 40), *range(50, 64), *range(65, 90))
     blocks = [next(folder.glob(f"block_{slot}_*.ssz_snappy")) for slot in slots]
-    cli, source = archive(build, folder, state, trusted, head, blocks, tmp / "vectors")
-    row = next(line for line in (source / "manifest.tsv").read_text().splitlines() if line.startswith("72\t"))
-    root72 = bytes.fromhex(row.split()[1][2:])
+    # The initial vector is Snappy-compressed. Read the genesis validators
+    # root from the independently replayed, uncompressed final state.
+    post = tmp / "vectors.ssz"
+    cli, source = archive(build, folder, state, trusted, head, blocks, tmp / "vectors", "--out", post)
+    client = CheckHeads(build, folder, post, source)
+    root72 = bytes.fromhex(client.roots[72][0][2:])
     with serve(cli, state, source) as path:
         # Each context includes the scheduled blob parameters at the attested epoch.
         early, late = "a387456f", "bf078a80"
@@ -239,6 +356,21 @@ def upstream(build, minimal, tmp):
             "8ad36ec3139ba221ebf26216e6ace91e496ba2ead0ea939023c7f9bb6a0bd905",
             "7987680ae45fc605243a015588c72c4c4795123f3e768708e83202d6a939e853"
         ], "light responses differ from upstream SSZ")
+        client.remember(72, boot)
+        client.remember(88, optimistic)
+        direct = client.run(path, 72, 89, expected=(72, 88))
+        explicit = client.run(path, 72, 89, "updates:1:1", expected=(72, 88))
+        require(direct == explicit, "unexpected Fulu light heads")
+        client.run(path, 72, 89, "updates:2:1", error="wrong light client update count")
+    # Use a real listening socket and check the accept queue to distinguish
+    # a local rejection from a failed attempt to negotiate an Izar request.
+    config = minimal / "izar/sanity/slots/pyspec_tests/slots_1/config.yaml"
+    with tempfile.TemporaryDirectory(dir="/tmp") as directory, socket.socket(socket.AF_UNIX) as listener:
+        path = Path(directory) / "unused"
+        listener.bind(str(path))
+        listener.listen(1)
+        light(build, path, config, client.genesis, head, 89, "bootstrap", error="Izar", timeout=500)
+        require(not select([listener], [], [], 0)[0], "light client contacted an Izar peer")
     print("Range peer matched all four methods and two Fulu periods against upstream SSZ")
 
 
@@ -267,10 +399,11 @@ if __name__ == "__main__":
     parser.add_argument("build", type=Path)
     parser.add_argument("devnet", type=Path)
     parser.add_argument("minimal", type=Path)
+    parser.add_argument("--libp2p", type=Path, help="also verify light sync over the loopback Go bridge")
     parser.add_argument("--cache", type=Path, help="optional public Orb archive inputs through slot 135")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as root:
-        devnet(args.build, args.devnet, Path(root))
+        devnet(args.build, args.devnet, Path(root), args.libp2p)
         upstream(args.build, args.minimal, Path(root))
         if args.cache:
             orb(args.build, args.cache, Path(root))

@@ -83,7 +83,7 @@ def suites(args):
     if args.vectors or "light_req" in selected:
         tasks.append(("light_req", [minimal, args.devnet]))
     if args.vectors or "range_light" in selected:
-        tasks.append(("range_light", [args.build, args.devnet, minimal,
+        tasks.append(("range_light", [args.build, args.devnet, minimal, *bridge,
                                       *(["--cache", args.cache] if args.cache else [])]))
     for name in COLUMN_VECTORS:
         if args.vectors or name in selected:
@@ -144,6 +144,10 @@ def suites(args):
             bins = [beacon, argv[0]]
         elif name in ("range_light", "orb_missed_anchor"):
             bins = [beacon, args.build / "range-sync"]
+            if name == "range_light":
+                bins.append(args.build / "light")
+                if args.libp2p:
+                    bins.append(args.libp2p)
         elif name in ("proposal_cli", "izar_envelope"):
             bins = argv[:2]
         elif name == "build_payload":

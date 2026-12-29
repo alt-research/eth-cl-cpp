@@ -41,7 +41,7 @@ The second command checks just the bootstrap. To select updates manually, replac
 | `finality` | One finality update |
 | `optimistic` | One optimistic update |
 
-The [HTTP reader](../src/light_http.cpp) reuses its connection where possible and sends GET requests only. It requires HTTP 200, the selected content type and a nonempty response. Each light client body is limited to 16 MiB. Redirects stop the run. Single SSZ responses require `Eth-Consensus-Version`. The [range decoder](../src/light_binary.cpp) checks each eight-byte little-endian length and the four-byte fork digest included in that length. It recomputes the digest at the attested slot, including blob parameter changes. A JSON version and any supplied version header must agree. Neither transport prints a partial result on failure.
+The [HTTP reader](../src/light_sync.cpp) reuses its connection where possible and sends GET requests only. It requires HTTP 200, the selected content type and a nonempty response. Each light client body is limited to 16 MiB. Redirects stop the run. Single SSZ responses require `Eth-Consensus-Version`. The [range decoder](../src/light_binary.cpp) checks each eight-byte little-endian length and the four-byte fork digest included in that length. It recomputes the digest at the attested slot, including blob parameter changes. A JSON version and any supplied version header must agree. Neither transport prints a partial result on failure.
 
 ## Save a verified checkpoint
 

@@ -86,7 +86,9 @@ func main() {
 	var count atomic.Uint64
 	for _, name := range []string{"status/1", "status/2", "beacon_blocks_by_range/2", "beacon_blocks_by_root/2",
 		"beacon_blocks_by_head/1", "data_column_sidecars_by_root/1", "data_column_sidecars_by_range/1",
-		"execution_payload_envelopes_by_range/1", "execution_payload_envelopes_by_root/1"} {
+		"execution_payload_envelopes_by_range/1", "execution_payload_envelopes_by_root/1",
+		"light_client_bootstrap/1", "light_client_updates_by_range/1",
+		"light_client_finality_update/1", "light_client_optimistic_update/1"} {
 		method := protocol.ID("/eth2/beacon_chain/req/" + name + "/ssz_snappy")
 		server.SetStreamHandler(method, func(stream network.Stream) {
 			if stream.Protocol() != method {

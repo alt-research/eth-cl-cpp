@@ -17,15 +17,7 @@ u64 checked_epoch(const Spec &s, const LightClientHeader &header) {
 template <class T> LightClientUpdate partial(const Spec &s, View raw) {
     auto short_update = decode<T>(s, raw);
     checked_epoch(s, short_update.attested_header);
-    auto update = zero<LightClientUpdate>(s);
-    update.attested_header = std::move(short_update.attested_header);
-    update.sync_aggregate = std::move(short_update.sync_aggregate);
-    update.signature_slot = short_update.signature_slot;
-    if constexpr (std::is_same_v<T, LightClientFinalityUpdate>) {
-        update.finalized_header = std::move(short_update.finalized_header);
-        update.finality_branch = std::move(short_update.finality_branch);
-    }
-    return update;
+    return expand_light_update(s, std::move(short_update));
 }
 } // namespace
 

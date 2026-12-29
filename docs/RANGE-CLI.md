@@ -145,10 +145,12 @@ Both server modes negotiate `/eth2/beacon_chain/req/beacon_blocks_by_head/1/ssz_
 The [local integration test](../tests/range_light.py) uses Python's standard library to check negotiation, a Lodestar Ping fixture, both metadata layouts, Goodbye, malformed requests, frame lengths, CRC32C, fork digests, upstream SSZ and ordinary range sync with and without light collection. The optional Orb cache adds rejection of light collection on Izar and descending block requests across missed slots 131 and 132.
 
 ```sh
-make -j4 build/beacon build/range-sync
+make -j4 build/beacon build/range-sync build/light
 python3 -B tests/range_light.py build ../eth-cl-refs/devnet \
   ../eth-cl-refs/vectors/tests/minimal --cache ../eth-cl-refs/orb-devnet-1
 ```
+
+The [stream requester](LIGHT-REQ.md#sync-over-negotiated-streams) checks both heads against full replay. On the Fulu to Gloas branch it verifies a Fulu attestation signed at the fork and reaches finalized slot 16 and optimistic slot 38 at slot 39. The Fulu fixture reaches slots 72 and 88 at slot 89. To check the four negotiated protocol IDs, SHA-256 hashes of the request bodies and identical heads over TCP, Noise and Yamux, build the bridge below and append `--libp2p build/libp2p-peer` to the Python command.
 
 ## Independent libp2p transport check
 

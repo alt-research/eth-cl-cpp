@@ -127,6 +127,8 @@ Use [`light --source URL` or `light --ssz-source URL`](docs/LIGHT-JSON.md#sync-f
 
 Add [`--out checkpoint.ssz`](docs/LIGHT-JSON.md#save-a-verified-checkpoint) immediately after the URL to save the finalized post-block state. The source must expose that state by root. The client verifies the state against the selected light header before creating the file.
 
+Use [`light --stream-socket PATH`](docs/LIGHT-REQ.md#sync-over-negotiated-streams) with a local peer or transport bridge. The C++ client negotiates each of the four light client methods and verifies the returned SSZ-snappy chunks against the same trust anchor and clock. State downloads require the HTTP interface.
+
 ## Replay a saved Rattle branch
 
 ```sh
