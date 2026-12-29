@@ -18,18 +18,38 @@ struct FixtureStore {
 };
 } // namespace cl
 namespace {
+// The networking generator's helpers/gossip.py::get_filename commits to
+// the entire SSZ object. In particular, its block roots include the outer
+// signature, unlike the block identifiers in the fork-choice fixtures.
+void check_gossip_root(const Spec &s, const string &name, const string &kind, const auto &object) {
+    if (name != kind + "_" + hex(hash_tree_root(s, object)))
+        throw std::runtime_error("gossip fixture root mismatch: " + name);
+}
+
+template <class T>
+T gossip_fixture(const Spec &s, const fs::path &dir, const J &file, const string &kind) {
+    const auto &name = file.get_ref<const string &>();
+    auto object = load<T>(s, dir, name);
+    check_gossip_root(s, name, kind, object);
+    return object;
+}
+
 void gossip_case(const Spec &planned, const fs::path &dir, const J &meta) {
     auto s = planned;
     for (auto f : FORKS)
         if (s.has(f))
             s.epochs[usize(f)] = 0;
     auto &blocks = meta.at("blocks");
-    auto anchor = load<SignedBeaconBlock>(s, dir, blocks.at(0).at("block"));
+    auto block = [&](const J &item) {
+        return gossip_fixture<SignedBeaconBlock>(s, dir, item.at("block"), "block");
+    };
+    auto anchor = block(blocks.at(0));
     ForkChoice fc(s, load<BeaconState>(s, dir, "state"), anchor.message);
     Gossip gate(fc);
     auto syncing = [](const Spec &, const NewPayloadRequest &) { return Verdict{Verdict::Syncing}; };
-    for (auto &item : blocks) {
-        auto b = load<SignedBeaconBlock>(s, dir, item.at("block"));
+    for (usize j = 0; j < blocks.size(); ++j) {
+        const auto &item = blocks.at(j);
+        auto b = j ? block(item) : std::move(anchor);
         auto root = hash_tree_root(s, b.message);
         auto status = item.value("payload_status", string{});
         if (item.value("pending", "") == "true")
@@ -44,8 +64,11 @@ void gossip_case(const Spec &planned, const fs::path &dir, const J &meta) {
                                 start + (item.value("late", "") == "true" ? s.slot_duration_ms - 1 : 0));
             fc.block(b, true, syncing);
         }
-        if (item.contains("payload"))
-            fc.envelope(load<SignedExecutionPayloadEnvelope>(s, dir, item.at("payload")), true, syncing);
+        if (item.contains("payload")) {
+            auto payload = gossip_fixture<SignedExecutionPayloadEnvelope>(s, dir, item.at("payload"),
+                                                                          "execution_payload_envelope");
+            fc.envelope(payload, true, syncing);
+        }
         if (status == "VALID")
             fc.verdict(root, {Verdict::Valid});
         if (status == "INVALIDATED")
@@ -53,15 +76,14 @@ void gossip_case(const Spec &planned, const fs::path &dir, const J &meta) {
     }
     if (meta.contains("finalized_checkpoint")) {
         auto &cp = meta.at("finalized_checkpoint");
-        auto root = cp.contains("root")
-                        ? fixed(cp.at("root"))
-                        : hash_tree_root(s, load<SignedBeaconBlock>(s, dir, cp.at("block")).message);
+        auto root = cp.contains("root") ? fixed(cp.at("root")) : hash_tree_root(s, block(cp).message);
         FixtureStore::finalized(fc, {num(cp.at("epoch")), root});
     }
     if (meta.contains("seen_partial_data_column_headers"))
         for (auto &h : meta.at("seen_partial_data_column_headers"))
             gate.partial_header(fixed(h.at("block_root")),
-                                load<PartialDataColumnHeader>(s, dir, h.at("header")));
+                                gossip_fixture<PartialDataColumnHeader>(s, dir, h.at("header"),
+                                                                        "partial_data_column_header"));
     FixtureStore::restore(fc, planned);
     auto &messages = meta.at("messages");
     ensure(messages.is_array() && !messages.empty(), "missing gossip messages");
@@ -87,8 +109,9 @@ void gossip_case(const Spec &planned, const fs::path &dir, const J &meta) {
         };
         if (kind == "partial_data_column_sidecar") {
             // Partial reconstruction has a separate group ID supplied by the peer.
-            apply(load<PartialDataColumnSidecar>(s, dir, name),
-                  load<PartialDataColumnGroupId>(s, dir, item.at("group_id")),
+            apply(gossip_fixture<PartialDataColumnSidecar>(s, dir, item.at("message"), kind),
+                  gossip_fixture<PartialDataColumnGroupId>(s, dir, item.at("group_id"),
+                                                           "partial_data_column_group_id"),
                   num(item.at("column_index")), kzg());
         } else {
             using K = wire::Kind;
@@ -114,6 +137,9 @@ void gossip_case(const Spec &planned, const fs::path &dir, const J &meta) {
             if (type == K::Vote)
                 ensure(std::holds_alternative<SingleAttestation>(obj) == (kind == "single_attestation"),
                        "wrong vote schema");
+            // Even a deliberately invalid signature must match the published
+            // SSZ root. Keep this assertion outside apply's verdict handlers.
+            std::visit([&](const auto &x) { check_gossip_root(s, name, kind, x); }, obj);
             apply(obj, subnet, (type == K::Blob || type == K::Column) ? &kzg() : nullptr);
         }
         if (outcome != item.at("expected").get<string>())

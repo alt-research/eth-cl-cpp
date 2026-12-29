@@ -26,9 +26,12 @@ make -j6 all test
 tools/vectors.sh ../vectors
 JOBS=6 tools/check-release.sh build ../vectors/tests build/release
 build/branches ../vectors/tests minimal/izar/networking/gossip_beacon_block
+python3 -B tests/gossip_roots.py build/branches ../vectors/tests
 ```
 
 The [parallel release driver](DEVELOPMENT.md#scheduling-the-full-release) checks 121 group counts and records per-group time. The last argument to `tools/check-release.sh` can be a separate directory for the extracted compliance `tests` tree. Case errors are under the result directory in per-suite `.err` files. A test's BLS override, mock Engine verdict or supplied clock applies only within its fixture. The gossip runner separates errors decoding the input from the decision on the message. The light collector compares exact SSZ bytes and fork identifiers.
+
+The [networking generator](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/tests/core/pyspec/eth_consensus_specs/test/helpers/gossip.py#L215-L221) puts each object's full SSZ root in its filename. The [gossip runner](../tests/gossip.inc) now checks these roots before evaluating the expected verdict. The check includes the outer signature of a signed block. Fork choice still uses the unsigned block message root. The [negative test](../tests/gossip_roots.py) changes six filename roots in temporary copies of two Izar timelines while preserving the SSZ bytes. These extra checks are separate from the 3,629 release cases.
 
 ## Supplemental suites
 
