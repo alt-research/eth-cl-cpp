@@ -38,7 +38,7 @@ def server(args, data, genesis):
             secret = data / "jwt.hex"
             key = bytes.fromhex(secret.read_text().strip().removeprefix("0x"))
 
-            def get_block(label):
+            def get_block(label, *, allow_unset=False):
                 msg = enc(b'{"alg":"HS256","typ":"JWT"}') + b"." + enc(
                     json.dumps({"iat": int(time.time())}).encode())
                 token = msg + b"." + enc(hmac.digest(key, msg, "sha256"))
@@ -51,7 +51,11 @@ def server(args, data, genesis):
                     response = conn.getresponse()
                     require(response.status == 200, "cannot read execution chain")
                     result = json.loads(response.read())
-                    require(result["id"] == 1 and result.get("result"), "missing EL block " + label)
+                    require(result.get("id") == 1 and "result" in result and "error" not in result,
+                            "invalid EL block response for " + label)
+                    if allow_unset and label in ("safe", "finalized") and result["result"] is None:
+                        return None
+                    require(isinstance(result["result"], dict) and result["result"], "missing EL block " + label)
                     return result["result"]
                 finally:
                     conn.close()

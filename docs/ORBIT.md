@@ -17,7 +17,24 @@ A newer local build based on [eth-cpp at 5886ce0](https://github.com/jiayaoqijia
 
 The EL genesis sets `bogotaTime` to zero. An explicit `--bogota-time 0` requires V6 even when a server omits the method. The default for this specific Orb chain allows the original V5 engine. Method advertisement alone cannot determine a fork's activation time on other chains.
 
+### Native Bogota on Linux
+
+The Linux x86-64 dev VM passed 14 paired suites with [eth-cpp e56b96b](https://github.com/jiayaoqijia/eth-cpp/tree/e56b96b54fd0dca4d60ae068eca723c913e7ae96), built with `-DBOGOTA=OFF -DETHCPP_SCCACHE=ON` and run with `ETHCPP_NATIVE_BOGOTA=1`. The executable SHA-256 was `336bbde1f997ca76b7904b7d22b0ac4fad9cbffa6a1def53e8fbd555c94c3e7e`. Each suite used disposable storage and loopback RPC. The input prefix is the same public archive used by the V5 tests.
+
+Set `el` to the eth-cpp checkout and `cache` to the Orb prefix directory. Build the consensus runners with `make -j6 orb-tests`.
+
+```sh
+ETHCPP_NATIVE_BOGOTA=1 python3 -B tools/check-orb.py --build build \
+  --cache "$cache" --execution "$el/build/eth-cpp" --bogota \
+  --blob-fixture "$el/tests/blob.json" --devnet ../eth-cl-refs/devnet \
+  --jobs 3 --threads 3 --only orbit_engine branch_replay build_payload \
+  build_blob get_blobs availability_engine watch_retry orbit_pending \
+  orbit_follow attestation_engine self_build range_engine head_engine resume_engine
+```
+
 ### Follow and restart
+
+The slot 96 restart precedes a nonzero execution checkpoint. The test checks that the CL sent zero safe and finalized hashes. Older eth-cpp builds return the genesis block for both labels. A newer build returns JSON null for both until an explicit checkpoint arrives. The test preserves the exact representation across failed batches, rejects RPC errors and still requires concrete labels after finalization.
 
 After caching the inputs above, run these tests without external connections.
 

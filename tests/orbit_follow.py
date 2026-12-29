@@ -218,9 +218,16 @@ def check_prefetch(source, cmd, read, tmp):
     base[base.index("--archive-dir") + 1] = archive
 
     def labels():
-        return [read(tag)["hash"] for tag in ("latest", "safe", "finalized")]
+        # No nonzero checkpoint has reached the EL by slot 96. Older
+        # eth-cpp builds expose their startup anchor, newer builds return
+        # null. Preserve the distinction across failed or pending requests.
+        checkpoints = [read(tag, allow_unset=True) for tag in ("safe", "finalized")]
+        return [read("latest")["hash"]] + [block["hash"] if block is not None else None
+                                         for block in checkpoints]
 
     before = labels()
+    require(before[1:] in ([None, None], [EL_GENESIS, EL_GENESIS]), "unexpected EL checkpoint at slot 96")
+    print("EL checkpoint tags at slot 96", "unset" if before[1] is None else "genesis", flush=True)
 
     def replay(width, fault=None, error=None):
         probe = source.probe = EnvelopeProbe(width, port, fault)
@@ -403,6 +410,10 @@ def run(args, tmp):
                     # A terminal bid lacks a canonical child. Its verified
                     # envelope may be imported, but it must not become head.
                     latest = read("latest")
+                    if end == 96:
+                        zero = "0x" + "00" * 32
+                        require(f"execution_head {latest['hash']} safe {zero} finalized {zero}"
+                                in result.splitlines(), "unexpected checkpoint mapping at slot 96")
                     require(f"execution_head {latest['hash']} " in result and
                             latest["hash"] == rows[-1][4] == rows[-2][3] and
                             int(latest["number"], 16) == int(rows[-1][2]) - 1,

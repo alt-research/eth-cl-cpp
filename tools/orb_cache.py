@@ -65,12 +65,24 @@ def vectors(base, name):
             raise ValueError(f"no vector dependency list for {name}")
 
 
+def missed_inputs(directory):
+    for slot in (8415, 8447):
+        yield directory / f"state-{slot}.ssz"
+    for slot in range(8415, 8419):
+        yield directory / f"header-{slot}.json"
+        if slot != 8416:
+            for kind in ("blocks", "envelopes", "columns"):
+                yield directory / kind / f"{slot}.ssz"
+
+
 def inputs(args, name, cmd, binaries):
     yield from binaries
     for path in cmd:
         if not isinstance(path, Path):
             continue
-        if name in COLUMN_FILES and path in (args.columns, args.deposit, args.selection):
+        if name == "branch_missed" and path == args.missed:
+            yield from missed_inputs(path)
+        elif name in COLUMN_FILES and path in (args.columns, args.deposit, args.selection):
             yield from column_inputs(args, name)
         elif path == args.cache:
             if name in COLUMN_FILES:
@@ -161,7 +173,8 @@ def fingerprints(args, tasks):
     result = {}
     for name, cmd, binaries in tasks:
         files = bundle(inputs(args, name, cmd, binaries))
-        result[name] = sha256(encode([name, list(map(str, cmd)), settings, files])).hexdigest()
+        mode = os.environ.get("ETHCPP_NATIVE_BOGOTA") if args.execution in cmd else None
+        result[name] = sha256(encode([name, list(map(str, cmd)), settings, mode, files])).hexdigest()
     return result
 
 

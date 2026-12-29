@@ -15,7 +15,7 @@ build/beacon-forks --config "$cache/config.yaml" --events build/one-slot.events 
   --assume-available --assume-valid "$cache/check-8096.ssz"
 ```
 
-A checkpoint is a trusted post-state at a nonzero epoch boundary with a block at that slot. The runner verifies the supplied block against the checkpoint header, execution payload or bid, state root and proposer signature. It treats the anchor as justified and finalized for this replay. Starting from genesis replaces the two anchor options with `--genesis-state-root ROOT`, supplies the genesis SSZ as the positional argument and starts at slot 1.
+A checkpoint is a trusted state at a nonzero epoch boundary. Normally the signed block and its post-state both belong to that slot. The runner verifies the supplied block against the checkpoint header, execution payload or bid, state root and proposer signature. It treats the anchor as justified and finalized for this replay. Starting from genesis replaces the two anchor options with `--genesis-state-root ROOT`, supplies the genesis SSZ as the positional argument and starts at slot 1.
 
 | Fork | Start | Execution inputs | Availability |
 | --- | --- | --- | --- |
@@ -24,6 +24,14 @@ A checkpoint is a trusted post-state at a nonzero epoch boundary with a block at
 | Izar | Genesis or checkpoint | For a checkpoint, start the log with its signed envelope. | Assumed or checked from saved columns |
 
 One run uses a single fork's schema. It rejects events beyond an upgrade and delayed objects from another fork. To test a boundary, use `beacon blocks` to apply the transition and start another store from the trusted boundary block and state. This resets fork-choice history.
+
+## Missed epoch boundary
+
+Supply the advanced state as the positional argument and its trusted root with `--anchor-state-root`. The earlier signed block belongs in `--anchor-block` and its immediate post-state in `--post-block-state`. Both slots must use the same fork. The gap is limited to the smaller of 8,192 slots and the block root history.
+
+The runner verifies the earlier block and its post-state, advances through every skipped slot and compares the resulting root to the trusted boundary. The clock, justification and finalization start at the boundary. The block keeps its own post-state for signatures, sidecar checks and the reported `state` and `head_slot`. Its first observation can therefore have a later `slot` than `head_slot`. A terminal target always identifies the selected block and its post-state.
+
+Start the log at the boundary slot. On Gloas and Izar, supply the earlier signed envelope before the first observation. Fulu authenticates the embedded payload. Later block events must have a block slot strictly after the boundary. The devnet tests advance the signed Fulu slot 7 and Gloas slot 23 states past synthetic gaps. They also reject a restart across the Fulu to Gloas upgrade.
 
 ## Event log
 
@@ -38,7 +46,7 @@ Each line has a decimal receipt slot, milliseconds into the slot, and an operati
 | `slashing` | Attester slashing |
 | `observe` | No file. Record selected head, unsigned vote and execution labels |
 
-The log accepts at most 8 MiB, 65,536 events, 4,096 bytes per line and 8,192 consecutive slots. Decoded event inputs and column responses share a 1 GiB budget. The initial state is limited to 128 MiB. The retained entry limit is the lesser of 256 and 2 GiB divided by the uncompressed initial state size. This estimate cannot bound process RSS. An observation that lacks a selected execution payload timestamp fails, including when the only available hash is from EL genesis.
+The log accepts at most 8 MiB, 65,536 events, 4,096 bytes per line and 8,192 consecutive slots. Decoded event inputs and column responses share a 1 GiB budget. Each input state is limited to 128 MiB. For the retained entry limit, divide 2 GiB by the larger input state size, reserve one entry for a missed boundary if applicable, then cap the count at 256. This estimate cannot bound process RSS. An observation that lacks a selected execution payload timestamp fails, including when the only available hash is from EL genesis.
 
 ## Trust and output
 
@@ -84,3 +92,16 @@ python3 -B tests/branch_columns.py build/beacon-forks --config "$config" --state
 ```
 
 Append `--execution "$el" --genesis "$genesis" --seed build/orb-seed/chain.sqlite` to run against a temporary copy of the closed eth-cpp seed at height 7946. With an incorrect terminal proof the Engine received 29 payloads and no fork-choice update. The valid replay checked 1,792 sidecars for 217 blobs, submitted 30 payloads and sent one update. After restart the latest, safe and finalized heights were 7976, 7973 and 7946. This test anchors finality at slot 8384.
+
+### Public Orb gap at slot 8416
+
+The finalized block at 8417 extends 8415 directly. The public slot 8447 state independently records the repeated block root at 8416 and the new state root after the epoch transition. The [test](../tests/branch_missed.py) reconstructs the 8416 state from 8415, checks all four historical commitments and compares the two replay starts through 8418. A control changes an older history entry and pins the altered state's own root. The replay rejects it because the signed post-state cannot reproduce it.
+
+Use the saved public `state-8415.ssz` and `state-8447.ssz` checkpoints in a capture directory named by `missed`. Preserve the [header](https://beacon.orb-devnet-1.ethpandaops.io/eth/v1/beacon/headers/8417) responses as `header-SLOT.json` for 8415 through 8418, including the JSON 404 at 8416. For slots 8415, 8417 and 8418, save the uncompressed block, envelope and data columns 0 through 63 by beacon block root as `blocks/SLOT.ssz`, `envelopes/SLOT.ssz` and `columns/SLOT.ssz`. The test pins input digests, validates the headers and checks the column contents after ordering by index. A historical node may have pruned these inputs.
+
+```sh
+python3 -B tests/branch_missed.py build/beacon-forks build/beacon \
+  --config "$config" --fixture "$missed" --setup .deps/c-kzg/src/trusted_setup.txt
+```
+
+The standalone test assumes valid execution. Append `--missed-fixture "$missed" --beacon build/beacon` to the paired 8384 command to extend the same disposable eth-cpp database. This restart verified 192 sidecars for 27 blobs, submitted the known payload at 8415 and the new payloads at 8417 and 8418, then issued one Bogota fork-choice update. After another restart, the canonical hashes and parents at heights 7976 through 7978 matched the envelopes. The latest, safe and finalized heights were 7978, 7975 and 7975. The trusted checkpoint sets this replay's finality floor.

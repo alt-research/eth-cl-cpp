@@ -306,6 +306,43 @@ def registry_limits(state):
 lookahead_path = "v1/beacon/states/head/proposer_lookahead"
 sync_path = "v1/beacon/states/head/sync_committees"
 builders_path = "v1/beacon/states/head/builders"
+proposer_v2 = "v2/validator/duties/proposer/"
+
+
+def scheduled_proposers(fork, state, slots):
+    # Decode the two epochs and the corresponding keys straight from SSZ.
+    # Heze drops the Eth1 fields. Izar also drops both sync committees and
+    # stores a version byte before each 40-byte proposer key.
+    history, mixes, seats = (64, 64, 32) if slots == 8 else (8192, 65536, 512)
+    heze, izar = fork in ("heze", "izar"), fork == "izar"
+    reg = 176 + history * 64 + 4 + (0 if heze else 84)
+    validators = int.from_bytes(state[reg:reg+4], "little")
+    balances = int.from_bytes(state[reg+4:reg+8], "little")
+    width = 150 if izar else 121
+    first_sync = reg + 8 + mixes * 32 + history * 8 + 8 + 1 + 3 * 40 + 4
+    execution = first_sync + (0 if izar else 2 * (seats + 1) * 48)
+    # Execution header offset or latest hash, withdrawal cursors and history,
+    # optional deposit start index, churn fields and three pending queues.
+    start = execution + (4 if fork == "fulu" else 32) + 20 + (0 if heze else 8) + 5 * 8 + 3 * 4
+    first = int.from_bytes(state[40:48], "little") // slots * slots
+    rows = []
+    for pos in range(start, start + 16 * slots, 8):
+        index = int.from_bytes(state[pos:pos+8], "little")
+        at = validators + index * width
+        assert at + width <= balances
+        key = state[at+1:at+41] if izar else state[at:at+48]
+        rows.append(dict(slot=str(first + len(rows)), validator_index=str(index), pubkey=hexstr(key)))
+    return rows
+
+
+def signed_proposers(rows, blocks):
+    expected = {int(row["slot"]): int(row["validator_index"]) for row in rows}
+    assert blocks
+    for path in blocks:
+        raw = path.read_bytes()
+        at = int.from_bytes(raw[:4], "little")
+        slot = int.from_bytes(raw[at:at+8], "little")
+        assert expected[slot] == int.from_bytes(raw[at+8:at+16], "little")
 
 
 def lookahead(fork, epoch, state, slots=8):
@@ -315,8 +352,25 @@ def lookahead(fork, epoch, state, slots=8):
     for key in ("execution_optimistic", "finalized"):
         assert obj[key] == meta[key]
     assert len(obj["data"]) == 2 * slots
-    proposals = data(f"validator/duties/proposer/{epoch}")
-    assert obj["data"][:slots] == [row["validator_index"] for row in proposals]
+    proposals = scheduled_proposers(fork, state, slots)
+    assert obj["data"] == [row["validator_index"] for row in proposals]
+    assert data(f"validator/duties/proposer/{epoch}") == proposals[:slots]
+    for offset in (0, 1):
+        selected = epoch + offset
+        # V2 depends on the block immediately before the preceding epoch.
+        # The genesis state has no block root in its history ring yet.
+        if int.from_bytes(state[40:48], "little"):
+            decision = max(0, (selected - 1) * slots - 1)
+            at = 176 + 32 * (decision % (64 if slots == 8 else 8192))
+            anchor = hexstr(state[at:at+32])
+        else:
+            anchor = header_root(dict(slot=0, proposer_index=0, parent_root=zero,
+                                      state_root=meta["data"]["root"], body_root=hexstr(state[144:176])))
+        expected = proposals[offset * slots:(offset + 1) * slots]
+        assert request(proposer_v2 + str(selected))[0] == {
+            "dependent_root": anchor, "execution_optimistic": meta["execution_optimistic"], "data": expected}
+    request(f"v1/validator/duties/proposer/{epoch+1}", 400)
+    request(proposer_v2 + str(epoch+2), 400)
     raw = b"".join(uint64(v) for v in obj["data"])
     assert raw in state
     body, headers = request(lookahead_path, Accept=binary_type)
@@ -326,6 +380,7 @@ def lookahead(fork, epoch, state, slots=8):
     request(lookahead_path + "?epoch=0", 400)
     request(lookahead_path, 406, Accept="text/plain")
     request(lookahead_path.replace("head", zero, 1), 404)
+    return proposals[slots:]
 
 
 sync_duty = "v1/validator/duties/sync/"
@@ -916,8 +971,15 @@ def duty_rejections():
     for method in ("GET", "HEAD", "PUT"):
         assert request(path, 405, method)[1]["Allow"] == "POST"
     request("v1/validator/duties/proposer/5", 400)
+    upcoming = proposer_v2 + "5"
+    _, headers = request(upcoming, method="HEAD")
+    assert headers["Content-Length"] == request(upcoming)[1]["Content-Length"]
+    assert request(upcoming, 405, "POST")[1]["Allow"] == "GET, HEAD"
+    request(upcoming, 406, Accept=binary_type)
+    request(upcoming + "?query=y", 400)
     for epoch in ("3", "6", "4?query=y", "-1", "18446744073709551616"):
         request(f"v1/validator/duties/proposer/{epoch}", 400)
+        request(proposer_v2 + epoch, 400)
         attesters(epoch, [0], 400)
     attesters(4, [0], 406, Accept="application/octet-stream")
     attesters(4, [0], 415, **{"Content-Type": "text/plain"})
@@ -948,7 +1010,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
 with serve("--state-root", genesis_root, start) as port:
     minimal_duties(0, start.read_bytes())
-    lookahead("fulu", 0, start.read_bytes())
+    initial_rows = lookahead("fulu", 0, start.read_bytes())
+    signed_proposers(initial_rows, [capture / f"blocks/{i:08}.ssz" for i in range(8, 16)])
     attestation_data(0)
     sync_committees(0, start.read_bytes())
     post(sync_rewards_path + "head", [], 404)
@@ -1374,6 +1437,24 @@ if args.replay_fork:
         middle, end = root / "middle.ssz", root / "end.ssz"
         blocks = [capture / f"blocks/{i:08}.ssz" for i in range(1, 40)]
         replay_archive(root, config, start, middle, capture / "envelopes", blocks[:15])
+        # The Fulu vector survives activation of Gloas. Check every slot
+        # against the signed blocks, including the first one at the fork.
+        last_fulu = blocks[14].read_bytes()
+        at = int.from_bytes(last_fulu[:4], "little")
+        with serve("--state-root", hexstr(last_fulu[at+48:at+80]), middle) as port:
+            transition = lookahead("fulu", 1, middle.read_bytes())
+            signed_proposers(transition, blocks[15:23])
+        # Pin a deliberately malformed checkpoint so rejection must come
+        # from the second epoch's out-of-bounds index, not the root check.
+        bad = root / "invalid-lookahead.ssz"
+        raw = bytearray(middle.read_bytes())
+        at = raw.index(b"".join(uint64(r["validator_index"]) for r in transition))
+        raw[at:at+8] = uint64(256)
+        bad.write_bytes(raw)
+        summary = subprocess.check_output([build / "beacon", "state", "--config", config, bad],
+                                          text=True, timeout=30)
+        invalid_root = summary.split("state_root ")[1].split()[0]
+        assert b"invalid proposer lookahead index" in reject("--state-root", invalid_root, bad)
         replay_archive(root, config, middle, end, capture / "envelopes", blocks[15:])
         assert end.read_bytes() == before.read_bytes()
         first, second = sorted((root / "archive/ranges").iterdir())
@@ -1513,6 +1594,9 @@ if args.archive_orb:
                    "--archive-state-root", "0xa038524f38d56a06b648f04de301ab7cecb7ec4f6b678cb6400021dda502e9d8",
                    "--archive-head-root", "0x3b7a984797e8ddf3960c80335a5e7e9eaafe65b73ace9c0964bf94d02a9e205c",
                    "--archive-range", directory, end) as port:
+            upcoming = lookahead("izar", 0, end.read_bytes(), 32)
+            signed_proposers(upcoming, [path for i in range(32, 64)
+                                        if (path := source / f"blocks/{i}.ssz").is_file()])
             parent = archived_block(21, blocks[-2].read_bytes(), "izar", False)
             child = archived_block(23, blocks[-1].read_bytes(), "izar", False)
             assert child == data("beacon/headers/head")
@@ -1536,6 +1620,7 @@ if args.archive_orb:
                    "--archive-state-root", "0xa038524f38d56a06b648f04de301ab7cecb7ec4f6b678cb6400021dda502e9d8",
                    "--archive-head-root", "0xb892d42fd81e3d815c565f267b9e7fbaa661fb6d8f633c48124c36f9ea9e6a51",
                    "--archive-range", first, "--archive-range", second, last) as port:
+            lookahead("izar", 4, last.read_bytes(), 32)
             archived_envelope(source, 64, "izar", True, "finalized")
             archived_envelope(source, 130, "izar", False)
             for missed in ("131", "132"):
@@ -1764,6 +1849,8 @@ if args.refs:
                     lookahead(fork, 0, raw)
                 else:
                     request(lookahead_path, 400)
+                    assert request(proposer_v2 + "0")[0] == proposals
+                    request(proposer_v2 + "1", 400)
                 if fork in ("gloas", "heze", "izar"):
                     builder_checks(fork, raw)
                     builder_queues(fork, raw)
@@ -1783,6 +1870,13 @@ if args.refs:
                 assert sorted(int(d["validator_index"]) for d in votes["data"]) == list(range(64))
                 assert all(len(d["pubkey"]) == (82 if fork == "izar" else 98)
                            for d in proposals["data"] + votes["data"])
+            if fork == "heze":
+                # A pre-upgrade BLS schedule cannot supply the new Izar keys.
+                preset.write_text(schedule.replace(f"IZAR_FORK_EPOCH: {2**64 - 1}", "IZAR_FORK_EPOCH: 1"))
+                with serve("--state-root", trusted, state_path) as port:
+                    assert request(proposer_v2 + "0")[0] == proposals
+                    request(proposer_v2 + "1", 400)
+                preset.write_text(schedule)
             path = args.refs / "vectors/tests/minimal" / fork
             blocks_path = path / "sanity/blocks/pyspec_tests/attestation"
             with serve("--state-root", block_roots[fork], "--block", blocks_path / "blocks_1.ssz_snappy",

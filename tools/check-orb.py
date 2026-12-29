@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory(prefix="orb-cache-import-") as prefix:
     previous_prefix = sys.pycache_prefix
     try:
         sys.pycache_prefix = prefix
-        from orb_cache import COLUMN_FILES, COLUMN_VECTORS, column_inputs, selected as run_selected
+        from orb_cache import COLUMN_FILES, COLUMN_VECTORS, column_inputs, missed_inputs, selected as run_selected
     finally:
         sys.pycache_prefix = previous_prefix
 
@@ -126,6 +126,10 @@ def suites(args):
     if (anchor and anchor.is_file()) or "branch_siblings" in selected:
         tasks.append(("branch_siblings", [args.build / "beacon-forks", "--cache", args.siblings,
                                           "--anchor-block", anchor]))
+    if args.missed or "branch_missed" in selected:
+        tasks.append(("branch_missed", [args.build / "beacon-forks", beacon,
+                                        "--config", args.cache and args.cache / "cl/config.yaml",
+                                        "--fixture", args.missed, "--setup", args.setup]))
     if args.bogota or "build_payload" in selected:
         tasks.append(("build_payload", [beacon, args.build / "build-payload",
                                         args.execution, *cache, "--proposal", args.build / "izar-proposal"]))
@@ -144,7 +148,7 @@ def suites(args):
         if None in argv:
             raise ValueError(f"{name} is missing a required fixture or executable argument")
         for flag in ("cache", "devnet", "snapshot", "ptc", "next", "vectors",
-                     "columns", "selection", "siblings", "deposit"):
+                     "columns", "selection", "siblings", "deposit", "missed"):
             path = getattr(args, flag)
             if path in argv and not path.is_dir():
                 raise ValueError(f"{name} needs --{flag} directory {path}")
@@ -152,6 +156,10 @@ def suites(args):
             raise ValueError(f"{name} needs directory {minimal}")
         if name in COLUMN_FILES:
             for path in column_inputs(args, name):
+                if not path.is_file():
+                    raise ValueError(f"{name} needs file {path}")
+        if name == "branch_missed":
+            for path in (args.cache / "cl/config.yaml", args.setup, *missed_inputs(args.missed)):
                 if not path.is_file():
                     raise ValueError(f"{name} needs file {path}")
         if name in NATIVE:
@@ -170,7 +178,7 @@ def suites(args):
                 bins.append(args.build / "light")
                 if args.libp2p:
                     bins.append(args.libp2p)
-        elif name in ("proposal_cli", "izar_envelope", "branch_devnet"):
+        elif name in ("proposal_cli", "izar_envelope", "branch_devnet", "branch_missed"):
             bins = argv[:2]
         elif name == "build_payload":
             bins = [*argv[:2], args.build / "izar-proposal"]
@@ -295,6 +303,7 @@ def main():
                         help="public Orb slots 8032–8033 column selection capture")
     parser.add_argument("--deposit", type=Path, help="public Orb 7813–7815 deposit inclusion capture")
     parser.add_argument("--siblings", type=Path, help="public Orb 8096–8128 sibling branch capture")
+    parser.add_argument("--missed", type=Path, help="public Orb missed-boundary capture at 8416")
     parser.add_argument("--libp2p", type=Path, help="interpose the independent Go test transport")
     parser.add_argument("--bogota", action="store_true", help="add the V6 payload construction suite")
     parser.add_argument("--blob-fixture", type=Path, help="add build, retrieval and availability suites using this pinned JSON")

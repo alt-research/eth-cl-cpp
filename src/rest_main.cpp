@@ -375,8 +375,9 @@ struct Snapshot {
         std::vector<Ptc> slots;
     };
     std::vector<PayloadEpoch> payload_epochs;
-    Root attester_anchor, proposer_anchor;
-    Json proposers = Json::array();
+    Root attester_anchor, proposer_anchor, proposer_v2_anchor;
+    Json proposers;
+    std::optional<Json> next_proposers;
     Snapshot(Spec s, const fs::path &path, const Root &expected, const fs::path &block_path,
              const std::optional<ArchiveInput> &history)
         : spec(s), state_bytes(read_file(path)) {
@@ -526,18 +527,36 @@ struct Snapshot {
         };
         attester_anchor = before(saturating_sub(epoch, spec.min_seed_lookahead));
         proposer_anchor = before(epoch);
-        for (u64 i = 0; i < spec.slots_per_epoch; ++i) {
-            auto current = add(start, i);
-            auto id = step.proposer_at(current);
-            proposers.push_back({{"slot", to_string(current)},
-                                 {"validator_index", to_string(id)},
-                                 {"pubkey", public_key(step.validator(id))}});
-        }
-        index_assignments(step, epoch, current_assignments);
+        // V2 depends on the block before the previous epoch. For a request
+        // for next epoch that is the current V1 anchor, even after missed slots.
+        proposer_v2_anchor = spec.has(Fork::Fulu) ? before(step.previous_epoch()) : attester_anchor;
+        auto schedule = [&](u64 first) {
+            auto rows = Json::array();
+            for (u64 i = 0; i < spec.slots_per_epoch; ++i) {
+                const auto at = add(first, i);
+                const auto id = step.proposer_at(at);
+                rows.push_back({{"slot", to_string(at)},
+                                {"validator_index", to_string(id)},
+                                {"pubkey", public_key(step.validator(id))}});
+            }
+            return rows;
+        };
         const auto next = add(epoch, 1);
-        // The first Izar epoch gets new keys and a new attesting set at the fork.
-        if (next < spec.unsupported_epoch && next != spec.start_of(Fork::Izar) &&
-            step.knows_committees(next) &&
+        // Gloas and Heze keep the lookahead. Izar rebuilds it with a new
+        // validator registry, public keys and attesting sets at activation.
+        const bool known_next = next < spec.unsupported_epoch && next != spec.start_of(Fork::Izar);
+        if (spec.has(Fork::Fulu)) {
+            ensure(state.proposer_lookahead.size() ==
+                       multiply(add(spec.min_seed_lookahead, 1), spec.slots_per_epoch),
+                   "invalid proposer lookahead length");
+            for (auto id : state.proposer_lookahead)
+                ensure(id < state.validators.size(), "invalid proposer lookahead index");
+            if (known_next && spec.min_seed_lookahead && proposer_anchor != Root{})
+                next_proposers = schedule(step.start_of(next));
+        }
+        proposers = schedule(start);
+        index_assignments(step, epoch, current_assignments);
+        if (known_next && step.knows_committees(next) &&
             (!spec.has(Fork::Izar) ||
              state.attesting_sets.at(remainder(next, spec.attesting_set_epochs)).epoch == next))
             index_assignments(step, next, next_assignments.emplace());
@@ -628,10 +647,15 @@ struct Snapshot {
         return Response::json(
             {{"dependent_root", hex(anchor)}, {"execution_optimistic", optimistic}, {"data", rows}});
     }
-    void check_epoch(const Request &req, string_view route) const {
-        ensure(req.query.empty() &&
-                   decimal(req.path.substr(route.size())) == slot / spec.slots_per_epoch,
-               "only the checkpoint epoch is available");
+    Response proposer_duties(const Request &req, string_view route) const {
+        ensure(req.query.empty(), "unexpected proposer duties query");
+        const auto epoch = decimal(req.path.substr(route.size()));
+        const auto current = slot / spec.slots_per_epoch;
+        if (epoch == current)
+            return duties(route == proposer_route ? proposer_anchor : proposer_v2_anchor, proposers);
+        ensure(route == proposer_v2_route && epoch == current + 1 && next_proposers,
+               "unavailable proposer epoch");
+        return duties(proposer_anchor, *next_proposers);
     }
     std::vector<u64> duty_indices(string_view body, usize limit) const {
         body = trim(body);
@@ -1791,12 +1815,9 @@ struct Snapshot {
         }
         if (!req.accepts("application/json"))
             return Response::error(406, "Request application/json");
-        for (auto route : {proposer_route, proposer_v2_route}) {
-            if (path.starts_with(route)) {
-                check_epoch(req, route);
-                return duties(route == proposer_route ? proposer_anchor : attester_anchor, proposers);
-            }
-        }
+        for (auto route : {proposer_route, proposer_v2_route})
+            if (path.starts_with(route))
+                return proposer_duties(req, route);
         if (path == "/eth/v1/node/version")
             return Response::json({{"data", {{"version", "eth-cl-cpp/0.1.0 (checkpoint)"}}}});
         if (path == "/eth/v1/node/syncing") {

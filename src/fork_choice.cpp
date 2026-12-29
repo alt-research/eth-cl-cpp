@@ -37,6 +37,38 @@ ForkChoice::ForkChoice(const Spec &s, BeaconState state, const BeaconBlock &anch
     index.emplace(root, 0);
     confirmation_ = {finalized_, finalized_, finalized_, root, root, root, {}};
 }
+ForkChoice::ForkChoice(const Spec &s, BeaconState boundary, const BeaconBlock &anchor, BeaconState post)
+    : ForkChoice(s, std::move(boundary), anchor) {
+    auto &entry = entries.front();
+    const auto &st = entry.state;
+    ensure(s.has(Fork::Fulu) && anchor.slot && st.slot > anchor.slot &&
+               st.slot % s.slots_per_epoch == 0 &&
+               st.slot - anchor.slot <= std::min<u64>(8192, s.slots_per_historical_root) &&
+               s.fork_at(epoch(anchor.slot)) == s.fork && s.fork_at(epoch(st.slot)) == s.fork,
+           "expected a missed epoch boundary");
+    if (split())
+        ensure(st.latest_execution_payload_bid.block_hash != st.latest_block_hash &&
+                   post.latest_execution_payload_bid.slot == anchor.slot &&
+                   post.latest_execution_payload_bid == anchor.body.signed_execution_payload_bid.message,
+               "expected a pending bid after missed slots");
+    else
+        ensure(post.latest_execution_payload_header ==
+                   execution_header(s, anchor.body.execution_payload),
+               "anchor execution header mismatch");
+    ensure(post.slot == anchor.slot && post.latest_block_header.slot == anchor.slot &&
+               post.latest_block_header.state_root == Root{} &&
+               hash_tree_root(s, post) == anchor.state_root &&
+               latest_root(s, post, anchor.state_root) == entry.root,
+           "wrong post-block state");
+    // The boundary header commits to the post, but does not authenticate
+    // the intervening state changes. Reproduce them once in the checkpoint
+    // cache. Envelope signatures and sidecars still use the earlier post.
+    const auto trusted = hash_tree_root(s, st);
+    entry.state = std::move(post);
+    ensure(hash_tree_root(s, checkpoint(finalized_)) == trusted,
+           "post-block state does not reproduce checkpoint");
+    restored = finalized_;
+}
 usize ForkChoice::find(const Root &root) const {
     auto it = index.find(root);
     ensure(it != index.end(), "unknown beacon block");
@@ -195,6 +227,12 @@ BeaconState &ForkChoice::checkpoint(const Checkpoint &cp) {
     }
     return it->second;
 }
+BeaconState &ForkChoice::transition_state(usize i) {
+    auto &e = entries[i];
+    if (restored && *restored == finalized_ && e.root == restored->root)
+        return checkpoint(*restored);
+    return e.state;
+}
 void ForkChoice::update(Checkpoint j, Checkpoint f) {
     advance(justified_, j);
     advance(finalized_, f);
@@ -228,7 +266,7 @@ void ForkChoice::slash(const AttesterSlashing &slashing) {
     auto &b = slashing.attestation_2;
     ensure(is_slashable_data(a.data, b.data), "not conflicting votes");
     Shared shared;
-    Step st(spec, entries[find(justified_.root)].state, shared);
+    Step st(spec, transition_state(find(justified_.root)), shared);
     st.check_indexed_attestation(a);
     st.check_indexed_attestation(b);
     st.settle();
@@ -318,7 +356,7 @@ void ForkChoice::block(const SignedBeaconBlock &signed_block, bool available,
         ensure(!kind || prev.payload, "missing parent payload");
     }
     Shared cache;
-    auto state = prev.state;
+    auto state = transition_state(parent);
     Step transition(spec, state, cache);
     transition.apply(signed_block);
     bool syncing = false;
@@ -729,8 +767,9 @@ AttestationData ForkChoice::attestation_data() {
     const auto i = best(), kind = status(i);
     const auto &e = entries[i];
     ensure(!e.invalid && scores[i].viable[kind] && e.root != Root{}, "no viable attestation head");
-    ensure(e.slot <= e.state.slot && e.state.slot <= current &&
-               current - e.state.slot <= spec.slots_per_historical_root,
+    const auto &st = transition_state(i);
+    ensure(e.slot <= st.slot && st.slot <= current &&
+               current - st.slot <= spec.slots_per_historical_root,
            "attestation head outside history");
 
     // A same-slot vote supports the pending node, even if its envelope arrived.
@@ -741,18 +780,17 @@ AttestationData ForkChoice::attestation_data() {
 
     // Only epoch transitions can change the source during skipped slots. Avoid
     // copying the head on the regular path, including skips within its epoch.
-    auto source = e.state.current_justified_checkpoint;
-    if (e.state.slot < boundary) {
-        auto advanced = e.state;
+    auto source = st.current_justified_checkpoint;
+    if (st.slot < boundary) {
+        auto advanced = st;
         Shared shared;
         Step(spec, advanced, shared).process_slots(boundary);
         source = advanced.current_justified_checkpoint;
     }
     Root target = e.root;
     if (e.slot > boundary) {
-        ensure(e.state.slot - boundary <= spec.slots_per_historical_root,
-               "epoch boundary outside history");
-        target = e.state.block_roots.at(boundary % spec.slots_per_historical_root);
+        ensure(st.slot - boundary <= spec.slots_per_historical_root, "epoch boundary outside history");
+        target = st.block_roots.at(boundary % spec.slots_per_historical_root);
     }
     ensure(target != Root{} && source.epoch <= target_epoch, "invalid attestation checkpoints");
     return {current, u64(full), e.root, source, {target_epoch, target}};

@@ -72,6 +72,7 @@ class ForkChoice {
     std::vector<Message> messages;
     std::vector<Scores> scores;
     Checkpoint future_j{}, future_f{}, justified_{}, finalized_{};
+    std::optional<Checkpoint> restored;
     u64 origin, now, per_slot = 0;
     usize boosted = none;
     bool dirty = true;
@@ -84,6 +85,7 @@ class ForkChoice {
     bool split() const { return spec.has(Fork::Gloas); }
     bool descends(usize, const Checkpoint &) const;
     BeaconState &checkpoint(const Checkpoint &);
+    BeaconState &transition_state(usize);
     void update(Checkpoint, Checkpoint);
     void record(Entry &, u64, const PayloadAttestationData &);
     void stop(const AttesterSlashing &);
@@ -99,6 +101,9 @@ class ForkChoice {
 
   public:
     ForkChoice(const Spec &, BeaconState, const BeaconBlock &);
+    // When the boundary slot was missed, the authenticated earlier post
+    // remains the block's state(). The checkpoint sets the clock and epoch.
+    ForkChoice(const Spec &, BeaconState boundary, const BeaconBlock &, BeaconState post);
     usize size() const { return entries.size(); }
     // Keep the finalized block and its descendants. Defer if a required
     // checkpoint or confirmation would be lost or if the finalized block

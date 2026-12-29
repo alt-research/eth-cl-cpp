@@ -146,6 +146,15 @@ def paired(args, tmp, invoke, terminal, hashes):
                     (height == 7946 or block["parentHash"] == hashes[height - 7947]),
                     f"wrong canonical execution block at {height}")
     print("Verified Bogota retry and restart with latest 7976, safe 7973 and finalized 7946")
+    if args.missed_fixture:
+        # Continue on the same disposable database. The second run must
+        # revalidate the known 8415 payload from the earlier post-state.
+        from branch_missed import run as resume
+        missed = tmp / "missed"
+        missed.mkdir()
+        extension = argparse.Namespace(**vars(args))
+        extension.fixture = args.missed_fixture
+        resume(extension, missed, paired_db=db)
 
 
 def run(args, tmp):
@@ -217,9 +226,13 @@ if __name__ == "__main__":
         parser.add_argument("--" + name, type=Path, required=True)
     for name in ("execution", "genesis", "seed"):
         parser.add_argument("--" + name, type=Path)
+    parser.add_argument("--missed-fixture", type=Path, help="continue the paired run through Orb 8418")
+    parser.add_argument("--beacon", type=Path, help="beacon executable for the missed-boundary replay")
     parser.add_argument("--jobs", type=int, default=3, choices=range(1, 33))
     args = parser.parse_args()
     if len({bool(args.execution), bool(args.genesis), bool(args.seed)}) != 1:
         parser.error("supply --execution, --genesis and --seed together")
+    if bool(args.missed_fixture) != bool(args.beacon) or (args.missed_fixture and not args.execution):
+        parser.error("--missed-fixture and --beacon require a paired run and each other")
     with tempfile.TemporaryDirectory() as directory:
         run(args, Path(directory))

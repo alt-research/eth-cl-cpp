@@ -38,7 +38,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/states/{state_id}/committees` | Current or next epoch committees in slot and index order. Each `validators` array preserves committee position. |
 | `v1/beacon/states/{state_id}/randao` | State's RANDAO mix, optionally for a retained `epoch`. |
 | `v1/validator/attestation_data` | Historical JSON or SSZ at the exact checkpoint slot. An execution-optimistic head returns 503. |
-| `v1/validator/duties/proposer/{epoch}`, `v2/validator/duties/proposer/{epoch}` | All proposers for the checkpoint epoch. V1 uses the last block before this epoch. V2 uses the attester duty anchor. |
+| `v1/validator/duties/proposer/{epoch}`, `v2/validator/duties/proposer/{epoch}` | Both versions serve this epoch. V2 also serves the next epoch from Fulu when the lookahead covers it. |
 | `v1/validator/duties/attester/{epoch}` | POST decimal validator index strings for current or next epoch duties in slot, committee and position order. |
 | `v1/validator/duties/sync/{epoch}` | POST decimal validator index strings for all positions assigned to each participating validator in the current or following sync period. |
 | `v1/validator/duties/ptc/{epoch}` | POST unique validator index strings for payload timeliness duties in the previous, current or next epoch. |
@@ -211,6 +211,8 @@ curl -fsS -H 'Content-Type: application/json' --data '["10","27"]' \
 ```
 
 The [proposer lookahead](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/proposer_lookahead.yaml) contains the complete state vector starting at the checkpoint epoch's first slot. With the standard one-epoch lookahead the vector covers the current and following epochs. The response includes `Eth-Consensus-Version` with either decimal strings under JSON `data` or little-endian uint64 indices for `Accept: application/octet-stream`. Earlier forks than Fulu return 400.
+
+[Proposer duties V2](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/validator/duties/proposer.v2.yaml) use the last block before the epoch preceding the requested epoch. For next-epoch duties this is the same root as V1 uses for the current epoch. The server checks every validator index in the lookahead before listening. It returns 400 for next-epoch requests before Fulu, for a transition into Izar that rebuilds the validator registry and for an unsupported fork.
 
 The server computes the checkpoint epoch's attester assignments at startup. It also indexes the following epoch when the state determines the shuffle and membership. A pre-Izar checkpoint cannot predict the first Izar assignments. It indexes each validator's position in the shuffled committees. Proposer and attester responses use the state's execution optimism flag. Keys are 48-byte BLS public keys through Heze and 40-byte post-quantum keys on Izar. The attester dependent root comes from the last block before the epoch preceding the requested one. Both anchor calculations use the genesis block root on underflow.
 

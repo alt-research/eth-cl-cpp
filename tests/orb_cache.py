@@ -54,12 +54,13 @@ class OrbCache(unittest.TestCase):
         for name in ("check-orb.py", "orb_cache.py"):
             shutil.copyfile(SOURCE / name, self.root / "tools" / name)
         for name in ("network", "range_engine", "orbit_engine", "orb_missed_anchor", "column_sync",
-                     "backfill_cli", "backfill_peer",
+                     "backfill_cli", "backfill_peer", "branch_missed",
                      "deposit_check", "orbit_availability", "build_columns", "build_blob",
                      "range_light", "range_columns", "range_column_selection", "availability_engine"):
             (self.root / "tests" / (name + ".py")).write_text(DRIVER)
         for name in ("beacon", "range-sync", "light", "backfill", "eth-cpp", "libp2p-peer", "build-blob-test",
-                     "availability-engine-test", "column-sync", "deposit-check", "column-subset-test"):
+                     "availability-engine-test", "column-sync", "deposit-check", "column-subset-test",
+                     "beacon-forks"):
             binary = self.build / name
             binary.write_text("test")
             binary.chmod(0o755)
@@ -72,12 +73,12 @@ class OrbCache(unittest.TestCase):
                         "--execution", "bin/eth-cpp", "--libp2p", "bin/libp2p-peer",
                         "--setup", "setup", "--blob-fixture", "blob"]
 
-    def invoke(self, *names, executed=None, changed=True, options=(), code=0):
+    def invoke(self, *names, executed=None, changed=True, options=(), code=0, env=None):
         flags = ["--changed"] if changed else []
         cmd = [*self.command, *flags, *options, "--only", *names]
         trace = self.root / "runs"
         trace.write_text("")
-        proc = subprocess.run(cmd, cwd=self.root, text=True, stdout=subprocess.PIPE,
+        proc = subprocess.run(cmd, cwd=self.root, text=True, env=env, stdout=subprocess.PIPE,
                               stderr=subprocess.STDOUT, timeout=10)
         self.assertEqual(proc.returncode, code, proc.stdout)
         if executed is not None:
@@ -109,6 +110,33 @@ class OrbCache(unittest.TestCase):
         self.invoke(*names, changed=False, executed=names)
         self.invoke(*names, executed=names)
         self.invoke(*names, executed=[])
+
+    def test_execution_mode(self):
+        names = ("orbit_engine", "network")
+        for mode, expected in (("0", names), ("1", ["orbit_engine"]), ("1", [])):
+            self.invoke(*names, executed=expected, env=dict(os.environ, ETHCPP_NATIVE_BOGOTA=mode))
+
+    def test_missed_boundary(self):
+        folder = self.root / "missed"
+        folder.mkdir()
+        options = ("--missed", "missed")
+        names = ("branch_missed",)
+        self.assertIn("state-8415.ssz", self.invoke(*names, code=2, options=options))
+        for kind in ("blocks", "envelopes", "columns"):
+            (folder / kind).mkdir()
+            for n in (8415, 8417, 8418):
+                (folder / kind / f"{n}.ssz").touch()
+        for n in range(8415, 8419):
+            (folder / f"header-{n}.json").touch()
+        for n in (8415, 8447):
+            (folder / f"state-{n}.ssz").touch()
+        self.invoke(*names, options=options, executed=names)
+        (folder / "irrelevant").touch()
+        self.invoke(*names, options=options, executed=[])
+        for path in (folder / "header-8416.json", folder / "state-8447.ssz", folder / "columns/8417.ssz",
+                     self.build / "beacon", self.build / "beacon-forks", self.root / "setup"):
+            path.write_text("new")
+            self.invoke(*names, options=options, executed=names)
 
     def test_indirect_binaries_and_paths(self):
         names = ("head_engine", "orbit_engine", "build_blob", "availability_engine")

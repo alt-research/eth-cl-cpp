@@ -13,6 +13,7 @@ using namespace cl;
 namespace {
 constexpr auto usage = R"(beacon-forks --config FILE --events FILE
              (--genesis-state-root ROOT | --anchor-state-root ROOT --anchor-block FILE)
+             [--post-block-state FILE]
              --target-block-root ROOT --target-state-root ROOT
              (--assume-available | --require-columns SETUP --column-dir DIR)
              (--assume-valid | --engine http://127.0.0.1:PORT --jwt FILE [--bogota-time SEC])
@@ -24,6 +25,10 @@ Each line contains
   SLOT OFFSET_MS observe
 Start at slot 1 for Fulu or Izar genesis, or at a trusted epoch boundary
 block's slot with its signed block and post-state. Gloas requires a checkpoint.
+For a missed boundary, supply the trusted boundary state as
+STATE.ssz and its root with --anchor-state-root. Supply the earlier signed
+block with --anchor-block and its post-state with --post-block-state.
+Start the event log at the boundary slot. Reports refer to block post-states.
 Fulu carries execution in the signed block. For Gloas and Izar checkpoints,
 log the anchor envelope before observing. Only Izar supports --require-columns.
 End every contiguous slot with exactly one observation. Limit 8192 slots.
@@ -35,7 +40,7 @@ Reports appear after both terminal roots and any final Engine update pass.
 )";
 
 struct Args {
-    fs::path config, state_file, anchor_block, events, setup, column_dir;
+    fs::path config, state_file, anchor_block, post_block, events, setup, column_dir;
     Root anchor{}, block{}, state{};
     Options engine;
 };
@@ -80,6 +85,8 @@ Args parse(int argc, char **argv) {
             a.anchor = root(argv[i]);
         else if (flag == "--anchor-block")
             a.anchor_block = argv[i];
+        else if (flag == "--post-block-state")
+            a.post_block = argv[i];
         else if (flag == "--events")
             a.events = argv[i];
         else if (flag == "--require-columns")
@@ -103,6 +110,8 @@ Args parse(int argc, char **argv) {
     const auto checkpoint = flags.contains("--anchor-state-root");
     ensure(checkpoint == !a.anchor_block.empty() && checkpoint != flags.contains("--genesis-state-root"),
            "supply --genesis-state-root or both --anchor-state-root and --anchor-block");
+    ensure(a.post_block.empty() || checkpoint,
+           "--post-block-state requires --anchor-state-root and --anchor-block");
     ensure(!a.state_file.empty() && !a.config.empty() && !a.events.empty() &&
                flags.contains("--target-block-root") && flags.contains("--target-state-root"),
            usage);
@@ -204,19 +213,20 @@ SignedExecutionPayloadEnvelope read_envelope(const Spec &s, View raw, u64 curren
     return decode<SignedExecutionPayloadEnvelope>(s, raw);
 }
 
-BeaconBlock checked_anchor(const Args &a, const Spec &s, BeaconState &state) {
+BeaconBlock checked_anchor(const Args &a, const Spec &s, BeaconState &state, const Root &expected) {
     const bool genesis = a.anchor_block.empty();
     ensure(state.fork.epoch == s.start_of(s.fork) && !state.validators.empty() &&
                state.genesis_validators_root != Root{},
            genesis ? "invalid genesis registry" : "invalid anchor registry or fork");
-    ensure(hash_tree_root(s, state) == a.anchor,
-           genesis ? "genesis state root mismatch" : "anchor state root mismatch");
+    ensure(hash_tree_root(s, state) == expected, genesis                ? "genesis state root mismatch"
+                                                 : a.post_block.empty() ? "anchor state root mismatch"
+                                                                        : "wrong post-block state");
     const auto &header = state.latest_block_header;
     ensure(header.slot == state.slot && header.state_root == Root{}, "expected anchor block post-state");
-    const auto block_root = latest_root(s, state, a.anchor);
+    const auto block_root = latest_root(s, state, expected);
     if (genesis) {
         auto anchor = zero<BeaconBlock>(s);
-        anchor.state_root = a.anchor;
+        anchor.state_root = expected;
         if (s.has(Fork::Gloas))
             anchor.body.signed_execution_payload_bid.message = state.latest_execution_payload_bid;
         ensure(hash_tree_root(s, anchor) == block_root, "genesis block mismatch");
@@ -225,7 +235,7 @@ BeaconBlock checked_anchor(const Args &a, const Spec &s, BeaconState &state) {
     // expect_block_signature reconstructs the message from the state's header.
     // First bind the entire supplied block, including the body, to that header.
     auto block = read_block(s, read_limited(a.anchor_block, s.max_payload_size, true), state.slot, true);
-    ensure(block.message.state_root == a.anchor && hash_tree_root(s, block.message) == block_root,
+    ensure(block.message.state_root == expected && hash_tree_root(s, block.message) == block_root,
            "anchor block mismatch");
     Shared cache;
     Step step(s, state, cache);
@@ -299,11 +309,33 @@ void replay(const Args &a) {
     ensure(s.has(Fork::Gloas) || !a.engine.bogota_time, "--bogota-time requires Gloas or Izar");
     // Bound simultaneous snapshots separately from the total replay length.
     // The SSZ size is an estimate, not the heap cost of a decoded snapshot.
-    const auto capacity = std::min<usize>(256, (2ull << 30) / bytes.size());
+    auto snapshot_size = bytes.size();
     auto state = load_state(s, bytes);
     Buffer{}.swap(bytes);
-    auto anchor = checked_anchor(a, s, state);
-    ForkChoice store(s, std::move(state), anchor);
+    std::optional<BeaconState> post;
+    if (!a.post_block.empty()) {
+        ensure(hash_tree_root(s, state) == a.anchor, "anchor state root mismatch");
+        const auto &header = state.latest_block_header;
+        ensure(header.slot && header.slot < slot && header.state_root != Root{} &&
+                   slot - header.slot <= std::min<u64>(8192, s.slots_per_historical_root),
+               "expected a missed epoch boundary");
+        ensure(s.fork_at(header.slot / s.slots_per_epoch) == s.fork,
+               "post-block state outside fixed fork");
+        if (s.has(Fork::Gloas))
+            ensure(state.latest_execution_payload_bid.block_hash != state.latest_block_hash,
+                   "expected a pending bid after missed slots");
+        auto raw = read_limited(a.post_block, 128u << 20, true);
+        ensure(fixed_slot(s, raw, 40, "post-block state outside fixed fork") == header.slot,
+               "wrong post-block state");
+        snapshot_size = std::max(snapshot_size, raw.size());
+        auto post_spec = s;
+        post = load_state(post_spec, raw);
+    }
+    const auto capacity = std::min<usize>(256, (2ull << 30) / snapshot_size - (post ? 1 : 0));
+    auto anchor = checked_anchor(a, s, post ? *post : state,
+                                 post ? state.latest_block_header.state_root : a.anchor);
+    ForkChoice store = post ? ForkChoice(s, std::move(state), anchor, std::move(*post))
+                            : ForkChoice(s, std::move(state), anchor);
     const auto events = schedule(a.events, s, store.genesis_ms(), slot ? slot : 1);
 
     std::optional<Kzg> kzg;
@@ -394,6 +426,8 @@ void replay(const Args &a) {
         remaining -= raw.size();
         if (op == "block") {
             auto block = read_block(s, raw, event.slot);
+            ensure(a.post_block.empty() || block.message.slot > slot,
+                   "block conflicts with trusted missed slots");
             // ForkChoice accepts a known root to retry previously unknown
             // vote targets. A replay must validate each supplied signature.
             ensure(!store.contains(hash_tree_root(s, block.message)), "duplicate beacon block");

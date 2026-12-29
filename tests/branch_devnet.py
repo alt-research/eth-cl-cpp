@@ -19,6 +19,12 @@ from orbit import require
 ZERO = "0x" + "00" * 32
 BEFORE_SHA = "1ea9c602812b892466cf2090aff78146afb260c57aac42005c29f9fc15df957b"
 EL_HASHES = "9a38d6491d8b00b9f708a8c223d1aea6eb1a05045c11b0ebdeb904c3314a9b23"
+# Synthetic checkpoints obtained by withholding the real boundary blocks.
+SKIPPED = {
+    8: "0x1651087269d636022bf6417278371069f08219fcbea3952a8101bb823b559a11",
+    16: "0x6f0f538c2a340e57852625bf55ecef9640e8985db96d8f30f9dde88bda3cc6f6",
+    24: "0x4b0cc13403f555e5cdbadcdff75b150d792f27683408f42bd604746991322db4",
+}
 
 
 def number(raw):
@@ -115,15 +121,16 @@ def engine_checks(tmp, invoke, heads, execution, cases):
             self.end_headers()
             self.wfile.write(data)
 
-    def check(anchor, rows, fault, error=None):
-        split = anchor == 16
+    def check(anchor, rows, replay, fault, error=None):
+        split = anchor >= 16
         new, fcu = f"engine_newPayloadV{4 + split}", f"engine_forkchoiceUpdatedV{3 + split}"
         server.methods, server.fault, server.calls = [new, fcu], fault, []
-        first, last = anchor or 1, rows[-1]["slot"]
+        first, last = anchor or 1, rows[-1]["head_slot"]
         bad = {fault: ZERO} if fault in ("head", "state") else {}
-        result = invoke(anchor, last, engine=engine, error=error, **bad)
+        result = invoke(anchor, last, engine=engine, error=error, **bad, **replay)
         calls = server.calls
-        count = 1 if fault in ("payload", "hash") else len(rows)
+        # Missed slots repeat a head without resubmitting its payload.
+        count = 1 if fault in ("payload", "hash") else last - first + 1
         update = fault in ("", "fcu")
         require([name for name, _ in calls] == [exchange] + [new] * count + [fcu] * update and
                 calls[0][1] == [methods], f"wrong Engine trace for {anchor} {fault}")
@@ -146,15 +153,15 @@ def engine_checks(tmp, invoke, heads, execution, cases):
         worker = Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         worker.start()
         try:
-            for anchor, rows in cases:
-                check(anchor, rows, "")
+            for anchor, rows, replay in cases:
+                check(anchor, rows, replay, "")
                 if anchor:
                     for fault, error in (("payload", "execution engine did not return VALID"),
                                          ("hash", "engine hash mismatch"),
                                          ("head", "target block root mismatch"),
                                          ("state", "target state root mismatch"),
                                          ("fcu", "execution engine rejected fork choice")):
-                        check(anchor, rows[:2], fault, error)
+                        check(anchor, rows[:2], replay, fault, error)
         finally:
             server.shutdown()
             worker.join()
@@ -168,7 +175,7 @@ def run(args, tmp):
     heads, states, execution = fixture(data, blocks, envelopes)
     slots = {value: slot for slot, value in heads.items()}
     checkpoints = {0: data / "states/start.ssz"}
-    for slot in (8, 16):
+    for slot in (7, 8, 15, 16, 23):
         # The linear transition handles the fork activation. Each fork-choice
         # run is confined to the schema of its authenticated starting state.
         checkpoints[slot] = tmp / f"state-{slot}.ssz"
@@ -191,14 +198,17 @@ def run(args, tmp):
         return lines
 
     def invoke(anchor, end, *, lines=None, proof=None, head=None, state=None, error=None,
+               boundary=None, trusted=None, post=None,
                availability=("--assume-available",), engine=("--assume-valid",)):
         events = tmp / "events"
         events.write_text("\n".join(schedule(anchor, end) if lines is None else lines) + "\n")
-        start = (["--anchor-state-root", states[anchor], "--anchor-block", proof or blocks[anchor]]
+        start = (["--anchor-state-root", trusted or states[anchor], "--anchor-block", proof or blocks[anchor]]
                  if anchor else ["--genesis-state-root", states[0]])
+        if post:
+            start.extend(["--post-block-state", post])
         cmd = [args.forks, "--config", config, *start, "--events", events, "--target-block-root",
                head or heads[end], "--target-state-root", state or states[end], *availability,
-               *engine, checkpoints[anchor]]
+               *engine, boundary or checkpoints[anchor]]
         result = subprocess.run(cmd, text=True, capture_output=True, timeout=60)
         require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, result.stderr)
         if error is not None:
@@ -237,7 +247,7 @@ def run(args, tmp):
         return rows
 
     fulu, resumed, gloas = check(0, 15), check(8, 15), check(16, 39)
-    engine_checks(tmp, invoke, heads, execution, [(0, fulu), (8, resumed), (16, gloas)])
+    cases = [(0, fulu, {}), (8, resumed, {}), (16, gloas, {})]
     require(fulu[-1]["head"] == resumed[-1]["head"] and gloas[0]["finalized"] == fulu[-1]["execution"],
             "checkpoint replay broke the execution chain")
     require(invoke(8, 8) == [dict(resumed[0], verified=True)], "wrong Fulu anchor observation")
@@ -258,11 +268,114 @@ def run(args, tmp):
         bad.write_bytes(raw)
         return bad
 
+    def skip(slot, trusted):
+        prior = slot - 1
+        post = checkpoints[prior]
+        boundary = tmp / f"skipped-{slot}.ssz"
+        cmd = [args.beacon, "slots", "--config", config, "--threads", "3", "--quiet",
+               "--state-root", states[prior], "--out", boundary, post, str(slot)]
+        lines = subprocess.check_output(cmd, text=True, timeout=60).splitlines()
+        raw = boundary.read_bytes()
+        at = prior * 32
+        require("state_root " + trusted in lines and "block_root " + heads[prior] in lines and
+                trusted != states[slot] and number(raw[40:48]) == slot and number(raw[64:72]) == prior and
+                root(raw[112:144]) == states[prior] == root(raw[2224 + at:2256 + at]) and
+                root(raw[176 + at:208 + at]) == heads[prior], f"wrong synthetic checkpoint at {slot}")
+
+        split = prior in envelopes
+        receipt = [f"{slot} 0 envelope {envelopes[prior]}"] if split else []
+        observations = [f"{s} 2 observe" for s in (slot, slot + 1)]
+        replay = dict(boundary=boundary, trusted=trusted, post=post, lines=receipt + observations)
+
+        def restart(**options):
+            return invoke(prior, prior, **dict(replay, **options))
+
+        if slot == 16:
+            # Even a correctly advanced boundary cannot bridge the schema
+            # change from the signed Fulu post-state to Gloas.
+            restart(error="post-block state outside fixed fork")
+            return
+
+        # Both minimal-preset states have 64 roots per historical vector
+        # and 64 entries each in the RANDAO and slashings vectors.
+        source = number(raw[6977:6985])
+        require((source, root(raw[6985:7017])) == ((2, heads[16]) if split else (0, ZERO)),
+                "wrong advanced current justified checkpoint")
+        label = execution[prior - int(split)]
+        rows = restart()
+        require(len(rows) == 2, "missing observations after skipped boundary")
+        for s, row in enumerate(rows, slot):
+            expected = dict(slot=s, head_slot=prior, head=heads[prior], state=states[prior],
+                            branch="full" if split else "pending", index=int(split),
+                            source_epoch=source, target_epoch=slot // 8, target_root=heads[prior],
+                            finalized_epoch=slot // 8, confirmed=heads[prior], execution=execution[prior],
+                            safe=label, finalized=label, removed=0, retained=1, availability="assumed",
+                            execution_mode="assumed", verified=s == slot + 1)
+            require(row == expected and all(type(row[k]) is type(v) for k, v in expected.items()),
+                    f"wrong missed boundary observation at {s}: {row!r}, expected {expected!r}")
+        cases.append((prior, rows, replay))
+
+        # Compare to the same two missed slots without a restart. Trusted
+        # finality advances on restart but the vote and head must be unchanged.
+        anchor = 16 if split else 0
+        prefix = schedule(anchor, prior)
+        continuous = invoke(anchor, prior, lines=prefix + observations)
+        require(len(continuous) == prior - (anchor or 1) + 3, "missing continuous observations")
+        for a, b in zip(continuous[-2:], rows):
+            require(all(a[k] == b[k] for k in ("slot", "head_slot", "head", "state", "branch", "index",
+                                              "source_epoch", "target_epoch", "target_root", "execution")),
+                    "restart changed the selected branch or vote")
+        if split:
+            # A running node knows payload 22's timestamp on the Empty
+            # branch. A fresh checkpoint by itself cannot establish it.
+            empty = invoke(anchor, prior, lines=prefix[:-2] + [prefix[-1]] + observations)
+            require(len(empty) == len(continuous) and
+                    all(row["branch"] == "empty" and row["index"] == 0 and
+                        row["head"] == heads[prior] and row["state"] == states[prior] and
+                        row["execution"] == execution[prior - 1] and row["source_epoch"] == source and
+                        row["target_epoch"] == slot // 8 and row["target_root"] == heads[prior]
+                        for row in empty[-2:]), "wrong Empty selection over the skipped boundary")
+            restart(lines=observations, error="unknown execution payload timestamp")
+            restart(post=checkpoints[15], error="post-block state outside fixed fork")
+
+        restart(post=None, error="expected anchor block post-state")
+        restart(proof=corrupt(blocks[prior]), error="invalid BLS signature")
+        restart(proof=blocks[slot], error="anchor block mismatch")
+        restart(trusted=states[slot], error="anchor state root mismatch")
+        restart(state=trusted, error="target state root mismatch")
+        restart(lines=[f"{prior} 2 observe"], error="contiguous")
+        restart(lines=[f"{slot} 0 block {blocks[slot]}", *observations],
+                error="block conflicts with trusted missed slots")
+        restart(lines=[*receipt, observations[0], f"{slot + 1} 0 block {blocks[slot + 1]}", observations[1]],
+                error="unknown beacon block")
+        # Replace an unrelated history entry, preserving the latest header.
+        # Repin the modified boundary to isolate the slot replay check.
+        changed = tmp / "changed.ssz"
+        for path in (post, boundary):
+            data = bytearray(path.read_bytes())
+            data[176] ^= 1
+            changed.write_bytes(data)
+            if path == post:
+                restart(post=changed, error="wrong post-block state")
+            else:
+                cmd = [args.beacon, "state", "--config", config, "--quiet", changed]
+                lines = subprocess.check_output(cmd, text=True, timeout=60).splitlines()
+                changed_root = next(v.split()[1] for v in lines if v.startswith("state_root "))
+                require(changed_root != trusted and "block_root " + heads[prior] in lines,
+                        "unexpected modified checkpoint")
+                restart(boundary=changed, trusted=changed_root,
+                        error="post-block state does not reproduce checkpoint")
+
+    for slot, trusted in SKIPPED.items():
+        skip(slot, trusted)
+    engine_checks(tmp, invoke, heads, execution, cases)
+
     for anchor, slot in ((0, 1), (16, 17)):
         bad = corrupt(blocks[slot])
         lines = [line.replace(str(blocks[slot]), str(bad)) for line in schedule(anchor, slot)]
         invoke(anchor, slot, lines=lines, error="invalid BLS signature")
     for anchor in (8, 16):
+        invoke(anchor, anchor, post=checkpoints[anchor], error="expected a missed epoch boundary")
         invoke(anchor, anchor, proof=corrupt(blocks[anchor]), error="invalid BLS signature")
         invoke(anchor, anchor, proof=blocks[anchor + 1], error="anchor block mismatch")
         invoke(anchor, anchor, availability=("--require-columns", config, "--column-dir", tmp),
@@ -279,7 +392,7 @@ def run(args, tmp):
            error="envelope requires Gloas or Izar")
     invoke(0, 15, head=heads[14], error="target block root mismatch")
     invoke(16, 39, state=states[38], error="target state root mismatch")
-    print("Verified Fulu 1..15 and restart at 8, Gloas 16..39, Empty and missed slots, signatures, "
+    print("Verified Fulu 1..15 and restart at 8, Gloas 16..39, missed checkpoints 8 and 24, signatures, "
           "fork bounds and mock Engine V4/V5 with terminal FCU V3/V4")
 
 
