@@ -29,6 +29,14 @@ For development, Make detects `.deps/sccache/bin/sccache` or a system `sccache`.
 
 `make -j6 test-changed` reuses successful standalone test results when the executable, driver and Makefile are unchanged. A failed run removes its stamp before the next attempt. The stamp does not cover external environment changes. `make test` always executes all standalone groups. Separate targets include `test-unit`, `test-journal`, `test-attestation`, `test-deposit`, `test-reqresp`, `test-keystore` and `test-xmss`.
 
+## Scheduling the full release
+
+`JOBS=7 tools/check-all.sh build ../eth-cl-refs/vectors/tests ../eth-cl-refs/extra build/run-1` runs 121 groups of release tests in one queue. Workers take longer state-transition and fork-choice cases early, without waiting for a previous test category to finish. Use a new output directory for each run. Its `timings.json` records wall time and per-group durations. `JOBS` limits simultaneous processes. Each conformance runner uses one thread.
+
+The runner checks the exact [v1.7.3 case counts](../tools/release-counts.json) per group and requires all four phase summaries before adding the supplemental checks. `python3 -B tests/release_driver.py` exercises missing reports, a nonzero exit, empty output and a case-count change that preserves the grand total. None of these release checks reuse test results.
+
+On the M3 Pro, one seven-worker run took 140.91 s for the release groups versus 170.76 s for the earlier sequential stages with seven workers. All 121 reports matched. Another run with eight workers and exact count checks took 129.48 s. These observations exclude supplemental checks, use locally extracted vectors and can vary with concurrent builds and file caching.
+
 ## Measurement
 
 On an M3 Pro, five alternating pairs forced recompilation of `src/rules_block.inc` with `make -W`, linked the runner and executed the same six Izar header tests. Median wall time was 3.828 seconds in release and 0.415 seconds in development, a 9.23× improvement. [Raw samples](results/dev-loop.jsonl) include both compile and test time. The benchmark uses existing build directories.
