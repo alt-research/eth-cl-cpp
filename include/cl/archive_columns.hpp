@@ -1,9 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "column_responder.hpp"
+#include <limits>
 
 namespace cl {
 class ArchiveResponder;
+// Read bounded, unpadded SLOT.ssz lists relative to an open directory.
+// This checks framing and uniqueness. Callers must still authenticate the
+// columns against the verified block and check every KZG proof.
+class ArchiveColumnFiles {
+    int directory;
+
+  public:
+    explicit ArchiveColumnFiles(fs::path);
+    ~ArchiveColumnFiles();
+    ArchiveColumnFiles(const ArchiveColumnFiles &) = delete;
+    ArchiveColumnFiles &operator=(const ArchiveColumnFiles &) = delete;
+    Seq<DataColumnSidecar, Shape::Columns>
+    load(const Spec &, const BeaconState &, const Root &verified_head,
+         usize max_blobs = std::numeric_limits<usize>::max()) const;
+};
+
 // Load custody for a trusted anchor and its verified child post-states, in
 // order. Only publish the responder after the entire archive replay succeeds.
 // Files are unpadded decimal SLOT.ssz Beacon API lists. Missing files mean
@@ -11,11 +28,10 @@ class ArchiveResponder;
 class ArchiveColumns {
     ColumnResponder store;
     const Kzg &kzg;
-    int directory;
+    ArchiveColumnFiles files;
 
   public:
     ArchiveColumns(const Spec &, const Root &genesis, fs::path directory, const Kzg &);
-    ~ArchiveColumns();
     ArchiveColumns(const ArchiveColumns &) = delete;
     ArchiveColumns &operator=(const ArchiveColumns &) = delete;
     void add(const Spec &, const BeaconState &, const Root &verified_head);

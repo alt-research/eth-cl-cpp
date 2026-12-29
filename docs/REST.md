@@ -51,6 +51,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/headers`, `v1/beacon/headers/{block_id}` | Verified signed header. Query the collection by `slot` and `parent_root`. |
 | `v2/beacon/blocks/{block_id}` | Full signed block in JSON or SSZ. With no `Accept` header the server retains its SSZ default. |
 | `v2/beacon/blocks/{block_id}/attestations` | All included attestations in block order, as versioned JSON or the SSZ list. |
+| `v1/beacon/blobs/{block_id}` | Blobs recovered from verified archive columns, optionally filtered by `versioned_hashes`. |
 | `v1/beacon/execution_payload_envelopes/{block_id}` | Archived signed envelope in JSON or SSZ from Gloas onward. |
 | `v1/beacon/blinded_blocks/{block_id}` | Deprecated companion route through Fulu. Returns 404 from Gloas. |
 | `v1/beacon/light_client/bootstrap/{block_root}` | JSON or SSZ by verified block root from Altair through Heze. |
@@ -130,6 +131,30 @@ curl -fsS -H 'Accept: application/octet-stream' \
 ```
 
 Keep the archive under trusted local control. The server retains a path and digest for each verified file and checks each archived block read against its digest. A removed or changed file returns 503. With `--block`, the independently verified head is served from memory. The head root always comes from the checkpoint.
+
+### Blobs from archive columns
+
+The [blobs endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/blobs/blobs.yaml) uses the signed blocks replayed from the selected archive. For Gloas and later, provide a local directory of raw SSZ column lists and the pinned Ethereum KZG setup. For example, use the `columns/` directory in a [range published with column retention](ARCHIVE.md).
+
+```sh
+build/beacon-rest --config config.yaml --state-root "$CHECKPOINT_STATE_ROOT" \
+    --archive-state initial.ssz --archive-state-root "$INITIAL_STATE_ROOT" \
+    --archive-head-root "$TERMINAL_BLOCK_ROOT" --archive-range "$FIRST_RANGE" \
+    --archive-columns "$FIRST_RANGE/columns" \
+    --require-columns .deps/c-kzg/src/trusted_setup.txt checkpoint.ssz
+
+api=http://127.0.0.1:5052/eth/v1/beacon/blobs
+curl -fsS "$api/head?versioned_hashes=$VERSIONED_HASH"
+curl -fsS -H 'Accept: application/octet-stream' "$api/$BLOCK_ROOT" -o blobs.ssz
+```
+
+Each file uses the unpadded decimal slot, for example `7814.ssz`. For each replayed block the server checks any supplied list against its signed bid and block root. A list must contain 64–128 distinct columns in any order. The server verifies every KZG proof, reconstructs the blobs and checks the recovered commitments and regenerated columns. A malformed file, insufficient columns or invalid proof stops startup. A missing file leaves that slot without local blobs. The server accepts at most 128 blobs per block and retains up to 512 blobs (64 MiB) across all ranges. It releases the column files and trusted setup before listening. Changes to those files then have no effect. A changed or removed signed block file returns 503.
+
+Select a signed block by slot, block root, `head` or `finalized`. The response defaults to JSON with `execution_optimistic`, `finalized` and a `data` array of hex blobs. SSZ concatenates the 131,072-byte blobs without offsets. The endpoint follows the block's commitments, including those in a pending or skipped bid. Successful recovery establishes neither execution payload inclusion nor execution validity.
+
+With no filter all commitments retain their positions, including duplicates. Pass distinct `0x`-prefixed 32-byte versioned hashes as repeated `versioned_hashes` parameters or a comma-separated list. The server returns one blob per match in order of first occurrence in the block. It ignores unknown hashes. Duplicate or malformed filters return 400.
+
+An empty commitment list or a filter with no matches yields an empty response list even without a column directory. A missing signed block or missing data for a matching commitment returns 404. The initial checkpoint and a standalone `--block` do not supply replayed blocks. The endpoint returns 400 before Deneb. It can inspect commitments from Deneb through Fulu but has no local recovery source for those forks.
 
 ### Historical light client data
 

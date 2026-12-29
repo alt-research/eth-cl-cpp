@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Immutable, root-pinned checkpoint view. No remote access to the filesystem.
+#include "cl/archive_columns.hpp"
 #include "cl/builder.hpp"
 #include "cl/config.hpp"
 #include "cl/light_req.hpp"
 #include "cl/node.hpp"
+#include "cl/recover_columns.hpp"
 #include "api_rewards.hpp"
 #include <json.hpp>
 #include <arpa/inet.h>
@@ -63,6 +65,7 @@ string lower(string_view s) {
 
 constexpr string_view bootstrap_route = "/eth/v1/beacon/light_client/bootstrap/";
 constexpr string_view envelope_route = "/eth/v1/beacon/execution_payload_envelopes/";
+constexpr string_view blobs_route = "/eth/v1/beacon/blobs/";
 constexpr string_view states_route = "/eth/v1/beacon/states/";
 constexpr string_view attester_route = "/eth/v1/validator/duties/attester/";
 constexpr string_view liveness_route = "/eth/v1/validator/liveness/";
@@ -331,6 +334,33 @@ struct ArchiveInput {
     Root trusted, terminal;
     std::span<const fs::path> ranges;
     bool collect_light;
+    fs::path columns, setup;
+};
+
+// Keep the directory and trusted setup open only during signed branch replay.
+// The snapshot retains at most 64 MiB of reconstructed, fixed-width blobs.
+struct BlobRecovery {
+    static constexpr usize width = 4096 * 32;
+    usize remaining = (64u << 20) / width;
+    ArchiveColumnFiles files;
+    Kzg setup;
+
+    BlobRecovery(const fs::path &columns, const fs::path &path) : files(columns), setup(path) {}
+    std::vector<Buffer> load(const Spec &s, const BeaconState &post, const Root &root, View raw) {
+        auto columns = files.load(s, post, root, std::min<usize>(128, remaining));
+        if (columns.empty())
+            return {};
+        // Only the callback for a verified signed block supplies raw bytes.
+        // Check all supplied columns, including extras beyond the recovery threshold.
+        auto block = decode<SignedBeaconBlock>(s, raw);
+        auto result = recover_columns(s, block.message, root, columns.items(), setup);
+        ensure(result.blobs.size() == post.latest_execution_payload_bid.blob_kzg_commitments.size(),
+               "recovered blob count mismatch");
+        for (const auto &blob : result.blobs)
+            ensure(blob.size() == width, "wrong recovered blob length");
+        remaining -= result.blobs.size();
+        return std::move(result.blobs);
+    }
 };
 
 struct Snapshot {
@@ -342,6 +372,7 @@ struct Snapshot {
     };
     std::optional<ArchivedState> finalized_state;
     std::optional<ArchiveResponder> archive;
+    std::map<u64, std::vector<Buffer>> archive_blobs;
     std::optional<LightResponder> light;
     std::optional<u64> finalized_slot;
     Spec spec;
@@ -467,7 +498,7 @@ struct Snapshot {
         mixes = std::move(state.randao_mixes);
     }
     void open_archive(const ArchiveInput &input) {
-        const auto &[path, trusted, terminal, ranges, collect_light] = input;
+        const auto &[path, trusted, terminal, ranges, collect_light, columns, setup] = input;
         ensure(terminal == block_root, "archive head differs from checkpoint");
         auto network = spec;
         auto initial = load_state(network, read_file(path));
@@ -475,11 +506,24 @@ struct Snapshot {
                    initial.genesis_validators_root == genesis_validators_root,
                "archive genesis differs from checkpoint");
         const auto anchor = initial.slot, anchor_block = initial.latest_block_header.slot;
+        std::optional<BlobRecovery> recovery;
+        if (!columns.empty()) {
+            ensure(fs::is_regular_file(fs::symlink_status(setup)) &&
+                       setup.extension() != ".ssz_snappy" && fs::file_size(setup) <= (2u << 20),
+                   "invalid KZG trusted setup file");
+            recovery.emplace(columns, setup);
+        }
         auto remember = [&](const Spec &s, const BeaconState &post, const Root &root, View raw) {
             // Only replayed signed blocks are observations. The initial
             // checkpoint can supply a light proof but has no signature.
-            if (!raw.empty())
+            if (!raw.empty()) {
                 observe_proposal(post.latest_block_header);
+                if (recovery) {
+                    auto blobs = recovery->load(s, post, root, raw);
+                    if (!blobs.empty())
+                        archive_blobs.emplace(post.slot, std::move(blobs));
+                }
+            }
             if (!collect_light || root != finalized.root || post.slot == slot ||
                 post.latest_block_header.slot != post.slot)
                 return;
@@ -1595,6 +1639,77 @@ struct Snapshot {
             response.body += ']';
         return response;
     }
+    Response blobs(const Request &req) const {
+        const auto selected = block_slot(req.path.substr(blobs_route.size()));
+        std::set<Root> wanted;
+        auto query = req.query;
+        ensure(!query.ends_with('&'), "empty blob filter");
+        while (!query.empty()) {
+            auto list = split(query, "&");
+            ensure(split(list, "=") == "versioned_hashes" && !list.empty() && !list.ends_with(','),
+                   "invalid blob filter");
+            while (!list.empty())
+                ensure(wanted.insert(parse_root(split(list, ","))).second, "duplicate versioned hash");
+        }
+        const auto json = req.quality("application/json");
+        const bool binary = req.quality("application/octet-stream") > json;
+        if (!binary && !json)
+            return Response::error(406, "Request application/json or application/octet-stream");
+        std::optional<Buffer> raw;
+        try {
+            if (archive && selected)
+                raw = archive->block_at(*selected);
+        } catch (const std::exception &) {
+            return Response::error(503, "Verified archive block unavailable");
+        }
+        if (!raw)
+            return Response::error(404, "Block unavailable");
+        const auto network = spec.at(spec.fork_at(*selected / spec.slots_per_epoch));
+        if (!network.has(Fork::Deneb))
+            return Response::error(400, "Blobs require Deneb or later");
+        const auto block = decode<SignedBeaconBlock>(network, *raw);
+        const auto &body = block.message.body;
+        const auto &keys = network.has(Fork::Gloas)
+                               ? body.signed_execution_payload_bid.message.blob_kzg_commitments
+                               : body.blob_kzg_commitments;
+        const auto stored = archive_blobs.find(*selected);
+        const bool all = wanted.empty();
+        std::vector<View> data;
+        for (usize i = 0; i < keys.size(); ++i) {
+            // A filter selects the first matching commitment in block order.
+            // With no filter, repeated commitments retain all their positions.
+            if (!all && !wanted.erase(versioned_hash(keys[i])))
+                continue;
+            if (stored == archive_blobs.end())
+                return Response::error(404, "Verified blobs unavailable");
+            data.emplace_back(stored->second.at(i));
+        }
+        Response result;
+        if (binary) {
+            result.octet_stream = true;
+            result.body.reserve(data.size() * BlobRecovery::width);
+            for (auto blob : data)
+                result.body.append(reinterpret_cast<const char *>(blob.data()), blob.size());
+        } else {
+            // Avoid a second full copy of the potentially multi-MiB hex list.
+            auto &out = result.body;
+            out.reserve(80 + data.size() * (2 * BlobRecovery::width + 5));
+            out = R"({"execution_optimistic":)";
+            out += block_optimistic(network, block.message) ? "true" : "false";
+            out += R"(,"finalized":)";
+            out += finalized_slot && *selected <= *finalized_slot ? "true" : "false";
+            out += R"(,"data":[)";
+            for (usize i = 0; i < data.size(); ++i) {
+                if (i)
+                    out += ',';
+                out += '"';
+                out += hex(data[i]);
+                out += '"';
+            }
+            out += "]}";
+        }
+        return result;
+    }
     Response execution_envelope(const Request &req, std::optional<u64> selected) const {
         ensure(req.query.empty(), "unexpected envelope query");
         std::optional<Buffer> raw;
@@ -1804,6 +1919,8 @@ struct Snapshot {
             return attestation_rewards(req, body.value_or(""));
         if (path.starts_with(envelope_route))
             return execution_envelope(req, block_slot(path.substr(envelope_route.size())));
+        if (path.starts_with(blobs_route))
+            return blobs(req);
         if (path.starts_with("/eth/v2/beacon/blocks/")) {
             path.remove_prefix(string_view("/eth/v2/beacon/blocks/").size());
             constexpr string_view suffix = "/attestations";
@@ -2209,7 +2326,7 @@ void listen_local(const Snapshot &snapshot, u16 port) {
 int main(int argc, char *argv[]) {
     using namespace cl;
     try {
-        fs::path path, config, block, archive_state;
+        fs::path path, config, block, archive_state, columns, setup;
         std::optional<Root> expected, archive_root, terminal;
         std::vector<fs::path> ranges;
         bool collect_light = false;
@@ -2221,10 +2338,10 @@ int main(int argc, char *argv[]) {
                 return argv[i];
             };
             if (arg == "--help") {
-                std::cout
-                    << "beacon-rest --state-root 0x... [--block SIGNED_BLOCK] [--config FILE] "
-                       "[--port N] [--archive-state FILE --archive-state-root HASH "
-                       "--archive-head-root HASH --archive-range DIR ... [--archive-light]] STATE\n";
+                std::cout << "beacon-rest --state-root 0x... [--block SIGNED_BLOCK] [--config FILE] "
+                             "[--port N] [--archive-state FILE --archive-state-root HASH "
+                             "--archive-head-root HASH --archive-range DIR ... [--archive-light] "
+                             "[--archive-columns DIR --require-columns KZG_SETUP]] STATE\n";
                 return 0;
             }
             if (arg == "--archive-state" && archive_state.empty())
@@ -2237,7 +2354,13 @@ int main(int argc, char *argv[]) {
                 collect_light = true;
             else if (arg == "--archive-range")
                 ranges.emplace_back(value());
-            else if (arg == "--config" && config.empty())
+            else if (arg == "--archive-columns" && columns.empty()) {
+                columns = value();
+                ensure(!columns.empty(), "empty archive column directory");
+            } else if (arg == "--require-columns" && setup.empty()) {
+                setup = value();
+                ensure(!setup.empty(), "empty KZG setup path");
+            } else if (arg == "--config" && config.empty())
                 config = value();
             else if (arg == "--block" && block.empty())
                 block = value();
@@ -2252,13 +2375,16 @@ int main(int argc, char *argv[]) {
         }
         ensure(!path.empty() && expected && port <= 65535, "see beacon-rest --help");
         std::signal(SIGPIPE, SIG_IGN);
-        const bool history =
-            collect_light || !archive_state.empty() || archive_root || terminal || !ranges.empty();
+        ensure(columns.empty() == setup.empty(),
+               "--archive-columns and --require-columns must be used together");
+        const bool history = collect_light || !archive_state.empty() || archive_root || terminal ||
+                             !ranges.empty() || !columns.empty();
         ensure(!history || (!archive_state.empty() && archive_root && terminal && !ranges.empty()),
                "archive requires initial state, state root, head root and at least one range");
         std::optional<ArchiveInput> source;
         if (history)
-            source.emplace(ArchiveInput{archive_state, *archive_root, *terminal, ranges, collect_light});
+            source.emplace(ArchiveInput{archive_state, *archive_root, *terminal, ranges, collect_light,
+                                        columns, setup});
         NetworkIdentity identity;
         const auto spec = config.empty() ? Spec{} : read_network(text(config), identity);
         const Snapshot snapshot(spec, identity, path, *expected, block, source);
