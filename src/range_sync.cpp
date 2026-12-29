@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/range_sync.hpp"
+#include "cl/light.hpp"
 
 namespace cl {
 namespace {
@@ -60,6 +61,34 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         response.finish();
     };
 
+    std::optional<wire::Status> advertised;
+    if (settings.check_status) {
+        // The simulated wall clock is the selected tip, including across forks.
+        // The requester only retains the trusted anchor, without a signed block.
+        const auto epoch = target.slot / spec.slots_per_epoch;
+        const auto &genesis = state.genesis_validators_root;
+        const auto &cp = state.finalized_checkpoint;
+        auto method = network.has(Fork::Fulu) ? StatusV2 : StatusV1;
+        wire::Status local{fork_digest(network, epoch, genesis), cp.root, cp.epoch, chain.head,
+                           state.latest_block_header.slot,       {}};
+        if (method == StatusV2)
+            local.earliest_available_slot = state.slot + 1;
+        request({method, local}, [&](const rpc::Chunk &chunk) {
+            const auto &remote = std::get<wire::Status>(chunk);
+            std::optional<Root> known;
+            if (remote.finalized_epoch == cp.epoch)
+                known = cp.root;
+            else if (!remote.finalized_epoch)
+                known = Root{};
+            rpc::check_peer(network, genesis, epoch, remote, known);
+            ensure(
+                remote.head_root == target.block && remote.head_slot == target.slot &&
+                    remote.finalized_epoch >= cp.epoch &&
+                    (!remote.earliest_available_slot || *remote.earliest_available_slot <= target.slot),
+                "range peer does not advertise selected target");
+            advertised = remote;
+        });
+    }
     u64 cursor = state.slot;
     while (cursor < target.slot) {
         // Empty replies only advance the search cursor. A subsequent parent
@@ -156,6 +185,10 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     }
     ensure(state.slot == target.slot && chain.head == target.block && chain.root == target.state,
            "range target mismatch");
+    if (advertised)
+        ensure(state.finalized_checkpoint.epoch == advertised->finalized_epoch &&
+                   state.finalized_checkpoint.root == advertised->finalized_root,
+               "advertised finality disagrees with replay");
     chain.persist();
     return {std::move(state), chain.blocks, chain.verified_envelopes, calls, peak};
 }

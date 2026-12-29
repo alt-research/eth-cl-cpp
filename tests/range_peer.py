@@ -20,7 +20,7 @@ def handshake_tests(path):
     version = token("/multistream/1.0.0")
     blocks = token("/eth2/beacon_chain/req/beacon_blocks_by_range/2/ssz_snappy")
 
-    def query(payload):
+    def query(payload, *, malformed=False):
         with socket.socket(socket.AF_UNIX) as stream:
             stream.settimeout(5)
             stream.connect(str(path))
@@ -34,7 +34,14 @@ def handshake_tests(path):
             stream.shutdown(socket.SHUT_WR)
             reply = bytearray()
             while True:
-                chunk = stream.recv(1024)
+                try:
+                    chunk = stream.recv(1024)
+                except ConnectionResetError:
+                    # Linux resets AF_UNIX when the decoder closes with unread
+                    # bytes. Only a deliberate malformed offer may do this.
+                    if not malformed or reply:
+                        raise
+                    return reply
                 if not chunk:
                     return reply
                 reply.extend(chunk)
@@ -48,7 +55,7 @@ def handshake_tests(path):
     for invalid in (token("/multistream/2.0.0"), version + b"\0", version + b"\x01\n",
                     version + b"\x81\x08", version + b"\x80\x00", version + b"\xff\xff",
                     version + b"\x05ab", version + b"\x04abcd", version + b"\x04a\nb\n"):
-        require(not query(invalid), f"accepted malformed handshake {invalid!r}")
+        require(not query(invalid, malformed=True), f"accepted malformed handshake {invalid!r}")
     require(query(version + token("/no") * 32) == token("na") * 32, "wrong negotiation limit")
 
 

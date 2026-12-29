@@ -186,8 +186,9 @@ class Stream {
 
 void respond(const Stream &server, const ArchiveResponder &peer) {
     using enum rpc::Protocol;
-    constexpr rpc::Protocol supported[]{BlocksByRange,  BlocksByRoot,    PayloadsByRange,
-                                        PayloadsByRoot, BlocksByRangeV1, BlocksByRootV1};
+    constexpr rpc::Protocol supported[]{StatusV1,        StatusV2,        BlocksByRange,
+                                        BlocksByRoot,    PayloadsByRange, PayloadsByRoot,
+                                        BlocksByRangeV1, BlocksByRootV1};
     auto method = rpc::multistream::negotiate(server, supported);
     auto input = server.request();
     peer.respond(method, input, [&](View chunk) { server.write(chunk); });
@@ -417,9 +418,6 @@ int main(int argc, char *argv[]) {
             state = load_state(spec, initial);
         }
         Buffer{}.swap(initial);
-        if (!engine.engine.empty())
-            opts.execute =
-                engine_client(engine, false, engine.update_forkchoice ? &opts.notify : nullptr);
         auto exchange = [&](rpc::Protocol method, View request,
                             const std::function<void(View)> &receive) {
             if (peer)
@@ -427,8 +425,12 @@ int main(int argc, char *argv[]) {
             else
                 remote(endpoint, method, request, receive, spec.max_payload_size, timeout);
         };
-        auto result =
-            sync_range(spec, std::move(state), *trusted, {*slot, *head, *state_root}, exchange, opts);
+        RangeTarget target{*slot, *head, *state_root};
+        opts.check_status = true;
+        if (!engine.engine.empty())
+            opts.execute =
+                engine_client(engine, false, engine.update_forkchoice ? &opts.notify : nullptr);
+        auto result = sync_range(spec, std::move(state), *trusted, target, exchange, opts);
         std::cout << "slot " << result.state.slot << "\nblock_root " << hex(*head) << "\nstate_root "
                   << hex(*state_root) << "\nblocks " << result.blocks << " envelopes "
                   << result.envelopes << " engine " << (opts.execute ? "enabled" : "unchecked")

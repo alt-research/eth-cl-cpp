@@ -33,6 +33,7 @@ The callback must consume or copy each chunk before returning. Abort the stream 
 
 | Protocol | Reply policy |
 | --- | --- |
+| Status v1 and v2 | [Checked historical tip](RANGE-CLI.md#historical-status-exchange), finality and simulated fork digest |
 | BeaconBlocksByRange v2 | Ascending blocks on the selected branch, omitting missed slots |
 | BeaconBlocksByRoot v2 | Available blocks in request order, omitting unknown and repeated roots |
 | ExecutionPayloadEnvelopesByRange v1 | Only payloads selected by the next verified block, including recovered anchor envelopes |

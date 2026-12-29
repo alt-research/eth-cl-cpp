@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/archive_req.hpp"
 #include "cl/node.hpp"
+#include "cl/light.hpp"
 #include <fstream>
 #include <iostream>
 #include <unistd.h>
@@ -145,6 +146,36 @@ void exercise(const fs::path &data, bool orb) {
     query({BlocksByRange, wire::BlocksByRange{UINT64_MAX, 1, 1}}, {});
     query({BlocksByRoot, rpc::Roots{}}, {});
     auto never = [](View) { throw std::runtime_error("emitted invalid data"); };
+    for (auto method : {StatusV1, StatusV2}) {
+        const auto epoch = end / spec.slots_per_epoch;
+        wire::Status status{fork_digest(spec, epoch, genesis), {}, 0, ids.at(1), 1, {}};
+        if (method == StatusV2)
+            status.earliest_available_slot = 1;
+        rpc::Request q{method, status};
+        rpc::Response response(spec, genesis, q);
+        reader.respond(method, q.write(spec), [&](View chunk) {
+            auto info = std::get<wire::Status>(response.read(chunk));
+            ensure(chunk.empty() && info.head_root == head && info.head_slot == end &&
+                       info.fork_digest == status.fork_digest &&
+                       info.finalized_epoch == state.finalized_checkpoint.epoch &&
+                       info.finalized_root == state.finalized_checkpoint.root &&
+                       info.earliest_available_slot == status.earliest_available_slot,
+                   "incorrect peer status");
+        });
+        response.finish();
+        auto reject_peer = [&] {
+            auto bytes = rpc::Request{method, status}.write(spec);
+            rejects([&] { reader.respond(method, bytes, never); });
+        };
+        status.fork_digest[0] ^= 1;
+        reject_peer();
+        status.fork_digest[0] ^= 1;
+        status.finalized_root[0] ^= 1;
+        reject_peer();
+        status.finalized_root[0] ^= 1;
+        status.head_slot = end + 1;
+        reject_peer();
+    }
     rejects([&] { reader.respond(BlocksByRoot, Buffer{1, 2}, never); });
     rejects([&] { reader.respond(Ping, {}, never); });
     auto range = wire::BlocksByRange{UINT64_MAX, 1, 1}.encode();

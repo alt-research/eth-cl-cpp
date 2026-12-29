@@ -27,6 +27,7 @@ struct Peer {
     std::string fault{};
     usize block_calls = 0, range_calls = 0, root_calls = 0;
     bool serving = false;
+    usize status_calls = 0;
     void operator()(rpc::Protocol method, View wire, const std::function<void(View)> &send) {
         ensure(!serving, "nested exchange");
         serving = true;
@@ -35,6 +36,35 @@ struct Peer {
             ~Reset() { busy = false; }
         } reset{serving};
         auto q = rpc::Request::read(network, method, wire);
+        if (method == StatusV2) {
+            ++status_calls;
+            if (fault == "no status")
+                return;
+            rpc::Response in(network, genesis, q), out(network, genesis, q);
+            source.respond(method, wire, [&](View chunk) {
+                auto s = std::get<wire::Status>(in.read(chunk));
+                if (fault == "digest")
+                    s.fork_digest[0] ^= 1;
+                if (fault == "future")
+                    s.finalized_epoch = UINT64_MAX;
+                if (fault == "orphan")
+                    s.head_root[0] ^= 1;
+                if (fault == "history")
+                    s.earliest_available_slot = s.head_slot + 1;
+                if (fault == "late finality") {
+                    s.finalized_epoch = s.head_slot / network.slots_per_epoch;
+                    s.finalized_root[0] ^= 1;
+                }
+                if (fault == "finality") {
+                    auto self = std::get<wire::Status>(q.params);
+                    s.finalized_epoch = self.finalized_epoch;
+                    s.finalized_root = self.finalized_root;
+                    s.finalized_root[0] ^= 1;
+                }
+                send(out.write(s));
+            });
+            return;
+        }
         if (method == BlocksByRange)
             ++block_calls;
         else if (method == PayloadsByRange)
@@ -156,10 +186,12 @@ void exercise(const fs::path &data, bool orb) {
         auto start = load_state(network, bytes);
         return sync_range(network, std::move(start), trusted, goal, std::ref(peer), config);
     };
+    config.check_status = true;
     auto result = sync(initial, anchor, target);
     ensure(result.blocks == (orb ? 177 : 39) && result.envelopes == (orb ? 176 : 24) &&
-               result.state.slot == end &&
-               result.requests == peer.block_calls + peer.range_calls + peer.root_calls &&
+               result.state.slot == end && peer.status_calls == 1 &&
+               result.requests ==
+                   peer.block_calls + peer.range_calls + peer.root_calls + peer.status_calls &&
                result.peak_buffered_bytes <= config.max_buffered_bytes && peer.range_calls &&
                peer.root_calls == 1 && canonical == previous && canonical != last,
            "invalid sync result or terminal fork choice");
@@ -195,6 +227,18 @@ void exercise(const fs::path &data, bool orb) {
         }
         throw Invalid("accepted bad sync " + fault);
     };
+    auto before = peer.block_calls;
+    reject("no status", "missing response", target, resume_root);
+    reject("digest", "fork digest", target, resume_root);
+    reject("future", "future finalized", target, resume_root);
+    reject("orphan", "selected target", target, resume_root);
+    reject("history", "selected target", target, resume_root);
+    reject("finality", "conflicting finalized", target, resume_root);
+    ensure(peer.block_calls == before, "started sync after incompatible status");
+    if (!orb)
+        reject("late finality", "advertised finality", target, resume_root);
+    // Remaining cases request prefixes ending before the advertised head.
+    config.check_status = false;
     if (orb) {
         config.max_gap = 2;
         reject("", "gap exceeds", near, resume_root);

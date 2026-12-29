@@ -20,6 +20,8 @@ class ArchiveResponder {
     Spec network;
     Root genesis;
     u64 anchor;
+    wire::Status advertised;
+    std::map<u64, Root> finalized;
     std::map<u64, Entry> slots;
     std::map<Root, u64> roots;
 

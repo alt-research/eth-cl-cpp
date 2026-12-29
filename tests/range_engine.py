@@ -81,10 +81,12 @@ def run(args, tmp):
             result = subprocess.check_output([*base, *mode, *goals, *inputs], text=True, timeout=480)
             if bridge:
                 count = int(result.split("exchanges ")[1].split()[0])
-                require(0 < count <= 100, "unexpected stream count")
+                require(count == 28, "unexpected stream count")
                 methods = [bridge.stdout.readline().strip().split() for _ in range(count)]
                 require([int(num) for num, _ in methods] == list(range(1, count + 1)),
                         "mismatched peer stream count")
+                require(methods[0][1] == "/eth2/beacon_chain/req/status/2/ssz_snappy",
+                        "missing initial Status v2")
                 print("Negotiated", count, "streams", sorted({name for _, name in methods}))
         require(f"slot 192\nblock_root {HEAD}\nstate_root {STATE}\n" in result and
                 "blocks 177 envelopes 176 engine enabled" in result and

@@ -70,7 +70,7 @@ func main() {
 	}
 	defer client.Close()
 	var count atomic.Uint64
-	for _, name := range []string{"beacon_blocks_by_range/2", "beacon_blocks_by_root/2",
+	for _, name := range []string{"status/1", "status/2", "beacon_blocks_by_range/2", "beacon_blocks_by_root/2",
 		"execution_payload_envelopes_by_range/1", "execution_payload_envelopes_by_root/1"} {
 		method := protocol.ID("/eth2/beacon_chain/req/" + name + "/ssz_snappy")
 		server.SetStreamHandler(method, func(stream network.Stream) {

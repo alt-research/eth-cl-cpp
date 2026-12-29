@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/archive_req.hpp"
 #include "cl/node.hpp"
+#include "cl/light.hpp"
 #include "cl/execution.hpp"
 #include <charconv>
 #include <fstream>
@@ -60,6 +61,12 @@ ArchiveResponder::ArchiveResponder(Spec spec, BeaconState state, const Root &tru
     options.quiet = true;
     Chain chain(spec, state, options);
     ensure(chain.root == trusted_state, "archive trusted state root mismatch");
+    auto remember = [&] {
+        const auto &cp = state.finalized_checkpoint;
+        const auto [it, inserted] = finalized.emplace(cp.epoch, cp.root);
+        ensure(inserted || it->second == cp.root, "conflicting archive finality");
+    };
+    remember();
     slots.emplace(anchor, Entry{});
     roots.emplace(chain.head, anchor);
     std::string status = "none";
@@ -116,6 +123,7 @@ ArchiveResponder::ArchiveResponder(Spec spec, BeaconState state, const Root &tru
             auto previous = state.slot;
             auto bid = state.latest_execution_payload_bid.block_hash;
             chain.apply(data, slot);
+            remember();
             ensure(expected == hex(chain.head) && post == hex(chain.root), "archive root mismatch");
             if (status != "none") {
                 bool included = state.latest_execution_payload_bid.parent_block_hash == bid;
@@ -144,11 +152,38 @@ ArchiveResponder::ArchiveResponder(Spec spec, BeaconState state, const Root &tru
     chain.finish();
     ensure(chain.head == selected_head, "wrong selected archive head");
     network = chain.step.s;
+    // For a historical replay the selected tip supplies the shared clock.
+    // The anchor is an SSZ state and has no signed block to advertise.
+    advertised = {fork_digest(network, state.slot / network.slots_per_epoch, genesis),
+                  state.finalized_checkpoint.root,
+                  state.finalized_checkpoint.epoch,
+                  chain.head,
+                  state.slot,
+                  std::next(slots.begin())->first};
 }
 
 void ArchiveResponder::respond(rpc::Protocol method, View request,
                                const std::function<void(View)> &send) const {
     using enum rpc::Protocol;
+    if (method == StatusV1 || method == StatusV2) {
+        auto query = rpc::Request::read(network, method, request);
+        const auto &remote = std::get<wire::Status>(query.params);
+        auto epoch = advertised.head_slot / network.slots_per_epoch;
+        std::optional<Root> known;
+        if (auto it = finalized.find(remote.finalized_epoch); it != finalized.end())
+            known = it->second;
+        rpc::check_peer(network, genesis, epoch, remote, known);
+        ensure(remote.finalized_epoch <= remote.head_slot / network.slots_per_epoch &&
+                   remote.head_slot <= advertised.head_slot,
+               "invalid range peer head");
+        auto local = advertised;
+        if (method == StatusV1)
+            local.earliest_available_slot.reset();
+        rpc::Response response(network, genesis, query);
+        send(response.write(local));
+        response.finish();
+        return;
+    }
     const bool payload = method == PayloadsByRange || method == PayloadsByRoot;
     const bool legacy = method == BlocksByRangeV1 || method == BlocksByRootV1;
     ensure(payload || legacy || method == BlocksByRange || method == BlocksByRoot,

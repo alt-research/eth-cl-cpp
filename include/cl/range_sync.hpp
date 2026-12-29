@@ -17,6 +17,8 @@ struct RangeSyncOptions {
     usize max_buffered_bytes = 64u << 20;
     Execution execute;
     NotifyForkchoice notify;
+    // Require the remote tip to equal the trusted target before downloading.
+    bool check_status = false;
 };
 struct RangeSyncResult {
     BeaconState state;
