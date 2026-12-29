@@ -100,6 +100,8 @@ class ForkChoice {
     void tick(u64 ms);
     void verdict(const Root &, Verdict);
     bool optimistic(const Root &) const;
+    // Pending and Empty do not depend on the block's own ePBS envelope.
+    bool optimistic(const Root &, Branch) const;
     void block(const SignedBeaconBlock &, bool available, const ValidatePayload &);
     void attest(const Attestation &a) { vote(a, nullptr); }
     void slash(const AttesterSlashing &);
@@ -107,6 +109,8 @@ class ForkChoice {
     void payload_vote(const PayloadAttestationMessage &);
     const auto &votes(const Root &root) const { return entries[find(root)].votes; }
     Tip head();
+    // Unsigned data for the store's current slot, Electra and later.
+    AttestationData attestation_data();
     const Confirmation &confirm_slot();
     Root proposer_head();
     std::vector<Tip> leaves();

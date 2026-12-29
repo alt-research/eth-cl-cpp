@@ -10,7 +10,71 @@ namespace {
 Checkpoint point(const J &v) {
     return {num(v.at("epoch")), fixed(v.at("root"))};
 }
-void check(ForkChoice &store, const J &checks) {
+void check_attestation_data(const Spec &s, ForkChoice &store, const Tip &tip, const J &head) {
+    const auto slot = store.slot(), block_slot = num(head.at("slot"));
+    const auto root = fixed(head.at("root"));
+    const auto &snapshot = store.state(root);
+    const auto epoch = slot / s.slots_per_epoch;
+    if (snapshot.slot != block_slot || slot < block_slot || epoch >= s.unsupported_epoch ||
+        s.fork_at(epoch) != s.fork)
+        return;
+    // A same-slot vote is always for the pending variant. An earlier empty
+    // variant likewise does not depend on this block's local envelope verdict.
+    const auto selected = block_slot == slot ? Branch::Pending : tip.status;
+    const auto optimistic = store.optimistic(root, selected);
+    // With no viable path head() falls back to the justified root, which
+    // cannot support an attestation. Neither rejection needs slot processing.
+    const bool fallback = root == store.justified().root && store.leaves().empty();
+    const bool reject = optimistic || fallback;
+    if (!reject && slot - block_slot > std::min(s.slots_per_epoch, s.slots_per_historical_root))
+        return;
+    const auto boundary = epoch * s.slots_per_epoch;
+    Root target = root;
+    if (!reject && block_slot > boundary) {
+        // The original post-state independently commits to the ancestor at
+        // the boundary, including when the boundary slot itself was missed.
+        if (block_slot - boundary > s.slots_per_historical_root)
+            return;
+        target = snapshot.block_roots.at(boundary % s.slots_per_historical_root);
+        if (target == Root{} || !store.contains(target))
+            return;
+    }
+    const auto time = store.time_ms();
+    const auto justified = store.justified(), finalized = store.finalized();
+    const auto header = snapshot.latest_block_header;
+    const auto source = snapshot.current_justified_checkpoint;
+    if (reject) {
+        bool rejected = false;
+        try {
+            (void)store.attestation_data();
+        } catch (const Invalid &) {
+            rejected = true;
+        }
+        ensure(rejected, "attestation data for optimistic or nonviable head");
+    } else {
+        const auto data = store.attestation_data();
+        const auto index =
+            !s.has(Fork::Gloas) || block_slot == slot ? 0 : num(head.at("payload_status"));
+        ensure(data.slot == slot && data.beacon_block_root == root && data.index == index,
+               "attestation differs from fixture head or payload status");
+        ensure(data.target == Checkpoint{epoch, target}, "wrong attestation boundary ancestor");
+        // Empty slots can change the source only at an epoch transition.
+        auto expected_source = source;
+        if (block_slot < boundary) {
+            auto advanced = snapshot;
+            Shared cache;
+            Step(s, advanced, cache).process_slots(boundary);
+            expected_source = advanced.current_justified_checkpoint;
+        }
+        ensure(data.source == expected_source, "wrong attestation source");
+    }
+    ensure(store.time_ms() == time && store.head() == tip &&
+               store.optimistic(root, selected) == optimistic && store.justified() == justified &&
+               store.finalized() == finalized && snapshot.slot == block_slot &&
+               snapshot.latest_block_header == header && snapshot.current_justified_checkpoint == source,
+           "attestation data changed fork choice or head state");
+}
+void check(ForkChoice &store, const J &checks, const Spec *attestation_spec = nullptr) {
     const Confirmation *c = checks.contains("confirmed_root") ? &store.confirm_slot() : nullptr;
     for (auto &[name, v] : checks.items()) {
         bool ok = false;
@@ -37,6 +101,9 @@ void check(ForkChoice &store, const J &checks) {
                      store.state(tip.root).latest_block_header.slot == num(v.at("slot"));
                 if (v.contains("payload_status"))
                     ok &= usize(tip.status) == num(v.at("payload_status"));
+                if (ok && attestation_spec &&
+                    (!attestation_spec->has(Fork::Gloas) || v.contains("payload_status")))
+                    check_attestation_data(*attestation_spec, store, tip, v);
             }
         } else if (name == "time")
             ok = store.time_ms() / 1000 == num(v);
@@ -140,7 +207,7 @@ bool available(const Spec &s, const J &row, const fs::path &dir, const Root &roo
 }
 #include "gossip.inc"
 #include "collection.inc"
-void spec_case(Spec s, const fs::path &dir) {
+void spec_case(Spec s, const fs::path &dir, bool check_attestations) {
     if (fs::exists(dir / "config.yaml"))
         configure(s, dir / "config.yaml");
     else
@@ -161,6 +228,7 @@ void spec_case(Spec s, const fs::path &dir) {
     ForkChoice store(s, std::move(state), anchor);
     auto steps = yaml(dir / "steps.yaml");
     ensure(steps.is_array() && !steps.empty(), "missing test steps");
+    const auto *attestation_spec = check_attestations ? &s : nullptr;
     std::map<Root, Verdict> responses;
     auto valid = [&](const Spec &, const NewPayloadRequest &r) {
         auto it = responses.find(r.execution_payload.block_hash);
@@ -211,7 +279,7 @@ void spec_case(Spec s, const fs::path &dir) {
         };
         try {
             if (row.contains("checks"))
-                check(store, row.at("checks"));
+                check(store, row.at("checks"), attestation_spec);
             else {
                 const bool expect = !row.contains("valid") || row.at("valid") == "true";
                 bool accepted = true;
@@ -307,12 +375,14 @@ int main(int argc, char **argv) {
             auto it = which.begin();
             bool minimal = *it == "minimal";
             Spec spec(minimal, parse_fork((++it)->string()));
+            const bool attestations = minimal && spec.has(Fork::Electra) && ++it != which.end() &&
+                                      (*it == "fork_choice" || *it == "sync");
             for (auto &f : fs::recursive_directory_iterator(fs::path(argv[1]) / which))
                 if (f.path().filename() == "steps.yaml" ||
                     (f.path().filename() == "meta.yaml" &&
                      f.path().string().find("/networking/gossip_") != string::npos)) {
                     auto dir = f.path().parent_path();
-                    run(dir, [&] { spec_case(spec, dir); });
+                    run(dir, [&] { spec_case(spec, dir, attestations); });
                 }
         }
     std::cout << passed << " passed, " << failed << " failed\n";

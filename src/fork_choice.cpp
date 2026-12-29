@@ -327,6 +327,16 @@ bool ForkChoice::optimistic(const Root &r) const {
     auto p = prior_payload(i);
     return entries[i].optimistic || (p != none && entries[p].optimistic);
 }
+bool ForkChoice::optimistic(const Root &r, Branch branch) const {
+    ensure(usize(branch) <= pending, "unknown payload branch");
+    if (!split())
+        return optimistic(r);
+    auto i = find(r);
+    if (branch == Branch::Full)
+        return entries[i].optimistic;
+    auto p = prior_payload(i);
+    return p != none && entries[p].optimistic;
+}
 void ForkChoice::verdict(const Root &r, Verdict answer) {
     auto place = find(r);
     if (answer.status == Verdict::Syncing)
@@ -505,6 +515,41 @@ usize ForkChoice::best() {
 Tip ForkChoice::head() {
     auto i = best(), kind = status(i);
     return {entries[i].root, Branch(kind), weight(i, kind)};
+}
+AttestationData ForkChoice::attestation_data() {
+    const auto current = slot(), target_epoch = epoch(current), boundary = first(target_epoch);
+    ensure(spec.has(Fork::Electra) && spec.fork_at(target_epoch) == spec.fork,
+           "attestation outside active fork");
+    const auto i = best(), kind = status(i);
+    const auto &e = entries[i];
+    ensure(!e.invalid && scores[i].viable[kind] && e.root != Root{}, "no viable attestation head");
+    ensure(e.slot <= e.state.slot && e.state.slot <= current &&
+               current - e.state.slot <= spec.slots_per_historical_root,
+           "attestation head outside history");
+
+    // A same-slot vote supports the pending node, even if its envelope arrived.
+    const auto selected = split() && e.slot == current ? Branch::Pending : Branch(kind);
+    ensure(!optimistic(e.root, selected), "optimistic attestation branch");
+    const bool full = selected == Branch::Full;
+    ensure(!full || (e.payload && !e.bad_payload), "unavailable attestation payload");
+
+    // Only epoch transitions can change the source during skipped slots. Avoid
+    // copying the head on the regular path, including skips within its epoch.
+    auto source = e.state.current_justified_checkpoint;
+    if (e.state.slot < boundary) {
+        auto advanced = e.state;
+        Shared shared;
+        Step(spec, advanced, shared).process_slots(boundary);
+        source = advanced.current_justified_checkpoint;
+    }
+    Root target = e.root;
+    if (e.slot > boundary) {
+        ensure(e.state.slot - boundary <= spec.slots_per_historical_root,
+               "epoch boundary outside history");
+        target = e.state.block_roots.at(boundary % spec.slots_per_historical_root);
+    }
+    ensure(target != Root{} && source.epoch <= target_epoch, "invalid attestation checkpoints");
+    return {current, u64(full), e.root, source, {target_epoch, target}};
 }
 Root ForkChoice::proposer_head() {
     auto i = best();

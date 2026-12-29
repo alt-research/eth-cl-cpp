@@ -138,6 +138,8 @@ $(BUILD)/tests/branches.o: CPPFLAGS += -I.deps -I.deps/yaml/include
 $(BUILD)/tests/branches.o: .deps/json.hpp | .deps/yaml.ready
 $(BUILD)/branches: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o fork_choice.o confirmation.o gossip.o topics.o light.o proof.o collection.o kzg.o ckzg.o) $(BUILD)/tests/branches.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
+$(BUILD)/attestation-data-test: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o fork_choice.o confirmation.o network.o) $(COLUMN_VERIFICATION) $(BUILD)/tests/attestation_data.o $(LIBS)
+	$(CXX) $(LDFLAGS) -pthread $^ $(NET_LIBS) -o $@
 
 $(BUILD)/src/validator.o $(BUILD)/tests/extra.o $(BUILD)/tests/schema.o $(BUILD)/tests/crypto.o: CPPFLAGS += -I.deps -I.deps/yaml/include
 $(BUILD)/src/validator.o $(BUILD)/tests/extra.o $(BUILD)/tests/schema.o $(BUILD)/tests/crypto.o: .deps/json.hpp | .deps/yaml.ready
@@ -198,7 +200,7 @@ orb-tests: $(addprefix $(BUILD)/,beacon beacon-rest light orb-validator inclusio
   archive-req-test backfill backfill-test range-sync-test izar-pool-test range-sync ptc-pool-test izar-proposal-test \
   izar-proposal self-build-test izar-envelope-test izar-envelope build-payload build-blob-test \
   build-columns-test recover-columns-test column-subset-test light-req-test get-blobs-test \
-  column-responder-test column-sync deposit-check availability-test availability-engine-test)
+  column-responder-test column-sync deposit-check availability-test availability-engine-test attestation-data-test)
 
 include tools/range_cli.mk
 include tools/ptc_pool.mk

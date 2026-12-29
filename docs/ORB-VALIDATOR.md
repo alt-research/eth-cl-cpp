@@ -21,6 +21,22 @@ The audit verifies chain ID 708091751, fork versions, genesis time, genesis vali
 
 The vote probe downloads the parent state before the slot, then requests a canonical child header. It fetches the signed block and attestation data concurrently. The C++ state transition checks ancestry, the scheduled proposer, signatures and the post-state root. The vote must agree with this block, its justified source, epoch target and a locally derived committee. The probe uses a member of committee zero. It cannot sign or publish.
 
+## Unsigned votes for skipped slots
+
+The [fork-choice store](DESIGN.md#branches-and-gossip-validation) can prepare attestation data when the latest block predates the duty slot. To reproduce both checks with a [saved Orb prefix](ORBIT.md), run
+
+```sh
+make -j6 build/attestation-data-test
+tools/check-orb.py --cache build/orb-devnet-1 --execution ../eth-c++/build/eth-cpp \
+  --only attestation_data attestation_engine
+```
+
+Both checks reconstruct genesis, verify 32 signed Izar blocks and their envelopes through slot 34, and match nine prepared votes to attestation data in later signed blocks. These include votes for skipped slots 22 and 25, and votes prepared before and after the epoch boundary block at 32 arrived. The checks assume data availability.
+
+The scripted check delays execution verdicts, requires three refusals on optimistic dependencies and rejects the last envelope. The block remains eligible with an empty payload. The second check sends every payload and head update to a disposable `eth-cpp`, requires `VALID` and checks the canonical execution chain again after restart. At slot 35 the two checks vote for the same block with different indices, zero for the rejected envelope and one for the validated envelope.
+
+This exercise prepares unsigned data only. The live Orb attester still requires a verified same-slot block. It cannot infer the local execution branch from a remote bid.
+
 ## Next-epoch attester duties
 
 The `next` command checks planning one epoch ahead, using the attester duty comparison shared with the signer. It requests all eligible attesters for the next epoch and compares the validator index, public key, slot, committee, committee size, committees per slot and position. It checks every ordered committee independently and requires the [dependent root](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/validator/duties/attester.yaml) to match the last block root before the **current** epoch. This is a point-in-time audit. A reorganization can change future assignments.
