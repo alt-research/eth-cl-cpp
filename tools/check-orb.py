@@ -130,6 +130,8 @@ def suites(args):
         tasks.append(("branch_missed", [args.build / "beacon-forks", beacon,
                                         "--config", args.cache and args.cache / "cl/config.yaml",
                                         "--fixture", args.missed, "--setup", args.setup]))
+    if args.hegota or "branch_hegota" in selected:
+        tasks.append(("branch_hegota", [args.build / "beacon-forks", beacon, args.hegota]))
     if args.bogota or "build_payload" in selected:
         tasks.append(("build_payload", [beacon, args.build / "build-payload",
                                         args.execution, *cache, "--proposal", args.build / "izar-proposal"]))
@@ -148,7 +150,7 @@ def suites(args):
         if None in argv:
             raise ValueError(f"{name} is missing a required fixture or executable argument")
         for flag in ("cache", "devnet", "snapshot", "ptc", "next", "vectors",
-                     "columns", "selection", "siblings", "deposit", "missed"):
+                     "columns", "selection", "siblings", "deposit", "missed", "hegota"):
             path = getattr(args, flag)
             if path in argv and not path.is_dir():
                 raise ValueError(f"{name} needs --{flag} directory {path}")
@@ -178,7 +180,7 @@ def suites(args):
                 bins.append(args.build / "light")
                 if args.libp2p:
                     bins.append(args.libp2p)
-        elif name in ("proposal_cli", "izar_envelope", "branch_devnet", "branch_missed"):
+        elif name in ("proposal_cli", "izar_envelope", "branch_devnet", "branch_missed", "branch_hegota"):
             bins = argv[:2]
         elif name == "build_payload":
             bins = [*argv[:2], args.build / "izar-proposal"]
@@ -304,6 +306,7 @@ def main():
     parser.add_argument("--deposit", type=Path, help="public Orb 7813–7815 deposit inclusion capture")
     parser.add_argument("--siblings", type=Path, help="public Orb 8096–8128 sibling branch capture")
     parser.add_argument("--missed", type=Path, help="public Orb missed-boundary capture at 8416")
+    parser.add_argument("--hegota", type=Path, help="public Hegota devnet 0 capture, slots 60064 to 61088")
     parser.add_argument("--libp2p", type=Path, help="interpose the independent Go test transport")
     parser.add_argument("--bogota", action="store_true", help="add the V6 payload construction suite")
     parser.add_argument("--blob-fixture", type=Path, help="add build, retrieval and availability suites using this pinned JSON")

@@ -54,7 +54,7 @@ class OrbCache(unittest.TestCase):
         for name in ("check-orb.py", "orb_cache.py"):
             shutil.copyfile(SOURCE / name, self.root / "tools" / name)
         for name in ("network", "range_engine", "orbit_engine", "orb_missed_anchor", "column_sync",
-                     "backfill_cli", "backfill_peer", "branch_missed",
+                     "backfill_cli", "backfill_peer", "branch_missed", "branch_hegota",
                      "deposit_check", "orbit_availability", "build_columns", "build_blob",
                      "range_light", "range_columns", "range_column_selection", "availability_engine"):
             (self.root / "tests" / (name + ".py")).write_text(DRIVER)
@@ -115,6 +115,22 @@ class OrbCache(unittest.TestCase):
         names = ("orbit_engine", "network")
         for mode, expected in (("0", names), ("1", ["orbit_engine"]), ("1", [])):
             self.invoke(*names, executed=expected, env=dict(os.environ, ETHCPP_NATIVE_BOGOTA=mode))
+
+    def test_hegota(self):
+        folder = self.root / "hegota"
+        folder.mkdir()
+        options = ("--hegota", "hegota")
+        names = ("branch_hegota",)
+        for sub in ("blocks", "envelopes"):
+            (folder / sub).mkdir()
+        for name in ("config.yaml", "start.ssz", "expected.ssz", "blocks/60065.ssz", "envelopes/60065.ssz"):
+            (folder / name).touch()
+        self.invoke(*names, options=options, executed=names)
+        (folder / "results").touch()
+        self.invoke(*names, options=options, executed=[])
+        for path in (folder / "expected.ssz", folder / "envelopes/60065.ssz", self.build / "beacon"):
+            path.write_text("updated")
+            self.invoke(*names, options=options, executed=names)
 
     def test_missed_boundary(self):
         folder = self.root / "missed"

@@ -21,6 +21,7 @@ A checkpoint is a trusted state at a nonzero epoch boundary. Normally the signed
 | --- | --- | --- | --- |
 | Fulu | Genesis or checkpoint | Each block carries its payload. A signed checkpoint submits its own payload once. | Assumed |
 | Gloas | Checkpoint | Start the log with the signed checkpoint envelope. | Assumed |
+| Heze | Checkpoint | As for Gloas. The historical Hegota devnet 0 encoding requires explicit opt-in. | Assumed |
 | Izar | Genesis or checkpoint | For a checkpoint, start the log with its signed envelope. | Assumed or checked from saved columns |
 
 One run uses a single fork's schema. It rejects events beyond an upgrade and delayed objects from another fork. To test a boundary, use `beacon blocks` to apply the transition and start another store from the trusted boundary block and state. This resets fork-choice history.
@@ -31,7 +32,7 @@ Supply the advanced state as the positional argument and its trusted root with `
 
 The runner verifies the earlier block and its post-state, advances through every skipped slot and compares the resulting root to the trusted boundary. The clock, justification and finalization start at the boundary. The block keeps its own post-state for signatures, sidecar checks and the reported `state` and `head_slot`. Its first observation can therefore have a later `slot` than `head_slot`. A terminal target always identifies the selected block and its post-state.
 
-Start the log at the boundary slot. On Gloas and Izar, supply the earlier signed envelope before the first observation. Fulu authenticates the embedded payload. Later block events must have a block slot strictly after the boundary. The devnet tests advance the signed Fulu slot 7 and Gloas slot 23 states past synthetic gaps. They also reject a restart across the Fulu to Gloas upgrade.
+Start the log at the boundary slot. On Gloas and later forks, supply the earlier signed envelope before the first observation. Fulu authenticates the embedded payload. Later block events must have a block slot strictly after the boundary. The devnet tests advance the signed Fulu slot 7 and Gloas slot 23 states past synthetic gaps. They also reject a restart across the Fulu to Gloas upgrade.
 
 ## Event log
 
@@ -92,6 +93,18 @@ python3 -B tests/branch_columns.py build/beacon-forks --config "$config" --state
 ```
 
 Append `--execution "$el" --genesis "$genesis" --seed build/orb-seed/chain.sqlite` to run against a temporary copy of the closed eth-cpp seed at height 7946. With an incorrect terminal proof the Engine received 29 payloads and no fork-choice update. The valid replay checked 1,792 sidecars for 217 blobs, submitted 30 payloads and sent one update. After restart the latest, safe and finalized heights were 7976, 7973 and 7946. This test anchors finality at slot 8384.
+
+### Heze on Hegota devnet 0
+
+Both `beacon` and `beacon-forks` accept `--hegota-devnet-0` for the older registration schema on the network with Heze version `0x90389525` at epoch 20. The branch runner requires a Heze checkpoint with this option. Omit it for the standard Heze schema.
+
+The [test](../tests/branch_hegota.py) uses the saved devnet 0 capture with `config.yaml`, `start.ssz` at slot 60064, `expected.ssz` at slot 61088, 972 signed blocks and 969 signed envelopes. It reconstructs the missed boundary at 60096 and checks 33 observations through 60128. A second run starts a fresh store at 60128. Its short form ends at 60371, after the first unfulfilled bid.
+
+```sh
+python3 -B tests/branch_hegota.py build/beacon-forks build/beacon ../eth-cl-refs/hegota --full
+```
+
+The full second run checks 961 observations through 61088, including the skipped bids at 60369, 60401 and 61027. The store pruned 850 entries, retained up to 96 and finished with 63. The test checks state history, signed votes, execution labels and the final checkpoint. Exact confirmation positions use a recorded output digest for regression detection. This capture assumes execution validity and availability.
 
 ### Public Orb gap at slot 8416
 

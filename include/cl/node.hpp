@@ -6,6 +6,13 @@
 #include <memory>
 #include <string>
 namespace cl {
+// Legacy registrations use 36 bytes per key instead of 40. Require an
+// explicit opt-in and the matching network before decoding a checkpoint.
+inline void enable_hegota_devnet_0(Spec &s) {
+    ensure(s.version(Fork::Heze) == Bytes<4>{0x90, 0x38, 0x95, 0x25} && s.start_of(Fork::Heze) == 20,
+           "expected the Hegota devnet 0 config");
+    s.hegota_devnet_0 = true;
+}
 struct Options {
     std::string source, engine;
     fs::path secret, output, envelopes, archive_dir;

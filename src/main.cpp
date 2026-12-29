@@ -202,12 +202,8 @@ int main(int argc, char *argv[]) {
         ensure(opts.envelopes.empty() || mode == "blocks", "follow uses the remote envelope endpoint");
         ensure(opts.output.extension() != ".ssz_snappy", "output is uncompressed SSZ");
         Spec s = config.empty() ? Spec{} : read_network(text(config));
-        if (hegota) {
-            ensure(s.version(Fork::Heze) == Bytes<4>{0x90, 0x38, 0x95, 0x25} &&
-                       s.start_of(Fork::Heze) == 20,
-                   "expected the Hegota devnet 0 config");
-            s.hegota_devnet_0 = true;
-        }
+        if (hegota)
+            enable_hegota_devnet_0(s);
         where = files[0];
         auto start = std::chrono::steady_clock::now();
         auto state = load_state(s, read_file(where));
@@ -250,8 +246,16 @@ int main(int argc, char *argv[]) {
         if (target_root)
             ensure(chain.head == *target_root, "trusted target block root mismatch");
         chain.finish();
-        if (mode != "follow")
+        if (mode != "follow") {
+            // Offline replay has settled the last signatures and envelopes.
+            // Release the point, registry and committee caches before allocating
+            // a full checkpoint buffer. The follower still needs its caches.
+            if (!opts.output.empty()) {
+                chain.step.forget();
+                chain.step.shared = Shared{};
+            }
             chain.persist();
+        }
         auto elapsed = [](auto a, auto b) { return std::chrono::duration<double>(b - a).count(); };
         std::cout << "slot " << state.slot << " fork " << names[usize(chain.step.s.fork)]
                   << " validators " << state.validators.size() << "\nstate_root " << hex(chain.root)

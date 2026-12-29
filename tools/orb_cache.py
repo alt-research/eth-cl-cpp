@@ -105,6 +105,9 @@ def inputs(args, name, cmd, binaries):
             if name not in ("rest", "rest_rewards", "rest_block_rewards", "range_light", "orb_missed_anchor",
                             "backfill_cli", "backfill_peer"):
                 raise ValueError("build directory cannot be a fixture")
+        elif name == "branch_hegota" and path == args.hegota:
+            for part in ("config.yaml", "start.ssz", "expected.ssz", "blocks", "envelopes"):
+                yield path / part
         elif path == args.siblings:
             for part in ("config.yaml", "check-8096.ssz", "headers", "blocks", "envelopes"):
                 yield path / part

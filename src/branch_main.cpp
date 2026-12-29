@@ -13,23 +13,24 @@ using namespace cl;
 namespace {
 constexpr auto usage = R"(beacon-forks --config FILE --events FILE
              (--genesis-state-root ROOT | --anchor-state-root ROOT --anchor-block FILE)
-             [--post-block-state FILE]
+             [--post-block-state FILE] [--hegota-devnet-0]
              --target-block-root ROOT --target-state-root ROOT
              (--assume-available | --require-columns SETUP --column-dir DIR)
              (--assume-valid | --engine http://127.0.0.1:PORT --jwt FILE [--bogota-time SEC])
              STATE.ssz
 
-Replay signed events in receipt order within one Fulu, Gloas or Izar fork.
+Replay signed events in receipt order within one Fulu, Gloas, Heze or Izar fork.
 Each line contains
   SLOT OFFSET_MS block|envelope|attestation|payload_vote|slashing SSZ_FILE
   SLOT OFFSET_MS observe
 Start at slot 1 for Fulu or Izar genesis, or at a trusted epoch boundary
-block's slot with its signed block and post-state. Gloas requires a checkpoint.
+block's slot with its signed block and post-state. Gloas and Heze require a checkpoint.
+Use --hegota-devnet-0 only for legacy Heze registration encodings on that devnet.
 For a missed boundary, supply the trusted boundary state as
 STATE.ssz and its root with --anchor-state-root. Supply the earlier signed
 block with --anchor-block and its post-state with --post-block-state.
 Start the event log at the boundary slot. Reports refer to block post-states.
-Fulu carries execution in the signed block. For Gloas and Izar checkpoints,
+Fulu carries execution in the signed block. For Gloas and later checkpoints,
 log the anchor envelope before observing. Only Izar supports --require-columns.
 End every contiguous slot with exactly one observation. Limit 8192 slots.
 Paths are relative to the working directory or absolute. Use 0x-prefixed roots.
@@ -43,6 +44,7 @@ struct Args {
     fs::path config, state_file, anchor_block, post_block, events, setup, column_dir;
     Root anchor{}, block{}, state{};
     Options engine;
+    bool hegota = false;
 };
 
 Root root(std::string_view value) {
@@ -75,6 +77,10 @@ Args parse(int argc, char **argv) {
             continue;
         }
         ensure(flags.insert(flag).second, "duplicate option");
+        if (flag == "--hegota-devnet-0") {
+            a.hegota = true;
+            continue;
+        }
         if (flag == "--assume-valid" || flag == "--assume-available")
             continue;
         ensure(++i < argc && *argv[i] && !std::string_view(argv[i]).starts_with("--"),
@@ -172,8 +178,8 @@ std::vector<Event> schedule(const fs::path &file, const Spec &s, u64 origin, u64
             ensure(op == "block" || op == "envelope" || op == "attestation" || op == "payload_vote" ||
                        op == "slashing",
                    "unknown event operation");
-            ensure(op != "envelope" || s.has(Fork::Gloas), "envelope requires Gloas or Izar");
-            ensure(op != "payload_vote" || s.has(Fork::Gloas), "payload_vote requires Gloas or Izar");
+            ensure(op != "envelope" || s.has(Fork::Gloas), "envelope requires Gloas or later");
+            ensure(op != "payload_vote" || s.has(Fork::Gloas), "payload_vote requires Gloas or later");
             ensure(bool(row >> path), "missing event SSZ file");
         }
         ensure(!(row >> extra), "unexpected event fields");
@@ -300,13 +306,18 @@ void replay(const Args &a) {
     else
         ensure(slot && slot % s.slots_per_epoch == 0, "expected nonzero epoch boundary anchor");
     s.fork = s.fork_at(slot / s.slots_per_epoch);
-    ensure(s.fork == Fork::Fulu || s.fork == Fork::Gloas || s.fork == Fork::Izar,
+    ensure(s.fork == Fork::Fulu || s.fork == Fork::Gloas || s.fork == Fork::Heze || s.fork == Fork::Izar,
            "unsupported replay fork");
     ensure(s.fork != Fork::Gloas || slot, "Gloas requires a checkpoint");
+    ensure(s.fork != Fork::Heze || slot, "Heze requires a checkpoint");
+    if (a.hegota) {
+        enable_hegota_devnet_0(s);
+        ensure(s.fork == Fork::Heze, "--hegota-devnet-0 requires a Heze checkpoint");
+    }
     ensure(!s.has(Fork::Gloas) || (s.ptc_seats() && s.ptc_seats() <= 4096),
            "invalid payload committee size");
     ensure(s.fork == Fork::Izar || a.setup.empty(), "--require-columns requires Izar");
-    ensure(s.has(Fork::Gloas) || !a.engine.bogota_time, "--bogota-time requires Gloas or Izar");
+    ensure(s.has(Fork::Gloas) || !a.engine.bogota_time, "--bogota-time requires Gloas or later");
     // Bound simultaneous snapshots separately from the total replay length.
     // The SSZ size is an estimate, not the heap cost of a decoded snapshot.
     auto snapshot_size = bytes.size();

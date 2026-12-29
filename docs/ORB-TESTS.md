@@ -58,6 +58,7 @@ The full run has 55 suites. Add the following options to the command above with 
 | `--columns build/columns-7814` | `column_sync` uses the [public sidecars and parent state](COLUMN-SYNC.md#public-orb-check) to reconstruct Orb blobs. An extended capture with `parent-envelope.ssz` also enables `orbit_availability` and `range_columns` for the signed blocks at slots 7813 and 7814. |
 | `--selection build/columns-8033` | `range_column_selection` checks [by-range and by-root column replies](../tests/range_column_selection.py) for a skipped bid at slot 8032 and a checked or pending envelope at 8033. |
 | `--deposit build/columns-7814` | `deposit_check` verifies [pending deposit inclusion](DEPOSIT-CHECK.md) against the same public capture and the signed child at slot 7815. |
+| `--hegota ../eth-cl-refs/hegota` | `branch_hegota` replays two [Heze checkpoints](BRANCH-REPLAY.md#heze-on-hegota-devnet-0) from the public devnet 0 history through slot 60371. |
 | `--missed build/public-8416` | `branch_missed` checks the [missed Orb boundary](BRANCH-REPLAY.md#public-orb-gap-at-slot-8416) against public state history and verifies 192 sidecars with the KZG setup. |
 | `--siblings build/peer-siblings` | `orbit_siblings` replays [two signed children of slot 8113](ORB-SIBLINGS.md) and compares with the finalized checkpoint at 8128. With `blocks/8096.ssz`, `branch_siblings` also imports both competing branches into one store in two arrival orders. |
 

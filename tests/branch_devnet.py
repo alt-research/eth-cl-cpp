@@ -375,6 +375,8 @@ def run(args, tmp):
         lines = [line.replace(str(blocks[slot]), str(bad)) for line in schedule(anchor, slot)]
         invoke(anchor, slot, lines=lines, error="invalid BLS signature")
     for anchor in (8, 16):
+        invoke(anchor, anchor, engine=("--assume-valid", "--hegota-devnet-0"),
+               error="expected the Hegota devnet 0 config")
         invoke(anchor, anchor, post=checkpoints[anchor], error="expected a missed epoch boundary")
         invoke(anchor, anchor, proof=corrupt(blocks[anchor]), error="invalid BLS signature")
         invoke(anchor, anchor, proof=blocks[anchor + 1], error="anchor block mismatch")
@@ -389,7 +391,7 @@ def run(args, tmp):
     invoke(16, 17, lines=[*initial, f"17 0 block {blocks[15]}", "17 1 observe"],
            error="block outside fixed fork")
     invoke(0, 1, lines=[f"1 0 envelope {envelopes[16]}", "1 1 observe"],
-           error="envelope requires Gloas or Izar")
+           error="envelope requires Gloas or later")
     invoke(0, 15, head=heads[14], error="target block root mismatch")
     invoke(16, 39, state=states[38], error="target state root mismatch")
     print("Verified Fulu 1..15 and restart at 8, Gloas 16..39, missed checkpoints 8 and 24, signatures, "
