@@ -23,6 +23,8 @@ response.finish();
 
 A responder uses its own `Response` and calls `write` for each chunk. A failure terminates the stream. Call `finish` at EOF to catch missing unary replies. Both directions check the same sequence rules. A receiver should verify each returned object before proceeding, including signature and state transition checks, KZG verification with the correct commitments, execution validation, or light-client verification as appropriate. Error messages are untrusted bytes.
 
+Pass `rpc::ReadOptions` as the second argument to `Response::read` to bound a series of responses or keep the original SSZ. Use `{.remaining = &budget, .ssz = &bytes}` with a `usize` and a `Buffer`. Either pointer may be omitted. The decoder checks the declared uncompressed length against the budget before decompression. Only an accepted success chunk debits the budget and replaces the buffer. A peer error or rejected chunk leaves both unchanged. [Range sync](RANGE-SYNC.md) uses the bytes to avoid serializing decoded blocks and envelopes again. [Backfill](BACKFILL.md#fetch-a-historical-branch) shares one budget across streams.
+
 ## Coverage
 
 - Status v1 and v2, Ping, Goodbye and Metadata v1 through v4. Metadata requests have no body.

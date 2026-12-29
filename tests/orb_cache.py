@@ -54,10 +54,11 @@ class OrbCache(unittest.TestCase):
         for name in ("check-orb.py", "orb_cache.py"):
             shutil.copyfile(SOURCE / name, self.root / "tools" / name)
         for name in ("network", "range_engine", "orbit_engine", "orb_missed_anchor", "column_sync",
+                     "backfill_cli", "backfill_peer",
                      "deposit_check", "orbit_availability", "build_columns", "build_blob",
                      "range_light", "range_columns", "range_column_selection", "availability_engine"):
             (self.root / "tests" / (name + ".py")).write_text(DRIVER)
-        for name in ("beacon", "range-sync", "light", "eth-cpp", "libp2p-peer", "build-blob-test",
+        for name in ("beacon", "range-sync", "light", "backfill", "eth-cpp", "libp2p-peer", "build-blob-test",
                      "availability-engine-test", "column-sync", "deposit-check", "column-subset-test"):
             binary = self.build / name
             binary.write_text("test")
@@ -244,6 +245,22 @@ class OrbCache(unittest.TestCase):
             message = self.invoke(suite, executed=[], code=2)
             self.assertIn("needs executable", message)
             binary.chmod(0o755)
+
+    def test_backfill_peer_inputs(self):
+        both = ["backfill_cli", "backfill_peer"]
+        self.invoke(*both, executed=both)
+        self.invoke(*both, executed=[])
+        for name in ("libp2p-peer", "range-sync"):
+            (self.build / name).write_text("changed")
+            self.invoke(*both, executed=["backfill_peer"])
+        for path in (self.build / "backfill", self.build / "beacon",
+                     self.root / "capture/envelopes/1.ssz", self.root / "devnet/config.yaml"):
+            path.write_text("changed")
+            self.invoke(*both, executed=both)
+        self.command = self.command[:self.command.index("--libp2p")]
+        self.invoke(*both, executed=["backfill_peer"])
+        (self.build / "libp2p-peer").unlink()
+        self.invoke(*both, executed=[])
 
     def test_range_column_selection(self):
         suite = "range_column_selection"

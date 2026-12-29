@@ -58,6 +58,7 @@ def suites(args):
         ("archive_req", [args.devnet, args.cache]),
         ("backfill", [args.devnet, args.cache]),
         ("backfill_cli", [args.build, args.devnet, args.cache]),
+        ("backfill_peer", [args.build, args.devnet, args.cache, *bridge]),
         ("izar_pool", [args.build / "izar-pool-test", "--cache", args.cache]),
         ("izar_envelope", [args.build / "izar-envelope-test", args.build / "izar-envelope",
                            "--cache", args.cache]),
@@ -144,8 +145,12 @@ def suites(args):
             bins = [args.build / NATIVE[name]]
         elif name == "deposit_check":
             bins = [beacon, argv[0]]
-        elif name == "backfill_cli":
+        elif name in ("backfill_cli", "backfill_peer"):
             bins = [beacon, args.build / "backfill"]
+            if name == "backfill_peer":
+                bins.append(args.build / "range-sync")
+                if args.libp2p:
+                    bins.append(args.libp2p)
         elif name in ("range_light", "orb_missed_anchor"):
             bins = [beacon, args.build / "range-sync"]
             if name == "range_light":

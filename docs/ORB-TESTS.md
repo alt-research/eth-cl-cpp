@@ -1,6 +1,6 @@
 # Offline Orb integration checks
 
-Run the 28 core suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Each execution test launches a disposable local `eth-cpp` with its own database and temporary Engine authentication file.
+Run the 29 core suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Each execution test launches a disposable local `eth-cpp` with its own database and temporary Engine authentication file.
 
 ```sh
 make -j6 orb-tests
@@ -36,14 +36,14 @@ Use only public fixture directories. Paths are relative to the directory where y
 - `range_engine` and `head_engine` check forward range and backward ancestry sync over local Unix streams between separate C++ processes with authenticated payload validation and an eth-cpp restart. `resume_engine` starts from slot 130, crosses two skipped slots and checks the selected parent envelope. Pass `--libp2p build/libp2p-peer` for the [independent loopback transport check](RANGE-CLI.md#independent-libp2p-transport-check).
 - `ptc_pool` checks the absence of embedded payload votes in signed Izar blocks and reconstructs seat assignments.
 - `archive_req` and `range_sync` exchange framed blocks and envelopes with a local archive.
-- `backfill` and `backfill_cli` verify [historical envelopes](BACKFILL.md) with canonical children and later Gloas and Izar registries.
+- `backfill` and `backfill_cli` verify [historical envelopes](BACKFILL.md) with canonical children and later Gloas and Izar registries. `backfill_peer` checks a descending walk over negotiated streams and the exact roots requested for selected bids. Add `--libp2p build/libp2p-peer` to exercise the loopback transport.
 - `izar_pool` rebuilds attestation groups and checks their serialized bytes against the signed blocks.
 - `izar_proposal` [reconstructs unsigned proposals](IZAR-PROPOSAL.md) and verifies their signing roots against 177 signed Orb blocks.
 - `proposal_cli` checks the [offline builder](PROPOSAL-CLI.md) with full and skipped parents. `self_build` checks the [payload to bid conversion](SELF-BUILD.md) on Orb and Gloas.
 - `izar_envelope` [assembles execution payload envelopes](IZAR-ENVELOPE.md) from checked blocks and execution requests and verifies the archived signatures.
 - `inclusion` checks signed Izar votes, participant bits and branch anchors.
 
-The full run has 45 suites. Add the following options to the command above with the extended column capture to enable all 17 optional suites.
+The full run has 46 suites. Add the following options to the command above with the extended column capture to enable all 17 optional suites.
 
 | Option | Additional checks |
 | --- | --- |

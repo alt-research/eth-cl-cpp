@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/archive_req.hpp"
+#include "cl/backfill_sync.hpp"
 #include "cl/node.hpp"
 #include "cl/light.hpp"
 #include <fstream>
@@ -35,6 +36,154 @@ void rejects(auto test) {
     throw Invalid("accepted invalid archive or message");
 }
 using Slots = std::vector<u64>;
+void check_backfill(const Spec &spec, const BeaconState &state, const ArchiveResponder &reader,
+                    const std::map<u64, Root> &ids, bool orb) {
+    const auto registry = hash_tree_root(spec, state);
+    const auto &head = ids.at(state.slot);
+    const auto &genesis = state.genesis_validators_root;
+    ensure(hex(registry) == (orb ? "0x0e228d696fbbc538f40e902714ed64af0ebbc6e9f708e468dd5a785db8cd23f8"
+                                 : "0xbc4306906789f6a09a9aec5e16214bcf85af54896e6c4c9249a16af95c4c99ed"),
+           "wrong backfill registry");
+    // Record real responder frames. A test can change the order or cut a
+    // stream short without changing the expected request on that stream.
+    struct Stream {
+        rpc::Request query;
+        std::vector<Buffer> frames{};
+        bool reset = false;
+    };
+    auto capture = [&](rpc::Request q) {
+        Stream reply{q};
+        reader.respond(q.method, q.write(spec),
+                       [&](View bytes) { reply.frames.emplace_back(bytes.begin(), bytes.end()); });
+        ensure(reply.frames.size() == q.limit(spec), "missing backfill fixture frames");
+        return reply;
+    };
+    auto blocks = [&](u64 slot, u64 count) {
+        return capture({BlocksByHead, rpc::Head{ids.at(slot), count}});
+    };
+    auto payloads = [&](const Slots &slots) {
+        rpc::Roots roots;
+        for (auto slot : slots)
+            roots.push_back(ids.at(slot));
+        return capture({PayloadsByRoot, roots});
+    };
+    // A zero oldest slot denotes a required rejection. Protocol mistakes by
+    // the requester must fail the test even when a rejection is expected.
+    auto check = [&](u64 child, u64 parents, std::initializer_list<const Stream *> plan, u64 oldest = 0,
+                     u64 skipped = 0) {
+        auto next = plan.begin();
+        RangeExchange peer = [&](rpc::Protocol method, View bytes, const auto &send) {
+            if (next == plan.end())
+                throw std::runtime_error("unexpected extra backfill request");
+            const auto &reply = **next++;
+            if (method != reply.query.method || !std::ranges::equal(bytes, reply.query.write(spec)))
+                throw std::runtime_error("wrong backfill ancestry or selected payload roots");
+            for (const auto &frame : reply.frames)
+                send(frame);
+            if (reply.reset)
+                throw Invalid("backfill stream reset before EOF");
+        };
+        auto run = [&] { return sync_backfill(spec, state, registry, ids.at(child), parents, peer); };
+        if (!oldest)
+            rejects(run);
+        else {
+            auto result = run();
+            ensure(result.verified == parents - skipped && result.unavailable == 0 &&
+                       result.skipped == skipped && result.requests == plan.size() &&
+                       result.oldest_slot == oldest && result.oldest_root == ids.at(oldest),
+                   "wrong historical backfill result");
+        }
+        ensure(next == plan.end(), "backfill stopped before expected stream");
+    };
+    if (!orb) {
+        auto ancestry = blocks(39, 24);
+        Slots selected;
+        for (u64 slot = 38; slot >= 16; --slot)
+            selected.push_back(slot);
+        auto envelopes = payloads(selected);
+        check(39, 23, {&ancestry, &envelopes}, 16);
+        return;
+    }
+
+    const auto ancestry = blocks(135, 4), selected = payloads({134, 130});
+    check(135, 3, {&ancestry, &selected}, 130, 1);
+    auto only_skip = blocks(134, 2);
+    check(134, 1, {&only_skip}, 133, 1);
+    auto reordered = selected;
+    std::ranges::reverse(reordered.frames);
+    check(135, 3, {&ancestry, &reordered}, 130, 1);
+
+    // Resume from the first unseen ancestor, then serve 130 before 134.
+    // Neither a resolved root nor the skipped bid at 133 may be requested.
+    auto prefix = ancestry, tail = blocks(133, 2);
+    prefix.frames.resize(2);
+    auto subset = reordered, remaining = payloads({134});
+    subset.frames.resize(1);
+    check(135, 3, {&prefix, &tail, &subset, &remaining}, 130, 1);
+    tail.frames.clear();
+    check(135, 3, {&prefix, &tail});
+    remaining.frames.clear();
+    check(135, 3, {&ancestry, &subset, &remaining});
+
+    for (bool payload : {false, true}) {
+        auto fail = [&](auto change) {
+            auto reply = payload ? selected : ancestry;
+            change(reply);
+            if (payload)
+                check(135, 3, {&ancestry, &reply});
+            else
+                check(135, 3, {&reply});
+        };
+        fail([](Stream &s) { s.frames.clear(); });
+        fail([](Stream &s) { s.frames.back().pop_back(); });
+        fail([](Stream &s) { s.frames.back().push_back(0); });
+        fail([](Stream &s) { s.frames.back()[1] ^= 1; });
+        fail([](Stream &s) { s.frames[1] = s.frames.front(); });
+        fail([](Stream &s) { s.reset = true; });
+        fail([&](Stream &s) {
+            rpc::Response out(spec, genesis, s.query);
+            s.frames = {out.write(rpc::Error{3, {}})};
+        });
+    }
+    auto wrong = ancestry;
+    std::swap(wrong.frames[0], wrong.frames[1]);
+    check(135, 3, {&wrong});
+    wrong = selected;
+    wrong.frames.back() = payloads({135}).frames.front();
+    check(135, 3, {&ancestry, &wrong});
+    // A validly framed response with a matching root still needs its signature.
+    auto bad = decode<SignedExecutionPayloadEnvelope>(spec, reader.envelope_at(130).value());
+    bad.pq_signature.back() ^= 1;
+    wrong.frames.back() = rpc::Response(spec, genesis, selected.query).write(bad);
+    check(135, 3, {&ancestry, &wrong});
+
+    check(135, 0, {});
+    check(135, 128, {});
+    check(135, UINT64_MAX, {});
+    // 127 parents are allowed. There are too few blocks in this fixture,
+    // so terminate the valid 128-block request with an empty response.
+    Stream maximum{{BlocksByHead, rpc::Head{head, 128}}};
+    check(135, 127, {&maximum});
+    RangeExchange never = [](rpc::Protocol, View, const auto &) {
+        throw std::runtime_error("invalid backfill inputs reached the peer");
+    };
+    rejects([&] { (void)sync_backfill(spec, state, head, head, 3, never); });
+    rejects([&] { (void)sync_backfill(spec, state, registry, {}, 3, never); });
+    auto unchecked = spec;
+    unchecked.checks_signatures = false;
+    rejects([&] { (void)sync_backfill(unchecked, state, registry, head, 3, never); });
+    // Both SSZ roots match their objects, but the authenticated registry
+    // no longer records this retained child. Even a skip-only walk must fail.
+    auto changed = state;
+    changed.block_roots.set(134, ids.at(133));
+    const auto changed_root = hash_tree_root(spec, changed);
+    ensure(changed_root != registry, "failed to alter retained history");
+    RangeExchange peer = [&](rpc::Protocol method, View bytes, const auto &send) {
+        reader.respond(method, bytes, send);
+    };
+    rejects([&] { (void)sync_backfill(spec, changed, changed_root, ids.at(134), 1, peer); });
+}
+
 void exercise(const fs::path &data, bool orb) {
     Temporary tmp;
     auto spec = read_network(text(data / (orb ? "cl/config.yaml" : "config.yaml")));
@@ -91,6 +240,7 @@ void exercise(const fs::path &data, bool orb) {
         return ArchiveResponder(fork, std::move(start), anchor, head, ranges);
     };
     auto reader = open();
+    check_backfill(spec, state, reader, ids, orb);
     // A later anchor does not cover earlier slots, even if its child and
     // the recovered anchor envelope can both be served.
     Spec late = spec;

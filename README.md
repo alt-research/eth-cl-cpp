@@ -112,7 +112,7 @@ Use the [parallel offline checks](docs/ORB-TESTS.md) for repeated testing with s
 
 The [signed sibling regression](docs/ORB-SIBLINGS.md) exercises both lookup modes on a real Orb fork. The [range peer](docs/RANGE-CLI.md) serves blocks by head and can serve [light client updates](docs/LIGHT-REQ.md) from a checked branch. Data availability tests cover [Engine blob retrieval](docs/GET-BLOBS.md), [column recovery from peer responses](docs/COLUMN-SYNC.md) and [recovery from mixed sources](docs/AVAILABILITY.md). The [deposit checker](docs/DEPOSIT-CHECK.md) replays a signed parent and child to verify the pending queue.
 
-Use [`backfill`](docs/BACKFILL.md) to check historical payload envelopes before a trusted checkpoint. It follows canonical parent links in reverse, distinguishes skipped bids and reports which historical signatures the later registry can verify.
+Use [`backfill`](docs/BACKFILL.md) to check historical payload envelopes before a trusted checkpoint. It reads saved files or [fetches a branch from a peer](docs/BACKFILL.md#fetch-a-historical-branch), follows canonical parent links in reverse, distinguishes skipped bids and reports which historical signatures the later registry can verify.
 
 ## Verify light-client updates
 

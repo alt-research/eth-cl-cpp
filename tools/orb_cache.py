@@ -90,7 +90,7 @@ def inputs(args, name, cmd, binaries):
         elif path == args.build:
             # These drivers take a directory argument and invoke the
             # explicit binaries validated by suites(), already included above.
-            if name not in ("rest", "range_light", "orb_missed_anchor", "backfill_cli"):
+            if name not in ("rest", "range_light", "orb_missed_anchor", "backfill_cli", "backfill_peer"):
                 raise ValueError("build directory cannot be a fixture")
         elif path == args.siblings:
             for part in ("config.yaml", "check-8096.ssz", "headers", "blocks", "envelopes"):
