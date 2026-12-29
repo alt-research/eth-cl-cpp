@@ -234,12 +234,13 @@ void exercise(const fs::path &data, bool orb) {
         ranges.push_back(entry.path());
     std::ranges::sort(ranges);
     ensure(ranges.size() == 2, "expected two ranges");
-    auto open = [&] {
+    auto open = [&](std::optional<u64> clock = {}) {
         Spec fork = spec;
         auto start = load_state(fork, initial);
-        return ArchiveResponder(fork, std::move(start), anchor, head, ranges);
+        return ArchiveResponder(fork, std::move(start), anchor, head, ranges, {}, clock);
     };
-    auto reader = open();
+    // Exercise missed slots and recovered envelopes with a later clock.
+    auto reader = orb ? open(192) : open();
     check_backfill(spec, state, reader, ids, orb);
     // A later anchor does not cover earlier slots, even if its child and
     // the recovered anchor envelope can both be served.
@@ -295,6 +296,53 @@ void exercise(const fs::path &data, bool orb) {
             << "Orb responder passed head ancestry, missed slots, skipped bid and recovered anchor\n";
         return;
     }
+    auto never = [](View) { throw std::runtime_error("emitted invalid data"); };
+    {
+        // Replay a Fulu-only branch, then serve it under the Gloas clock.
+        auto fork = spec;
+        auto prefix = load_state(fork, initial);
+        Options options;
+        options.quiet = true;
+        options.archive_dir = tmp.path / "fulu";
+        Chain chain(fork, prefix, options);
+        for (u64 slot = 1; slot <= 15; ++slot)
+            chain.apply(read_file(block(slot)), slot);
+        chain.finish();
+        chain.persist();
+        ensure(chain.step.s.fork == Fork::Fulu && chain.head == ids.at(15), "wrong Fulu archive");
+        std::array<fs::path, 1> paths{fs::directory_iterator(options.archive_dir / "ranges")->path()};
+        auto serve = [&](u64 clock) {
+            auto start = load_state(fork, initial);
+            return ArchiveResponder(fork, std::move(start), anchor, chain.head, paths, {}, clock);
+        };
+        rejects([&] { serve(14); });
+        auto branch = serve(end);
+        ensure(branch.network_spec().fork == Fork::Gloas, "wrong archive negotiation fork");
+        query({BlocksByRange, wire::BlocksByRange{14, 4, 1}}, {14, 15}, &branch);
+        const Bytes<4> gloas{0x63, 0x7c, 0x25, 0xd2}, fulu{0xb1, 0x1e, 0x37, 0xf7};
+        const auto &cp = state.finalized_checkpoint;
+        wire::Status remote{gloas, cp.root, cp.epoch, head, end, 1};
+        rpc::Request q{StatusV2, remote};
+        rpc::Response response(spec, genesis, q);
+        branch.respond(StatusV2, q.write(spec), [&](View chunk) {
+            auto info = std::get<wire::Status>(response.read(chunk));
+            ensure(chunk.empty() && info.fork_digest == gloas && info.head_slot == 15 &&
+                       info.head_root == chain.head && info.earliest_available_slot == 1 &&
+                       info.finalized_epoch == prefix.finalized_checkpoint.epoch &&
+                       info.finalized_root == prefix.finalized_checkpoint.root,
+                   "negotiation clock changed the archived commitments");
+        });
+        response.finish();
+        auto reject = [&] {
+            auto bytes = rpc::Request{StatusV2, remote}.write(spec);
+            rejects([&] { branch.respond(StatusV2, bytes, never); });
+        };
+        remote.fork_digest = fulu;
+        reject();
+        remote.fork_digest = gloas;
+        remote.head_slot = end + 1;
+        reject();
+    }
     query({BlocksByHead, rpc::Head{ids.at(18), 5}}, {18, 17, 16, 15, 14});
     // Force the Gloas retention boundary to epoch 2 for this short archive.
     // The selected tip is in epoch 4 and the request starts in epoch 2.
@@ -306,6 +354,13 @@ void exercise(const fs::path &data, bool orb) {
     ArchiveResponder recent(short_window, std::move(start), anchor, head, ranges);
     query({BlocksByHead, rpc::Head{ids.at(18), 5}}, {18, 17, 16}, &recent);
     query({BlocksByHead, rpc::Head{ids.at(15), 1}}, {}, &recent);
+    // At slot 40 the same verified tip is one epoch older. Only the
+    // descending walk's history window moves, not the archive contents.
+    auto original = load_state(short_window, initial);
+    ArchiveResponder later(short_window, std::move(original), anchor, head, ranges, {}, end + 1);
+    query({BlocksByHead, rpc::Head{ids.at(25), 5}}, {25, 24}, &later);
+    query({BlocksByHead, rpc::Head{ids.at(23), 1}}, {}, &later);
+    query({BlocksByRoot, rpc::Roots{ids.at(23)}}, {23}, &later);
     query({BlocksByRange, wire::BlocksByRange{14, 6, 1}}, {14, 15, 16, 17, 18, 19});
     query({BlocksByRoot, rpc::Roots{head, {}, ids.at(3), head}}, {39, 3});
     query({PayloadsByRange, rpc::Range{14, 6}}, {16, 17, 18, 19});
@@ -313,7 +368,6 @@ void exercise(const fs::path &data, bool orb) {
     query({PayloadsByRoot, rpc::Roots{head, ids.at(2), {}, ids.at(17), head}}, {39, 17});
     query({BlocksByRange, wire::BlocksByRange{UINT64_MAX, 1, 1}}, {});
     query({BlocksByRoot, rpc::Roots{}}, {});
-    auto never = [](View) { throw std::runtime_error("emitted invalid data"); };
     for (auto method : {StatusV1, StatusV2}) {
         const auto epoch = end / spec.slots_per_epoch;
         wire::Status status{fork_digest(spec, epoch, genesis), {}, 0, ids.at(1), 1, {}};

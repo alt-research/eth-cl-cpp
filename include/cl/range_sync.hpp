@@ -18,7 +18,7 @@ struct RangeSyncOptions {
     usize max_buffered_bytes = 64u << 20;
     Execution execute;
     NotifyForkchoice notify;
-    // Require the remote tip to equal the trusted target before downloading.
+    // Exchange Status and require the remote tip to equal the trusted target.
     bool check_status = false;
     // Resolve the selected ancestry first via descending BlocksByHead responses.
     bool by_head = false;
@@ -31,6 +31,9 @@ struct RangeSyncOptions {
     // with Invalid. Other exceptions abort the replay.
     static constexpr usize max_column_peers = 7;
     std::vector<RangeExchange> column_peers;
+    // An independent clock enables Status even if check_status is false.
+    // A peer may be ahead of the target, up to this absolute slot.
+    std::optional<u64> current_slot;
 };
 struct RangeSyncResult {
     BeaconState state;

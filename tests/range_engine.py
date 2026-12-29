@@ -3,7 +3,9 @@
 """Sync a cached Orb archive over stream sockets into a disposable eth-cpp database."""
 import argparse
 from hashlib import sha256
+import os
 from pathlib import Path
+from shutil import copytree
 import subprocess
 import tempfile
 
@@ -17,7 +19,7 @@ HEAD_130 = "0x495c6ca8c71baa261f882091e11a66fac0d1be7d197a632e125b126bb8bd604c"
 STATE_130 = "0x00cdb4c12c9a59b7837f3eeff16bccb5ec78e2c24e83fe1b4a132335fd8097c5"
 
 
-def reverse_requests(blocks, anchor):
+def reverse_requests(blocks, anchor, end):
     # Derive all ancestor roots from the captured signed children's parent
     # fields and the pinned terminal root, independently of the archive index.
     roots = {SLOTS[-1]: bytes.fromhex(HEAD[2:])}
@@ -28,7 +30,7 @@ def reverse_requests(blocks, anchor):
     # The post-state at 130 finalized epoch 2, whose block is at slot 64.
     finality = roots[64] + u64(2) if anchor else bytes(40)
     yield "status/2", bytes.fromhex("8f08b7c1") + finality + roots[anchor] + u64(anchor) + u64(anchor + 1)
-    slots = [slot for slot in SLOTS if slot > anchor]
+    slots = [slot for slot in SLOTS if anchor < slot <= end]
     descending = slots[::-1]
     for i in range(0, len(descending), WINDOW):
         child = descending[i - 1] if i else descending[0]
@@ -42,13 +44,13 @@ def reverse_requests(blocks, anchor):
         yield "execution_payload_envelopes_by_root/1", b"".join(roots[s] for s in parents if s in PAYLOADS)
 
 
-def check_streams(bridge, count, blocks, by_head, anchor):
-    expected = list(reverse_requests(blocks, anchor)) if by_head else []
+def check_streams(bridge, count, blocks, by_head, anchor, *, end=SLOTS[-1], offset=0):
+    expected = list(reverse_requests(blocks, anchor, end)) if by_head else []
     require(count == (len(expected) if by_head else 28), "unexpected stream count")
     names = set()
     for number in range(1, count + 1):
         index, method, *trace = bridge.stdout.readline().split()
-        require(int(index) == number, "mismatched peer stream count")
+        require(int(index) == offset + number, "mismatched peer stream count")
         if number == 1:
             require(method == "/eth2/beacon_chain/req/status/2/ssz_snappy", "missing initial Status v2")
         if by_head:
@@ -107,8 +109,8 @@ def run(args, tmp):
     database = tmp / "database"
     labels = {"latest": 175, "safe": 117, "finalized": 117}
 
-    def check(read):
-        for label, height in labels.items():
+    def check(read, expected=labels):
+        for label, height in expected.items():
             block = read(label)
             require(int(block["number"], 16) == height and block["hash"] == rows[height - 1][3],
                     "unexpected execution " + label)
@@ -139,11 +141,44 @@ def run(args, tmp):
                     read("latest")["hash"] == rows[PAYLOADS.index(anchor)][3], "wrong checkpoint at 130")
         with source_peer(args, common, state, source, checkpoint) as (inputs, bridge):
             trusted = STATE_130 if anchor else GENESIS
+            offset = 0
+            if anchor:
+                # The missed-anchor driver imports the checkpoint constants above.
+                from orb_missed_anchor import HEAD as tip, STATE as root, STATE_SHA as digest
+
+                # Existing ranges are immutable. Give the shorter replay its own
+                # output and archive, retaining the local slot-64 finality witness.
+                short = tmp / "135.ssz"
+                branch = tmp / "received-135"
+                copytree(dest, branch, copy_function=os.link)
+                prior = PAYLOADS.index(64)  # ePBS checkpoint commits to the parent payload.
+                final = rows[prior - 1][3]
+                require(final == rows[prior][4] and final != rows[labels["finalized"] - 1][3],
+                        "expected distinct local and advertised finality")
+                expected = {"latest": PAYLOADS.index(anchor) + 1, "safe": prior, "finalized": prior}
+                check(read, expected)
+                cmd = [args.client, *network, "--out", short, "--archive-dir", branch, "--by-head",
+                       "--slots-per-request", str(WINDOW), "--state-root", trusted, *mode,
+                       "--current-slot", "192", "--target-slot", "135", "--target-root", tip,
+                       "--target-state-root", root, *inputs]
+                report = subprocess.check_output(cmd, text=True, timeout=120)
+                latest = rows[PAYLOADS.index(134)][3]
+                require(f"execution_head {latest} safe {final} finalized {final}" in report.splitlines() and
+                        f"slot 135\nblock_root {tip}\nstate_root {root}\n" in report and
+                        "blocks 3 envelopes 3 engine enabled\nexchanges 3 " in report,
+                        "wrong advanced-peer execution result: " + report)
+                require(sha256(short.read_bytes()).hexdigest() == digest, "wrong slot-135 checkpoint")
+                check(read, {**expected, "latest": PAYLOADS.index(134) + 1})
+                # Status, one ancestor request and one envelope request for 130/134/135.
+                offset = 3
+                if bridge:
+                    check_streams(bridge, offset, blocks, True, anchor, end=135)
+                print("Peer 192 verified to 135, EL through 134, pending 135, retained epoch 2", flush=True)
             result = subprocess.check_output([*base, "--state-root", trusted, *mode, *goals, *inputs],
                                              text=True, timeout=480)
             if bridge:
                 count = int(result.split("exchanges ")[1].split()[0])
-                check_streams(bridge, count, blocks, args.by_head, anchor)
+                check_streams(bridge, count, blocks, args.by_head, anchor, offset=offset)
         counts = "blocks 57 envelopes 57" if anchor else "blocks 177 envelopes 176"
         require(f"slot 192\nblock_root {HEAD}\nstate_root {STATE}\n" in result and
                 counts + " engine enabled" in result and

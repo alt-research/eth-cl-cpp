@@ -19,7 +19,7 @@ Use independently trusted state and head roots. Pass published range directories
 
 ## Serving repeated requests
 
-The C++ API reuses the checked branch across requests. Supply the fork returned by `load_state` with its decoded state. The responder derives request limits from the selected head fork and context digests from each object's epoch and the anchor's genesis validators root.
+The C++ API reuses the checked branch across requests. Supply the fork returned by `load_state` with its decoded state. The responder derives request limits from the [negotiation clock](RANGE-CLI.md#historical-status-exchange), which defaults to the selected head slot. The final constructor argument can supply an absolute slot at or after the head. Context digests follow each object's epoch and the anchor's genesis validators root.
 
 ```cpp
 auto state = cl::load_state(spec, cl::read_file(checkpoint));

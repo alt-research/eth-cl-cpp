@@ -137,7 +137,14 @@ void requests(const Spec &s) {
     status.fork_digest = fork_digest(s, 13, {});
     status.finalized_epoch = 5;
     status.head_slot = 90;
-    check_peer(s, {}, 13, status, Root{});
+    reject([&] { check_peer(s, {}, 13, status); });
+    status.finalized_root = Root{2};
+    check_peer(s, {}, 13, status, status.finalized_root);
+    auto recent = status;
+    recent.finalized_epoch = 11;
+    check_peer(s, {}, 13, recent);
+    recent.finalized_epoch = 12;
+    reject([&] { check_peer(s, {}, 13, recent); });
     reject([&] { check_peer(s, {}, 12, status); });
     reject([&] { check_peer(s, {}, 13, status, Root{1}); });
     wire::Metadata m{};

@@ -12,7 +12,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 SMOKE = ("minimal/izar/operations/block_header", "minimal/izar/operations/attestation",
          "minimal/izar/networking/gossip_beacon_block")
-GROUPS = {"unit", "journal", "attestation", "xmss", "keystore", "deposit", "reqresp",
+GROUPS = {"unit", "journal", "attestation", "xmss", "keystore", "deposit", "reqresp", "peers",
           "changed", "signing", "ptc-sign"}
 BRANCH = {"fork_choice", "fork_choice_compliance", "fast_confirmation", "sync"}
 
@@ -22,7 +22,19 @@ def plan(args):
     if "changed" in args.selectors and any(name in GROUPS - {"changed"} for name in args.selectors):
         raise ValueError("run changed separately from the uncached standalone test groups")
     build = "build" if args.release else "build-dev"
+    if args.orb_cache and "peers" not in args.selectors:
+        raise ValueError("--orb-cache requires the peers selector")
     for name in args.selectors or SMOKE:
+        if name == "peers":
+            captures = [args.devnet] + ([args.orb_cache] if args.orb_cache else [])
+            for path in captures:
+                if not path.is_dir():
+                    raise ValueError(f"missing peer capture directory: {path}")
+            for runner in ("archive-req-test", "range-sync-test"):
+                binary = f"{build}/{runner}"
+                targets.add(binary)
+                checks.append((binary, *map(str, captures)))
+            continue
         if name in GROUPS:
             targets.add("test-" + name)
             continue
@@ -48,7 +60,8 @@ def plan(args):
 
 def run_case(command):
     proc = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-    print(command[-1], proc.stdout.strip(), flush=True)
+    label = Path(command[0]).name if command[0].endswith("-test") else command[-1]
+    print(label, proc.stdout.strip(), flush=True)
     return proc.returncode
 
 
@@ -80,10 +93,16 @@ def main():
     parser.add_argument("--watch", action="store_true", help="recheck when local source files change")
     parser.add_argument("--vectors", type=Path,
                         default=Path(os.environ.get("CL_VECTORS", "../eth-cl-refs/vectors/tests")))
+    parser.add_argument("--devnet", type=Path, default=Path("../eth-cl-refs/devnet"),
+                        help="saved Fulu and Gloas inputs for peers")
+    parser.add_argument("--orb-cache", type=Path, help="also run peers against the signed Orb prefix")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("jobs must be positive")
     args.vectors = args.vectors.resolve()
+    args.devnet = args.devnet.resolve()
+    if args.orb_cache:
+        args.orb_cache = args.orb_cache.resolve()
     os.chdir(ROOT)
     last = None
     try:

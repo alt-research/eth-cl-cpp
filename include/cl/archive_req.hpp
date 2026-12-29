@@ -3,6 +3,7 @@
 #include "reqresp.hpp"
 #include <functional>
 #include <map>
+#include <optional>
 
 namespace cl {
 // A read-only branch selected by the caller. Replay once when opening it,
@@ -19,7 +20,7 @@ class ArchiveResponder {
     };
     Spec network;
     Root genesis;
-    u64 anchor;
+    u64 anchor, clock_slot{};
     wire::Status advertised;
     std::map<u64, Root> finalized;
     std::map<u64, Entry> slots;
@@ -30,8 +31,13 @@ class ArchiveResponder {
     // These views expire on return. Publish results only after the entire
     // constructor succeeds, including terminal head verification.
     using Replay = std::function<void(const Spec &, const BeaconState &, const Root &, View)>;
+    // The optional negotiation clock defaults to the verified head slot.
+    // Advancing it changes the fork digest, request bounds and retention,
+    // while the advertised head and finality still come from verified replay.
     ArchiveResponder(Spec, BeaconState, const Root &trusted_state, const Root &selected_head,
-                     std::span<const fs::path> ranges, const Replay &replay = {});
+                     std::span<const fs::path> ranges, const Replay &replay = {},
+                     std::optional<u64> current_slot = {});
+    const Spec &network_spec() const { return network; }
     // The selected canonical branch can skip slots. A parent lookup asks
     // for the first actual child, including the child of the unsigned anchor.
     std::optional<u64> block_slot(const Root &root, bool child = false) const {

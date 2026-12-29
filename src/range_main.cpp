@@ -35,13 +35,13 @@ struct SocketPair {
 
 struct ArchivePeer {
     const ArchiveResponder &blocks;
-    const Spec &network;
     Root genesis;
     const LightResponder *light = nullptr;
     const ArchiveColumns *columns = nullptr;
 
     Buffer control(rpc::Protocol method, View input) const {
         using enum rpc::Protocol;
+        const auto &network = blocks.network_spec();
         // A static archive has no gossip subscriptions, custody or changing
         // metadata. Both metadata versions and Ping use the same sequence.
         constexpr wire::Metadata local{};
@@ -59,6 +59,7 @@ struct ArchivePeer {
     }
     void respond(const Stream &server) const {
         using enum rpc::Protocol;
+        const auto &network = blocks.network_spec();
         // Keep optional protocols together so a normal archive peer rejects them
         // during negotiation and the requester can offer a different method.
         constexpr std::array base{
@@ -185,6 +186,8 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --require-columns FILE   require 64 verified columns per blob bid using KZG setup
   --state-root HASH        trusted starting state root
   --target-slot N          required final block slot
+  --current-slot N         trusted negotiation clock at or after the selected tip
+                           (--stream-socket or --serve-fd)
   --target-root HASH       required final block root
   --target-state-root HASH required final state root
   --config FILE            network config.yaml (default mainnet)
@@ -256,6 +259,8 @@ int main(int argc, char *argv[]) {
                 trusted = parse_root(value());
             else if (flag == "--target-slot")
                 slot = number(value());
+            else if (flag == "--current-slot")
+                opts.current_slot = number(value());
             else if (flag == "--target-root")
                 head = parse_root(value());
             else if (flag == "--target-state-root")
@@ -291,6 +296,11 @@ int main(int argc, char *argv[]) {
             else
                 throw Invalid("unknown option");
         }
+        if (opts.current_slot) {
+            ensure(listener || !endpoint.empty(),
+                   "--current-slot requires --stream-socket or --serve-fd");
+            ensure(!slot || *opts.current_slot >= *slot, "current slot precedes target");
+        }
         if (!column_peers.empty()) {
             ensure(!listener && !endpoint.empty() && !setup.empty(),
                    "--column-peer requires --stream-socket and --require-columns in requester mode");
@@ -312,7 +322,7 @@ int main(int argc, char *argv[]) {
                 ensure(flag == "--config" || flag == "--serve-fd" || flag == "--archive-light" ||
                            flag == "--archive-columns" || flag == "--require-columns" ||
                            flag == "--threads" || flag == "--target-root" || flag == "--state-root" ||
-                           flag == "--timeout-ms",
+                           flag == "--timeout-ms" || flag == "--current-slot",
                        "invalid option for archive server");
         } else
             ensure(state_root && slot, "missing target for range-sync");
@@ -361,12 +371,13 @@ int main(int argc, char *argv[]) {
             prepare_columns(spec, *trusted);
             auto *sidecars = columns ? &*columns : nullptr;
             if (collect_light) {
-                auto [archive, light] =
-                    LightResponder::open(spec, std::move(state), *trusted, *head, ranges, observe);
-                serve(*listener, {archive, spec, genesis, &light, sidecars}, timeout);
+                auto [archive, light] = LightResponder::open(spec, std::move(state), *trusted, *head,
+                                                             ranges, observe, opts.current_slot);
+                serve(*listener, {archive, genesis, &light, sidecars}, timeout);
             } else {
-                ArchiveResponder archive(spec, std::move(state), *trusted, *head, ranges, observe);
-                serve(*listener, {archive, spec, genesis, nullptr, sidecars}, timeout);
+                ArchiveResponder archive(spec, std::move(state), *trusted, *head, ranges, observe,
+                                         opts.current_slot);
+                serve(*listener, {archive, genesis, nullptr, sidecars}, timeout);
             }
             return 0;
         }
@@ -384,7 +395,7 @@ int main(int argc, char *argv[]) {
         auto exchange = [&](rpc::Protocol method, View request,
                             const std::function<void(View)> &receive) {
             if (peer)
-                transfer({*peer, spec, genesis, nullptr, columns ? &*columns : nullptr}, method, request,
+                transfer({*peer, genesis, nullptr, columns ? &*columns : nullptr}, method, request,
                          receive, spec.max_payload_size, timeout);
             else
                 stream_exchange(endpoint, timeout, spec, method, request, receive);

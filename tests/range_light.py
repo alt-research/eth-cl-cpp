@@ -279,6 +279,71 @@ def bridge_test(executable, peer, client, direct):
     print("Light client verified all four requests over loopback libp2p TCP, Noise and Yamux")
 
 
+def gloas_prefix(client, peer, genesis, blocks, tmp):
+    """Use the Gloas negotiation clock while replaying a Fulu target and crossing the fork."""
+    config = ["--config", client.config, "--threads", "2"]
+    start = genesis
+    for anchor, slot, envelopes, flags in ((0, 15, 0, []), (15, 20, 5, ["--by-head"])):
+        # Both roots come from the original signed capture. The child names
+        # its parent, and that parent commits to the desired post-state.
+        block = "0x" + blocks[slot].read_bytes()[116:148].hex()
+        state = "0x" + blocks[slot - 1].read_bytes()[148:180].hex()
+        require((block, state) == client.roots[slot], "wrong prefix fixture roots")
+        out = tmp / f"prefix-{slot}.ssz"
+        cmd = [client.build / "range-sync", *config, "--stream-socket", peer, "--current-slot", "39",
+               "--state-root", client.roots[anchor][1], "--target-slot", str(slot),
+               "--target-root", block, "--target-state-root", state, *flags, "--out", out, start]
+        report = subprocess.check_output(cmd, text=True, timeout=60)
+        require(report.splitlines()[:4] ==
+                [f"slot {slot}", f"block_root {block}", f"state_root {state}",
+                 f"blocks {slot - anchor} envelopes {envelopes} engine unchecked"], report)
+        roots = subprocess.check_output([client.build / "beacon", "state", *config, "--quiet", out],
+                                        text=True, timeout=30).splitlines()
+        require(f"block_root {block}" in roots and f"state_root {state}" in roots,
+                f"wrong saved prefix at slot {slot}")
+        start = out
+    print("Gloas peer at 39 served Fulu checkpoint 15 and resumed through slot 20")
+
+
+def clocked_fulu(client, data, genesis, blocks, tmp, fulu, gloas, ahead):
+    """The negotiation clock changes Status, never the signed tip or its block contexts."""
+    tip, state = client.roots[15]
+    cli, source = archive(client.build, data, genesis, client.roots[0][1], tip, blocks[:15],
+                          tmp / "fulu")
+    try:
+        with serve([*cli, "--current-slot", "14"], genesis, source, light=False):
+            raise ValueError("started an archive with a clock behind its tip")
+    except RuntimeError as error:
+        require("current slot precedes archive head" in str(error), str(error))
+
+    clock = ["--current-slot", "39"]
+    with serve([*cli, *clock], genesis, source, light=False) as path:
+        status = method("status", 2)
+        peer = ahead + u64(1)
+        require(not query(path, status, bytes.fromhex(fulu) + peer[4:]),
+                "accepted the archive tip digest instead of the clock digest")
+        require(not query(path, status, ahead[:-8] + u64(40) + u64(1)), "accepted a future peer")
+        root = bytes.fromhex(tip[2:])
+        expected = bytes.fromhex(gloas) + bytes(40) + root + u64(15) + u64(1)
+        require(query(path, status, peer) == b"\0" + frame(expected), "wrong clocked archive Status")
+        forward = query(path, method("beacon_blocks_by_range", 2), u64(14) + u64(2) + u64(1))
+        reverse = query(path, HEAD, root + u64(2))
+        pair = [blocks[i-1].read_bytes() for i in (14, 15)]
+        require(unpack(forward, fulu, fulu) == pair and unpack(reverse, fulu, fulu) == pair[::-1],
+                "wrong historical Fulu responses")
+        expected = (tmp / "prefix-15.ssz").read_bytes()
+        for mode, flags in (("forward", []), ("reverse", ["--by-head"])):
+            out = tmp / f"fulu-{mode}.ssz"
+            cmd = [*cli, *clock, "--stream-socket", path, "--target-slot", "15",
+                   "--target-state-root", state, *flags, "--out", out, genesis]
+            report = subprocess.check_output(cmd, text=True, timeout=60)
+            require(report.splitlines()[:4] ==
+                    ["slot 15", f"block_root {tip}", f"state_root {state}",
+                     "blocks 15 envelopes 0 engine unchecked"], report)
+            require(out.read_bytes() == expected, f"different {mode} Fulu checkpoint")
+    print("Fulu archive at 15 negotiated Gloas at 39 and matched both replay directions")
+
+
 def devnet(build, data, tmp, libp2p):
     trusted = "0x1ceb10e6edb3d765b73433d0c88ab43b96096fbbe6b37d10e9622a6c546a6778"
     head = "0xa5f4d79c70ab5efaa909187fbfd2dfa466264ea133103e870eba72320757099e"
@@ -297,6 +362,7 @@ def devnet(build, data, tmp, libp2p):
     advertised = (bytes.fromhex(gloas + fork_root[2:]) + u64(2) + bytes.fromhex(head[2:]) + u64(39))
     request = [*cli, "--target-slot", "39", "--target-state-root", target, "--out", tmp / "result"]
     for invalid, error in ((["--archive-light"], "requires --serve-fd"),
+                           (["--current-slot", "39"], "--current-slot requires --stream-socket or --serve-fd"),
                            (["--archive-light", "--archive-light"], "duplicate option")):
         rejected = subprocess.run([*request, *invalid, state, source], text=True, capture_output=True, timeout=15)
         require(rejected.returncode == 1 and error in rejected.stderr and not (tmp / "result").exists(),
@@ -323,6 +389,7 @@ def devnet(build, data, tmp, libp2p):
                     "wrong descending block sequence")
             require(not query(path, HEAD, bytes(32) + u64(5)), "unknown head returned data")
             if enabled:
+                gloas_prefix(client, path, state, blocks, tmp)
                 invalid_request(path, BOOT, bytes(31))
                 invalid_request(path, PERIODS, bytes(16))
                 invalid_request(path, FINAL, b"bad")
@@ -354,6 +421,7 @@ def devnet(build, data, tmp, libp2p):
             # A stock range client still completes status and all ordinary
             # block and envelope queries, also after malformed light requests.
             sync("--stream-socket", path, state)
+    clocked_fulu(client, data, state, blocks, tmp, fulu, gloas, advertised)
     cli, source = archive(build, data, state, trusted, fork_root, blocks[:16], tmp / "fork", *payloads)
     with serve(cli, state, source) as path:
         for method_id in (FINAL, OPT):

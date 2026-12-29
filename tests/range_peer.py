@@ -2,6 +2,7 @@
 """Run C++ negotiated peers on private Unix sockets, optionally with go-libp2p in between."""
 from contextlib import contextmanager, ExitStack
 import errno
+from hashlib import sha256
 from pathlib import Path
 import selectors
 import socket
@@ -100,6 +101,50 @@ def process(args, log, *fds):
             proc.stdout.close()
 
 
+def orb_prefix(args, peer, checkpoint, tmp):
+    """Request slots 131–135 from the existing slot-192 archive before resuming the EL."""
+    # Import the independent checkpoint and archive checks only for the Orb driver.
+    # The missed-anchor driver itself uses the process helper in this module.
+    from orb_missed_anchor import HEAD as tip, ROOTS, STATE, STATE_130, STATE_SHA, check_archive
+
+    base = [args.client, "--config", args.cache / "cl/config.yaml", "--threads", "2",
+            "--stream-socket", peer, "--state-root", STATE_130, "--target-slot", "135"]
+    clock = ["--current-slot", "192"]
+    rejected = "range peer does not advertise selected target"
+
+    def attempt(label, flags, *, block=tip, state=STATE, error=None, existing=False):
+        out, archive = tmp / (label + ".ssz"), tmp / (label + "-archive")
+        if existing:
+            out.write_bytes(checkpoint.read_bytes())
+        cmd = [*base, "--target-root", block, "--target-state-root", state, *flags,
+               "--out", out, "--archive-dir", archive, checkpoint]
+        result = subprocess.run(cmd, text=True, capture_output=True, timeout=60)
+        require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, result)
+        if error:
+            require(result.returncode == 1 and not result.stdout and error in result.stderr, result)
+            intact = out.read_bytes() == checkpoint.read_bytes() if existing else not out.exists()
+            require(intact and not list(archive.glob("ranges/*")) and not list(archive.glob(".stage-*")),
+                    f"{label} published a failed prefix")
+            return
+        require(result.returncode == 0 and result.stdout.splitlines()[:4] ==
+                ["slot 135", f"block_root {tip}", f"state_root {STATE}",
+                 "blocks 3 envelopes 3 engine unchecked"], result)
+        require(sha256(out.read_bytes()).hexdigest() == STATE_SHA, "wrong Orb prefix checkpoint")
+        check_archive(archive, args.cache)
+
+    attempt("strict", [], error=rejected, existing=True)
+    attempt("early-clock", ["--current-slot", "134"], error="current slot precedes target")
+    attempt("future-peer", ["--current-slot", "191", "--by-head"], error=rejected)
+    attempt("duplicate", [*clock, *clock], error="duplicate option")
+    attempt("invalid", ["--current-slot", "-1"], error="invalid numeric argument")
+    attempt("peer-root", clock, block=HEAD, error=rejected)
+    attempt("wrong-root", clock, block=ROOTS[134], error="target mismatch", existing=True)
+    attempt("wrong-state", [*clock, "--by-head"], state=STATE_130, error="target mismatch")
+    attempt("range", clock)
+    attempt("head", ["--current-slot", "193", "--by-head"])
+    print("Orb peer at 192 served both walks from 130 to 135 with skipped bid 133", flush=True)
+
+
 @contextmanager
 def source_peer(args, common, state, source, checkpoint):
     if not args.separate and not args.libp2p:
@@ -117,6 +162,8 @@ def source_peer(args, common, state, source, checkpoint):
         require(first == "archive ready", first)
         listener.close()
         handshake_tests(path)
+        if args.resume_130:
+            orb_prefix(args, path, checkpoint, tmp)
         bridge = None
         if args.libp2p:
             local = tmp / "client"

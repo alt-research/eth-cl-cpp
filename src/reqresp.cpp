@@ -178,7 +178,10 @@ bool has_context(Protocol p) {
 void check_peer(const Spec &s, const Root &genesis, u64 epoch, const wire::Status &status,
                 std::optional<Root> known) {
     ensure(fork_digest(s, epoch, genesis) == status.fork_digest, "wrong peer fork digest");
-    ensure(status.finalized_epoch <= epoch, "future finalized checkpoint");
+    // Finalization requires two epoch transitions. The archive and requester
+    // share an explicit negotiation clock, with no wall-clock skew allowance.
+    ensure(status.finalized_epoch <= saturating_sub(epoch, 2), "future finalized checkpoint");
+    ensure(!status.finalized_epoch || status.finalized_root != Root{}, "empty finalized root");
     if (known)
         ensure(*known == status.finalized_root, "conflicting finalized checkpoint");
 }

@@ -220,8 +220,8 @@ def bridge_test(executable, peer, sync):
             for head in (False, True):
                 sync("libp2p", peer=path, head=head)
                 expected = ["status/2", "beacon_blocks_by_head/1" if head else "beacon_blocks_by_range/2"]
-                if not head:
-                    expected.append("execution_payload_envelopes_by_range/1")
+                # The archive starts at 7814. The pending parent at 7813
+                # must be requested by root together with the terminal bid.
                 expected.append("execution_payload_envelopes_by_root/1")
                 expected.extend(["data_column_sidecars_by_root/1"] * len(ROOTS))
                 hashes = iter(sha256(request(slot)).hexdigest() for slot in ROOTS)
@@ -232,6 +232,9 @@ def bridge_test(executable, peer, sync):
                             f"unexpected libp2p stream {count} {protocol}")
                     if name == "data_column_sidecars_by_root/1":
                         require(digest == next(hashes), f"wrong libp2p column query on stream {n}")
+                    if name == "execution_payload_envelopes_by_root/1":
+                        roots = b"".join(bytes.fromhex(root[2:]) for root in ROOTS.values())
+                        require(digest == sha256(frame(roots)).hexdigest(), "wrong envelope roots")
 
 
 def run(args, tmp):
@@ -302,7 +305,7 @@ def run(args, tmp):
                     "blocks 1 envelopes 2 engine unchecked" in proc.stdout, problem)
             exchanges = int(proc.stdout.split("exchanges ")[1].split()[0])
             peak = int(proc.stdout.split("peak_buffered_bytes ")[1].split()[0])
-            require(exchanges == requests + (3 if head else 4) and
+            require(exchanges == requests + 3 and
                     (not budget or peak <= budget), problem)
             received, = (dest / "ranges").iterdir()
             check_archived_columns(received, columns if requests else {})

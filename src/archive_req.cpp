@@ -65,7 +65,7 @@ Buffer ArchiveResponder::File::load(u64 limit) const {
 
 ArchiveResponder::ArchiveResponder(Spec spec, BeaconState state, const Root &trusted_state,
                                    const Root &selected_head, std::span<const fs::path> ranges,
-                                   const Replay &replay)
+                                   const Replay &replay, std::optional<u64> current_slot)
     : network(spec), genesis(state.genesis_validators_root), anchor(state.slot) {
     ensure(!ranges.empty(), "no archive ranges selected");
     Options options;
@@ -167,10 +167,13 @@ ArchiveResponder::ArchiveResponder(Spec spec, BeaconState state, const Root &tru
     }
     chain.finish();
     ensure(chain.head == selected_head, "wrong selected archive head");
-    network = chain.step.s;
-    // For a historical replay the selected tip supplies the shared clock.
+    clock_slot = current_slot.value_or(state.slot);
+    ensure(clock_slot >= state.slot, "current slot precedes archive head");
+    const auto epoch = clock_slot / spec.slots_per_epoch;
+    network = chain.step.s.at(spec.fork_at(epoch));
+    // The negotiation clock never advances the replayed state or its head.
     // The anchor is an SSZ state and has no signed block to advertise.
-    advertised = {fork_digest(network, state.slot / network.slots_per_epoch, genesis),
+    advertised = {fork_digest(network, epoch, genesis),
                   state.finalized_checkpoint.root,
                   state.finalized_checkpoint.epoch,
                   chain.head,
@@ -184,13 +187,13 @@ void ArchiveResponder::respond(rpc::Protocol method, View request,
     if (method == StatusV1 || method == StatusV2) {
         auto query = rpc::Request::read(network, method, request);
         const auto &remote = std::get<wire::Status>(query.params);
-        auto epoch = advertised.head_slot / network.slots_per_epoch;
+        auto epoch = clock_slot / network.slots_per_epoch;
         std::optional<Root> known;
         if (auto it = finalized.find(remote.finalized_epoch); it != finalized.end())
             known = it->second;
         rpc::check_peer(network, genesis, epoch, remote, known);
         ensure(remote.finalized_epoch <= remote.head_slot / network.slots_per_epoch &&
-                   remote.head_slot <= advertised.head_slot,
+                   remote.head_slot <= clock_slot,
                "invalid range peer head");
         auto local = advertised;
         if (method == StatusV1)
@@ -222,7 +225,7 @@ void ArchiveResponder::respond(rpc::Protocol method, View request,
     };
     if (auto head = std::get_if<rpc::Head>(&query.params)) {
         if (auto slot = block_slot(head->root)) {
-            auto epoch = advertised.head_slot / network.slots_per_epoch;
+            auto epoch = clock_slot / network.slots_per_epoch;
             auto oldest = saturating_sub(epoch, min_block_epochs(network));
             // Replay linked each entry to its immediate predecessor. Count
             // actual blocks across missed slots and stop before the unsigned anchor.

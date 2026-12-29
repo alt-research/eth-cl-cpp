@@ -4,11 +4,15 @@ Run `tools/dev.py` from a checkout with the build dependencies listed in the REA
 
 ```sh
 tools/dev.py unit reqresp
+tools/dev.py peers
+tools/dev.py --release peers --orb-cache ../eth-cl-refs/orb-devnet-1
 tools/dev.py signing deposit attestation
 tools/dev.py --watch journal
 ```
 
 The first command for each test family compiles its runner. With `--watch`, the runner executes again after source or build script edits. Use Ctrl+C to stop. The watcher reports failed checks and waits for another edit. It starts no validator or public network client.
+
+The `peers` group builds the archive responder and range sync test binaries, then runs both against the saved Fulu and Gloas capture. Override its directory with `--devnet PATH`. Add `--orb-cache PATH` for the [signed Orb prefix](ORBIT.md). These checks exercise [Status negotiation](RANGE-CLI.md#historical-status-exchange), forward and reverse replay, and refusal to publish a failed range. They use local callbacks. The [integration suite](ORB-TESTS.md) also covers sockets, libp2p and a disposable execution client.
 
 ## Focus on a failing case
 

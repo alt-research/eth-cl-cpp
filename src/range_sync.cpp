@@ -43,7 +43,13 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     ensure(settings.column_peers.empty() || settings.require_columns,
            "column peers require a KZG setup");
     ensure(settings.output.extension() != ".ssz_snappy", "range checkpoint is uncompressed SSZ");
-    const auto network = spec.at(spec.fork_at(target.slot / spec.slots_per_epoch));
+    // Negotiate under the trusted clock's fork and request bounds. Each
+    // response still uses the fork digest and schema at its own slot.
+    const auto now = settings.current_slot.value_or(target.slot);
+    ensure(now >= target.slot, "current slot precedes target");
+    const auto epoch = now / spec.slots_per_epoch;
+    const auto network = spec.at(spec.fork_at(epoch));
+    const auto target_spec = spec.at(spec.fork_at(target.slot / spec.slots_per_epoch));
     auto limit =
         network.has(Fork::Deneb) ? network.max_request_blocks_deneb : network.max_request_blocks;
     ensure(limit && (!network.has(Fork::Gloas) || network.max_request_payloads),
@@ -166,10 +172,9 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     }
 
     std::optional<wire::Status> advertised;
-    if (settings.check_status) {
-        // The simulated wall clock is the selected tip, including across forks.
+    std::optional<u64> checkpoint_slot;
+    if (settings.check_status || settings.current_slot) {
         // The requester only retains the trusted anchor, without a signed block.
-        const auto epoch = target.slot / spec.slots_per_epoch;
         const auto &genesis = state.genesis_validators_root;
         const auto &cp = state.finalized_checkpoint;
         auto method = network.has(Fork::Fulu) ? StatusV2 : StatusV1;
@@ -179,15 +184,33 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             local.earliest_available_slot = state.slot + 1;
         request({method, local}, [&](const rpc::Chunk &chunk) {
             const auto &remote = std::get<wire::Status>(chunk);
+            ensure(remote.head_slot <= now, "range peer does not advertise selected target");
             std::optional<Root> known;
             if (remote.finalized_epoch == cp.epoch)
                 known = cp.root;
             else if (!remote.finalized_epoch)
                 known = Root{};
+            else if (remote.head_slot > target.slot &&
+                     remote.finalized_epoch <= target.slot / spec.slots_per_epoch) {
+                // A later peer can have finalized a checkpoint that was
+                // not yet final at the target. Check its root if available.
+                const auto slot = chain.step.start_of(remote.finalized_epoch);
+                if (slot == target.slot)
+                    known = target.block;
+                else if (slot == state.slot)
+                    known = chain.head;
+                else if (slot > state.slot)
+                    checkpoint_slot = slot;
+                else if (state.slot - slot <= spec.slots_per_historical_root)
+                    known = chain.step.block_root_at(slot);
+            }
             rpc::check_peer(network, genesis, epoch, remote, known);
+            const bool same_tip = remote.head_slot == target.slot && remote.head_root == target.block;
+            const bool later_tip = remote.head_slot > target.slot && remote.head_root != Root{} &&
+                                   remote.head_root != target.block;
             ensure(
-                remote.head_root == target.block && remote.head_slot == target.slot &&
-                    remote.finalized_epoch >= cp.epoch &&
+                (same_tip || later_tip) && remote.finalized_epoch >= cp.epoch &&
+                    remote.finalized_epoch <= remote.head_slot / spec.slots_per_epoch &&
                     (!remote.earliest_available_slot || *remote.earliest_available_slot <= target.slot),
                 "range peer does not advertise selected target");
             advertised = remote;
@@ -232,6 +255,11 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         ensure(child - state.slot <= settings.max_gap, "range gap exceeds limit");
     }
     u64 cursor = std::max(state.slot, opts.resume_after);
+    // A peer may reject a range entirely below its advertised history.
+    // Keep the trusted state fixed so the gap and first parent still check.
+    const auto earliest = advertised ? advertised->earliest_available_slot.value_or(0) : 0;
+    if (!settings.by_head && earliest > cursor)
+        cursor = earliest - 1;
     while (cursor < target.slot) {
         // Empty replies only advance the search cursor. A subsequent parent
         // link and the trusted target must still account for all missed slots.
@@ -278,7 +306,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                         auto &b = block.message;
                         if (b.slot == target.slot)
                             ensure(b.state_root == target.state &&
-                                       hash_tree_root(network, b) == target.block,
+                                       hash_tree_root(target_spec, b) == target.block,
                                    "range target mismatch");
                         append(Hint(b), b.slot, account(std::move(raw)));
                     });
@@ -301,7 +329,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         };
         // Canonical range replies can omit the terminal bid. Fetch it by
         // root, along with any parent envelopes omitted by a partial reply.
-        if (!settings.by_head && !needs.empty() &&
+        if (!settings.by_head && !needs.empty() && needs.back().slot >= earliest &&
             needs.back().slot - needs.front().slot < network.max_request_payloads)
             request({PayloadsByRange,
                      rpc::Range{needs.front().slot, needs.back().slot - needs.front().slot + 1}},
@@ -332,8 +360,16 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                    "missing checked range dependency");
             return std::move(needs[next++].bytes);
         };
-        for (auto &block : blocks)
+        for (auto &block : blocks) {
+            // The last checked head at or before an epoch boundary is the
+            // checkpoint root, even if the boundary slot was missed.
+            if (checkpoint_slot && *checkpoint_slot < block.slot) {
+                ensure(chain.head == advertised->finalized_root,
+                       "advertised finality disagrees with replay");
+                checkpoint_slot.reset();
+            }
             chain.apply(block.bytes, block.slot);
+        }
         if (cursor == target.slot)
             chain.finish();
         ensure(next == needs.size(), "unconsumed range envelope");
@@ -341,10 +377,16 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     }
     ensure(state.slot == target.slot && chain.head == target.block && chain.root == target.state,
            "range target mismatch");
-    if (advertised)
-        ensure(state.finalized_checkpoint.epoch == advertised->finalized_epoch &&
-                   state.finalized_checkpoint.root == advertised->finalized_root,
-               "advertised finality disagrees with replay");
+    if (advertised) {
+        // Only the replay determines our finality and the Engine labels.
+        // An advanced peer may report a newer checkpoint beyond this range.
+        const auto &local = state.finalized_checkpoint;
+        const bool same =
+            advertised->finalized_epoch == local.epoch && advertised->finalized_root == local.root;
+        const bool newer =
+            advertised->head_slot > target.slot && advertised->finalized_epoch > local.epoch;
+        ensure(!checkpoint_slot && (same || newer), "advertised finality disagrees with replay");
+    }
     chain.persist();
     return {std::move(state),
             chain.blocks,

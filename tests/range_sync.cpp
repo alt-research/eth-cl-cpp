@@ -50,8 +50,26 @@ struct Peer {
                     s.finalized_epoch = UINT64_MAX;
                 if (fault == "orphan")
                     s.head_root[0] ^= 1;
+                if (fault == "behind")
+                    s.head_slot = std::get<wire::Status>(q.params).head_slot;
+                if (fault == "ahead")
+                    ++s.head_slot;
                 if (fault == "history")
                     s.earliest_available_slot = s.head_slot + 1;
+                if (fault == "short history")
+                    s.earliest_available_slot = s.head_slot;
+                if (fault == "retained")
+                    s.earliest_available_slot = 133;
+                if (fault == "pruned parent")
+                    s.earliest_available_slot = 134;
+                if (fault == "checkpoint root")
+                    s.finalized_root[0] ^= 1;
+                if (fault == "beyond target" || fault == "premature") {
+                    s.finalized_epoch = s.head_slot / network.slots_per_epoch - 1;
+                    s.finalized_root = Root{42};
+                    if (fault == "beyond target")
+                        s.head_slot += network.slots_per_epoch;
+                }
                 if (fault == "late finality") {
                     s.finalized_epoch = s.head_slot / network.slots_per_epoch;
                     s.finalized_root[0] ^= 1;
@@ -65,6 +83,14 @@ struct Peer {
                 send(out.write(s));
             });
             return;
+        }
+        if (fault == "retained" && method == BlocksByRange) {
+            const auto &r = std::get<wire::BlocksByRange>(q.params);
+            ensure(r.start_slot + r.count > 133, "block range below retained history");
+        }
+        if (fault == "retained" && method == PayloadsByRange) {
+            const auto &r = std::get<rpc::Range>(q.params);
+            ensure(r.start + r.count > 133, "envelope range below retained history");
         }
         if (method == BlocksByRange)
             ++block_calls;
@@ -153,7 +179,8 @@ void exercise(const fs::path &data, bool orb) {
     auto anchor = source.root;
     Buffer middle;
     Root resume_root{};
-    RangeTarget near{};
+    RangeTarget split_target{}, near{};
+    Checkpoint near_finality{};
     for (u64 slot = 1; slot <= end; ++slot) {
         auto name = std::to_string(slot);
         if (!orb)
@@ -165,9 +192,12 @@ void exercise(const fs::path &data, bool orb) {
         if (slot == split) {
             middle = encode(source.step.s, state);
             resume_root = source.root;
+            split_target = {slot, source.head, source.root};
         }
-        if (slot == split + 5)
+        if (slot == split + 5) {
             near = {slot, source.head, source.root};
+            near_finality = state.finalized_checkpoint;
+        }
     }
     source.finish();
     source.persist();
@@ -284,9 +314,33 @@ void exercise(const fs::path &data, bool orb) {
     reject("finality", "conflicting finalized", target, resume_root);
     ensure(peer.block_calls == before, "started sync after incompatible status");
     if (!orb)
-        reject("late finality", "advertised finality", target, resume_root);
-    // Remaining cases request prefixes ending before the advertised head.
+        reject("late finality", "future finalized", target, resume_root);
+    // Without an independently supplied clock the peer must still advertise
+    // the exact target. An explicit clock enables Status for subranges.
+    reject("", "selected target", near, resume_root);
     config.check_status = false;
+    config.current_slot = near.slot - 1;
+    const auto prior = peer.status_calls;
+    reject("", "current slot precedes target", near, resume_root);
+    ensure(peer.status_calls == prior, "contacted peer with invalid clock");
+    config.current_slot = end;
+    before = peer.block_calls;
+    reject("digest", "fork digest", near, resume_root);
+    reject("behind", "selected target", near, resume_root);
+    reject("ahead", "selected target", near, resume_root);
+    reject("short history", "selected target", near, resume_root);
+    reject("premature", "future finalized", near, resume_root);
+    reject("finality", "conflicting finalized", near, resume_root);
+    ensure(peer.block_calls == before, "downloaded from incompatible advanced peer");
+    // Orb's advertised checkpoint at 128 is in the anchor's history.
+    // On the Gloas capture the checkpoint at 16 must be replayed first.
+    std::vector<ForkchoiceUpdate> updates;
+    config.execute = [](const Spec &, const NewPayloadRequest &) {};
+    config.notify = [&](const Spec &, const ForkchoiceUpdate &choice) { updates.push_back(choice); };
+    reject("checkpoint root", orb ? "conflicting finalized" : "advertised finality", near, resume_root);
+    ensure(updates.empty(), "conflicting checkpoint reached Engine fork choice");
+    config.execute = {};
+    config.notify = {};
     config.by_head = true;
     reject("empty", "ancestor unavailable", near, resume_root);
     reject("error", "peer returned error 3", near, resume_root);
@@ -311,23 +365,58 @@ void exercise(const fs::path &data, bool orb) {
     }
     config.output.clear();
     config.archive_dir.clear();
-    for (auto fault : {"", "prefix", "last first"}) {
-        peer.fault = fault;
-        auto part = sync(middle, resume_root, near);
-        ensure(part.blocks == (orb ? 3 : 5) && part.envelopes == (orb ? 3 : 5) && peer.missing.empty(),
-               "by-head resumed sync disagrees");
+    if (!orb) {
+        // Status uses Gloas at slot 39, while the entire prefix through 15,
+        // including the independent target root check, still uses Fulu.
+        peer.fault.clear();
+        for (bool reverse : {false, true}) {
+            config.by_head = reverse;
+            auto part = sync(initial, anchor, split_target);
+            ensure(part.blocks == split && !part.envelopes &&
+                       encode(spec.at(Fork::Fulu), part.state) == middle,
+                   "wrong pre-Gloas prefix");
+        }
     }
+    config.execute = [&](const Spec &, const NewPayloadRequest &request) {
+        previous = last;
+        last = request.execution_payload.block_hash;
+    };
+    config.notify = [&](const Spec &, const ForkchoiceUpdate &choice) { updates.push_back(choice); };
+    for (auto fault : {"", "prefix", "last first", "beyond target"}) {
+        peer.fault = fault;
+        config.current_slot = end + (peer.fault == "beyond target" ? spec.slots_per_epoch : 0);
+        const auto handshakes = peer.status_calls;
+        const auto count = updates.size();
+        auto part = sync(middle, resume_root, near);
+        ensure(peer.status_calls == handshakes + 1 && part.state.finalized_checkpoint == near_finality &&
+                   part.blocks == (orb ? 3 : 5) && part.envelopes == (orb ? 3 : 5) &&
+                   peer.missing.empty(),
+               "by-head resumed sync disagrees");
+        ensure(updates.size() == count + 1 && updates.back().head == previous &&
+                   updates.back().head != last && updates.back().safe == updates.front().safe &&
+                   updates.back().finalized == updates.front().finalized,
+               "advertised checkpoint changed execution labels");
+    }
+    config.execute = {};
+    config.notify = {};
+    config.current_slot = end;
     config.by_head = false;
     config.output = tmp.path / "checkpoint.ssz";
     config.archive_dir = tmp.path / "rejected";
     if (orb) {
         config.max_gap = 2;
         reject("", "gap exceeds", near, resume_root);
+        reject("retained", "gap exceeds", near, resume_root);
         config.max_gap = 8192;
         config.slots_per_request = 1;
+        reject("pruned parent", "disconnected", near, resume_root);
+        peer.fault = "retained";
         config.archive_dir.clear();
         auto resumed = sync(middle, resume_root, near);
-        ensure(resumed.blocks == 3 && resumed.envelopes == 3 && resumed.state.slot == 135,
+        ensure(resumed.blocks == 3 && resumed.envelopes == 3 && resumed.state.slot == 135 &&
+                   resumed.state.finalized_checkpoint == near_finality &&
+                   hex(sha256(read_file(config.output))) ==
+                       "0x63067c503877ad92c05531c8f46e5c461905b2a11a69f61cee5f5f2e851c07e0",
                "missed slots or skipped bid handled incorrectly");
         return;
     }
@@ -369,7 +458,8 @@ void exercise(const fs::path &data, bool orb) {
     for (auto fault : {"prefix", "fallback"}) {
         peer.fault = fault;
         auto resumed = sync(middle, resume_root, near);
-        ensure(resumed.state.slot == near.slot && resumed.envelopes == 5,
+        ensure(resumed.state.slot == near.slot && resumed.envelopes == 5 &&
+                   resumed.state.finalized_checkpoint == near_finality,
                "short response recovery failed");
     }
     std::cout << "Rejected bad targets, streams, transitions and Engine results without publication\n";

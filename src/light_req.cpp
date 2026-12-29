@@ -5,7 +5,8 @@
 namespace cl {
 std::pair<ArchiveResponder, LightResponder>
 LightResponder::open(Spec network, BeaconState initial, const Root &trusted, const Root &terminal,
-                     std::span<const fs::path> ranges, const ArchiveResponder::Replay &observe) {
+                     std::span<const fs::path> ranges, const ArchiveResponder::Replay &observe,
+                     std::optional<u64> current_slot) {
     LightResponder result(network, initial.genesis_validators_root);
     std::optional<LightCollector> light;
     std::map<u64, Forked<LightClientBootstrap>> seeds;
@@ -54,8 +55,10 @@ LightResponder::open(Spec network, BeaconState initial, const Root &trusted, con
         if (advanced || root == terminal)
             light->select(root);
     };
-    ArchiveResponder branch(network, std::move(initial), trusted, terminal, ranges, replay);
+    ArchiveResponder branch(network, std::move(initial), trusted, terminal, ranges, replay,
+                            current_slot);
     ensure(result.network.has(Fork::Altair), "light updates require Altair or later");
+    ensure(!branch.network_spec().has(Fork::Izar), "Izar has no sync committees");
     if (!light)
         return {std::move(branch), std::move(result)};
 
