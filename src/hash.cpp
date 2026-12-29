@@ -16,6 +16,27 @@ void hash_pairs(Root *out, const Root *in, usize pairs) {
     (void)ready;
     hashtree_hash(reinterpret_cast<u8 *>(out), reinterpret_cast<const u8 *>(in), pairs);
 }
+// A fixed Izar signature occupies 71 SSZ chunks, including a partial last
+// chunk. Batch each tree level and supply the zero subtree at its own depth.
+// The two buffers never overlap, even for backends that read a full batch.
+Root Codec<PqSignature>::root(const Spec &, const PqSignature &signature) {
+    constexpr usize chunks = (sizeof(PqSignature) + 31) / 32;
+    constexpr auto even = [](usize n) { return n + (n & 1); };
+    alignas(64) std::array<Root, even(chunks)> leaves;
+    alignas(64) std::array<Root, even((chunks + 1) / 2)> parents;
+    leaves[chunks - 1] = {};
+    std::memcpy(leaves.data(), signature.data(), signature.size());
+    auto *in = leaves.data();
+    auto *out = parents.data();
+    unsigned depth = 0;
+    for (usize n = chunks; n > 1; n = (n + 1) / 2, ++depth) {
+        if (n & 1)
+            in[n] = zero_hash(depth);
+        hash_pairs(out, in, (n + 1) / 2);
+        std::swap(in, out);
+    }
+    return *in;
+}
 // All eight fields of Validator are fixed. Interleave their tree levels
 // across the page so hashtree can fill SIMD lanes even near the root.
 void validator_leaves(std::span<const Validator> rows, Page &page) {

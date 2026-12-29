@@ -6,6 +6,9 @@
 namespace cl {
 using PqPubkey = Bytes<40>;
 using PqSignature = Bytes<2264>;
+template <> struct Codec<PqSignature> : Plain<PqSignature> {
+    static Root root(const Spec &, const PqSignature &);
+};
 using VrfProof = Seq<Bytes<40>, Shape::VrfProofLength>;
 struct IzarValidator {
     u8 version{};

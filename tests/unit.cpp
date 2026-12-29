@@ -262,6 +262,53 @@ void check_execution() {
     r.builder_pq_registrations.push_back({});
     check(Fork::Heze, "0x7e9eec301ec9ace56b872927044e9736ac6f90ca45b4a0fc82c53d292b16585e");
 }
+void check_pq_signature_roots() {
+    const Spec s(true, Fork::Izar);
+    auto check = [&](const PqSignature &sig) {
+        auto expected = bytes_root(View(sig), sig.size());
+        ensure(hash_tree_root(s, sig) == expected && hash_tree_root(s, sig) == expected,
+               "Izar signature root differs from SSZ byte vector");
+        return expected;
+    };
+    Seq<PqSignature, Shape::PqSignatures> signatures;
+    PqSignature sig{};
+    signatures.push_back(sig);
+    auto empty = check(sig);
+    sig.fill(0xff);
+    signatures.push_back(sig);
+    check(sig);
+    for (usize i = 0; i < sig.size(); ++i)
+        sig[i] = u8(i * 137 + i / 13);
+    signatures.push_back(sig);
+    auto original = check(sig);
+    auto mutate = [&](usize i) {
+        sig[i] ^= 0x80;
+        ensure(check(sig) != original, "ignored Izar signature byte");
+        sig[i] ^= 0x80;
+    };
+    // Exercise the 64-chunk boundary and every byte of the last partial chunk.
+    for (usize i : {0, 31, 32, 2047, 2048, 2239})
+        mutate(i);
+    for (usize i = sig.size() / 32 * 32; i < sig.size(); ++i)
+        mutate(i);
+    ensure(check(sig) == original && check(signatures[0]) == empty, "stale signature root");
+
+    signatures.push_back(sig);
+    sig.back() ^= 1;
+    signatures.push_back(sig);
+    signatures.push_back({});
+    std::vector<Root> leaves;
+    Buffer raw;
+    for (const auto &item : signatures) {
+        leaves.push_back(bytes_root(item, item.size()));
+        append(raw, item);
+    }
+    const auto limit = bounds(Shape::PqSignatures, s).limit;
+    auto expected = pair_hash(merkleize(leaves, limit, true), number_chunk(leaves.size()));
+    ensure(hash_tree_root(s, signatures) == expected, "Izar signature list root");
+    ensure(encode(s, signatures) == raw && decode<decltype(signatures)>(s, raw) == signatures,
+           "Izar signature list encoding");
+}
 void check_izar() {
     Spec s(true, Fork::Izar);
     Shared shared;
@@ -396,6 +443,7 @@ int main() {
         check_execution();
         check_network();
         check_wire();
+        check_pq_signature_roots();
         check_izar();
         check_workers();
         check_pages();
