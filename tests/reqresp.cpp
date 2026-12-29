@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/reqresp.hpp"
+#include "cl/multistream.hpp"
 #include "cl/light.hpp"
 #include <iostream>
 #include <cctype>
@@ -17,6 +18,53 @@ template <class F> void reject(F fn) {
         return;
     }
     throw Invalid("expected invalid Req/Resp message");
+}
+void negotiation() {
+    struct Stream {
+        mutable View input;
+        mutable Buffer output{};
+        void read_exact(std::span<u8> dest) const {
+            ensure(input.size() >= dest.size(), "missing test bytes");
+            std::copy_n(input.begin(), dest.size(), dest.begin());
+            input = input.subspan(dest.size());
+        }
+        void write(View bytes) const { append(output, bytes); }
+    };
+    auto tokens = [](std::initializer_list<std::string_view> list) {
+        Buffer bytes;
+        for (auto token : list)
+            multistream::append_token(bytes, token);
+        return bytes;
+    };
+    using multistream::version;
+    for (usize i = 0; i <= usize(LightOptimistic); ++i) {
+        auto method = Protocol(i);
+        auto data = tokens({version, id(method)});
+        auto input = data;
+        input.push_back(9);
+        Stream dialer{input}, listener{input};
+        std::array methods{method};
+        ensure(multistream::select(dialer, methods) == method &&
+                   multistream::negotiate(listener, methods) == method && listener.output == data &&
+                   dialer.output == data && listener.input.size() == 1 && dialer.input.size() == 1,
+               "multistream boundary mismatch");
+    }
+    std::array offers{StatusV2, StatusV1};
+    const auto ok = tokens({version, "na", id(StatusV1)});
+    Stream fallback{ok};
+    ensure(multistream::select(fallback, offers) == StatusV1 &&
+               fallback.output == tokens({version, id(StatusV2), id(StatusV1)}),
+           "multistream fallback");
+    const auto long_token = std::string(multistream::token_limit - 1, 'x');
+    auto frame = tokens({long_token});
+    ensure(multistream::read_token(Stream{frame}) == long_token, "long multistream token");
+    reject([&] { tokens({long_token + "x"}); });
+    for (const auto &bad :
+         {tokens({"no", id(StatusV2)}), tokens({version, id(StatusV1)}), tokens({version, "na", "na"}),
+          tokens({version}), Buffer{128, 0}, Buffer{1, 10}, Buffer{129, 8}, Buffer{2, 88, 89}}) {
+        reject([&] { multistream::select(Stream{bad}, offers); });
+    }
+    std::cout << "Multistream 23 protocols and fallback passed\n";
 }
 Spec schedule() {
     Spec s(true, Fork::Izar);
@@ -271,6 +319,7 @@ void external(const fs::path &dir) {
 int main(int argc, char **argv) {
     try {
         auto s = schedule();
+        negotiation();
         requests(s);
         range_tests(s);
         data_tests(s);

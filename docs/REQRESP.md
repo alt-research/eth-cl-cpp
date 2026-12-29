@@ -39,3 +39,5 @@ build/reqresp ../eth-cl-refs
 ```
 
 The optional reference directory must contain the pinned `rattle` checkout listed in [references.tsv](../tools/references.tsv). The second command reads Lighthouse and Lodestar compatibility messages from its `crates/reqresp/tests/messages.rs`. Other tests exercise synthetic chains through Izar and corrupt the stream, fork context, ancestry, requested identifiers and proof paths. The implementation follows the pinned consensus-specs p2p-interface documents and light-client networking rules, with the Rattle protocol and limit tables as additional references.
+
+The [multistream-select adapter](../include/cl/multistream.hpp) negotiates these protocol strings on a bidirectional byte stream. The dialer can try an ordered list of methods. The responder selects from its own allowlist. See the [range interoperability test](RANGE-CLI.md#independent-libp2p-transport-check) for the Go peer comparison.

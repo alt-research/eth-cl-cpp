@@ -9,6 +9,7 @@ import tempfile
 
 from orbit import EL_GENESIS, EL_HASHES, GENESIS, HEAD, PAYLOADS, STATE, STATE_SHA, capture, require
 from orbit_engine import GENESIS_SHA, server
+from range_peer import source_peer
 
 
 def run(args, tmp):
@@ -76,7 +77,15 @@ def run(args, tmp):
                 "failed target advanced the execution head or published a range")
 
         print("Engine payload profile", "Bogota V6" if activation == "0" else "Amsterdam V5", flush=True)
-        result = subprocess.check_output([*base, *mode, *goals, state, source], text=True, timeout=480)
+        with source_peer(args, common, state, source) as (inputs, bridge):
+            result = subprocess.check_output([*base, *mode, *goals, *inputs], text=True, timeout=480)
+            if bridge:
+                count = int(result.split("exchanges ")[1].split()[0])
+                require(0 < count <= 100, "unexpected stream count")
+                methods = [bridge.stdout.readline().strip().split() for _ in range(count)]
+                require([int(num) for num, _ in methods] == list(range(1, count + 1)),
+                        "mismatched peer stream count")
+                print("Negotiated", count, "streams", sorted({name for _, name in methods}))
         require(f"slot 192\nblock_root {HEAD}\nstate_root {STATE}\n" in result and
                 "blocks 177 envelopes 176 engine enabled" in result and
                 "exchanges " in result, "incomplete range sync")
@@ -106,6 +115,8 @@ if __name__ == "__main__":
     parser.add_argument("beacon", type=Path)
     parser.add_argument("client", type=Path)
     parser.add_argument("execution", type=Path)
+    parser.add_argument("--separate", action="store_true", help="use separate C++ peers")
+    parser.add_argument("--libp2p", type=Path, help="interpose the test-only Go libp2p pair")
     parser.add_argument("--cache", type=Path, default=Path("build/orb-devnet-1"))
     parser.add_argument("--jobs", type=int, default=6, choices=range(1, 65))
     with tempfile.TemporaryDirectory() as folder:

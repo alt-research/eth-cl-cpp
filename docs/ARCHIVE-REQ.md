@@ -1,6 +1,6 @@
 # Answering requests from archived blocks
 
-`ArchiveResponder` serves one explicitly selected branch from the [SSZ archive](ARCHIVE.md) through the [request and response codecs](REQRESP.md). It accepts a negotiated protocol and one complete SSZ-snappy request. It emits one response chunk at a time. The current implementation runs offline and performs no peer discovery, stream negotiation or Engine calls.
+`ArchiveResponder` serves one explicitly selected branch from the [SSZ archive](ARCHIVE.md) through the [request and response codecs](REQRESP.md). It accepts a negotiated protocol and one complete SSZ-snappy request. It emits one response chunk at a time. The standalone responder consumes an already selected method. The [range CLI](RANGE-CLI.md) adds multistream-select negotiation and separate process support.
 
 ## Use the CLI
 

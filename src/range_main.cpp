@@ -1,6 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/archive_req.hpp"
 #include "cl/range_sync.hpp"
+#include "cl/multistream.hpp"
+#include <sys/un.h>
+#include <climits>
+#include <cstring>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
@@ -27,8 +31,7 @@ struct SocketPair {
     }
 };
 
-// The negotiated protocol is supplied out of band. The socket carries only
-// ordinary req/resp bytes, with one half-closed request per stream.
+// One multistream-select handshake followed by one half-closed request.
 class Stream {
     int fd;
     Clock::time_point deadline;
@@ -58,7 +61,9 @@ class Stream {
             return usize(n);
         }
     }
-    void exact(std::span<u8> dst) const {
+
+  public:
+    void read_exact(std::span<u8> dst) const {
         while (!dst.empty()) {
             auto n = read(dst);
             ensure(n, "truncated range stream");
@@ -66,7 +71,6 @@ class Stream {
         }
     }
 
-  public:
     Stream(int socket, Clock::time_point end) : fd(socket), deadline(end) {
         int flags = fcntl(fd, F_GETFL);
         ensure(flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0, "nonblocking socket failed");
@@ -91,6 +95,26 @@ class Stream {
             bytes = bytes.subspan(usize(n));
         }
     }
+    void connect_local(const fs::path &path) const {
+        sockaddr_un address{};
+        address.sun_family = AF_UNIX;
+        ensure(!path.empty() && path.native().size() < sizeof(address.sun_path),
+               "invalid local stream path");
+        std::memcpy(address.sun_path, path.c_str(), path.native().size() + 1);
+        if (connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0)
+            return;
+        ensure(errno == EINPROGRESS, "cannot connect to stream socket");
+        ready(POLLOUT);
+        int error = 0;
+        socklen_t size = sizeof(error);
+        ensure(getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) == 0 && !error,
+               "cannot establish local stream");
+    }
+    void send_request(rpc::Protocol method, View request) const {
+        rpc::multistream::select(*this, std::span(&method, 1));
+        write(request);
+        ensure(shutdown(fd, SHUT_WR) == 0, "cannot finish range request");
+    }
     Buffer request() const {
         Buffer raw(65537);
         usize size = 0;
@@ -114,7 +138,7 @@ class Stream {
                 auto offset = raw.size();
                 ensure(n <= limit - offset, "oversize response frame");
                 raw.resize(offset + n);
-                exact(std::span(raw).subspan(offset));
+                read_exact(std::span(raw).subspan(offset));
                 return View(raw).subspan(offset);
             };
             if (!status[0] && rpc::has_context(method))
@@ -160,6 +184,63 @@ class Stream {
     }
 };
 
+void respond(const Stream &server, const ArchiveResponder &peer) {
+    using enum rpc::Protocol;
+    constexpr rpc::Protocol supported[]{BlocksByRange,  BlocksByRoot,    PayloadsByRange,
+                                        PayloadsByRoot, BlocksByRangeV1, BlocksByRootV1};
+    auto method = rpc::multistream::negotiate(server, supported);
+    auto input = server.request();
+    peer.respond(method, input, [&](View chunk) { server.write(chunk); });
+}
+struct LocalSocket {
+    int fd;
+    explicit LocalSocket(int value) : fd(value) { ensure(fd >= 0, "cannot open stream socket"); }
+    LocalSocket(const LocalSocket &) = delete;
+    ~LocalSocket() { close(fd); }
+};
+// Require an inherited Unix stream listener. This never creates a network
+// listener, manages a peer identity, or removes a caller's socket path.
+void serve(int fd, const ArchiveResponder &peer, u64 timeout_ms) {
+    sockaddr_un address{};
+    socklen_t size = sizeof(address);
+    ensure(getsockname(fd, reinterpret_cast<sockaddr *>(&address), &size) == 0 &&
+               address.sun_family == AF_UNIX,
+           "expected Unix listener");
+    int type = 0;
+    size = sizeof(type);
+    ensure(getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &size) == 0 && type == SOCK_STREAM,
+           "expected stream socket");
+    // Darwin's AF_UNIX sockets reject SO_ACCEPTCONN with ENOPROTOOPT.
+#ifdef __APPLE__
+    ensure(listen(fd, 8) == 0, "expected listening stream socket");
+#else
+    int listening = 0;
+    ensure(getsockopt(fd, SOL_SOCKET, SO_ACCEPTCONN, &listening, &size) == 0 && listening,
+           "expected listening stream socket");
+#endif
+    std::cout << "archive ready\n" << std::flush;
+    for (;;) {
+        int next = accept(fd, nullptr, nullptr);
+        if (next < 0 && errno == EINTR)
+            continue;
+        LocalSocket socket(next);
+        try {
+            respond(Stream(socket.fd, Clock::now() + std::chrono::milliseconds(timeout_ms)), peer);
+        } catch (const Invalid &e) {
+            std::cerr << "archive stream " << e.what() << "\n";
+        }
+    }
+}
+
+void remote(const fs::path &path, rpc::Protocol method, View request,
+            const std::function<void(View)> &receive, usize maximum, u64 timeout_ms) {
+    LocalSocket socket(::socket(AF_UNIX, SOCK_STREAM, 0));
+    Stream client(socket.fd, Clock::now() + std::chrono::milliseconds(timeout_ms));
+    client.connect_local(path);
+    client.send_request(method, request);
+    client.responses(method, maximum, receive);
+}
+
 void transfer(const ArchiveResponder &peer, rpc::Protocol method, View request,
               const std::function<void(View)> &receive, usize maximum, u64 timeout_ms) {
     SocketPair sockets;
@@ -168,8 +249,7 @@ void transfer(const ArchiveResponder &peer, rpc::Protocol method, View request,
     std::exception_ptr failure;
     std::thread worker([&] {
         try {
-            auto input = server.request();
-            peer.respond(method, input, [&](View chunk) { server.write(chunk); });
+            respond(server, peer);
         } catch (...) {
             failure = std::current_exception();
         }
@@ -178,8 +258,7 @@ void transfer(const ArchiveResponder &peer, rpc::Protocol method, View request,
         close(std::exchange(sockets.fd[1], -1));
     });
     try {
-        client.write(request);
-        ensure(shutdown(sockets.fd[0], SHUT_WR) == 0, "cannot finish range request");
+        client.send_request(method, request);
         client.responses(method, maximum, receive);
     } catch (...) {
         shutdown(sockets.fd[0], SHUT_RDWR);
@@ -205,6 +284,10 @@ u64 number(std::string_view value) {
 }
 void usage() {
     std::cout << R"(range-sync [options] STATE RANGE [RANGE ...]
+range-sync [options] --stream-socket PATH STATE
+range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
+  --stream-socket PATH     open each negotiated stream at this Unix socket
+  --serve-fd FD            serve a checked branch on an inherited Unix listener
   --state-root HASH        trusted starting state root
   --target-slot N          required final block slot
   --target-root HASH       required final block root
@@ -232,7 +315,8 @@ int main(int argc, char *argv[]) {
         }
         RangeSyncOptions opts;
         Options engine;
-        fs::path config;
+        fs::path config, endpoint;
+        std::optional<int> listener;
         std::vector<fs::path> files;
         std::optional<Root> trusted, head, state_root;
         std::optional<u64> slot;
@@ -251,7 +335,13 @@ int main(int argc, char *argv[]) {
             };
             if (flag == "--config")
                 config = value();
-            else if (flag == "--state-root")
+            else if (flag == "--stream-socket")
+                endpoint = value();
+            else if (flag == "--serve-fd") {
+                auto fd = number(value());
+                ensure(fd >= 3 && fd <= INT_MAX, "invalid Unix listener");
+                listener = int(fd);
+            } else if (flag == "--state-root")
                 trusted = parse_root(value());
             else if (flag == "--target-slot")
                 slot = number(value());
@@ -286,7 +376,16 @@ int main(int argc, char *argv[]) {
             else
                 throw Invalid("unknown option");
         }
-        ensure(trusted && head && state_root && slot && files.size() >= 2, "see range-sync --help");
+        ensure(trusted && head && (endpoint.empty() ? files.size() >= 2 : files.size() == 1),
+               "see range-sync --help");
+        if (listener) {
+            ensure(endpoint.empty(), "conflicting stream modes");
+            for (auto flag : seen)
+                ensure(flag == "--config" || flag == "--serve-fd" || flag == "--threads" ||
+                           flag == "--target-root" || flag == "--state-root" || flag == "--timeout-ms",
+                       "invalid option for archive server");
+        } else
+            ensure(state_root && slot, "missing target for range-sync");
         ensure(timeout && timeout <= 300000, "invalid local stream timeout");
         ensure(engine.engine.empty() == engine.secret.empty(), "supply both Engine URL and JWT secret");
         ensure(!engine.engine.empty() || (!engine.update_forkchoice && !engine.bogota_time),
@@ -294,7 +393,7 @@ int main(int argc, char *argv[]) {
         auto spec = config.empty() ? Spec{} : read_network(text(config));
         auto initial = read_file(files.front());
         auto state = load_state(spec, initial);
-        ensure(*slot > state.slot, "target must be after the checkpoint");
+        ensure(listener || *slot > state.slot, "target must be after the checkpoint");
         auto ranges = std::span(files).subspan(1);
         for (const auto &range : ranges) {
             auto source = fs::canonical(range).parent_path();
@@ -307,15 +406,26 @@ int main(int argc, char *argv[]) {
                 ensure(!relative.empty() && *relative.begin() == "..", "output inside source ranges");
             }
         }
-        ArchiveResponder peer(spec, std::move(state), *trusted, *head, ranges);
-        state = load_state(spec, initial);
+        std::optional<ArchiveResponder> peer;
+        if (endpoint.empty()) {
+            peer.emplace(spec, std::move(state), *trusted, *head, ranges);
+            if (listener) {
+                Buffer{}.swap(initial);
+                serve(*listener, *peer, timeout);
+                return 0;
+            }
+            state = load_state(spec, initial);
+        }
         Buffer{}.swap(initial);
         if (!engine.engine.empty())
             opts.execute =
                 engine_client(engine, false, engine.update_forkchoice ? &opts.notify : nullptr);
         auto exchange = [&](rpc::Protocol method, View request,
                             const std::function<void(View)> &receive) {
-            transfer(peer, method, request, receive, spec.max_payload_size, timeout);
+            if (peer)
+                transfer(*peer, method, request, receive, spec.max_payload_size, timeout);
+            else
+                remote(endpoint, method, request, receive, spec.max_payload_size, timeout);
         };
         auto result =
             sync_range(spec, std::move(state), *trusted, {*slot, *head, *state_root}, exchange, opts);

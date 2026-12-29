@@ -1,6 +1,6 @@
 # Local range sync with an execution client
 
-`range-sync` runs the [range client](RANGE-SYNC.md) against a [verified archive responder](ARCHIVE-REQ.md) over Unix stream sockets on Linux and macOS. Optional Engine API calls use the same authenticated client as `beacon`. The archive peer runs locally. There is no public peer discovery or libp2p connection in this command.
+`range-sync` runs the [range client](RANGE-SYNC.md) against a [verified archive responder](ARCHIVE-REQ.md) over Unix stream sockets on Linux and macOS. Optional Engine API calls use the same authenticated client as `beacon`. The C++ endpoints negotiate multistream-select on each supplied byte stream. An optional test connects two independent C++ processes through local libp2p hosts. The CLI has no public discovery, peer identity or native Noise or Yamux transport.
 
 ## Run a capture
 
@@ -25,7 +25,7 @@ The peer replays the archive before serving. The client independently loads the 
 
 ## Transport and limits
 
-Each negotiated method gets a fresh `AF_UNIX`, `SOCK_STREAM` pair. The protocol ID is selected in process. The requester sends SSZ-snappy bytes and half-closes its write side. The responder streams ordinary req/resp chunks and closes its endpoint. Reads handle fragmentation and coalescing using the response code, fork context, varint and Snappy frame lengths. The codec validates the decoded payload and its request association.
+By default each method gets a fresh `AF_UNIX`, `SOCK_STREAM` pair. The requester pipelines the version and method name. The peer independently selects the method from the six supported archive methods. Each side checks the multistream-select version and varint lengths. Tokens are capped at 1,024 bytes including the newline. The responder answers unsupported offers with `na` for up to 32 attempts. The requester sends SSZ-snappy bytes and half-closes its write side. The responder streams ordinary req/resp chunks and closes its endpoint. Reads handle fragmentation and coalescing using the response code, fork context, varint and Snappy frame lengths. The codec validates the decoded payload and its request association.
 
 The two endpoints use nonblocking I/O and share an absolute per-exchange deadline. `--timeout-ms` defaults to 30000 and accepts 1 through 300000. This bounds socket I/O. Archive opening, local verification and Engine calls have separate lifetimes. Request data is capped at 64 KiB and response buffers are bounded by the network payload limit plus framing overhead. Use `--slots-per-request`, `--max-buffered-bytes` and `--max-gap` to tune the client limits.
 
@@ -45,3 +45,21 @@ python3 -B tests/range_engine.py build/beacon build/range-sync build/eth-cpp-orb
 ```
 
 The test checks rejected arguments and a mismatched target, verifies the slot-192 checkpoint and all 177 blocks and 176 envelopes, restarts the execution client, then compares canonical execution blocks 1 through 175 against their expected commitments. The terminal payload at height 176 awaits a child. Safe and finalized are both height 117. The runner prints whether the disposable client advertised Bogota V6 or used the original Amsterdam V5 test profile.
+
+## Separate requester and responder
+
+Pass `--stream-socket PATH` to the requester and omit the archive ranges. Each request opens a new Unix connection to that endpoint, starting with the multistream-select handshake. The requester still needs a trusted starting state and independent target roots. It never reads the remote archive directory.
+
+A separate `range-sync` process can serve that endpoint. Supply `--serve-fd FD` with an inherited blocking Unix listener, `--state-root`, `--target-root`, the checkpoint and the branch ranges. It opens the archive once and handles one exchange at a time. The supervisor owns the socket path and process lifetime. Use a private directory because this interface grants read access to verified archive data. The [integration harness](../tests/range_peer.py) shows both commands and file descriptor handling. Add `--separate` to the Orb integration command to exercise this setup.
+
+## Independent libp2p transport check
+
+The optional [Go test](../tests/libp2p_peer.go) builds against the dependency graph in the pinned Prysm checkout. It uses go-libp2p v0.55.0 and go-multistream v0.6.1. Build it with a Go toolchain compatible with that checkout. Only the test needs Go.
+
+```sh
+make build/libp2p-peer PRYSM=../eth-cl-refs/prysm
+python3 -B tests/range_engine.py build/beacon build/range-sync build/eth-cpp-orb-local \
+  --cache ../eth-cl-refs/orb-devnet-1 --libp2p build/libp2p-peer
+```
+
+Two test hosts with temporary identities connect over loopback TCP, Noise and Yamux. The requester sends its negotiation directly into a raw stream. The remote Go host selects the Ethereum protocol, then independently negotiates it with the C++ responder. The hosts copy request and response bytes without decoding consensus messages. The harness checks 27 exchanges, including block ranges and payload envelopes by range and root. It verifies the resulting state and the execution client's persisted chain. It also checks unknown methods, fallback, malformed greetings, delimiters, token lengths and truncated inputs.
