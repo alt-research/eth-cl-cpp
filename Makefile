@@ -166,7 +166,7 @@ orb-tests: $(addprefix $(BUILD)/,beacon beacon-rest light orb-validator inclusio
   archive-req-test range-sync-test izar-pool-test range-sync ptc-pool-test izar-proposal-test \
   izar-proposal self-build-test izar-envelope-test izar-envelope build-payload build-blob-test \
   build-columns-test recover-columns-test light-req-test get-blobs-test \
-  column-responder-test column-sync deposit-check availability-test)
+  column-responder-test column-sync deposit-check availability-test availability-engine-test)
 
 include tools/range_cli.mk
 include tools/ptc_pool.mk
@@ -184,3 +184,4 @@ include tools/column_sync.mk
 include tools/deposit_check.mk
 include tools/availability.mk
 include tools/upstream_extra.mk
+include tools/availability_engine.mk
