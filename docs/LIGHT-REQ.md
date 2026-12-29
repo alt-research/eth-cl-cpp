@@ -64,3 +64,15 @@ build/light-req-test ../eth-cl-refs/vectors/tests/minimal ../eth-cl-refs/devnet
 The [Ethrex Sepolia stream test](../tests/ethrex_stream.py) checks the exact negotiation and request bytes on a separate Python peer. It verifies six successful sequences and 35 rejections including a stalled response, a short explicit range, wrong fork contexts and altered signatures. The [archive integration test](RANGE-CLI.md#historical-light-client-and-descending-block-requests) also compares both heads with replay and runs the four methods through an optional loopback libp2p bridge.
 
 The native responder test follows the final selected branch from each upstream `light_client/data_collection` fixture from Altair through Fulu. It decodes framed responses and checks 54 bootstraps, 12 period updates and 12 latest updates byte for byte against the original SSZ. A second replay through Gloas checks the Fulu context for slot 15 signed at slot 16. Negative tests include disabled signature checks, incorrect anchors and heads, corrupt archive files, invalid committee proofs and signatures, no participation, malformed frames and interrupted output.
+
+### Check both directions with Prysm
+
+```sh
+make -j4 build/beacon build/range-sync build/light build/prysm-light
+python3 -B tests/range_light.py build ../eth-cl-refs/devnet \
+  ../eth-cl-refs/vectors/tests/minimal --prysm build/prysm-light
+```
+
+The [test peer](../tests/prysm_light.go) imports the pinned [Prysm SSZ network encoder](https://github.com/OffchainLabs/prysm/blob/24cc458b58fcd0a5c054d9f7f0313974d06ec1f4/beacon-chain/p2p/encoder/ssz.go), request types and generated message codecs. It uses the minimal preset and the Go version specified by Prysm's module, 1.26.10 in this checkout. Override `PRYSM` to select the checkout. Its dependency graph and Go toolchain must be available locally or downloadable.
+
+Prysm requests one bootstrap, two period updates and the two latest updates from the C++ archive. It verifies the bootstrap header root, five response contexts, exact SSZ round trips and stream termination. The driver checks five digests against the official Fulu collection. In reverse, a test socket serves Prysm-encoded frames including compressed chunks to the C++ requester. A bootstrap at slot 72 requires only the second period. The verified finalized and optimistic heads must match full replay at slots 72 and 88. This exercises Prysm's encoding code. It does not run the Prysm beacon node or its fork choice.

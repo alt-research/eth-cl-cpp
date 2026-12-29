@@ -8,3 +8,9 @@ PRYSM ?= ../eth-cl-refs/prysm
 $(BUILD)/libp2p-peer: tests/libp2p_peer.go $(PRYSM)/go.mod $(PRYSM)/go.sum
 	@mkdir -p $(@D)
 	GOWORK=off go build -C "$(PRYSM)" -mod=readonly -o "$(abspath $@)" "$(abspath $<)"
+
+# The official Fulu data collection case uses the minimal committee size.
+PRYSM_GO ?= $(shell awk '$$1 == "go" { print "go" $$2; exit }' "$(PRYSM)/go.mod")
+$(BUILD)/prysm-light: tests/prysm_light.go $(PRYSM)/go.mod $(PRYSM)/go.sum
+	@mkdir -p $(@D)
+	GOWORK=off GOTOOLCHAIN=$(PRYSM_GO) go build -C "$(PRYSM)" -tags=minimal -mod=readonly -o "$(abspath $@)" "$(abspath $<)"

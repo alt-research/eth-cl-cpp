@@ -11,6 +11,7 @@ import socket
 import subprocess
 import tempfile
 
+from light_exchange import Exchange, VERSION, invoke
 from orbit import GENESIS, SLOTS, require
 from range_peer import exchange, handshake_tests, process, token
 
@@ -19,7 +20,6 @@ def method(name, version=1):
     return token(f"/eth2/beacon_chain/req/{name}/{version}/ssz_snappy")
 
 
-VERSION = token("/multistream/1.0.0")
 PING = method("ping")
 GOODBYE = method("goodbye")
 METADATA2 = method("metadata", 2)
@@ -326,7 +326,29 @@ def devnet(build, data, tmp, libp2p):
     print("Range peer passed Ping, Metadata v2/v3, Goodbye, fallback, descending blocks and Fulu to Gloas sync")
 
 
-def upstream(build, minimal, tmp):
+def prysm_test(executable, peer, client, expected, direct):
+    """Decode all C++ frames with Prysm, then reverse direction with Prysm-generated frames."""
+    with tempfile.TemporaryDirectory(dir="/tmp") as raw:
+        tmp = Path(raw)
+        trusted = client.roots[72][0]
+        check = subprocess.run([executable, peer, trusted, tmp], text=True, capture_output=True, timeout=50)
+        require(check.returncode == 0 and check.stdout.splitlines() == expected, check)
+        frames = [(tmp / f"{i}.ssz_snappy").read_bytes() for i in range(5)]
+        # The bootstrap covers period 1, so the automatic sync requests only
+        # the second of the two full updates that Prysm decoded.
+        steps = [Exchange(BOOT, frame(bytes.fromhex(trusted[2:])), frames[0]),
+                 Exchange(PERIODS, frame(u64(1) * 2), frames[2]),
+                 Exchange(FINAL, b"", frames[3]), Exchange(OPT, b"", frames[4])]
+        require(any(IDENTIFIER + b"\x00" in step.response for step in steps),
+                "expected at least one compressed Prysm chunk")
+        path = tmp / "peer"
+        result = invoke(path, [client.build / "light", "--stream-socket", path, client.config,
+                               client.genesis, trusted, "89"], steps)
+        require(result.returncode == 0 and not result.stderr and result.stdout.splitlines() == direct, result)
+    print("Prysm verified five C++ SSZ replies and C++ verified both heads on Prysm frames")
+
+
+def upstream(build, minimal, tmp, prysm=None):
     folder = minimal / "fulu/light_client/data_collection/pyspec_tests/light_client_data_collection"
     trusted = "0x3b0408f6e87fe0b77962776a90450adaab24e4ed51f4f42d7348dc7833d76b1c"
     head = "0x9448b75bbbfca498d502761c9679e4c76dddeea306ad4e8eb7aff16b97240374"
@@ -349,18 +371,22 @@ def upstream(build, minimal, tmp):
         optimistic, = unpack(query(path, OPT), late)
         # SHA-256 of the official Snappy-decoded bootstrap_72, update_13,
         # update_88, finality_update_88 and optimistic_update_88 respectively.
-        require([sha256(data).hexdigest() for data in (boot, *updates, final, optimistic)] == [
+        expected = [
             "9fb37c282683a872efbc503729922a5be2c32f4e541dbbf6899ed86732b6c8a9",
             "ec1861f611bbc8e3414271372e2b96f26441f3bde3cbfc6e1828ba65c64052de",
             "d6cf21c57fd8272b83af0aaadbaddec5fcea1dd2fc289fc3ab7dce77cc403870",
             "8ad36ec3139ba221ebf26216e6ace91e496ba2ead0ea939023c7f9bb6a0bd905",
             "7987680ae45fc605243a015588c72c4c4795123f3e768708e83202d6a939e853"
-        ], "light responses differ from upstream SSZ")
+        ]
+        require([sha256(data).hexdigest() for data in (boot, *updates, final, optimistic)] == expected,
+                "light responses differ from upstream SSZ")
         client.remember(72, boot)
         client.remember(88, optimistic)
         direct = client.run(path, 72, 89, expected=(72, 88))
         explicit = client.run(path, 72, 89, "updates:1:1", expected=(72, 88))
         require(direct == explicit, "unexpected Fulu light heads")
+        if prysm:
+            prysm_test(prysm, path, client, expected, direct)
         client.run(path, 72, 89, "updates:2:1", error="wrong light client update count")
     # Use a real listening socket and check the accept queue to distinguish
     # a local rejection from a failed attempt to negotiate an Izar request.
@@ -399,11 +425,12 @@ if __name__ == "__main__":
     parser.add_argument("build", type=Path)
     parser.add_argument("devnet", type=Path)
     parser.add_argument("minimal", type=Path)
+    parser.add_argument("--prysm", type=Path, help="check both directions with the Prysm codec")
     parser.add_argument("--libp2p", type=Path, help="also verify light sync over the loopback Go bridge")
     parser.add_argument("--cache", type=Path, help="optional public Orb archive inputs through slot 135")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as root:
         devnet(args.build, args.devnet, Path(root), args.libp2p)
-        upstream(args.build, args.minimal, Path(root))
+        upstream(args.build, args.minimal, Path(root), args.prysm)
         if args.cache:
             orb(args.build, args.cache, Path(root))
