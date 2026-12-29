@@ -1,6 +1,6 @@
 # Verified SSZ archive
 
-Add `--archive-dir DIR` to `beacon blocks` or `beacon follow` to retain signed blocks and verified signed execution payload envelopes. Use a dedicated local directory for each network and verification policy. Keep the checkpoint outside it. For example, with the 39-slot Gloas test capture, run
+Add `--archive-dir DIR` to `beacon blocks`, `beacon follow` or the [range requester](RANGE-CLI.md) to retain signed blocks and verified signed execution payload envelopes. Use a dedicated local directory for each network and verification policy. Keep the checkpoint outside it. For example, with the 39-slot Gloas test capture, run
 
 ```sh
 data=../eth-cl-refs/devnet
@@ -14,11 +14,14 @@ Archival replay requires `--payload-dir` when a Gloas or later envelope must be 
 
 ## Published layout
 
-Each successful `blocks` invocation or nonempty finalized follow advance publishes one directory under `DIR/ranges/`. Its name is `FIRST-LAST-ROOT`. FIRST and LAST are the first and last **block** slots in the range, each padded to 20 decimal digits. ROOT is the final beacon block root in lowercase, including its `0x` prefix. A range contains three entries.
+Each successful nonempty advance publishes one directory under `DIR/ranges/`. Its name is `FIRST-LAST-ROOT`. FIRST and LAST are the first and last **block** slots in the range, each padded to 20 decimal digits. ROOT is the final beacon block root in lowercase, including its `0x` prefix.
 
 * `blocks/00000000000000000016.ssz` illustrates the signed block filename. Lexical order is replay order. Missed slots have no record and no file.
 * `envelopes/16.ssz` illustrates the unpadded signed envelope filename accepted by `--payload-dir`. The directory exists even for pre-Gloas ranges.
 * `manifest.tsv` records the trusted anchor and every checked block. All files use uncompressed SSZ or plain text.
+* `columns/16.ssz` is optional. With both `--require-columns KZG_SETUP` and `--archive-dir DIR`, the HTTP follower and range requester retain one SSZ list per checked blob-bearing envelope. This includes a pending anchor when the new range verifies its envelope. Empty bids and skipped envelopes have no list. If no list was written, there is no `columns/` directory.
+
+The writer streams checked batches into the private staging directory. Each complete list holds indices 0 through 63 in ascending order, independent of response order and request boundaries. To serve the retained subset, pass `--archive-columns RANGE/columns --require-columns KZG_SETUP` to the [responder](COLUMN-RESPONDER.md). The responder checks the lists against the supplied branch and enforces its own size limits. Use a new archive directory if you change retrieval policy. Adding sidecars on a retry changes the file tree and conflicts with an already published range.
 
 The first manifest line has six tab-separated fields in order. They are `# eth-cl-cpp-archive-v1`, anchor state slot, anchor block root, anchor state root, anchor envelope status and Engine mode. Mode `engine` means the configured Engine checked submitted payloads. Mode `unchecked` means only local checks ran. Neither mode implies a fork-choice update. The next line is the column header.
 
@@ -48,7 +51,7 @@ build/beacon blocks --config "$data/config.yaml" \
   --payload-dir "$1/envelopes" "$data/states/start.ssz" "$1"/blocks/*.ssz
 ```
 
-For a pending terminal bid, include the resolving child and make any recovered envelope available in the replay payload directory. Verify anchor roots and parent links before joining ranges. Separate runs may overlap or contain different branches. A directory listing cannot establish canonicality, finality or data availability. The archive omits checkpoint states, sidecars and branch selection data.
+For a pending terminal bid, include the resolving child and make any recovered envelope available in the replay payload directory. Verify anchor roots and parent links before joining ranges. Separate runs may overlap or contain different branches. A directory listing cannot establish canonicality, finality or data availability. The archive omits checkpoint states and branch selection data. The v1 manifest has no field for column verification. Recheck any retained sidecars before use.
 
 Only consume completed directories in `ranges/`. Keep the archive writable only by trusted processes. Files are private at creation and ordinary retries compare the full tree byte for byte, refusing symlinks, extra entries or mismatches. The manifest has no signature. Before serving content from potentially modified storage, revalidate the signed SSZ against a trusted checkpoint and compare all roots. Never serve staging paths.
 

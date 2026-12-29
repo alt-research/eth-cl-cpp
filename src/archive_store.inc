@@ -101,6 +101,7 @@ class ArchiveStore {
     Record anchor, last;
     u64 first = 0;
     int manifest = -1;
+    bool has_columns = false;
     void write_row(std::string_view row) {
         archive_write(manifest, {reinterpret_cast<const u8 *>(row.data()), row.size()});
     }
@@ -201,6 +202,55 @@ class ArchiveStore {
         write_row(std::to_string(slot) + "\t" + hex(block) + "\t" + hex(parent) + "\t" + hex(state) +
                   "\t");
     }
+    // Write a deterministic SSZ list without retaining a whole block's
+    // sidecars when the range requester uses a small buffer. A failed
+    // stream leaves only private staging files for discard().
+    void capture_columns(const Spec &s, const Root &root, u64 slot, std::span<const Pubkey> keys,
+                         const CheckColumns &check) {
+        constexpr usize count = 64;
+        const auto &record = first ? last : anchor;
+        ensure(record.slot == slot && record.block == root, "unexpected archive column block");
+        begin();
+        if (!has_columns) {
+            fs::create_directory(staging / "columns");
+            has_columns = true;
+        }
+        int fd = archive_create(staging / "columns" / (std::to_string(slot) + ".ssz"));
+        try {
+            usize next = 0, width = 0;
+            check(s, root, slot, keys, [&](std::span<const DataColumnSidecar> batch) {
+                ensure(!batch.empty() && batch.size() <= count - next, "wrong archive column count");
+                std::array<const DataColumnSidecar *, count> ordered{};
+                for (const auto &column : batch) {
+                    ensure(column.slot == slot && column.beacon_block_root == root &&
+                               column.index >= next && column.index < next + batch.size() &&
+                               !ordered[column.index],
+                           "wrong archive column batch");
+                    ordered[column.index] = &column;
+                }
+                auto end = next + batch.size();
+                for (; next < end; ++next) {
+                    auto bytes = encode(s, *ordered[next]);
+                    if (!next) {
+                        width = bytes.size();
+                        ensure(width <= (UINT32_MAX - 4 * count) / count,
+                               "oversized archived column list");
+                        Buffer offsets(4 * count);
+                        for (usize i = 0; i < count; ++i)
+                            offset_to(offsets, i * 4, offsets.size() + i * width);
+                        archive_write(fd, offsets);
+                    }
+                    ensure(bytes.size() == width, "varying archive column width");
+                    archive_write(fd, bytes);
+                }
+            });
+            ensure(next == count, "incomplete archived column set");
+        } catch (...) {
+            close(fd);
+            throw;
+        }
+        archive_finish(fd);
+    }
     void resolve(u64 slot, View bytes) {
         // A resumed follower may recover the previous range's final envelope.
         // Keep it here and leave the previous range immutable.
@@ -221,6 +271,8 @@ class ArchiveStore {
         archive_finish(std::exchange(manifest, -1));
         archive_sync(staging / "blocks");
         archive_sync(staging / "envelopes");
+        if (has_columns)
+            archive_sync(staging / "columns");
         archive_sync(staging);
         if (fs::exists(fs::symlink_status(target)))
             same_range(staging, target);
@@ -248,6 +300,7 @@ class ArchiveStore {
         archive_sync(dir / "ranges");
         archive_sync(dir);
         first = 0;
+        has_columns = false;
         anchor = {last.slot, last.block, last.state};
     }
 };

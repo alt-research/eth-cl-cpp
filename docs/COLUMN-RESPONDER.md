@@ -13,7 +13,9 @@ store.respond(protocol, request_bytes, [&](cl::View chunk) {
 
 ## Admission and storage
 
-The caller first authenticates the signed beacon block by running its transition and provides that block's independently checked message root. Each addition verifies the block's canonical encoding, fork and bid commitments, associates every sidecar with the exact block root and slot and verifies its cell proofs against the ordered commitments. The post-Gloas format has no separate sidecar signature.
+The caller first authenticates the signed beacon block by running its transition and provides that block's independently checked message root. The block overload checks canonical encoding, fork and bid commitments. A second overload accepts a trusted immediate post-block `BeaconState` and its verified block root. This allows a responder to serve the anchor's columns even when the signed block itself predates the archive. The state must match the network, fork, latest header and bid at that slot. A state advanced across missed slots cannot stand in for the immediate post-block state.
+
+Both overloads associate each sidecar with the exact block root and slot, check dimensions and verify the cell proofs against the ordered bid commitments. The Gloas and later format has no separate sidecar signature.
 
 New blocks must extend the last stored root at a strictly higher slot. Missed slots are allowed. Add an intermediate block with an empty column span to retain branch continuity. Later additions can fill in custody for any stored block. Use a separate responder when selecting another branch.
 
@@ -27,13 +29,21 @@ An admission either succeeds as a whole or changes nothing. The responder owns c
 
 `size()` reports the column count and `bytes()` the SSZ total. Index metadata, allocator overhead and transient proof workspaces are separate. Capacity exhaustion leaves the previous contents intact. There is no automatic eviction.
 
+## Loading an archive
+
+The [range CLI](RANGE-CLI.md#require-data-columns) pairs `--archive-columns DIR` with `--require-columns SETUP` for local ranges and `--serve-fd`. Its [ArchiveColumns](../include/cl/archive_columns.hpp) adapter checks the trusted starting state and each verified block post-state during replay. Only a successfully replayed branch with the selected head becomes available to requesters. The adapter retains checked bytes in memory. Replacing a source file after startup cannot change a reply.
+
+For each slot visited, the loader looks up `DIR/SLOT.ssz` directly. Use an unpadded decimal slot, for example `DIR/7813.ssz`, and a regular file containing one uncompressed Beacon API SSZ list of 1–128 sidecars. A saved range's `columns` directory can be used directly. The directory and slot files cannot be symlinks. A missing slot file leaves that block without columns. A present file requires a Gloas or later block with blob commitments.
+
+The loader rejects repeated indices, including byte-identical duplicates, before admission. It checks the encoded file length before allocation. Each entry contributes a four-byte list offset, a 56-byte sidecar header and 2,096 bytes per commitment. The file limit is 64 MiB. The archive adapter separately caps its in-memory store at **64 MiB** of encoded sidecars, 65,536 distinct columns and 65,536 block entries. The latter includes eligible blocks with no file so that later additions still have to extend the same branch. These bounds are independent of the [requester's buffer budget](RANGE-SYNC.md#limits-and-tests).
+
 ## Replies
 
 The responder first parses and bounds the entire request. Range responses contain all available requested columns in increasing slot and column-index order, skipping missing slots. By-root responses follow the requested identifier and index order. Each block and index pair is returned at most once. Unknown or uncustodied columns are omitted. An empty result ends cleanly with no response chunks.
 
 The response selects a fixed set of matching buffers before calling the sender. Concurrent additions and additions from the callback become visible to the next request. The sender receives one SSZ-Snappy frame with the appropriate fork digest at a time. A callback error propagates to the caller, which must abort that stream.
 
-This component implements the [Fulu column request formats](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/p2p-interface.md#datacolumnsidecarsbyrange-v1) with Gloas block association. A live peer still needs transport negotiation, fork choice, custody assignment, historical retention and a policy for returning `ResourceUnavailable` when it cannot serve the required history. See [column recovery](RECOVER-COLUMNS.md) for reconstructing missing data.
+The CLI negotiates both [Fulu column request formats](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/p2p-interface.md#datacolumnsidecarsbyrange-v1) with Gloas block association only when an archive column source is configured. The local responder makes no custody assignment or retention guarantee. Metadata still advertises zero custody groups. A live peer would need a policy for unavailable history and independent branch selection. See [column recovery](RECOVER-COLUMNS.md) for reconstructing missing data.
 
 ## Offline checks
 
@@ -42,3 +52,5 @@ make -j3 test-column-responder COLUMN_RESPONDER_VECTORS=../eth-cl-refs/vectors/t
 ```
 
 The test verifies eight signed Gloas and Izar gossip blocks, covering both minimal and mainnet presets with one and 15 blobs. It takes column zero from each official fixture and regenerates three more from the original public sample data. A separate response reader decodes every returned frame. Tests exercise partial custody, backfill during streaming, bad proofs, duplicate and malformed requests, wrong fork digests, admission limits, storage ownership and interrupted callbacks. Additional synthetic branch metadata tests isolate missed slots, ancestry and multi-block ordering.
+
+The [range column test](../tests/range_columns.py) independently checks the by-range response for indices 0, 63 and 127 at Orb slots 7813 and 7814. It also exercises by-root queries, malformed responses and a damaged source proof. See the [offline runner](ORB-TESTS.md) for capture requirements and the optional loopback bridge.

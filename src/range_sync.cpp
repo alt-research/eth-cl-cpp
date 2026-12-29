@@ -86,7 +86,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         // active block or envelope exchange. A pending anchor follows the
         // same path as a new bid. Never accept a prefix after an early EOF.
         chain.check_columns = [&](const Spec &s, const Root &root, u64 slot,
-                                  std::span<const Pubkey> keys) {
+                                  std::span<const Pubkey> keys, const ColumnSink &save) {
             const auto width = column_sidecar_width(s, root, slot, keys);
             const auto capacity = (settings.max_buffered_bytes - buffered) / width;
             ensure(capacity, "column exceeds range sync buffer limit");
@@ -110,6 +110,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 });
                 verify_column_subset(s, root, slot, keys, id.columns.items(), columns,
                                      *settings.require_columns);
+                if (save)
+                    save(columns);
                 verified_columns += count;
                 start += count;
             }

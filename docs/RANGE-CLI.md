@@ -1,4 +1,4 @@
-# Local range sync with an execution client
+# Local range sync
 
 `range-sync` runs the [range client](RANGE-SYNC.md) against a [verified archive responder](ARCHIVE-REQ.md) over Unix stream sockets on Linux and macOS. Optional Engine API calls use the same authenticated client as `beacon`. The C++ endpoints negotiate multistream-select on each supplied byte stream. An optional test connects two independent C++ processes through local libp2p hosts. The CLI has no public discovery, peer identity or native Noise or Yamux transport.
 
@@ -21,7 +21,25 @@ cmp build/received.ssz "$data/states/before.ssz"
 
 Provide independently trusted roots and a target slot containing a block. Supply the starting state followed by one or more contiguous published range directories in forward order. Select only one branch if ranges overlap. Keep output paths separate from the source archive. Both persistence options are optional.
 
-The peer replays the archive before serving. The client independently loads the same anchor, requests blocks and envelopes, verifies signed transitions and checks both final roots. Reported exchanges count completed request streams. Peak buffered bytes count the client's staged SSZ data.
+The peer replays the archive before serving. The client independently loads the same anchor, requests blocks and envelopes, verifies signed transitions and checks both final roots. Reported exchanges count completed request streams, including any column requests. Peak buffered bytes count the client's queued SSZ data.
+
+## Require data columns
+
+For a Gloas or later starting checkpoint on a 128-column network, use `--require-columns SETUP` with the KZG trusted setup file. The requester retrieves indices 0 through 63 from the same peer for each required signed envelope whose bid commits to blobs. This includes a pending anchor envelope selected by the first child and the terminal envelope. Skipped bids and blob-free payloads need no column requests. The check works with forward sync and `--by-head`, independently of Engine validation.
+
+| Mode | Flags to enable columns | Inputs |
+| --- | --- | --- |
+| Local replay | `--archive-columns DIR --require-columns SETUP` | Starting state and one or more source ranges |
+| Separate responder | `--serve-fd FD --archive-columns DIR --require-columns SETUP` | Starting state and source ranges |
+| Separate requester | `--stream-socket PATH --require-columns SETUP` | Starting state only |
+
+With local ranges the two column flags must appear together. The responder uses the setup to verify the supplied lists before serving. It can also collect light client updates when the selected fork supports them. A socket requester cannot set `--archive-columns`. Omitting the column flags retains ordinary block and envelope sync.
+
+Point `--archive-columns` at a single directory of [uncompressed SSZ lists](COLUMN-RESPONDER.md#loading-an-archive). Use unpadded decimal names such as `7813.ssz` and `7814.ssz`. Each list contains sidecars for one slot. A missing file leaves that slot unavailable. A malformed list or failed proof prevents the peer from opening the branch. Keep `--out` and `--archive-dir` outside the source ranges and column directory.
+
+The [requester](RANGE-SYNC.md#column-verification) checks the exact index set, slot, block root and KZG proofs. A short or invalid reply fails the sync. There is no retry against another peer. The check demonstrates retrieval of those cells from one peer. It does not establish network-wide availability or advertise PeerDAS custody.
+
+On success the CLI reports `verified_columns` and `column_requests`. A smaller `--max-buffered-bytes` can split a 64-index request into several requests. Leave space for at least one sidecar in addition to the queued blocks and envelopes. With `--archive-dir DEST`, verified batches are staged in index order and published as canonical 64-column lists at `DEST/ranges/<range>/columns/SLOT.ssz`, including the anchor slot when its blob-bearing envelope was required. To serve a saved range, pass its `columns` directory explicitly as the source.
 
 ## Transport and limits
 
@@ -66,6 +84,20 @@ python3 -B tests/range_engine.py build/beacon build/range-sync build/eth-cpp-orb
 ```
 
 The test checks rejected arguments and a mismatched target, verifies the slot-192 checkpoint and all 177 blocks and 176 envelopes, restarts the execution client, then compares canonical execution blocks 1 through 175 against their expected commitments. The terminal payload at height 176 awaits a child. Safe and finalized are both height 117. The runner prints whether the disposable client advertised Bogota V6 or used the original Amsterdam V5 test profile.
+
+### Check columns on the Orb capture
+
+Use the [extended public capture](COLUMN-SYNC.md#public-orb-check) with both parent files and the Orb configuration at `cl/config.yaml` under `--cache`. This [offline test](../tests/range_columns.py) needs no execution client. For the direct local streams, run
+
+```sh
+python3 -B tests/range_columns.py build/beacon build/range-sync \
+  --cache ../eth-cl-refs/orb-devnet-1 --columns build/columns-7814 \
+  --setup .deps/c-kzg/src/trusted_setup.txt
+```
+
+Add `--libp2p build/libp2p-peer` to the Python command to exercise the [Go bridge](#independent-libp2p-transport-check). The [Orb runner](ORB-TESTS.md) exposes the same test as `--only range_columns`. Both paths passed on macOS. At slots 7813 and 7814 the client verified 64 columns for each of the seven-blob parent and eight-blob child. With the default budget each sync reported `verified_columns 128 column_requests 2`. The constrained run used eight column requests and produced the same checkpoint.
+
+The bridge test checked four 64-index request hashes across forward and by-head runs through loopback TCP, Noise and Yamux. The Go hosts provide the transport. The test uses a fixed historical branch without public peer discovery, gossip or live fork choice.
 
 ## Separate requester and responder
 

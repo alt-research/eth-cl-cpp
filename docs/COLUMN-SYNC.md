@@ -18,7 +18,9 @@ When the flag is present, the follower requests indices 0 through 63 by beacon b
 
 This check runs before `engine_newPayload` for that envelope and applies to a pending parent selected after restart. A skipped bid or empty commitment list needs no column request. A missing terminal envelope follows the [pending envelope rules](ORBIT.md#follow-and-restart). With an envelope present, missing or invalid columns stop the advance. No checkpoint, archive range or fork-choice update is published for the failed advance. Earlier verified payloads may already have reached the Engine.
 
-The flag implements a local retrieval policy for the [Gloas payload availability check](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-is_data_available). The source may custody only some indices or prune historical data. A failure to retrieve the requested set does not establish block invalidity. The follower discards the cells after verification. This single-source policy cannot establish availability across the network or provide custody to other peers. Without the flag the follower omits the request and proof checks.
+The flag implements a local retrieval policy for the [Gloas payload availability check](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-is_data_available). The source may custody only some indices or prune historical data. A failure to retrieve the requested set does not establish block invalidity. This single-source policy cannot establish availability across the network. Without the flag the follower omits the request and proof checks.
+
+Add [`--archive-dir DIR`](ARCHIVE.md#published-layout) to retain the verified sidecars. The follower orders them by index before publishing each `columns/SLOT.ssz` list. Without an archive it discards them after verification. The [range requester](RANGE-CLI.md) supports the same two flags over negotiated peer streams and can reuse a follower's published column files as responder input.
 
 ## Offline command
 

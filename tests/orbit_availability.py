@@ -86,6 +86,18 @@ def response(columns, fault):
     return body[:-1] if fault == "truncated" else body
 
 
+def check_archived_columns(branch, columns):
+    stored = branch / "columns"
+    require({p.name for p in stored.glob("*")} == {f"{s}.ssz" for s in columns},
+            f"wrong archived column files in {branch}")
+    for slot, rows in columns.items():
+        path = stored / f"{slot}.ssz"
+        # The reference rows were independently indexed by their SSZ index.
+        # Byte equality covers the list offsets and all 64 cells/proof sets.
+        require(path.is_file() and not path.is_symlink() and path.read_bytes() == response(rows, None),
+                f"wrong archived columns or index order at {slot}")
+
+
 def trial(args, columns, mode, bad_slot=None, fault=None, *, archive=None):
     empty = mode == "empty"
     by_root = mode in ("by-root", "empty")
@@ -176,16 +188,19 @@ def trial(args, columns, mode, bad_slot=None, fault=None, *, archive=None):
             expected.append(f"payload {s}")
         require(trace == expected, f"{name} unexpected verification order {trace} {result.stderr}")
         ranges = list((archive / "ranges").glob("*"))
+        require(not list(archive.glob(".stage-*")), f"{name} left staged data")
         if bad_slot:
             require(result.returncode == 1 and ERRORS[fault] in result.stderr,
                     f"{name} wrong error {result.returncode} {result.stderr}")
-            require(not ranges and out.read_bytes() == previous and "source_finalized " not in result.stdout,
+            require(not ranges and not list(archive.rglob("columns/*.ssz"))
+                    and out.read_bytes() == previous and "source_finalized " not in result.stdout,
                     f"{name} published failed replay")
         else:
             require(result.returncode == 0 and f"source_finalized {slot} {root}" in lines
                     and f"state_root {post}" in lines and f"block_root {root}" in lines,
                     f"{name} wrong replay {result.stderr}")
             require(len(ranges) == 1 and out.read_bytes() != previous, f"{name} missing checked output")
+            check_archived_columns(ranges[0], columns if enabled and not empty else {})
             return sha256(out.read_bytes()).digest()
 
 

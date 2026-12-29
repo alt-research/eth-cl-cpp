@@ -77,7 +77,7 @@ build/beacon-rest --config config.yaml --state-root "$TRUSTED_STATE_ROOT" --port
 
 The [read-only Beacon API](docs/REST.md) serves one immutable checkpoint on IPv4 loopback, including attester and proposer duties for that epoch. Pass `--block signed-block.ssz` for the matching signed header and block. Other local users can read the snapshot. Restart the server to load a new state.
 
-See the [archive guide](docs/ARCHIVE.md) to retain verified blocks and envelopes with `--archive-dir`. The [responder](docs/ARCHIVE-REQ.md) and [range sync client](docs/RANGE-SYNC.md) exercise the protocol locally. The [range CLI](docs/RANGE-CLI.md) negotiates multistream-select, with optional tests over a loopback Go libp2p connection.
+See the [archive guide](docs/ARCHIVE.md) to retain verified blocks and envelopes with `--archive-dir`. With `--require-columns`, both HTTP follow and [range sync](docs/RANGE-SYNC.md) also save checked sidecars in index order. The [range CLI](docs/RANGE-CLI.md) can serve these files alongside a [verified branch](docs/ARCHIVE-REQ.md) and request columns by block root before Engine submission. It negotiates multistream-select, with optional tests over a loopback Go libp2p connection.
 
 ## Replay Orbit with eth-cpp
 

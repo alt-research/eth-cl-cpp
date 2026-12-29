@@ -14,7 +14,7 @@ from tempfile import TemporaryDirectory
 from threading import Thread
 
 from orbit import require
-from orbit_availability import ANCHOR, BLOCK, POST, ROOTS, public_columns, trial
+from orbit_availability import ANCHOR, BLOCK, POST, ROOTS, check_archived_columns, public_columns, trial
 from range_light import VERSION, frame, method, query, serve
 from range_peer import exchange, process
 
@@ -130,6 +130,15 @@ def run(args, tmp):
     digest = trial(args, columns, "by-root", archive=archive)
     require(digest.hex() == CHECKPOINT, "wrong follow checkpoint")
     source, = (archive / "ranges").iterdir()
+
+    def snapshot():
+        return {p.relative_to(archive): sha256(p.read_bytes()).digest()
+                for p in archive.rglob("*") if p.is_file()}
+
+    # Repeat publication over the same range with the HTTP sidecars reversed.
+    original = snapshot()
+    require(trial(args, columns, "reordered", archive=archive) == digest and snapshot() == original,
+            "reordered follow changed the committed archive")
     state = args.columns / "parent.ssz"
     signed = ["blocks/00000000000000007814.ssz", "envelopes/7813.ssz", "envelopes/7814.ssz"]
     for name, filename in zip(signed, ("block.ssz", "parent-envelope.ssz", "envelope.ssz")):
@@ -141,32 +150,37 @@ def run(args, tmp):
     for slot, filename in ((7813, "parent-columns.ssz"), (7814, "columns.ssz")):
         shutil.copyfile(args.columns / filename, directory / f"{slot}.ssz")
     common = [args.client, "--config", args.cache / "cl/config.yaml", "--threads", "2",
-              "--state-root", ANCHOR, "--target-root", BLOCK, "--require-columns", args.setup]
-    server = [*common, "--archive-columns", directory]
+              "--state-root", ANCHOR, "--target-root", BLOCK]
+    verification = ["--require-columns", args.setup]
+    server = [*common, *verification, "--archive-columns", directory]
 
-    def sync(name, *, peer=None, head=False, budget=None, requests=2, error=None):
+    def sync(name, *, peer=None, head=False, budget=None, requests=2, error=None, local=directory):
         with TemporaryDirectory(dir=tmp) as work:
             out, dest = Path(work) / "checkpoint.ssz", Path(work) / "received"
             shutil.copyfile(state, out)
             cmd = [*common, "--target-slot", "7814", "--target-state-root", POST, "--out", out,
                    "--archive-dir", dest]
+            if requests:
+                cmd += verification
             if budget:
                 cmd += ["--max-buffered-bytes", str(budget)]
             if head:
                 cmd.append("--by-head")
             cmd += (["--stream-socket", peer, state] if peer else
-                    ["--archive-columns", directory, state, source])
+                    ["--archive-columns", local, state, source])
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
             problem = f"{name} ({proc.returncode}) {proc.stderr} {proc.stdout}"
             require("Sanitizer" not in proc.stderr and "runtime error:" not in proc.stderr, problem)
             if error:
                 require(proc.returncode == 1 and error in proc.stderr, problem)
                 require(state.read_bytes() == out.read_bytes() and not list(dest.glob("ranges/*"))
+                        and not list(dest.rglob("columns/*.ssz"))
                         and not list(dest.glob(".stage-*")) and "verified_columns" not in proc.stdout,
                         f"{name} published a failed range")
                 return
-            summary = f"verified_columns 128 column_requests {requests}"
-            require(proc.returncode == 0 and summary in proc.stdout.splitlines() and
+            summary = [f"verified_columns 128 column_requests {requests}"] if requests else []
+            reports = [row for row in proc.stdout.splitlines() if row.startswith("verified_columns ")]
+            require(proc.returncode == 0 and reports == summary and
                     f"slot 7814\nblock_root {BLOCK}\nstate_root {POST}\n" in proc.stdout and
                     "blocks 1 envelopes 2 engine unchecked" in proc.stdout, problem)
             exchanges = int(proc.stdout.split("exchanges ")[1].split()[0])
@@ -174,13 +188,16 @@ def run(args, tmp):
             require(exchanges == requests + (3 if head else 4) and
                     (not budget or peak <= budget), problem)
             received, = (dest / "ranges").iterdir()
+            check_archived_columns(received, columns if requests else {})
             require(sha256(out.read_bytes()).digest() == digest and received.name == source.name
                     and all((source / f).read_bytes() == (received / f).read_bytes()
                             for f in [*signed, "manifest.tsv"]), f"{name} changed checked data")
 
     sync("in process")
+    sync("reuse follow columns", local=source / "columns")
     with serve(server, state, source, light=False) as peer:
         check_range(peer, columns)
+        sync("without column checks", peer=peer, requests=0)
         sync("forward", peer=peer)
         sync("by head", peer=peer, head=True)
         if args.libp2p:
@@ -208,6 +225,7 @@ def run(args, tmp):
     dead.unlink()
     sync("missing terminal columns", error="incomplete column response")
     print("Orb 7813–7814 confirmed both payloads and 128 columns over forward and by-head streams.")
+    print("Repeated the HTTP archive byte-for-byte and reused its checked columns directly.")
     print("Checked range replies, reordered columns, bounded requests and failed sync rollback.")
     if args.libp2p:
         print("Verified four 64-index requests across loopback libp2p TCP, Noise and Yamux.")

@@ -48,15 +48,18 @@ void verify(const Spec &s, const Root &root, u64 slot, std::span<const Pubkey> c
     });
 }
 } // namespace
-void verify_column_subset(const Spec &s, const Root &root, u64 slot, std::span<const Pubkey> commitments,
-                          std::span<const u64> requested, View response_ssz, const Kzg &kzg) {
+Seq<DataColumnSidecar, Shape::Columns> verify_column_subset(const Spec &s, const Root &root, u64 slot,
+                                                            std::span<const Pubkey> commitments,
+                                                            std::span<const u64> requested,
+                                                            View response_ssz, const Kzg &kzg) {
     auto width = column_sidecar_width(s, root, slot, commitments);
     auto wanted = check_indices(requested);
     ensure(response_ssz.size() <= (64u << 20), "oversized column subset response");
     ensure(response_ssz.size() == requested.size() * (4 + width), "wrong column subset response size");
-    const auto columns = decode<Seq<DataColumnSidecar, Shape::Columns>>(s, response_ssz);
+    auto columns = decode<Seq<DataColumnSidecar, Shape::Columns>>(s, response_ssz);
     ensure(columns.size() == requested.size(), "wrong column subset count");
     verify(s, root, slot, commitments, wanted, columns.items(), kzg);
+    return columns;
 }
 void verify_column_subset(const Spec &s, const Root &root, u64 slot, std::span<const Pubkey> commitments,
                           std::span<const u64> requested, std::span<const DataColumnSidecar> columns,

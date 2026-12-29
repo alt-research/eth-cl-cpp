@@ -58,10 +58,13 @@ static CheckColumns require_columns(std::string url, const fs::path &setup) {
         query += std::to_string(i);
     }
     return [url, query, indices, kzg = std::make_shared<Kzg>(setup)](
-               const Spec &s, const Root &root, u64 slot, std::span<const Pubkey> commitments) {
+               const Spec &s, const Root &root, u64 slot, std::span<const Pubkey> commitments,
+               const ColumnSink &save) {
         auto data = beacon_query(url + hex(root) + query, true);
         ensure(!data.empty(), "required data columns unavailable");
-        verify_column_subset(s, root, slot, commitments, indices, data, *kzg);
+        auto columns = verify_column_subset(s, root, slot, commitments, indices, data, *kzg);
+        if (save)
+            save(columns.items());
         std::cout << "verified_columns " << slot << " " << hex(root) << " count " << indices.size()
                   << " blobs " << commitments.size() << "\n";
     };

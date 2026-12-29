@@ -21,7 +21,11 @@ struct Options {
     u64 resume_after = 0;
 };
 using FetchEnvelope = std::function<Buffer(u64, const Root &)>;
-using CheckColumns = std::function<void(const Spec &, const Root &, u64, std::span<const Pubkey>)>;
+// A verifier passes fully checked batches to the optional synchronous archive
+// sink. Batches cover consecutive indices, in any order within each batch.
+using ColumnSink = std::function<void(std::span<const DataColumnSidecar>)>;
+using CheckColumns =
+    std::function<void(const Spec &, const Root &, u64, std::span<const Pubkey>, const ColumnSink &)>;
 struct ForkchoiceUpdate {
     Root head, safe, finalized;
     u64 timestamp;
