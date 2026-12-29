@@ -58,12 +58,23 @@ void Step::upgrade_if_due() {
 }
 
 void Step::apply(const SignedBeaconBlock &signed_block) {
+    block_rewards.reset();
     const auto &block = signed_block.message;
     if (this->state.slot < block.slot) {
         this->process_slots(block.slot);
     }
-    this->process_block(block);
-    this->expect_block_signature(signed_block);
-    this->settle();
-    ensure(block.state_root == this->state_root(), "a block has the wrong state root");
+    // Determine the fork after crossing any upgrade boundary. Phase 0
+    // pays inclusion rewards later, during epoch processing.
+    if (s.has(Fork::Altair))
+        pending_rewards.emplace().proposer_index = block.proposer_index;
+    try {
+        this->process_block(block);
+        this->expect_block_signature(signed_block);
+        this->settle();
+        ensure(block.state_root == this->state_root(), "a block has the wrong state root");
+    } catch (...) {
+        pending_rewards.reset();
+        throw;
+    }
+    block_rewards = std::exchange(pending_rewards, std::nullopt);
 }

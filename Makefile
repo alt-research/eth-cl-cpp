@@ -142,6 +142,12 @@ $(BUILD)/branches: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o fork_ch
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 $(BUILD)/prune-test: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o fork_choice.o confirmation.o) $(BUILD)/tests/prune.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
+$(BUILD)/block-rewards-test: $(BASE) $(BUILD)/tests/block_rewards.o $(LIBS)
+	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
+.PHONY: test-block-rewards
+REWARD_VECTORS ?= ../eth-cl-refs/vectors/tests
+test-block-rewards: $(BUILD)/block-rewards-test
+	$(BUILD)/block-rewards-test "$(REWARD_VECTORS)"
 $(BUILD)/beacon-forks: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o fork_choice.o confirmation.o network.o branch_main.o) $(COLUMN_VERIFICATION) $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(NET_LIBS) -o $@
 all: $(BUILD)/beacon-forks

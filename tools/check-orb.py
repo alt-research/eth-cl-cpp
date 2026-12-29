@@ -67,6 +67,7 @@ def suites(args):
         ("branch_replay", [args.build / "beacon-forks", "--execution", args.execution, *cache]),
         ("branch_devnet", [args.build / "beacon-forks", beacon, args.devnet]),
         ("rest_rewards", [args.build, args.devnet, "--orb", args.cache]),
+        ("rest_block_rewards", [args.build, args.devnet, "--orb", args.cache]),
         ("izar_pool", [args.build / "izar-pool-test", "--cache", args.cache]),
         ("izar_envelope", [args.build / "izar-envelope-test", args.build / "izar-envelope",
                            "--cache", args.cache]),
@@ -182,7 +183,7 @@ def suites(args):
             for path in (args.blob_fixture, args.setup):
                 if not path.is_file():
                     raise ValueError(f"{name} needs file {path}")
-        elif name in ("rest", "rest_rewards"):
+        elif name in ("rest", "rest_rewards", "rest_block_rewards"):
             bins = [beacon, args.build / "beacon-rest"]
             if name == "rest":
                 bins.append(args.build / "light")

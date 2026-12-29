@@ -149,7 +149,16 @@ ArchiveResponder::ArchiveResponder(Spec spec, BeaconState state, const Root &tru
                        "archive envelope disagrees with verified child");
             }
             ensure(roots.emplace(chain.head, slot).second, "repeated archive block");
-            slots[slot].block = {path, sha256(data)};
+            auto &entry = slots[slot];
+            entry.block = {path, sha256(data)};
+            const auto &rewards = chain.step.block_rewards;
+            ensure(rewards.has_value() == chain.step.s.has(Fork::Altair) &&
+                       (!rewards || rewards->proposer_index == state.latest_block_header.proposer_index),
+                   "archive block reward mismatch");
+            // Replay verified the consensus transition. A manifest's Engine
+            // marker does not establish local execution validity.
+            entry.rewards = {rewards,
+                             chain.step.s.has(Fork::Bellatrix) && chain.step.is_merge_complete()};
             ensure(chain.step.s.has(Fork::Gloas)
                        ? mark == "verified" || mark == "skipped" || mark == "pending"
                        : mark == "none",

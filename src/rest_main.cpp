@@ -62,6 +62,7 @@ constexpr string_view bootstrap_route = "/eth/v1/beacon/light_client/bootstrap/"
 constexpr string_view envelope_route = "/eth/v1/beacon/execution_payload_envelopes/";
 constexpr string_view states_route = "/eth/v1/beacon/states/";
 constexpr string_view attester_route = "/eth/v1/validator/duties/attester/";
+constexpr string_view block_rewards_route = "/eth/v1/beacon/rewards/blocks/";
 constexpr string_view sync_rewards_route = "/eth/v1/beacon/rewards/sync_committee/";
 constexpr string_view attestation_rewards_route = "/eth/v1/beacon/rewards/attestations/";
 constexpr string_view sync_route = "/eth/v1/validator/duties/sync/";
@@ -930,6 +931,35 @@ struct Snapshot {
                (network.has(Fork::Bellatrix) &&
                 block.body.execution_payload != zero<ExecutionPayload>(network));
     }
+    Response block_rewards(const Request &req) const {
+        ensure(req.query.empty(), "unexpected block rewards query");
+        if (!req.accepts("application/json"))
+            return Response::error(406, "Request application/json");
+        const auto selected = block_slot(req.path.substr(block_rewards_route.size()));
+        const ArchiveResponder::RewardRecord *record = nullptr;
+        try {
+            if (archive && selected)
+                record = archive->block_rewards_at(*selected);
+        } catch (const std::exception &) {
+            return Response::error(503, "Verified archive block unavailable");
+        }
+        if (!record)
+            return Response::error(404, "Block or required state not found");
+        if (!record->amounts)
+            return Response::error(400, "Block rewards require Altair or later");
+        const auto &r = *record->amounts;
+        const bool is_final = *selected == header.slot ? at_checkpoint(finalized, false)
+                                                       : finalized_slot && *selected <= *finalized_slot;
+        return Response::json({{"execution_optimistic", record->execution_optimistic},
+                               {"finalized", is_final},
+                               {"data",
+                                {{"proposer_index", to_string(r.proposer_index)},
+                                 {"total", to_string(r.total())},
+                                 {"attestations", to_string(r.attestations)},
+                                 {"sync_aggregate", to_string(r.sync_aggregate)},
+                                 {"proposer_slashings", to_string(r.proposer_slashings)},
+                                 {"attester_slashings", to_string(r.attester_slashings)}}}});
+    }
     Response attestation_rewards(const Request &req, string_view body) const {
         ensure(req.query.empty(), "unexpected attestation rewards query");
         if (!req.accepts("application/json"))
@@ -1683,6 +1713,8 @@ struct Snapshot {
                 return light_object(req, *light->finality());
             return Response::error(404, "Light client finality proof unavailable");
         }
+        if (path.starts_with(block_rewards_route))
+            return block_rewards(req);
         if (path.starts_with(sync_rewards_route))
             return sync_committee_rewards(req, body.value_or(""));
         if (path.starts_with(attestation_rewards_route))

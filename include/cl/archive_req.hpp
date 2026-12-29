@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "reqresp.hpp"
+#include "transition.hpp"
 #include <functional>
 #include <map>
 #include <optional>
@@ -9,6 +10,13 @@ namespace cl {
 // A read-only branch selected by the caller. Replay once when opening it,
 // then authenticate each requested file against the checked byte digest.
 class ArchiveResponder {
+  public:
+    struct RewardRecord {
+        std::optional<BlockRewards> amounts; // Phase 0 has no per-block breakdown.
+        bool execution_optimistic = false;
+    };
+
+  private:
     struct File {
         fs::path path;
         Root digest{};
@@ -16,6 +24,7 @@ class ArchiveResponder {
     };
     struct Entry {
         File block, envelope;
+        RewardRecord rewards;
         bool included = false;
     };
     Spec network;
@@ -58,6 +67,15 @@ class ArchiveResponder {
         if (it == slots.end() || it->second.block.path.empty())
             return {};
         return it->second.block.load(network.max_payload_size);
+    }
+    // Reward components come from the verified transition, never from a
+    // standalone signed block. Recheck its file even when serving cached data.
+    const RewardRecord *block_rewards_at(u64 slot) const {
+        const auto it = slots.find(slot);
+        if (it == slots.end() || it->second.block.path.empty())
+            return nullptr;
+        it->second.block.load(network.max_payload_size);
+        return &it->second.rewards;
     }
     // Same lookup policy as PayloadsByRoot. A verified envelope can be
     // available before a child determines whether the payload was included.

@@ -44,6 +44,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/validator/duties/ptc/{epoch}` | POST unique validator index strings for payload timeliness duties in the previous, current or next epoch. |
 | `v1/beacon/rewards/sync_committee/{block_id}` | POST for signed rewards and penalties by validator for a block in the checkpoint epoch. |
 | `v1/beacon/rewards/attestations/{epoch}` | POST for ideal and individual attestation rewards using the checkpoint at the end of the following epoch. |
+| `v1/beacon/rewards/blocks/{block_id}` | JSON breakdown of consensus proposer rewards on an archived branch from Altair onward. |
 | `v1/beacon/blocks/{block_id}/root` | Latest block root or a verified historical block root. The latest block can precede the state slot after skipped slots. |
 | `v1/beacon/headers`, `v1/beacon/headers/{block_id}` | Verified signed header. Query the collection by `slot` and `parent_root`. |
 | `v2/beacon/blocks/{block_id}` | Full signed block in JSON or SSZ. With no `Accept` header the server retains its SSZ default. |
@@ -223,6 +224,25 @@ curl -fsS -H 'Content-Type: application/json' --data '["10","27"]' \
 ```
 
 Attester POST requests require `Content-Length` and `application/json`. They accept 1–2,048 indices and at most 65,536 bytes. Duplicate indices return one assignment. Validators without a duty are omitted. Invalid indices and unavailable epochs return 400. The service never signs, updates the checkpoint or publishes data.
+
+### Block rewards
+
+The [block rewards endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/rewards/blocks.yaml) needs [verified block history](#verified-block-history). A signed block and its post-state alone cannot establish which votes were already counted. During replay the transition records the proposer payments for each newly credited attestation, sync aggregate and slashing. It publishes the breakdown only after the signature and state root pass. The server retains it only on the verified branch and rechecks the corresponding block file before replying.
+
+```sh
+curl -fsS http://127.0.0.1:5052/eth/v1/beacon/rewards/blocks/head
+```
+
+The total counts the proposer's consensus income from the four components. It excludes execution fees and amounts the proposer independently earned as a committee member. The sync component is zero in Izar. Phase 0 pays inclusion rewards during epoch processing and returns 400 here. Unknown blocks, the initial checkpoint and snapshots without a replayed parent state return 404. A missing or changed file after startup returns 503.
+
+```sh
+make -j6 test-block-rewards REWARD_VECTORS=../eth-cl-refs/vectors/tests
+python3 -B tests/rest_block_rewards.py build ../eth-cl-refs/devnet --orb ../eth-cl-refs/orb-devnet-1
+```
+
+The HTTP test checks 39 signed Fulu and Gloas blocks and 22 signed Izar blocks. It compares component sums against proposer balance changes after accounting for sync committee seats. These public captures have no slashings.
+
+The [native checks](../tests/block_rewards.cpp) reuse 29 official minimal cases from Phase 0, Altair, Fulu, Gloas and Izar. They compare the final SSZ with the official post-state and exercise proposer self-slashing, overlapping slashing evidence, duplicate attestations and partial sync participation. Additional negative checks cover a changed signature or state commitment and stale income after a failed apply. These checks do not increase the official conformance count.
 
 ### Attestation rewards
 

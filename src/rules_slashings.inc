@@ -28,7 +28,9 @@ usize Step::check_proposer_slashing(const ProposerSlashing &slashing) {
 
 void Step::process_proposer_slashing(const ProposerSlashing &slashing) {
     auto place = this->check_proposer_slashing(slashing);
-    this->slash(place);
+    const auto paid = this->slash(place);
+    if (pending_rewards)
+        pending_rewards->proposer_slashings = add(pending_rewards->proposer_slashings, paid);
 }
 
 std::vector<usize> Step::check_attester_slashing(const AttesterSlashing &slashing) {
@@ -64,7 +66,9 @@ std::vector<usize> Step::check_attester_slashing(const AttesterSlashing &slashin
 void Step::process_attester_slashing(const AttesterSlashing &slashing) {
     auto slashable = this->check_attester_slashing(slashing);
     for (const auto &place : slashable) {
-        this->slash(place);
+        const auto paid = this->slash(place);
+        if (pending_rewards)
+            pending_rewards->attester_slashings = add(pending_rewards->attester_slashings, paid);
     }
 }
 

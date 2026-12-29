@@ -157,7 +157,7 @@ u64 Step::whistleblower_reward(u64 balance) {
     }
 }
 
-void Step::slash(usize place) {
+u64 Step::slash(usize place) {
     auto epoch = this->current_epoch();
     this->initiate_exit(place);
     auto vector = this->s.epochs_per_slashings_vector;
@@ -191,6 +191,8 @@ void Step::slash(usize place) {
     if (this->s.has(Fork::Gloas)) {
         this->cancel_payments(static_cast<u64>(place));
     }
+    // The proposer also receives the whistleblower's share above.
+    return reward;
 }
 
 void Step::cancel_payments(u64 proposer) {

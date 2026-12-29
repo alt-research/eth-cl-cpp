@@ -176,7 +176,10 @@ void Step::count_attestation(const AttestationData &data, std::span<const u64> a
     }
     auto denominator = (((WEIGHT_DENOMINATOR - PROPOSER_WEIGHT) * WEIGHT_DENOMINATOR) / PROPOSER_WEIGHT);
     auto proposer = static_cast<usize>(this->proposer());
-    this->increase_balance(proposer, numerator / denominator);
+    const auto paid = numerator / denominator;
+    this->increase_balance(proposer, paid);
+    if (pending_rewards)
+        pending_rewards->attestations = add(pending_rewards->attestations, paid);
     if (counts_for_builder && (builder_weight > 0)) {
         auto &payment = this->state.builder_pending_payments.edit(payment_place);
         payment.weight = add(payment.weight, builder_weight);

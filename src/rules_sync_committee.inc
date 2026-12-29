@@ -54,6 +54,8 @@ void Step::process_sync_aggregate(const SyncAggregate &aggregate) {
         if (bits.get(i)) {
             this->increase_balance(places[i], reward);
             this->increase_balance(proposer, proposer_reward);
+            if (pending_rewards)
+                pending_rewards->sync_aggregate = add(pending_rewards->sync_aggregate, proposer_reward);
         } else {
             this->decrease_balance(places[i], reward);
         }

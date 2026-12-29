@@ -90,7 +90,7 @@ def inputs(args, name, cmd, binaries):
         elif path == args.build:
             # These drivers take a directory argument and invoke the
             # explicit binaries validated by suites(), already included above.
-            if name not in ("rest", "rest_rewards", "range_light", "orb_missed_anchor",
+            if name not in ("rest", "rest_rewards", "rest_block_rewards", "range_light", "orb_missed_anchor",
                             "backfill_cli", "backfill_peer"):
                 raise ValueError("build directory cannot be a fixture")
         elif path == args.siblings:

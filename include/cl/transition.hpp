@@ -95,6 +95,14 @@ struct AttestationRewards {
     std::vector<Deltas> parts{};
     std::vector<u8> is_eligible{};
 };
+// Consensus rewards paid to the proposer, excluding any income it earns
+// separately as a committee member.
+struct BlockRewards {
+    u64 proposer_index{}, attestations{}, sync_aggregate{}, proposer_slashings{}, attester_slashings{};
+    u64 total() const {
+        return add(add(attestations, sync_aggregate), add(proposer_slashings, attester_slashings));
+    }
+};
 struct Expected {
     std::vector<Withdrawal> withdrawals{};
     u64 next_index{};
@@ -147,6 +155,8 @@ struct Step {
     std::optional<u64> cached_proposer{};
     std::optional<std::pair<u64, u64>> exit_queue{};
     std::optional<NewPayloadRequest> payload_request{};
+    // Only a successful signed block transition from Altair onward publishes this.
+    std::optional<BlockRewards> block_rewards{};
     Step(const Spec &spec, BeaconState &st, Shared &cache) : s(spec), state(st), shared(cache) {}
     void expect_signature(std::span<const Pubkey>, const Root &, const Signature &);
     void expect_attestation(const Attestation &, std::span<const u64>);
@@ -271,7 +281,7 @@ struct Step {
     void leave(usize place, u64 epoch);
     void initiate_consolidation(usize source, usize target);
     u64 whistleblower_reward(u64 balance);
-    void slash(usize place);
+    u64 slash(usize place);
     void cancel_payments(u64 proposer);
     std::optional<usize> find_builder(const Pubkey &pubkey);
     const Builder &builder(u64 index);
@@ -361,5 +371,8 @@ struct Step {
     void process_eth1_data(const Eth1Data &vote);
     u64 expected_deposits();
     void process_operations(const BeaconBlockBody &body, u64 parent_slot);
+
+  private:
+    std::optional<BlockRewards> pending_rewards{};
 };
 } // namespace cl
