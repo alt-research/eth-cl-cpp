@@ -139,6 +139,8 @@ On the Mac, the isolated eth-cpp seed executed 7,946 blocks and 2,405,129 transa
 
 Both retries saved byte-identical sorted column lists. The peer replay negotiated 33 streams, including 28 column requests. After each restart the test matched all 30 canonical hashes at heights 7946 through 7975 against the signed envelopes and the known seed. The checked payload at height 7976 still needed a child to select it. This test makes no assertion about a newer finalized execution label because the short archive lacks the older checkpoint block.
 
+For a two-peer retry, append `--transport fallback` to the paired command. The primary serves the even indices at slots 8384 and 8415 over the loopback bridge. A second C++ responder on a Unix socket receives only the missing odd indices. With one terminal index withheld across both peers, eth-cpp received 29 payloads and no fork choice update. The checkpoint stayed at 8384 and no archive was published. The complete retry used 35 exchanges, including 30 column requests and two fallbacks. It verified all 1,792 sidecars and reproduced the same execution hashes after restart. Both the release and sanitized C++ clients passed on the Mac.
+
 ## Independent replay
 
 Build this repository and [eth-cpp at 330108f](https://github.com/jiayaoqijia/eth-cpp/tree/330108f8ceb96b09094b6ac0c923bea8e18b43d9). The second argument is the execution repo containing `build/eth-cpp` and `tools/orbit.py`.

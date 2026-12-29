@@ -3,7 +3,7 @@
 """Sync a public Orb block and both selected payloads with KZG checks on private streams."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from hashlib import sha256
 from pathlib import Path
 import shutil
@@ -25,9 +25,9 @@ PREFIX = bytes.fromhex("008f08b7c1")
 CHECKPOINT = "9cb603cdaab97bdafc2f30b43b6537b094283c5e17662111e3f7dff23cf76318"
 
 
-def request(slot):
-    # One variable-length DataColumnsByRootIdentifier with 64 uint64 indices.
-    return frame(pack("<I32sI64Q", 4, bytes.fromhex(ROOTS[slot][2:]), 36, *range(64)))
+def request(slot, indices=range(64)):
+    # One variable-length DataColumnsByRootIdentifier with uint64 indices.
+    return frame(pack(f"<I32sI{len(indices)}Q", 4, bytes.fromhex(ROOTS[slot][2:]), 36, *indices))
 
 
 def check_range(peer, columns):
@@ -60,8 +60,12 @@ def check_request_limits(peer, columns):
 
 
 @contextmanager
-def altered(peer, reply):
-    """Forward authentic streams, replacing only the final ColumnsByRoot response."""
+def scripted_peers(peer, extras, steps):
+    """Match ordered (peer number, exact request frame, reply) triples.
+
+    Peer zero forwards ordinary traffic to the archive. A None reply also
+    forwards the column request. Empty bytes represent an honest empty reply.
+    """
     seen, failures = [], []
 
     class Relay(StreamRequestHandler):
@@ -78,9 +82,15 @@ def altered(peer, reply):
                 self.request.sendall(proto)
                 raw = self.rfile.read(65537)
                 require(len(raw) <= 65536, "oversized request")
+                number = self.server.number
+                require(not number or proto == BY_ROOT, "noncolumn request to fallback peer")
                 if proto == BY_ROOT:
-                    seen.append(raw)
-                    if len(seen) == 2:
+                    index = len(seen)
+                    seen.append((number, raw))
+                    require(index < len(steps) and steps[index][:2] == (number, raw),
+                            f"unexpected column peer, root or indices at request {index + 1}")
+                    reply = steps[index][2]
+                    if reply is not None:
                         self.request.sendall(reply)
                         return
                 data = exchange(peer, VERSION + proto + raw)
@@ -89,18 +99,18 @@ def altered(peer, reply):
             except Exception as exc:
                 failures.append(exc)
 
-    with TemporaryDirectory(dir="/tmp") as tmp:
-        path = Path(tmp) / "relay"
-        with UnixStreamServer(str(path), Relay) as server:
+    with TemporaryDirectory(dir="/tmp") as tmp, ExitStack() as stack:
+        paths = [Path(tmp) / f"peer-{i}" for i in range(extras + 1)]
+        for number, path in enumerate(paths):
+            server = stack.enter_context(UnixStreamServer(str(path), Relay))
+            server.number = number
             thread = Thread(target=server.serve_forever, args=(0.01,), daemon=True)
             thread.start()
-            try:
-                yield path
-            finally:
-                server.shutdown()
-                thread.join()
+            stack.callback(thread.join)
+            stack.callback(server.shutdown)
+        yield paths[0], paths[1:]
     require(not failures, f"stream relay failed {failures}")
-    require(seen == [request(slot) for slot in ROOTS], "wrong column roots, order or indices")
+    require(len(seen) == len(steps), f"received {len(seen)} of {len(steps)} column requests")
 
 
 def wire_cases(columns):
@@ -120,6 +130,75 @@ def wire_cases(columns):
         bad = bytearray(columns[63])
         bad[offset] ^= 1
         yield name, before + PREFIX + frame(bad), error
+
+
+def peer_cases(columns, base):
+    # A fully serving primary must leave even the maximum seven extras idle.
+    yield "complete primary", 7, [(0, request(s), None) for s in ROOTS], {}
+
+    chunks = {s: [PREFIX + frame(row) for row in columns[s][:64]] for s in ROOTS}
+
+    def rows(slot, indices):
+        return b"".join(chunks[slot][i] for i in reversed(indices))
+
+    # Each small batch restarts at peer zero. Every reply is unordered,
+    # and only indices missing after the previous peer may be requested.
+    room = 16 * len(columns[7814][0])
+    split = []
+    for slot in ROOTS:
+        width = room // len(columns[slot][0])
+        for start in range(0, 64, width):
+            batch = range(start, min(start + width, 64))
+            missing = batch[1::2]
+            # An empty stream does not invalidate the primary's partial set.
+            second = missing[::2] if start else ()
+            last = missing[1::2] if start else missing
+            split.extend([(0, request(slot, batch), rows(slot, batch[::2])),
+                          (1, request(slot, missing), rows(slot, second)),
+                          (2, request(slot, last), rows(slot, last))])
+    yield "split and unordered", 2, split, {"budget": base + room}
+
+    # A bad proof or a truncated final frame invalidates the whole stream.
+    # The second peer must be asked for all 64 indices, including the prefix.
+    corrupt = bytearray(columns[7813][63])
+    corrupt[-1] ^= 1
+    damaged = [rows(7813, range(63)) + PREFIX + frame(corrupt),
+               rows(7814, range(63)) + chunks[7814][63][:-1]]
+    replacement = []
+    for slot, reply in zip(ROOTS, damaged):
+        replacement.extend([(0, request(slot), reply), (1, request(slot), None)])
+    yield "replace rejected streams", 1, replacement, {"head": True, "rejected": 2}
+
+    # Exhaust honest partial responders after the parent was fully checked.
+    partial = [(0, request(7813), None),
+               (0, request(7814), rows(7814, range(60))),
+               (1, request(7814, range(60, 64)), rows(7814, (60, 62))),
+               (2, request(7814, (61, 63)), b"")]
+    yield "honest exhaustion", 2, partial, {"error": "incomplete column response"}
+
+
+def check_peer_options(common, verification, peer, directory, state, source):
+    target = ["--target-slot", "7814", "--target-state-root", POST]
+    remote = [*target, "--stream-socket", peer, state]
+    local = [*verification, "--archive-columns", directory, state, source]
+    extra = peer.with_name("extra")
+
+    def reject(flags, paths, reason):
+        cmd = [*common, *flags]
+        for path in paths:
+            cmd += ["--column-peer", path]
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        require(proc.returncode == 1 and reason in proc.stderr and "Sanitizer" not in proc.stderr
+                and "runtime error:" not in proc.stderr, f"wrong column peer error {proc.stderr}")
+
+    for flags in (remote, [*target, *local], ["--serve-fd", "3", *local]):
+        reject(flags, [extra], "--column-peer requires")
+    checked = [*verification, *remote]
+    for paths in ([peer], [extra, extra], [extra, extra / ".." / extra.name]):
+        reject(checked, paths, "duplicate column peer path")
+    for path in ("", ".", "x" * 128):
+        reject(checked, [path], "invalid column peer path")
+    reject(checked, [peer.with_name(f"extra-{i}") for i in range(8)], "too many column peers")
 
 
 def bridge_test(executable, peer, sync):
@@ -176,7 +255,8 @@ def run(args, tmp):
     verification = ["--require-columns", args.setup]
     server = [*common, *verification, "--archive-columns", directory]
 
-    def sync(name, *, peer=None, head=False, budget=None, requests=2, error=None, local=directory):
+    def sync(name, *, peer=None, head=False, budget=None, requests=2, error=None, local=directory,
+             extras=(), fallbacks=0, rejected=0):
         with TemporaryDirectory(dir=tmp) as work:
             out, dest = Path(work) / "checkpoint.ssz", Path(work) / "received"
             shutil.copyfile(state, out)
@@ -188,6 +268,8 @@ def run(args, tmp):
                 cmd += ["--max-buffered-bytes", str(budget)]
             if head:
                 cmd.append("--by-head")
+            for path in extras:
+                cmd += ["--column-peer", path]
             cmd += (["--stream-socket", peer, state] if peer else
                     ["--archive-columns", local, state, source])
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
@@ -197,11 +279,15 @@ def run(args, tmp):
                 require(proc.returncode == 1 and error in proc.stderr, problem)
                 require(state.read_bytes() == out.read_bytes() and not list(dest.glob("ranges/*"))
                         and not list(dest.rglob("columns/*.ssz"))
-                        and not list(dest.glob(".stage-*")) and "verified_columns" not in proc.stdout,
+                        and not list(dest.glob(".stage-*")) and "verified_columns" not in proc.stdout
+                        and "column_fallbacks" not in proc.stdout,
                         f"{name} published a failed range")
                 return
             summary = [f"verified_columns 128 column_requests {requests}"] if requests else []
-            reports = [row for row in proc.stdout.splitlines() if row.startswith("verified_columns ")]
+            if extras:
+                summary.append(f"column_fallbacks {fallbacks} rejected_column_responses {rejected}")
+            reports = [row for row in proc.stdout.splitlines()
+                       if row.startswith(("verified_columns ", "column_fallbacks "))]
             require(proc.returncode == 0 and reports == summary and
                     f"slot 7814\nblock_root {BLOCK}\nstate_root {POST}\n" in proc.stdout and
                     "blocks 1 envelopes 2 engine unchecked" in proc.stdout, problem)
@@ -218,6 +304,7 @@ def run(args, tmp):
     sync("in process")
     sync("reuse follow columns", local=source / "columns")
     with serve(server, state, source, light=False) as peer:
+        check_peer_options(common, verification, peer, directory, state, source)
         check_range(peer, columns)
         check_request_limits(peer, columns)
         sync("without column checks", peer=peer, requests=0)
@@ -230,13 +317,20 @@ def run(args, tmp):
         sync("no space", peer=peer, budget=base + len(columns[7813][0]) - 1,
              error="column exceeds range sync buffer limit")
 
+        def cases():
+            for name, reply, error in wire_cases(columns[7814]):
+                steps = [(0, request(7813), None), (0, request(7814), reply)]
+                yield name, 0, steps, {"head": True, "error": error}
+            yield from peer_cases(columns, base)
+
         def check(case):
-            name, reply, error = case
-            with altered(peer, reply) as relay:
-                sync(name, peer=relay, head=True, error=error)
+            name, count, steps, options = case
+            with scripted_peers(peer, count, steps) as (primary, extras):
+                sync(name, peer=primary, extras=extras, requests=len(steps),
+                     fallbacks=sum(number != 0 for number, _, _ in steps), **options)
 
         with ThreadPoolExecutor(max_workers=2) as pool:
-            list(pool.map(check, wire_cases(columns[7814])))
+            list(pool.map(check, cases()))
 
     # Damage disposable copies only. The real archive verifies a file before
     # serving it. The requester must also reject a peer without a stored slot.
@@ -250,6 +344,7 @@ def run(args, tmp):
     print("Orb 7813–7814 confirmed both payloads and 128 columns over forward and by-head streams.")
     print("Repeated the HTTP archive byte-for-byte and reused its checked columns directly.")
     print("Checked range replies, reordered columns, bounded requests and failed sync rollback.")
+    print("Checked missing-only column retries, corrupt stream replacement and peer exhaustion.")
     if args.libp2p:
         print("Verified four 64-index requests across loopback libp2p TCP, Noise and Yamux.")
 

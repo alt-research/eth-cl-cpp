@@ -22,6 +22,8 @@ The flag implements a local retrieval policy for the [Gloas payload availability
 
 Add [`--archive-dir DIR`](ARCHIVE.md#published-layout) to retain the verified sidecars. The follower orders them by index before publishing each `columns/SLOT.ssz` list. Without an archive it discards them after verification. The [range requester](RANGE-CLI.md) supports the same two flags over negotiated peer streams and can reuse a follower's published column files as responder input.
 
+With [`--column-peer PATH`](RANGE-CLI.md#additional-column-peers), the range requester can fill gaps from additional providers of indices 0–63. The HTTP follower continues to use its configured Beacon API. The independent recovery command below can use parity columns as well.
+
 ## Offline command
 
 ```sh

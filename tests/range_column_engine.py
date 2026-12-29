@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Check Orb 8384–8415 with HTTP or libp2p column requests and a disposable Bogota Engine."""
+"""Check Orb 8384–8415 with HTTP, libp2p or a second column peer and a disposable Bogota Engine."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import shutil
+from struct import pack, unpack_from
 import subprocess
 import tempfile
 from threading import Thread
@@ -54,11 +55,44 @@ def trace(engine):
             thread.join()
 
 
+def split_columns(source, target, blobs, bad):
+    """Give the primary even indices at both ends and the second peer the missing odd indices."""
+    primary, fallback = target / "primary", target / "fallback"
+    primary.mkdir(parents=True)
+    fallback.mkdir()
+    ends = (SLOTS[0], SLOTS[-1])
+    require(all(slot in blobs for slot in ends), "expected blobs at the anchor and terminal slots")
+    for slot, count in blobs.items():
+        path = source / f"{slot}.ssz"
+        if slot not in ends:
+            shutil.copyfile(path, primary / path.name)
+            continue
+        width = 56 + count * 2096
+        raw = path.read_bytes()
+        require(len(raw) == 64 * (4 + width) and
+                unpack_from("<64I", raw) == tuple(256 + i * width for i in range(64)),
+                f"invalid column list at {slot}")
+        # The capture can be an API response in arbitrary order. Preserve the
+        # original sidecar bytes and rebuild just the SSZ list offsets.
+        rows = {}
+        for offset in range(256, len(raw), width):
+            index, = unpack_from("<Q", raw, offset)
+            require(index < 64 and index not in rows, f"invalid column index at {slot}")
+            rows[index] = raw[offset:offset + width]
+        for parity, directory in enumerate((primary, fallback)):
+            stop = 63 if bad and slot == SLOTS[-1] else 64
+            indices = range(parity, stop, 2)
+            n = len(indices)
+            offsets = pack(f"<{n}I", *(4 * n + i * width for i in range(n)))
+            (directory / path.name).write_bytes(offsets + b"".join(rows[i] for i in indices))
+    return primary, fallback
+
+
 @contextmanager
-def requester(args, tmp, http, bad, columns):
+def requester(args, tmp, mode, bad, columns, blobs):
     common = ["--config", args.config, "--threads", str(args.jobs), "--state-root", ANCHOR,
               "--require-columns", args.setup]
-    if http:
+    if mode == "http":
         files, _ = inputs(args.fixture / RANGE, columns, False)
         if bad:
             del files[COLUMNS + HEAD + INDICES]
@@ -67,7 +101,11 @@ def requester(args, tmp, http, bad, columns):
                    "--by-root", "--prefetch-envelopes", "4"]
         return
 
-    if bad:
+    fallback = None
+    if mode == "fallback":
+        target = tmp / ("partial" if bad else "complete")
+        columns, fallback = split_columns(columns, target, blobs, bad)
+    elif bad:
         missing = tmp / "short"
         missing.mkdir()
         for slot in SLOTS[:-1]:
@@ -76,18 +114,24 @@ def requester(args, tmp, http, bad, columns):
                 shutil.copyfile(path, missing / path.name)
         columns = missing
     base = [args.client, *common, "--target-root", HEAD]
-    sender = [*base, "--archive-columns", columns]
-    with serve(sender, args.state, args.fixture / RANGE, light=False) as peer:
+    with ExitStack() as peers:
+        def start(directory):
+            sender = [*base, "--archive-columns", directory]
+            return peers.enter_context(serve(sender, args.state, args.fixture / RANGE, light=False))
+
+        peer = start(columns)
+        extra = ["--column-peer", start(fallback)] if fallback else []
         path = tmp / ("bridge-first" if bad else "bridge-retry")
         with process([args.libp2p, path, peer], tmp / "bridge.log") as (ready, bridge):
             require(ready == "ready tcp /noise /yamux/1.0.0", ready)
             yield [*base, "--target-slot", "8415", "--target-state-root", POST, "--by-head",
-                   "--stream-socket", path]
+                   "--stream-socket", path, *extra]
             require(bridge.poll() is None, "peer bridge terminated")
 
 
-def run(args, tmp, http):
-    print("Checking", "HTTP" if http else "libp2p", flush=True)
+def run(args, tmp, mode):
+    http = mode == "http"
+    print("Checking", "HTTP" if http else mode, flush=True)
     for file, digest in ((args.genesis, GENESIS_SHA), (args.config, CONFIG_SHA), (args.state, START_SHA)):
         require(sha256(file.read_bytes()).hexdigest() == digest, f"unexpected {file.name}")
     hashes, blobs = payloads(args.fixture / RANGE)
@@ -105,7 +149,7 @@ def run(args, tmp, http):
         require(read("latest")["hash"] == FIRST, "seed is not at execution height 7946")
         for bad in (True, False):
             archive = tmp / ("failed" if bad else "accepted")
-            with requester(args, tmp, http, bad, columns) as base, trace(engine) as (rpc, probe):
+            with requester(args, tmp, mode, bad, columns, blobs) as base, trace(engine) as (rpc, probe):
                 cmd = [*base, "--archive-dir", archive, "--out", out, "--update-forkchoice",
                        "--bogota-time", "0", *rpc, args.state]
                 result = subprocess.run(cmd, text=True, capture_output=True, timeout=240)
@@ -122,6 +166,7 @@ def run(args, tmp, http):
                 missing = "required data columns unavailable" if http else "incomplete column response"
                 require(result.returncode == 1 and missing in result.stderr and
                         not probe.updates and not list(archive.glob("ranges/*")) and
+                        not list(archive.rglob("columns/*.ssz")) and
                         not list(archive.glob(".stage-*")) and read("latest")["hash"] == FIRST and
                         out.read_bytes() == args.state.read_bytes(),
                         f"wrong failed range {result.stderr} {result.stdout}")
@@ -131,8 +176,15 @@ def run(args, tmp, http):
                     require(f"source_finalized 8415 {HEAD}" in result.stdout and
                             result.stdout.count("verified_columns ") == len(blobs), result.stdout)
                 else:
-                    require("exchanges 33 " in result.stdout and
-                            "verified_columns 1792 column_requests 28" in result.stdout, result.stdout)
+                    # Status, two descending block requests and two envelope
+                    # requests precede or interleave the 28 primary column calls.
+                    extra = 2 if mode == "fallback" else 0
+                    lines = result.stdout.splitlines()
+                    require(f"exchanges {33 + extra} " in result.stdout and
+                            f"verified_columns 1792 column_requests {28 + extra}" in lines, result.stdout)
+                    if extra:
+                        require("column_fallbacks 2 rejected_column_responses 0" in lines, result.stdout)
+                        print("Two partial replies completed over the second peer at slots 8384 and 8415.")
                 require(result.returncode == 0 and probe.updates == [LAST] and
                         "blocks 29 envelopes 30 engine enabled" in result.stdout and
                         f"state_root {POST}" in result.stdout and
@@ -154,14 +206,15 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("execution", "genesis", "config", "seed", "state", "fixture"):
         parser.add_argument("--" + name, type=Path, required=True)
-    parser.add_argument("--transport", choices=("http", "libp2p", "both"), default="both")
+    parser.add_argument("--transport", choices=("http", "libp2p", "fallback", "both"), default="both",
+                        help="both runs HTTP and libp2p, fallback adds a Unix column peer to libp2p")
     parser.add_argument("--beacon", type=Path, default=Path("build/beacon"))
     parser.add_argument("--client", type=Path, default=Path("build/range-sync"))
     parser.add_argument("--libp2p", type=Path, default=Path("build/libp2p-peer"))
     parser.add_argument("--setup", type=Path, default=Path(".deps/c-kzg/src/trusted_setup.txt"))
     parser.add_argument("--jobs", type=int, default=4, choices=range(1, 33))
     args = parser.parse_args()
-    for mode in ("http", "libp2p"):
-        if args.transport in (mode, "both"):
-            with tempfile.TemporaryDirectory(dir="/tmp") as directory:
-                run(args, Path(directory), mode == "http")
+    modes = ("http", "libp2p") if args.transport == "both" else (args.transport,)
+    for mode in modes:
+        with tempfile.TemporaryDirectory(dir="/tmp") as directory:
+            run(args, Path(directory), mode)

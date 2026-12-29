@@ -26,11 +26,17 @@ struct RangeSyncOptions {
     // A borrowed setup enables mandatory column requests for nonempty
     // envelope bids. It must outlive the synchronous sync_range call.
     const Kzg *require_columns = nullptr;
+    // Additional, ordered providers for ColumnsByRoot only. Each is tried
+    // at most once per batch, after the primary. Signal a failed exchange
+    // with Invalid. Other exceptions abort the replay.
+    static constexpr usize max_column_peers = 7;
+    std::vector<RangeExchange> column_peers;
 };
 struct RangeSyncResult {
     BeaconState state;
     usize blocks, envelopes, requests, peak_buffered_bytes;
     usize verified_columns = 0, column_requests = 0;
+    usize column_fallbacks = 0, rejected_column_responses = 0;
 };
 // Replay a branch into a private state. Publish only after checking the
 // requested slot and both independently supplied target roots.

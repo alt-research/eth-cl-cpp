@@ -203,7 +203,9 @@ void exercise(const fs::path &data, bool orb) {
     config.check_status = true;
     auto result = sync(initial, anchor, target);
     ensure(result.blocks == (orb ? 177 : 39) && result.envelopes == (orb ? 176 : 24) &&
-               result.state.slot == end && peer.status_calls == 1 &&
+               result.state.slot == end && peer.status_calls == 1 && !result.column_requests &&
+               !result.verified_columns && !result.column_fallbacks &&
+               !result.rejected_column_responses &&
                result.requests ==
                    peer.block_calls + peer.range_calls + peer.root_calls + peer.status_calls &&
                result.peak_buffered_bytes <= config.max_buffered_bytes && peer.range_calls &&
@@ -263,6 +265,16 @@ void exercise(const fs::path &data, bool orb) {
         }
         throw Invalid("accepted bad sync " + fault);
     };
+    // Invalid fallback configuration must fail before contacting either peer.
+    const auto status_before = peer.status_calls;
+    config.column_peers.emplace_back();
+    reject("", "missing column exchange", target, resume_root);
+    config.column_peers[0] = std::ref(peer);
+    reject("", "column peers require a KZG setup", target, resume_root);
+    config.column_peers.resize(RangeSyncOptions::max_column_peers + 1, std::ref(peer));
+    reject("", "too many range column peers", target, resume_root);
+    config.column_peers.clear();
+    ensure(peer.status_calls == status_before, "contacted peer with invalid column settings");
     auto before = peer.block_calls;
     reject("no status", "missing response", target, resume_root);
     reject("digest", "fork digest", target, resume_root);

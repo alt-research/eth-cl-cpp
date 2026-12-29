@@ -79,6 +79,8 @@ The [read-only Beacon API](docs/REST.md) serves one immutable checkpoint on IPv4
 
 See the [archive guide](docs/ARCHIVE.md) to retain verified blocks and envelopes with `--archive-dir`. With `--require-columns`, both HTTP follow and [range sync](docs/RANGE-SYNC.md) also save checked sidecars in index order. The [range CLI](docs/RANGE-CLI.md) can serve these files alongside a [verified branch](docs/ARCHIVE-REQ.md) and request columns by block root before Engine submission. It negotiates multistream-select, with optional tests over a loopback Go libp2p connection.
 
+Add [`--column-peer PATH`](docs/RANGE-CLI.md#additional-column-peers) to a socket requester to fill gaps from up to seven fallback providers. Each receives only the indices still missing. Blocks and envelopes continue to come from the primary peer.
+
 ## Replay Orbit with eth-cpp
 
 The [orb-devnet-1 test](docs/ORBIT.md) checks a captured finalized prefix through beacon slot 192. A [second replay](docs/ORBIT.md#paired-replay-across-the-validator-deposit) checks slots 7,777–7,936 against a peer-synced eth-cpp snapshot. Build [eth-cpp with Orbit support](https://github.com/jiayaoqijia/eth-cpp/tree/442fe2544b7eeb82bfc03a1a47f07df913a71bf5) and use Python 3.9 or later and curl.

@@ -21,25 +21,45 @@ cmp build/received.ssz "$data/states/before.ssz"
 
 Provide independently trusted roots and a target slot containing a block. Supply the starting state followed by one or more contiguous published range directories in forward order. Select only one branch if ranges overlap. Keep output paths separate from the source archive. Both persistence options are optional.
 
-The peer replays the archive before serving. The client independently loads the same anchor, requests blocks and envelopes, verifies signed transitions and checks both final roots. Reported exchanges count completed request streams, including any column requests. Peak buffered bytes count the client's queued SSZ data.
+The peer replays the archive before serving. The client independently loads the same anchor, requests blocks and envelopes, verifies signed transitions and checks both final roots. Reported exchanges count request attempts, including any column requests. Peak buffered bytes count the client's queued SSZ data.
 
 ## Require data columns
 
-For a Gloas or later starting checkpoint on a 128-column network, use `--require-columns SETUP` with the KZG trusted setup file. The requester retrieves indices 0 through 63 from the same peer for each required signed envelope whose bid commits to blobs. This includes a pending anchor envelope selected by the first child and the terminal envelope. Skipped bids and blob-free payloads need no column requests. The check works with forward sync and `--by-head`, independently of Engine validation.
+For a Gloas or later starting checkpoint on a 128-column network, use `--require-columns SETUP` with the KZG trusted setup file. The requester retrieves indices 0 through 63 for each required signed envelope whose bid commits to blobs. This includes a pending anchor envelope selected by the first child and the terminal envelope. Skipped bids and blob-free payloads need no column requests. The check works with forward sync and `--by-head`, independently of Engine validation.
 
 | Mode | Flags to enable columns | Inputs |
 | --- | --- | --- |
 | Local replay | `--archive-columns DIR --require-columns SETUP` | Starting state and one or more source ranges |
 | Separate responder | `--serve-fd FD --archive-columns DIR --require-columns SETUP` | Starting state and source ranges |
-| Separate requester | `--stream-socket PATH --require-columns SETUP` | Starting state only |
+| Separate requester | `--stream-socket PATH --require-columns SETUP` and optional `--column-peer PATH` flags | Starting state only |
 
 With local ranges the two column flags must appear together. The responder uses the setup to verify the supplied lists before serving. It can also collect light client updates when the selected fork supports them. A socket requester cannot set `--archive-columns`. Omitting the column flags retains ordinary block and envelope sync.
 
 Point `--archive-columns` at a single directory of [uncompressed SSZ lists](COLUMN-RESPONDER.md#loading-an-archive). Use unpadded decimal names such as `7813.ssz` and `7814.ssz`. Each list contains sidecars for one slot. A missing file leaves that slot unavailable. A malformed list or failed proof prevents the peer from opening the branch. Keep `--out` and `--archive-dir` outside the source ranges and column directory.
 
-The [requester](RANGE-SYNC.md#column-verification) checks the exact index set, slot, block root and KZG proofs. A short or invalid reply fails the sync. There is no retry against another peer. The check demonstrates retrieval of those cells from one peer. It does not establish network-wide availability or advertise PeerDAS custody.
+The [requester](RANGE-SYNC.md#column-verification) checks the exact index set, slot, block root and KZG proofs. By default, one peer must supply every requested column. Retrieving these cells does not establish network-wide availability or advertise PeerDAS custody.
 
 On success the CLI reports `verified_columns` and `column_requests`. A smaller `--max-buffered-bytes` can split a 64-index request into several requests. Leave space for at least one sidecar in addition to the queued blocks and envelopes. With `--archive-dir DEST`, verified batches are staged in index order and published as canonical 64-column lists at `DEST/ranges/<range>/columns/SLOT.ssz`, including the anchor slot when its blob-bearing envelope was required. To serve a saved range, pass its `columns` directory explicitly as the source.
+
+### Additional column peers
+
+A separate requester can add up to seven Unix sockets with repeated `--column-peer PATH` flags. These require both `--stream-socket` and `--require-columns` and cannot be used with local ranges or `--serve-fd`. All socket paths must be distinct after converting them to absolute paths and normalizing `.` and `..` components. The comparison leaves symlinks unresolved.
+
+For example, with the socket paths, starting state and trusted roots supplied through shell variables, a requester can use two fallback sockets.
+
+```sh
+build/range-sync --config "$config" --stream-socket "$primary" \
+  --require-columns .deps/c-kzg/src/trusted_setup.txt \
+  --column-peer "$columns_a" --column-peer "$columns_b" \
+  --state-root "$anchor" --target-slot "$slot" --target-root "$head" \
+  --target-state-root "$post" "$state"
+```
+
+Each batch starts at the primary socket. If columns are missing, the requester tries the additional sockets in command-line order, asking only for the remaining indices through `DataColumnSidecarsByRoot`. Status, block and envelope requests always use the primary socket. Valid partial replies contribute their verified columns. An invalid or interrupted stream contributes nothing. Sync fails if the batch remains incomplete after all peers have been tried.
+
+Each socket gets at most one request per batch. All sockets use the same network payload limit. With seven fallbacks this allows eight sequential exchanges per batch, each with its own `--timeout-ms` deadline. At the default 30 seconds per exchange the socket I/O budget can reach four minutes per batch. More batches increase the total budget.
+
+With fallbacks configured, a successful run adds a separate `column_fallbacks N rejected_column_responses M` line. The first counter records request attempts on additional sockets. The second counts invalid replies, peer errors and transport failures across all sockets. Valid short and empty replies do not count as rejections. The existing `column_requests` count includes primary and fallback attempts.
 
 ## Transport and limits
 
@@ -103,7 +123,7 @@ The bridge test checked four 64-index request hashes across forward and by-head 
 
 ## Separate requester and responder
 
-Pass `--stream-socket PATH` to the requester and omit the archive ranges. Each request opens a new Unix connection to that endpoint, starting with the multistream-select handshake. The requester still needs a trusted starting state and independent target roots. It never reads the remote archive directory.
+Pass `--stream-socket PATH` to the requester and omit the archive ranges. Each request opens a new Unix connection to the selected endpoint, starting with the multistream-select handshake. The primary handles every request unless the requester uses [additional column peers](#additional-column-peers) for missing indices. The requester still needs a trusted starting state and independent target roots. It never reads the remote archive directory.
 
 A separate `range-sync` process can serve that endpoint. Supply `--serve-fd FD` with an inherited blocking Unix listener, `--state-root`, `--target-root`, the checkpoint and the branch ranges. It opens the archive once and handles one exchange at a time. The supervisor owns the socket path and process lifetime. Use a private directory because this interface grants read access to verified archive data. The [integration harness](../tests/range_peer.py) shows both commands and file descriptor handling. Add `--separate` to the Orb integration command to exercise this setup.
 

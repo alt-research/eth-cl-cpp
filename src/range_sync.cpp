@@ -36,6 +36,12 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                spec.max_payload_size && spec.max_payload_size <= (64u << 20),
            "invalid range sync bounds");
     ensure(!settings.notify || settings.execute, "range fork choice requires execution validation");
+    ensure(settings.column_peers.size() <= RangeSyncOptions::max_column_peers,
+           "too many range column peers");
+    for (const auto &peer : settings.column_peers)
+        ensure(bool(peer), "missing column exchange");
+    ensure(settings.column_peers.empty() || settings.require_columns,
+           "column peers require a KZG setup");
     ensure(settings.output.extension() != ".ssz_snappy", "range checkpoint is uncompressed SSZ");
     const auto network = spec.at(spec.fork_at(target.slot / spec.slots_per_epoch));
     auto limit =
@@ -66,11 +72,13 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
            "column retrieval needs a Gloas or later checkpoint with 128 columns");
 
     usize calls = 0, peak = 0, buffered = 0, verified_columns = 0, column_requests = 0;
-    auto request = [&](rpc::Request q, auto consume) {
+    usize fallbacks = 0, rejected = 0;
+    auto request = [&](rpc::Request q, auto consume, const RangeExchange *source = nullptr) {
         auto bytes = q.write(network);
         rpc::Response response(network, state.genesis_validators_root, q);
         ++calls;
-        exchange(q.method, bytes, [&](View packet) {
+        const auto &peer = source ? *source : exchange;
+        peer(q.method, bytes, [&](View packet) {
             auto max = network.max_payload_size;
             ensure(packet.size() <= max + max / 6 + 64, "oversize response frame");
             auto reply = response.read(packet);
@@ -84,7 +92,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     if (settings.require_columns) {
         // Chain invokes this after checking the signed envelope, outside any
         // active block or envelope exchange. A pending anchor follows the
-        // same path as a new bid. Never accept a prefix after an early EOF.
+        // same path as a new bid. A clean stream can provide a subset, but
+        // an interrupted stream cannot contribute even its valid prefix.
         chain.check_columns = [&](const Spec &s, const Root &root, u64 slot,
                                   std::span<const Pubkey> keys, const ColumnSink &save) {
             const auto width = column_sidecar_width(s, root, slot, keys);
@@ -93,23 +102,54 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             constexpr usize needed = 64;
             for (usize start = 0; start < needed;) {
                 auto count = std::min(needed - start, capacity);
-                DataColumnsByRootIdentifier id;
-                id.block_root = root;
-                for (usize i = 0; i < count; ++i)
-                    id.columns.push_back(start + i);
+                std::array<bool, needed> have{};
                 std::vector<DataColumnSidecar> columns;
                 columns.reserve(count);
-                ++column_requests;
-                request({ColumnsByRoot, rpc::Columns{id}}, [&](rpc::Chunk &reply) {
-                    auto &c = std::get<DataColumnSidecar>(reply);
-                    ensure(c.slot == slot && c.beacon_block_root == root && columns.size() < count &&
-                               column_dimensions(s, c, keys.size()),
-                           "invalid range column response");
-                    columns.push_back(std::move(c));
-                    peak = std::max(peak, buffered + columns.size() * width);
-                });
-                verify_column_subset(s, root, slot, keys, id.columns.items(), columns,
-                                     *settings.require_columns);
+                for (usize peer = 0; columns.size() < count && peer <= settings.column_peers.size();
+                     ++peer) {
+                    DataColumnsByRootIdentifier id;
+                    id.block_root = root;
+                    for (usize i = start; i < start + count; ++i)
+                        if (!have[i])
+                            id.columns.push_back(i);
+                    const auto before = columns.size();
+                    ++column_requests;
+                    if (peer)
+                        ++fallbacks;
+                    try {
+                        // The response reader checks membership and uniqueness against
+                        // this request. Commit its indices only after EOF and KZG.
+                        std::array<u64, needed> indices{};
+                        auto collect = [&](rpc::Chunk &reply) {
+                            auto &c = std::get<DataColumnSidecar>(reply);
+                            ensure(c.slot == slot && c.beacon_block_root == root && c.index >= start &&
+                                       c.index < start + count && !have[c.index] &&
+                                       columns.size() < count && column_dimensions(s, c, keys.size()),
+                                   "invalid range column response");
+                            indices[columns.size() - before] = c.index;
+                            columns.push_back(std::move(c));
+                            peak = std::max(peak, buffered + columns.size() * width);
+                        };
+                        request({ColumnsByRoot, rpc::Columns{id}}, collect,
+                                peer ? &settings.column_peers[peer - 1] : nullptr);
+                        const auto fresh = std::span(columns).subspan(before);
+                        if (settings.column_peers.empty())
+                            ensure(fresh.size() == count, "incomplete column response");
+                        if (fresh.empty())
+                            continue;
+                        verify_column_subset(s, root, slot, keys, std::span(indices).first(fresh.size()),
+                                             fresh, *settings.require_columns);
+                        for (const auto &column : fresh)
+                            have[column.index] = true;
+                    } catch (const Invalid &) {
+                        if (settings.column_peers.empty())
+                            throw;
+                        columns.resize(before);
+                        ++rejected;
+                    }
+                }
+                ensure(columns.size() == count, "incomplete column response");
+                // Publication and storage failures are local, never peer failures.
                 if (save)
                     save(columns);
                 verified_columns += count;
@@ -305,7 +345,14 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                    state.finalized_checkpoint.root == advertised->finalized_root,
                "advertised finality disagrees with replay");
     chain.persist();
-    return {std::move(state), chain.blocks,   chain.verified_envelopes, calls, peak,
-            verified_columns, column_requests};
+    return {std::move(state),
+            chain.blocks,
+            chain.verified_envelopes,
+            calls,
+            peak,
+            verified_columns,
+            column_requests,
+            fallbacks,
+            rejected};
 }
 } // namespace cl
