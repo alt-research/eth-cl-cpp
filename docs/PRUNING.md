@@ -8,7 +8,9 @@ A pending verdict for the finalized block or the execution payload it builds on 
 
 Before removing a validated ePBS predecessor, the store compares its execution hash and timestamp with the values inherited by the new anchor. These values let the store recognize that predecessor as the Engine's latest valid hash even across a sequence of empty branches. A fresh checkpoint without a known predecessor timestamp cannot make this inference.
 
-This is an in-memory operation. Each retained entry still owns its snapshot. There is no hard memory bound during stalled finality, on a large set of recent branches or while prerequisites for pruning are missing. Other stores, including the historical archive, are independent.
+This is an in-memory operation. Each retained entry owns a snapshot. Snapshots can share unchanged validator rows until the first write. If a mutable reference was issued or a vector came from outside the registry, copying the registry duplicates those rows so the reference cannot change a sibling. Each snapshot keeps its own Merkle cache. There is no hard memory bound during stalled finality, on a large set of recent branches or while prerequisites for pruning are missing. Other stores, including the historical archive, are independent.
+
+Gossip and fork choice each keep one slot of committee indices. Gossip evaluates duties on the current head. Fork choice verifies an individual vote against its target checkpoint. Each entry is keyed by block root, committee decision root, state slot, vote slot, epoch and fork. The indices are owned values and hold no references to pruned entries.
 
 ## Reproduce the checks
 

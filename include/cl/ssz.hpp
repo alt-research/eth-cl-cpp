@@ -2,6 +2,7 @@
 #pragma once
 #include "hash.hpp"
 #include "shape.hpp"
+#include <memory>
 #include <type_traits>
 #include <utility>
 namespace cl {
@@ -135,9 +136,49 @@ template <Shape S> struct Codec<Bits<S>> {
         return b.fixed ? r : pair_hash(r, number_chunk(x.length));
     }
 };
+// Most blocks leave the validator registry unchanged. Fork-choice snapshots
+// can share those rows, but never a writable reference or a Merkle cache.
+// A vector moved in from outside may also have outstanding references.
+template <class T> class RegistryRows {
+    using Rows = std::vector<T>;
+    std::shared_ptr<Rows> rows;
+    bool exposed = false;
+
+  public:
+    RegistryRows() = default;
+    RegistryRows(Rows v) : rows(std::make_shared<Rows>(std::move(v))), exposed(true) {}
+    RegistryRows(const RegistryRows &x)
+        : rows(x.rows && x.exposed ? std::make_shared<Rows>(*x.rows) : x.rows) {}
+    RegistryRows(RegistryRows &&) noexcept = default;
+    RegistryRows &operator=(RegistryRows &&) noexcept = default;
+    RegistryRows &operator=(const RegistryRows &x) {
+        if (this != &x)
+            *this = RegistryRows(x);
+        return *this;
+    }
+    const Rows &read() const {
+        static const Rows empty;
+        return rows ? *rows : empty;
+    }
+    Rows &write(bool escape) {
+        if (!rows)
+            rows = std::make_shared<Rows>();
+        else if (rows.use_count() != 1)
+            rows = std::make_shared<Rows>(*rows);
+        exposed |= escape;
+        return *rows;
+    }
+};
 template <class T, Shape S, bool Track> class Sequence {
     friend struct Codec<Sequence>;
-    std::vector<T> data_;
+    static constexpr bool registry = Track && S == Shape::Registry && std::is_same_v<T, Validator>;
+    std::conditional_t<registry, RegistryRows<T>, std::vector<T>> data_;
+    std::vector<T> &write(bool escape = false) {
+        if constexpr (registry)
+            return data_.write(escape);
+        else
+            return data_;
+    }
     struct Empty {};
     [[no_unique_address]] mutable std::conditional_t<Track, Pages, Empty> pages_;
     static constexpr bool basic = std::is_same_v<T, u64> || std::is_same_v<T, u32> ||
@@ -150,34 +191,44 @@ template <class T, Shape S, bool Track> class Sequence {
   public:
     Sequence() = default;
     Sequence(std::vector<T> v) : data_(std::move(v)) {}
-    bool operator==(const Sequence &x) const { return data_ == x.data_; }
-    usize size() const { return data_.size(); }
-    bool empty() const { return data_.empty(); }
+    const std::vector<T> &items() const {
+        if constexpr (registry)
+            return data_.read();
+        else
+            return data_;
+    }
+    bool operator==(const Sequence &x) const { return items() == x.items(); }
+    usize size() const { return items().size(); }
+    bool empty() const { return items().empty(); }
     const T &at(usize i) const {
         ensure(i < size(), "sequence index out of range");
-        return data_[i];
+        return items()[i];
     }
     const T &operator[](usize i) const { return at(i); }
-    const auto &items() const { return data_; }
-    std::vector<T> to_vec() const { return data_; }
-    auto begin() const { return data_.begin(); }
-    auto end() const { return data_.end(); }
-    const T *data() const { return data_.data(); }
+    std::vector<T> to_vec() const { return items(); }
+    auto begin() const { return items().begin(); }
+    auto end() const { return items().end(); }
+    const T *data() const { return items().data(); }
     T &edit(usize i) {
         ensure(i < size(), "sequence edit out of range");
         touch(i);
-        return data_[i];
+        return write(true)[i];
     }
-    void set(usize i, const T &val) { edit(i) = val; }
+    void set(usize i, const T &val) {
+        ensure(i < size(), "sequence edit out of range");
+        touch(i);
+        write()[i] = val;
+    }
     void push_back(T v) {
         touch(size());
-        data_.push_back(std::move(v));
+        write().push_back(std::move(v));
     }
     T pop() {
         ensure(!empty(), "pop from empty list");
         touch(size() - 1);
-        T t = std::move(data_.back());
-        data_.pop_back();
+        auto &v = write();
+        T t = std::move(v.back());
+        v.pop_back();
         return t;
     }
     void replace(std::vector<T> v) {
@@ -194,7 +245,7 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
     static void init(const Spec &s, L &x) {
         auto b = bounds(S, s);
         if (b.fixed)
-            x.data_.assign(b.limit, zero<T>(s));
+            x.write().assign(b.limit, zero<T>(s));
     }
     static usize fixed(const Spec &s) {
         auto b = bounds(S, s);
@@ -217,10 +268,13 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
             n = data.size() / k;
         }
         b.check(n);
-        x.data_.resize(n);
+        if constexpr (Track)
+            x.pages_.reset();
+        auto &rows = x.write();
+        rows.resize(n);
         if constexpr (L::basic || std::is_same_v<T, Root> || std::is_same_v<T, Pubkey>) {
             if (n)
-                std::memcpy(x.data_.data(), data.data(), data.size());
+                std::memcpy(rows.data(), data.data(), data.size());
         } else {
             usize pos = 4 * n;
             for (usize i = 0; i < n; ++i) {
@@ -232,7 +286,7 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
                     pos = end;
                 } else
                     part = data.subspan(i * k, k);
-                Codec<T>::read(s, part, x.data_[i]);
+                Codec<T>::read(s, part, rows[i]);
             }
         }
     }
@@ -260,7 +314,7 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
                             dest += sizeof(F);
                         };
                         for (usize i = first; i < last; ++i)
-                            T::visit(s, x.data_[i], put);
+                            T::visit(s, x.items()[i], put);
                     }
                     return;
                 }
@@ -272,7 +326,7 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
             for (usize i = 0; i < x.size(); ++i) {
                 if (k == dynamic)
                     offset_to(out, start + i * 4, out.size() - start);
-                Codec<T>::write(s, out, x.data_[i]);
+                Codec<T>::write(s, out, x.items()[i]);
             }
         }
     }
@@ -287,7 +341,7 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
                 return chunk(
                     {reinterpret_cast<const u8 *>(x.data()) + off, std::min<usize>(32, bytes - off)});
             } else
-                return hash_tree_root(s, x.data_[i]);
+                return hash_tree_root(s, x.items()[i]);
         };
         Root r;
         if constexpr (Track) {

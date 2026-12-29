@@ -270,6 +270,49 @@ void check_pages() {
                 compare();
         }
         compare();
+        const auto original = hash_tree_root(s, registry);
+        auto sibling = registry;
+        Validators child;
+        child = registry;
+        ensure(sibling.data() == registry.data() && child.data() == registry.data(),
+               "unchanged registry allocated twice");
+        auto first = registry[0];
+        first.exit_epoch = 142;
+        sibling.set(0, first);
+        ensure(sibling.data() != registry.data() && sibling[0] == first && registry[0] != first &&
+                   hash_tree_root(s, sibling) != original,
+               "shared registry write changed its parent");
+        child.push_back(first);
+        ensure(child.size() == registry.size() + 1 && child.pop() == first &&
+                   hash_tree_root(s, child) == original && registry.data() != child.data(),
+               "shared registry append");
+        child = registry;
+        ensure(child.pop() == registry[registry.size() - 1] && child.size() + 1 == registry.size(),
+               "shared registry pop");
+        child = registry;
+        auto &borrow = child.edit(7);
+        auto isolated = child;
+        borrow.slashed = !borrow.slashed;
+        ensure(child[7] != isolated[7] && isolated[7] == registry[7] &&
+                   hash_tree_root(s, isolated) == original && hash_tree_root(s, child) != original,
+               "mutable validator reference escaped to a copy");
+        auto incoming = registry.to_vec();
+        auto &external = incoming[6];
+        child.replace(std::move(incoming));
+        isolated = child;
+        external.exit_epoch = 31;
+        ensure(child[6] != isolated[6] && isolated[6] == registry[6],
+               "borrowed input vector escaped to a copy");
+        child = registry;
+        const auto encoded = encode(s, sibling);
+        Codec<Validators>::read(s, encoded, child);
+        ensure(child == sibling && hash_tree_root(s, child) == hash_tree_root(s, sibling) &&
+                   hash_tree_root(s, registry) == original,
+               "registry decode corrupted previous snapshot");
+        child = registry;
+        child.replace({});
+        ensure(child.empty() && registry.size() == 10257, "shared registry replaced its parent");
+        compare();
         for (usize i : {0, 20, 21, 64, 85, 1019, 10256})
             registry.edit(i).exit_epoch = 91;
         compare();
