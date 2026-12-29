@@ -65,6 +65,8 @@ def capture(cache, online):
     files = {BLOCKS + roots[s]: path for s, path in blocks.items()}
     files.update({ENVELOPES + roots[s]: path for s, path in envelopes.items()})
     if online:
+        # The fork-choice runner also needs the signed checkpoint block.
+        fetch((BEACON + "/v2/beacon/blocks/" + ANCHOR_BLOCK, cache / "blocks/8096.ssz"))
         with ThreadPoolExecutor(2) as pool:
             list(pool.map(fetch, [(BEACON + url.removeprefix("/eth"), file)
                                   for url, file in files.items()]))

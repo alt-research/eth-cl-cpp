@@ -142,6 +142,9 @@ $(BUILD)/branches: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o fork_ch
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 $(BUILD)/prune-test: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o fork_choice.o confirmation.o) $(BUILD)/tests/prune.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
+$(BUILD)/beacon-forks: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o fork_choice.o confirmation.o network.o branch_main.o) $(COLUMN_VERIFICATION) $(LIBS)
+	$(CXX) $(LDFLAGS) -pthread $^ $(NET_LIBS) -o $@
+all: $(BUILD)/beacon-forks
 .PHONY: test-prune
 PRUNE_VECTORS ?= ../eth-cl-refs/vectors/tests
 PRUNE_ORB ?= ../eth-cl-refs/orb-devnet-1
@@ -210,7 +213,8 @@ orb-tests: $(addprefix $(BUILD)/,beacon beacon-rest light orb-validator inclusio
   archive-req-test backfill backfill-test range-sync-test izar-pool-test range-sync ptc-pool-test izar-proposal-test \
   izar-proposal self-build-test izar-envelope-test izar-envelope build-payload build-blob-test \
   build-columns-test recover-columns-test column-subset-test light-req-test get-blobs-test \
-  column-responder-test column-sync deposit-check availability-test availability-engine-test attestation-data-test)
+  column-responder-test column-sync deposit-check availability-test availability-engine-test attestation-data-test \
+  beacon-forks prune-test)
 
 include tools/range_cli.mk
 include tools/ptc_pool.mk

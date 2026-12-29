@@ -27,7 +27,8 @@ BLOB_SUITES = ("build_blob", "get_blobs", "availability_engine")
 DRIVERS = {"head_engine": "range_engine", "resume_engine": "range_engine",
            "column_subset": "build_columns"}
 NATIVE = {"backfill": "backfill-test", "archive_req": "archive-req-test", "range_sync": "range-sync-test",
-          "light_req": "light-req-test", "attestation_data": "attestation-data-test"}
+          "light_req": "light-req-test", "attestation_data": "attestation-data-test",
+          "prune": "prune-test"}
 
 
 def suites(args):
@@ -61,6 +62,8 @@ def suites(args):
         ("backfill_peer", [args.build, args.devnet, args.cache, *bridge]),
         ("attestation_data", [args.cache]),
         ("attestation_engine", [args.build / "attestation-data-test", args.execution, *cache]),
+        ("prune", [args.cache]),
+        ("branch_replay", [args.build / "beacon-forks", "--execution", args.execution, *cache]),
         ("izar_pool", [args.build / "izar-pool-test", "--cache", args.cache]),
         ("izar_envelope", [args.build / "izar-envelope-test", args.build / "izar-envelope",
                            "--cache", args.cache]),
@@ -115,6 +118,10 @@ def suites(args):
                                         "--config", args.cache and args.cache / "cl/config.yaml"]))
     if args.siblings or "orbit_siblings" in selected:
         tasks.append(("orbit_siblings", [beacon, "--cache", args.siblings, "--jobs", jobs]))
+    anchor = args.siblings and args.siblings / "blocks/8096.ssz"
+    if (anchor and anchor.is_file()) or "branch_siblings" in selected:
+        tasks.append(("branch_siblings", [args.build / "beacon-forks", "--cache", args.siblings,
+                                          "--anchor-block", anchor]))
     if args.bogota or "build_payload" in selected:
         tasks.append(("build_payload", [beacon, args.build / "build-payload",
                                         args.execution, *cache, "--proposal", args.build / "izar-proposal"]))

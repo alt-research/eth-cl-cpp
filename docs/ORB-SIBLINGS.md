@@ -11,6 +11,15 @@ The public Orb devnet 1 Beacon API reported both [8114](https://beacon.orb-devne
 
 Each mode must reject a missing 8114, the genuine signed 8115 returned for 8114, a wrong target block or state root and a one-slot gap limit. No rejected run may publish a range or a new checkpoint. The wrong-state case also checks preservation of a prior checkpoint. The substituted block is a sibling from a different slot. The capture contained no second signed block for slot 8114.
 
+## Import both children into one store
+
+The [fork-choice runner](BRANCH-REPLAY.md) also needs the signed anchor block at `blocks/8096.ssz`. The capture command below fetches it by root. With both children present, the test changes their receipt order and verifies the final branch. In the delayed schedule, 8115 is the only known child at its slot. The runner sees 8114 and its child 8116 in the following slot.
+
+```sh
+python3 -B tests/branch_siblings.py build/beacon-forks --cache build/peer-siblings \
+  --anchor-block build/peer-siblings/blocks/8096.ssz
+```
+
 ## Reproduce
 
 With the cache populated, the test is offline by default.

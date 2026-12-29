@@ -30,11 +30,31 @@ void reject_data(ForkChoice &store, std::string_view reason) {
     throw Invalid("prepared a vote on unusable head");
 }
 
+void reject_update(ForkChoice &store, std::string_view reason) {
+    try {
+        (void)store.execution_update();
+    } catch (const Invalid &e) {
+        ensure(e.what() == reason, "unexpected execution update rejection");
+        return;
+    }
+    throw Invalid("prepared an unusable execution update");
+}
+
+ForkchoiceUpdate check_update(ForkChoice &store, const Root &hash, u64 time, Root final = {}) {
+    const auto tip = store.head();
+    const auto update = store.execution_update();
+    ensure(update.head == hash && update.timestamp == time && update.safe == final &&
+               update.finalized == final && store.head() == tip,
+           "wrong execution head, payload time or finality");
+    return update;
+}
+
 void reject_optimistic(ForkChoice &store, const Root &root, Branch status) {
     const auto tip = store.head();
     ensure(tip.root == root && tip.status == status && store.optimistic(root),
            "missing optimistic test branch");
     reject_data(store, "optimistic attestation branch");
+    reject_update(store, "optimistic execution dependency");
     ensure(store.head() == tip && store.optimistic(root), "rejection changed optimistic branch");
 }
 
@@ -56,7 +76,13 @@ void run(const fs::path &cache, const Options &options) {
     ensure(hash_tree_root(s, anchor) == genesis && latest_root(s, state, anchor.state_root) == genesis,
            "wrong Orb genesis block");
     // ForkChoice checks the complete state against the pinned anchor.
+    auto execution = state.latest_block_hash;
+    ensure(execution == digest("71bcf39917c62c8e80f6c63101812fa44dec06ce0482c1c48d8b63ab1d104eb6"),
+           "wrong Orb execution genesis");
+    u64 execution_time = 0;
     ForkChoice store(s, std::move(state), anchor);
+    // This EL launched 60 seconds before the CL. The SSZ omits its timestamp.
+    reject_update(store, "unknown execution payload timestamp");
     NotifyForkchoice notify;
     Execution execute;
     if (!options.engine.empty())
@@ -121,6 +147,7 @@ void run(const fs::path &cache, const Options &options) {
             ForkChoice orphan(s, store.state(head), b);
             ensure(orphan.head().root == head && orphan.leaves().empty(), "expected fallback");
             reject_data(orphan, "no viable attestation head");
+            reject_update(orphan, "no viable execution head");
         }
         if (slot == 32)
             target = head;
@@ -153,30 +180,54 @@ void run(const fs::path &cache, const Options &options) {
             check(slot, 0, Branch::Empty);
         }
 
+        // Before the envelope, EMPTY inherits the prior execution payload,
+        // including after missed slots 22 and 25.
+        if (slot == 1)
+            reject_update(store, "unknown execution payload timestamp");
+        else
+            check_update(store, execution, execution_time);
         const auto envelope =
             decode<SignedExecutionPayloadEnvelope>(s, read_file(cache / "envelopes" / name));
         ensure(envelope.message.beacon_block_root == head, "wrong Orb envelope");
         const bool syncing = !execute && (slot == 1 || slot == 3 || slot == 34);
-        ForkchoiceUpdate update{};
         store.envelope(envelope, true, [&](const Spec &, const NewPayloadRequest &request) {
             const auto &p = request.execution_payload;
             ensure(p.slot_number == slot && p.block_number == envelopes + 1 &&
+                       p.parent_hash == execution &&
                        p.block_hash == b.body.signed_execution_payload_bid.message.block_hash &&
                        p.block_hash == execution_hash(s, request),
                    "wrong execution verdict request");
-            if (execute) {
+            if (execute)
                 execute(s, request);
-                update = {p.block_hash, {}, {}, p.timestamp};
-            }
             ++envelopes;
             return Verdict{syncing ? Verdict::Syncing : Verdict::Valid};
         });
         check_optimism(store, head, syncing);
-        if (execute) {
-            const auto tip = store.head();
-            ensure(tip.root == head && tip.status == Branch::Full, "unexpected Engine head");
-            notify(s, update);
-            std::cout << "validated " << slot << " " << hex(update.head) << '\n';
+        const auto &p = envelope.message.payload;
+        if (syncing)
+            reject_update(store, "optimistic execution dependency");
+        else {
+            const auto update = check_update(store, p.block_hash, p.timestamp);
+            if (execute) {
+                const auto tip = store.head();
+                ensure(tip.root == head && tip.status == Branch::Full, "unexpected Engine head");
+                notify(s, update);
+                std::cout << "validated " << slot << " " << hex(update.head) << '\n';
+            }
+        }
+        if (!execute && slot == 32) {
+            // A new trusted epoch-boundary anchor commits to its execution
+            // parent. Only the signed envelope supplies a known head time.
+            ForkChoice restart(s, store.state(head), b);
+            reject_update(restart, "unknown execution payload timestamp");
+            restart.envelope(envelope, true, [](const Spec &, const NewPayloadRequest &) {
+                return Verdict{Verdict::Valid};
+            });
+            check_update(restart, p.block_hash, p.timestamp, execution);
+        }
+        if (execute || slot != 34) {
+            execution = p.block_hash;
+            execution_time = p.timestamp;
         }
         // A pending same-slot vote never selects the head's own payload.
         if (slot == 1 || slot == 3 || slot == 31 || slot == 32 || slot == 33)
@@ -199,6 +250,7 @@ void run(const fs::path &cache, const Options &options) {
     }
     tick(35);
     check(35, execute ? 1 : 0, execute ? Branch::Full : Branch::Empty);
+    check_update(store, execution, execution_time);
     std::cout << "Orb blocks 32 envelopes " << envelopes << " signed_vote_matches " << matches
               << (execute ? " Engine VALID" : " optimistic_rejections 3") << " tip " << hex(head)
               << '\n';

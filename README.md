@@ -98,6 +98,8 @@ The [paired column replay](docs/ORBIT.md#checking-orb-columns-from-slot-8384-thr
 
 Use `--trace-payloads` with `blocks` or `follow` to print one line per locally checked payload. The fields after `payload` are beacon slot, execution height, block hash, parent hash, execution state root, transaction count and gas used. A complete replay also needs a successful exit status.
 
+Use [`beacon-forks`](docs/BRANCH-REPLAY.md) to replay signed Izar blocks in receipt order, including competing children, missed slots and skipped payloads. It checks the selected branch against trusted terminal block and state roots. The runner assumes data availability and supports an isolated loopback Engine.
+
 ## Test Orb duties without a key
 
 ```sh

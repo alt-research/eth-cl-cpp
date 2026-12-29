@@ -41,6 +41,9 @@ class ForkChoice {
         bool optimistic = false, bad_payload = false, timely = false, ptc_timely = false,
              payload = false, invalid = false;
         Root execution{}, execution_parent{};
+        // ePBS states commit to a parent hash but do not carry its timestamp.
+        // Keep the envelope time through missed slots, empty bids and pruning.
+        std::optional<u64> payload_time, inherited_time;
         std::vector<BuilderExitRequest> builder_exits;
     };
     struct Message {
@@ -123,6 +126,9 @@ class ForkChoice {
     void payload_vote(const PayloadAttestationMessage &);
     const auto &votes(const Root &root) const { return entries[find(root)].votes; }
     Tip head();
+    // Select the execution payload of head(). Throws Invalid if its verdict
+    // or timestamp is unavailable. Both safety labels use consensus finality.
+    ForkchoiceUpdate execution_update();
     // Unsigned data for the store's current slot, Electra and later.
     AttestationData attestation_data();
     const Confirmation &confirm_slot();

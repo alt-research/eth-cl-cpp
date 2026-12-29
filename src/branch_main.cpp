@@ -1,0 +1,318 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "cl/execution.hpp"
+#include "cl/fork_choice.hpp"
+#include <charconv>
+#include <cstdlib>
+#include <fstream>
+#include <iostream>
+#include <set>
+#include <sstream>
+
+using namespace cl;
+namespace {
+constexpr auto usage = R"(beacon-forks --config FILE --events FILE
+             (--genesis-state-root ROOT | --anchor-state-root ROOT --anchor-block FILE)
+             --target-block-root ROOT --target-state-root ROOT --assume-available
+             (--assume-valid | --engine http://127.0.0.1:PORT --jwt FILE) STATE.ssz
+
+Replay signed Izar events in receipt order. Each line contains
+  SLOT OFFSET_MS block|envelope|attestation|payload_vote|slashing SSZ_FILE
+  SLOT OFFSET_MS observe
+Start at slot 1 for genesis or at the trusted epoch boundary block's slot.
+For a checkpoint, supply its post-state and log its envelope before observing.
+End every contiguous slot with exactly one observation. Limit 8192 slots.
+Paths are relative to the working directory or absolute. Use 0x-prefixed roots.
+Data availability is assumed. --assume-valid skips Engine execution only.
+Reports appear after both terminal roots and any final Engine update pass.
+)";
+
+struct Args {
+    fs::path config, state_file, anchor_block, events;
+    Root anchor{}, block{}, state{};
+    Options engine;
+};
+
+Root root(std::string_view value) {
+    ensure(value.starts_with("0x") && value.size() == 66, "expected a 32-byte 0x root");
+    return chunk(unhex(value));
+}
+u64 number(std::string_view value, const char *error) {
+    u64 result = 0;
+    const auto end = value.data() + value.size();
+    const auto parsed = std::from_chars(value.data(), end, result);
+    ensure(parsed.ec == std::errc{} && parsed.ptr == end, error);
+    return result;
+}
+void loopback(std::string_view url) {
+    constexpr std::string_view prefix = "http://127.0.0.1:";
+    constexpr auto error = "expected loopback Engine http://127.0.0.1:PORT";
+    ensure(url.starts_with(prefix), error);
+    auto port = url.substr(prefix.size());
+    ensure(!port.empty() && port.size() <= 5 && port.front() != '0' && number(port, error) <= 65535,
+           error);
+}
+Args parse(int argc, char **argv) {
+    Args a;
+    std::set<std::string_view> flags;
+    for (int i = 1; i < argc; ++i) {
+        std::string_view flag(argv[i]);
+        if (!flag.starts_with("-")) {
+            ensure(!flag.empty() && a.state_file.empty(), "expected one state file");
+            a.state_file = argv[i];
+            continue;
+        }
+        ensure(flags.insert(flag).second, "duplicate option");
+        if (flag == "--assume-valid" || flag == "--assume-available")
+            continue;
+        ensure(++i < argc && *argv[i] && !std::string_view(argv[i]).starts_with("--"),
+               "missing option value");
+        if (flag == "--config")
+            a.config = argv[i];
+        else if (flag == "--genesis-state-root" || flag == "--anchor-state-root")
+            a.anchor = root(argv[i]);
+        else if (flag == "--anchor-block")
+            a.anchor_block = argv[i];
+        else if (flag == "--events")
+            a.events = argv[i];
+        else if (flag == "--target-block-root")
+            a.block = root(argv[i]);
+        else if (flag == "--target-state-root")
+            a.state = root(argv[i]);
+        else if (flag == "--engine") {
+            loopback(argv[i]);
+            a.engine.engine = argv[i];
+        } else if (flag == "--jwt")
+            a.engine.secret = argv[i];
+        else
+            throw Invalid("unknown option");
+    }
+    const auto checkpoint = flags.contains("--anchor-state-root");
+    ensure(checkpoint == !a.anchor_block.empty() && checkpoint != flags.contains("--genesis-state-root"),
+           "supply --genesis-state-root or both --anchor-state-root and --anchor-block");
+    ensure(!a.state_file.empty() && !a.config.empty() && !a.events.empty() &&
+               flags.contains("--target-block-root") && flags.contains("--target-state-root"),
+           usage);
+    ensure(flags.contains("--assume-available"), "--assume-available is required");
+    const bool engine = !a.engine.engine.empty();
+    ensure(engine == !a.engine.secret.empty() && engine != flags.contains("--assume-valid"),
+           "supply --assume-valid or both --engine and --jwt");
+    a.engine.update_forkchoice = engine;
+    return a;
+}
+
+Buffer read_limited(const fs::path &path, usize limit, bool ssz = false) {
+    ensure(fs::is_regular_file(path), "expected regular input file");
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    auto size = input.tellg();
+    ensure(size > 0 && u64(size) <= limit, "empty or oversized input file");
+    Buffer bytes(static_cast<usize>(size));
+    ensure(bool(input.seekg(0).read(reinterpret_cast<char *>(bytes.data()), size)), "input read failed");
+    if (ssz && path.extension() == ".ssz_snappy")
+        return unsnappy(bytes, limit);
+    return bytes;
+}
+
+struct Event {
+    u64 slot, time_ms;
+    std::string operation;
+    fs::path file;
+};
+// Check the complete sequence and all receipt times before contacting an Engine.
+std::vector<Event> schedule(const fs::path &file, const Spec &s, u64 origin, u64 first) {
+    auto bytes = read_limited(file, 8u << 20);
+    std::istringstream input(std::string(bytes.begin(), bytes.end()));
+    std::vector<Event> events;
+    u64 expected = first, previous = origin;
+    for (std::string line; std::getline(input, line);) {
+        ensure(events.size() < 65536 && line.size() <= 4096 && line.find('\0') == line.npos,
+               "invalid or oversized event log");
+        std::istringstream row(line);
+        std::string slot, offset, op, path, extra;
+        ensure(bool(row >> slot >> offset >> op), "incomplete event line");
+        const auto n = number(slot, "invalid event slot");
+        const auto ms = number(offset, "invalid event offset");
+        ensure(n == expected && n >= first && n - first < 8192,
+               "expected contiguous slots starting at the initial replay slot, at most 8192");
+        ensure(ms < s.slot_duration_ms, "event offset outside slot");
+        ensure(s.fork_at(n / s.slots_per_epoch) == Fork::Izar, "event outside Izar fork");
+        const auto time = add(origin, add(multiply(n, s.slot_duration_ms), ms));
+        ensure(time >= previous, "event times out of order");
+        previous = time;
+        if (op == "observe")
+            expected = add(expected, 1);
+        else {
+            ensure(op == "block" || op == "envelope" || op == "attestation" || op == "payload_vote" ||
+                       op == "slashing",
+                   "unknown event operation");
+            ensure(bool(row >> path), "missing event SSZ file");
+        }
+        ensure(!(row >> extra), "unexpected event fields");
+        events.push_back({n, time, std::move(op), path});
+    }
+    ensure(input.eof() && !input.bad() && !events.empty() && events.back().operation == "observe",
+           "missing terminal observation");
+    return events;
+}
+
+BeaconBlock checked_anchor(const Args &a, const Spec &s, BeaconState &state) {
+    const bool genesis = a.anchor_block.empty();
+    ensure(state.fork.epoch == s.start_of(Fork::Izar) && !state.validators.empty() &&
+               state.genesis_validators_root != Root{},
+           genesis ? "invalid genesis registry" : "invalid anchor registry or fork");
+    ensure(hash_tree_root(s, state) == a.anchor,
+           genesis ? "genesis state root mismatch" : "anchor state root mismatch");
+    const auto block_root = latest_root(s, state, a.anchor);
+    if (genesis) {
+        auto anchor = zero<BeaconBlock>(s);
+        anchor.state_root = a.anchor;
+        anchor.body.signed_execution_payload_bid.message = state.latest_execution_payload_bid;
+        ensure(hash_tree_root(s, anchor) == block_root, "genesis block mismatch");
+        return anchor;
+    }
+    // expect_block_signature reconstructs the message from the state's header.
+    // First bind the entire supplied block, including the body, to that header.
+    const auto &header = state.latest_block_header;
+    ensure(header.slot == state.slot && header.state_root == Root{}, "expected anchor block post-state");
+    auto block = decode<SignedBeaconBlock>(s, read_limited(a.anchor_block, s.max_payload_size, true));
+    ensure(block.message.slot == state.slot && block.message.state_root == a.anchor &&
+               hash_tree_root(s, block.message) == block_root &&
+               block.message.body.signed_execution_payload_bid.message ==
+                   state.latest_execution_payload_bid,
+           "anchor block mismatch");
+    Shared cache;
+    Step step(s, state, cache);
+    step.expect_block_signature(block);
+    step.settle();
+    return std::move(block.message);
+}
+
+void replay(const Args &a) {
+    auto config = read_limited(a.config, 1u << 20);
+    auto s = read_network(std::string(config.begin(), config.end()));
+    ensure(s.checks_signatures && s.slots_per_epoch && s.slot_duration_ms && s.max_payload_size &&
+               s.max_payload_size <= (64u << 20) && s.ptc_size_izar <= 4096,
+           "expected signed Izar network");
+    auto bytes = read_limited(a.state_file, 128u << 20, true);
+    const auto slot = read_slot(bytes, 40);
+    if (a.anchor_block.empty())
+        ensure(slot == 0, "expected a genesis state");
+    else
+        ensure(slot && slot % s.slots_per_epoch == 0, "expected nonzero epoch boundary anchor");
+    ensure(s.fork_at(slot / s.slots_per_epoch) == Fork::Izar, "expected Izar state");
+    // Bound simultaneous snapshots separately from the total replay length.
+    // The SSZ size is an estimate, not the heap cost of a decoded snapshot.
+    const auto capacity = std::min<usize>(256, (2ull << 30) / bytes.size());
+    auto state = load_state(s, bytes);
+    Buffer{}.swap(bytes);
+    auto anchor = checked_anchor(a, s, state);
+    ForkChoice store(s, std::move(state), anchor);
+    const auto events = schedule(a.events, s, store.genesis_ms(), slot ? slot : 1);
+
+    Execution execute;
+    NotifyForkchoice notify;
+    if (!a.engine.engine.empty()) {
+        const auto &secret = a.engine.secret;
+        ensure(fs::is_regular_file(secret) && secret.extension() != ".ssz_snappy" &&
+                   fs::file_size(secret) <= 4096,
+               "invalid Engine JWT file");
+        // Keep libcurl on loopback even if the parent process uses a proxy.
+        ensure(setenv("no_proxy", "127.0.0.1", 1) == 0 && setenv("NO_PROXY", "127.0.0.1", 1) == 0,
+               "cannot disable proxy for loopback Engine");
+        execute = engine_client(a.engine, false, &notify);
+    }
+    ValidatePayload validate = [&](const Spec &fork, const NewPayloadRequest &request) {
+        ensure(execution_hash(fork, request) == request.execution_payload.block_hash,
+               "execution block hash mismatch");
+        if (execute)
+            execute(fork, request);
+        return Verdict{Verdict::Valid};
+    };
+
+    std::ostringstream output;
+    output.exceptions(std::ios::failbit | std::ios::badbit);
+    ForkchoiceUpdate update{};
+    std::set<Root> envelopes;
+    usize remaining = 1u << 30;
+    for (const auto &event : events) {
+        store.tick(event.time_ms);
+        const auto &op = event.operation;
+        if (op == "observe") {
+            const auto tip = store.head();
+            const auto vote = store.attestation_data();
+            store.confirm_slot();
+            update = store.execution_update();
+            const auto head_slot = store.state(tip.root).slot;
+            const auto post = hash_tree_root(s, store.state(tip.root));
+            const bool last = &event == &events.back();
+            if (last) {
+                ensure(tip.root == a.block, "target block root mismatch");
+                ensure(post == a.state, "target state root mismatch");
+            }
+            const auto removed = store.prune();
+            const auto *branch = tip.status == Branch::Full    ? "full"
+                                 : tip.status == Branch::Empty ? "empty"
+                                                               : "pending";
+            output << "{\"slot\":" << event.slot << ",\"head_slot\":" << head_slot << ",\"head\":\""
+                   << hex(tip.root) << "\",\"state\":\"" << hex(post) << "\",\"branch\":\"" << branch
+                   << "\",\"index\":" << vote.index << ",\"source_epoch\":" << vote.source.epoch
+                   << ",\"target_epoch\":" << vote.target.epoch << ",\"target_root\":\""
+                   << hex(vote.target.root) << "\",\"finalized_epoch\":" << store.finalized().epoch
+                   << ",\"execution\":\"" << hex(update.head) << "\",\"safe\":\"" << hex(update.safe)
+                   << "\",\"finalized\":\"" << hex(update.finalized) << "\",\"removed\":" << removed
+                   << ",\"retained\":" << store.size() << ",\"availability\":\"assumed\""
+                   << ",\"execution_mode\":\"" << (execute ? "engine" : "assumed")
+                   << "\",\"verified\":" << std::boolalpha << last << "}\n";
+            continue;
+        }
+
+        auto raw = read_limited(event.file, std::min<usize>(s.max_payload_size, remaining), true);
+        remaining -= raw.size();
+        if (op == "block") {
+            auto block = decode<SignedBeaconBlock>(s, raw);
+            // ForkChoice accepts a known root to retry previously unknown
+            // vote targets. A replay must validate each supplied signature.
+            ensure(!store.contains(hash_tree_root(s, block.message)), "duplicate beacon block");
+            ensure(store.size() < capacity, "retained state limit exceeded");
+            store.block(block, true, validate);
+        } else if (op == "envelope") {
+            auto envelope = decode<SignedExecutionPayloadEnvelope>(s, raw);
+            ensure(envelopes.insert(envelope.message.beacon_block_root).second,
+                   "duplicate execution envelope");
+            store.envelope(envelope, true, validate);
+        } else if (op == "attestation") {
+            store.attest(decode<Attestation>(s, raw));
+        } else if (op == "payload_vote") {
+            auto vote = decode<PayloadAttestationMessage>(s, raw);
+            ensure(vote.data.slot == event.slot &&
+                       vote.data.slot == store.state(vote.data.beacon_block_root).slot,
+                   "payload vote slot mismatch");
+            store.payload_vote(vote);
+        } else {
+            auto slashing = decode<AttesterSlashing>(s, raw);
+            ensure(slashing.attestation_1.data.slot <= event.slot &&
+                       slashing.attestation_2.data.slot <= event.slot,
+                   "future slashing evidence");
+            store.slash(slashing);
+        }
+    }
+    const auto report = std::move(output).str();
+    if (notify)
+        notify(s, update);
+    std::cout << report;
+}
+} // namespace
+
+int main(int argc, char **argv) {
+    try {
+        if (argc == 2 && std::string_view(argv[1]) == "--help") {
+            std::cout << usage;
+            return 0;
+        }
+        auto args = parse(argc, argv);
+        set_threads(4);
+        replay(args);
+    } catch (const std::exception &e) {
+        std::cerr << "beacon-forks: " << e.what() << '\n';
+        return 1;
+    }
+}

@@ -29,6 +29,8 @@ ForkChoice::ForkChoice(const Spec &s, BeaconState state, const BeaconBlock &anch
     entry.justified = entry.unrealized = justified_;
     entry.timely = entry.ptc_timely = true;
     entry.payload = !split();
+    if (!split())
+        entry.payload_time = entry.state.latest_execution_payload_header.timestamp;
     const auto &bid = anchor.body.signed_execution_payload_bid.message;
     entry.execution = split() ? bid.block_hash : anchor.body.execution_payload.block_hash;
     entry.execution_parent = split() ? bid.parent_block_hash : anchor.body.execution_payload.parent_hash;
@@ -380,6 +382,11 @@ void ForkChoice::remember(const Root &root, const BeaconBlock &block, BeaconStat
     entry.timely = timely;
     entry.ptc_timely = slot() == block.slot && into_slot() < due(spec.payload_attestation_due_bps);
     entry.payload = !split();
+    if (split()) {
+        const auto &prev = entries[parent];
+        entry.inherited_time = kind == usize(Branch::Full) ? prev.payload_time : prev.inherited_time;
+    } else
+        entry.payload_time = entry.state.latest_execution_payload_header.timestamp;
     const auto &bid = block.body.signed_execution_payload_bid.message;
     entry.execution = split() ? bid.block_hash : block.body.execution_payload.block_hash;
     entry.execution_parent = split() ? bid.parent_block_hash : block.body.execution_payload.parent_hash;
@@ -431,6 +438,7 @@ void ForkChoice::envelope(const SignedExecutionPayloadEnvelope &signed_payload, 
     auto answer = execute(spec, request);
     ensure(answer.status != Verdict::Rejected, "invalid payload envelope");
     e.builder_exits = signed_payload.message.execution_requests.builder_exits.to_vec();
+    e.payload_time = request.execution_payload.timestamp;
     e.payload = true;
     e.optimistic = true;
     verdict(root, answer);
@@ -637,6 +645,38 @@ usize ForkChoice::best() {
 Tip ForkChoice::head() {
     auto i = best(), kind = status(i);
     return {entries[i].root, Branch(kind), weight(i, kind)};
+}
+ForkchoiceUpdate ForkChoice::execution_update() {
+    const auto i = best(), kind = status(i);
+    const auto &selected = entries[i];
+    ensure(spec.has(Fork::Bellatrix) && scores[i].viable[kind] && selected.root != Root{},
+           "no viable execution head");
+    auto checked_hash = [&](usize place, bool own) {
+        const auto &e = entries[place];
+        const auto &hash = !split() ? e.state.latest_execution_payload_header.block_hash
+                           : own    ? e.state.latest_execution_payload_bid.block_hash
+                                    : e.state.latest_block_hash;
+        ensure(!e.invalid && hash != Root{} && (own || !e.slot || hash == e.execution_parent),
+               "unavailable execution commitment");
+        // The parent may predate the trusted anchor. Otherwise require its
+        // actual verdict, including across any number of skipped bids.
+        const auto dependency = own ? place : prior_payload(place);
+        if (dependency != none) {
+            const auto &p = entries[dependency];
+            ensure(!p.optimistic, "optimistic execution dependency");
+            ensure(p.payload && !p.invalid && !p.bad_payload && p.execution == hash,
+                   "unavailable execution payload");
+        }
+        return hash;
+    };
+    const bool own = !split() || kind == usize(Branch::Full);
+    const auto hash = checked_hash(i, own);
+    const auto time = own ? selected.payload_time : selected.inherited_time;
+    // In particular, EL genesis may have preceded beacon genesis. A trusted
+    // ePBS checkpoint alone cannot establish the previous payload's time.
+    ensure(time.has_value(), "unknown execution payload timestamp");
+    const auto final = finalized_.epoch ? checked_hash(find(finalized_.root), !split()) : Root{};
+    return {hash, final, final, *time};
 }
 AttestationData ForkChoice::attestation_data() {
     const auto current = slot(), target_epoch = epoch(current), boundary = first(target_epoch);

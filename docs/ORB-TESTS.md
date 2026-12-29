@@ -1,6 +1,6 @@
 # Offline Orb integration checks
 
-Run the 31 core suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Each execution test launches a disposable local `eth-cpp` with its own database and temporary Engine authentication file.
+Run the 33 core suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Each execution test launches a disposable local `eth-cpp` with its own database and temporary Engine authentication file.
 
 ```sh
 make -j6 orb-tests
@@ -31,6 +31,7 @@ Use only public fixture directories. Paths are relative to the directory where y
 - `network`, `bogota_engine` and `rest` cover HTTP behavior, malformed inputs, checkpoint preservation, Engine version boundaries and read-only Beacon responses.
 - `orb_attester`, `orb_probe`, `orb_schedule`, `orb_next` and `orb_ptc` verify duties, unsigned vote preparation and altered public fixtures.
 - `attestation_data` exercises [unsigned fork-choice votes](ORB-VALIDATOR.md#unsigned-votes-for-skipped-slots) with scripted execution verdicts. `attestation_engine` repeats the signed prefix with a real Engine and checks all 32 execution hashes after restarting it.
+- `prune` compares [full and compacted stores](PRUNING.md). `branch_replay` compares all 192 [fork-choice observations](BRANCH-REPLAY.md) with the signed Orb history and checks the persisted execution branch on a disposable eth-cpp instance.
 - `orb_missed_anchor` checks `--post-block-state` recovery through missed slots using a [saved post-block state](MISSED-ANCHOR.md).
 - `archive_store` checks publication, recovery, missed slots and delayed envelopes in the [verified archive](ARCHIVE.md).
 - `ptc_prepare` checks payload timeliness votes using verified blocks, envelopes and test observations.
@@ -44,7 +45,7 @@ Use only public fixture directories. Paths are relative to the directory where y
 - `izar_envelope` [assembles execution payload envelopes](IZAR-ENVELOPE.md) from checked blocks and execution requests and verifies the archived signatures.
 - `inclusion` checks signed Izar votes, participant bits and branch anchors.
 
-The full run has 48 suites. Add the following options to the command above with the extended column capture to enable all 17 optional suites.
+The full run has 51 suites. Add the following options to the command above with the extended column capture to enable all 18 optional suites.
 
 | Option | Additional checks |
 | --- | --- |
@@ -54,7 +55,7 @@ The full run has 48 suites. Add the following options to the command above with 
 | `--columns build/columns-7814` | `column_sync` uses the [public sidecars and parent state](COLUMN-SYNC.md#public-orb-check) to reconstruct Orb blobs. An extended capture with `parent-envelope.ssz` also enables `orbit_availability` and `range_columns` for the signed blocks at slots 7813 and 7814. |
 | `--selection build/columns-8033` | `range_column_selection` checks [by-range and by-root column replies](../tests/range_column_selection.py) for a skipped bid at slot 8032 and a checked or pending envelope at 8033. |
 | `--deposit build/columns-7814` | `deposit_check` verifies [pending deposit inclusion](DEPOSIT-CHECK.md) against the same public capture and the signed child at slot 7815. |
-| `--siblings build/peer-siblings` | `orbit_siblings` replays [two signed children of slot 8113](ORB-SIBLINGS.md) and compares with the finalized checkpoint at 8128. |
+| `--siblings build/peer-siblings` | `orbit_siblings` replays [two signed children of slot 8113](ORB-SIBLINGS.md) and compares with the finalized checkpoint at 8128. With `blocks/8096.ssz`, `branch_siblings` also imports both competing branches into one store in two arrival orders. |
 
 Use the extracted consensus-spec-tests v1.7.3 tree. Blob and column tests default to the KZG setup at `.deps/c-kzg/src/trusted_setup.txt`. Override this with `--setup FILE`. The Beacon API suite verifies returned SSZ using the local `light` executable.
 
