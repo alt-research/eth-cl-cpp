@@ -1,0 +1,292 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""Offline fork-choice replay of the public 39-block Fulu/Gloas devnet."""
+import argparse
+import base64
+from hashlib import sha256
+import hmac
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import secrets
+import subprocess
+import tempfile
+from threading import Thread
+
+from backfill_cli import GLOAS_16, GLOAS_GENESIS, GLOAS_HEAD, GLOAS_STATE
+from orbit import require
+
+ZERO = "0x" + "00" * 32
+BEFORE_SHA = "1ea9c602812b892466cf2090aff78146afb260c57aac42005c29f9fc15df957b"
+EL_HASHES = "9a38d6491d8b00b9f708a8c223d1aea6eb1a05045c11b0ebdeb904c3314a9b23"
+
+
+def number(raw):
+    return int.from_bytes(raw, "little")
+
+
+def root(raw):
+    require(len(raw) == 32, "short SSZ root")
+    return "0x" + raw.hex()
+
+
+def field(raw, pos=0):
+    return raw[number(raw[pos:pos + 4]):]
+
+
+def fixture(data, blocks, envelopes):
+    # The independent slot-39 state contains both 64-entry historical
+    # vectors immediately after the fixed header. There were no missed slots.
+    before = (data / "states/before.ssz").read_bytes()
+    require(sha256(before).hexdigest() == BEFORE_SHA, "wrong devnet terminal state")
+    heads = {s: root(before[176 + s * 32:208 + s * 32]) for s in range(39)}
+    states = {s: root(before[2224 + s * 32:2256 + s * 32]) for s in range(39)}
+    heads[39], states[39] = GLOAS_HEAD, GLOAS_STATE
+    require(states[0] == GLOAS_GENESIS and heads[16] == GLOAS_16, "wrong checkpoint history")
+
+    # Fulu embeds its payload after the 32-member sync aggregate.
+    # Gloas instead puts a signed bid after the BLS changes list offset.
+    execution, hashes = {}, sha256()
+    for slot, path in blocks.items():
+        msg = field(path.read_bytes())
+        require(number(msg[:8]) == slot and root(msg[16:48]) == heads[slot - 1] and
+                root(msg[48:80]) == states[slot], f"wrong signed header at {slot}")
+        body = field(msg, 80)
+        if slot < 16:
+            payload = field(body, 320)
+        else:
+            bid = field(field(body, 324))
+            envelope = field(envelopes[slot].read_bytes())
+            payload = field(envelope)
+            require(root(envelope[16:48]) == heads[slot] and envelope[48:80] == msg[16:48] and
+                    bid[:32] == payload[:32] and bid[32:64] == msg[16:48] and
+                    bid[64:96] == payload[472:504] and number(payload[532:540]) == slot,
+                    f"wrong Gloas bid or envelope at {slot}")
+        if slot == 1:
+            execution[0] = root(payload[:32])
+        require(number(payload[404:412]) == slot and root(payload[:32]) == execution[slot - 1],
+                f"disconnected payload at {slot}")
+        execution[slot] = root(payload[472:504])
+        hashes.update(payload[472:504])
+    require(hashes.hexdigest() == EL_HASHES, "changed devnet execution commitments")
+    return heads, states, execution
+
+
+def engine_checks(tmp, invoke, heads, execution, cases):
+    secret = secrets.token_bytes(32)
+    jwt = tmp / "jwt.hex"
+    jwt.write_text(secret.hex())
+    exchange = "engine_exchangeCapabilities"
+    methods = [f"engine_newPayloadV{i}" for i in range(1, 7)]
+    methods += [f"engine_forkchoiceUpdatedV{i}" for i in range(1, 6)]
+
+    class Engine(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        disable_nagle_algorithm = True
+        timeout = 15
+
+        def log_message(self, *_):
+            pass
+
+        def do_POST(self):
+            token = self.headers.get("Authorization", "")
+            msg, _, sig = token.removeprefix("Bearer ").rpartition(".")
+            mac = base64.urlsafe_b64encode(hmac.digest(secret, msg.encode(), sha256)).rstrip(b"=")
+            if not token.startswith("Bearer ") or not hmac.compare_digest(mac, sig.encode()):
+                return self.send_error(401)
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            name, params = request["method"], request["params"]
+            self.server.calls.append((name, params))
+            fault = self.server.fault
+            if name == exchange:
+                result = self.server.methods
+            elif name == self.server.methods[0]:
+                result = dict(status="INVALID" if fault == "payload" else "VALID",
+                              latestValidHash=ZERO if fault == "hash" else params[0]["blockHash"])
+            elif name == self.server.methods[1]:
+                status = dict(status="INVALID" if fault == "fcu" else "VALID",
+                              latestValidHash=params[0]["headBlockHash"])
+                result = dict(payloadId=None, payloadStatus=status)
+            else:
+                return self.send_error(400)
+            data = json.dumps(dict(jsonrpc="2.0", id=request["id"], result=result)).encode()
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    def check(anchor, rows, fault, error=None):
+        split = anchor == 16
+        new, fcu = f"engine_newPayloadV{4 + split}", f"engine_forkchoiceUpdatedV{3 + split}"
+        server.methods, server.fault, server.calls = [new, fcu], fault, []
+        first, last = anchor or 1, rows[-1]["slot"]
+        bad = {fault: ZERO} if fault in ("head", "state") else {}
+        result = invoke(anchor, last, engine=engine, error=error, **bad)
+        calls = server.calls
+        count = 1 if fault in ("payload", "hash") else len(rows)
+        update = fault in ("", "fcu")
+        require([name for name, _ in calls] == [exchange] + [new] * count + [fcu] * update and
+                calls[0][1] == [methods], f"wrong Engine trace for {anchor} {fault}")
+        for slot, (_, params) in enumerate(calls[1:1 + count], first):
+            block, hashes, parent, requests = params
+            require(block["blockHash"] == execution[slot] and block["blockNumber"] == hex(slot) and
+                    block["parentHash"] == execution[slot - 1] and parent == heads[slot - 1] and
+                    isinstance(hashes, list) and isinstance(requests, list) and
+                    ("blockAccessList" in block) == ("slotNumber" in block) == split and
+                    (not split or block["slotNumber"] == hex(slot)), f"wrong payload {slot}")
+        if update:
+            state = dict(headBlockHash=execution[last], safeBlockHash=rows[-1]["safe"],
+                         finalizedBlockHash=rows[-1]["finalized"])
+            require(calls[-1][1] == [state, None] + [None] * split, f"wrong fork choice at {last}")
+        if not error:
+            require(result == [dict(row, execution_mode="engine") for row in rows], "Engine changed heads")
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Engine) as server:
+        engine = ("--engine", f"http://127.0.0.1:{server.server_port}", "--jwt", jwt)
+        worker = Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        worker.start()
+        try:
+            for anchor, rows in cases:
+                check(anchor, rows, "")
+                if anchor:
+                    for fault, error in (("payload", "execution engine did not return VALID"),
+                                         ("hash", "engine hash mismatch"),
+                                         ("head", "target block root mismatch"),
+                                         ("state", "target state root mismatch"),
+                                         ("fcu", "execution engine rejected fork choice")):
+                        check(anchor, rows[:2], fault, error)
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def run(args, tmp):
+    data = args.devnet.resolve()
+    config = data / "config.yaml"
+    blocks = {s: data / f"blocks/{s:08}.ssz" for s in range(1, 40)}
+    envelopes = {s: data / f"envelopes/{s}.ssz" for s in range(16, 40)}
+    heads, states, execution = fixture(data, blocks, envelopes)
+    slots = {value: slot for slot, value in heads.items()}
+    checkpoints = {0: data / "states/start.ssz"}
+    for slot in (8, 16):
+        # The linear transition handles the fork activation. Each fork-choice
+        # run is confined to the schema of its authenticated starting state.
+        checkpoints[slot] = tmp / f"state-{slot}.ssz"
+        cmd = [args.beacon, "blocks", "--config", config, "--threads", "3", "--quiet",
+               "--state-root", states[0], "--target-root", heads[slot], "--payload-dir",
+               data / "envelopes", "--out", checkpoints[slot], checkpoints[0],
+               *(blocks[s] for s in range(1, slot + 1))]
+        lines = subprocess.check_output(cmd, text=True, timeout=60).splitlines()
+        require("state_root " + states[slot] in lines and "block_root " + heads[slot] in lines,
+                f"wrong checkpoint at {slot}")
+
+    def schedule(anchor, end):
+        lines = []
+        for s in range(anchor or 1, end + 1):
+            if s != anchor:
+                lines.append(f"{s} 0 block {blocks[s]}")
+            if s in envelopes:
+                lines.append(f"{s} 1 envelope {envelopes[s]}")
+            lines.append(f"{s} 2 observe")
+        return lines
+
+    def invoke(anchor, end, *, lines=None, proof=None, head=None, state=None, error=None,
+               availability=("--assume-available",), engine=("--assume-valid",)):
+        events = tmp / "events"
+        events.write_text("\n".join(schedule(anchor, end) if lines is None else lines) + "\n")
+        start = (["--anchor-state-root", states[anchor], "--anchor-block", proof or blocks[anchor]]
+                 if anchor else ["--genesis-state-root", states[0]])
+        cmd = [args.forks, "--config", config, *start, "--events", events, "--target-block-root",
+               head or heads[end], "--target-state-root", state or states[end], *availability,
+               *engine, checkpoints[anchor]]
+        result = subprocess.run(cmd, text=True, capture_output=True, timeout=60)
+        require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, result.stderr)
+        if error is not None:
+            require(result.returncode == 1 and not result.stdout and
+                    result.stderr.startswith("beacon-forks: ") and error in result.stderr,
+                    f"expected rejection {error!r}, got {result}")
+            return
+        require(result.returncode == 0, result.stderr)
+        return [json.loads(line) for line in result.stdout.splitlines()]
+
+    def check(anchor, end):
+        rows = invoke(anchor, end)
+        first = anchor or 1
+        require(len(rows) == end - first + 1, "missing slot observation")
+        split = anchor == 16
+        # A checkpoint is the trusted finality floor. Pre-ePBS labels name
+        # the block's own payload. Gloas labels name its signed bid parent.
+        def label(slot):
+            return execution[slot - int(split)] if slot else ZERO
+
+        for slot, row in enumerate(rows, first):
+            confirmed = slots[row["confirmed"]]
+            require(anchor <= confirmed <= max(anchor, slot - 1),
+                    f"confirmation outside known ancestry at {slot}")
+            epoch = slot // 8
+            expected = dict(slot=slot, head_slot=slot, head=heads[slot], state=states[slot],
+                            branch="full" if split else "pending", index=0,
+                            source_epoch=(0, 0, 0, 2, 3)[epoch], target_epoch=epoch,
+                            target_root=heads[8 * epoch], finalized_epoch=anchor // 8,
+                            execution=execution[slot], confirmed=heads[confirmed], safe=label(confirmed),
+                            finalized=label(anchor), removed=0, retained=slot - anchor + 1,
+                            availability="assumed", execution_mode="assumed", verified=slot == end)
+            require(row == expected and all(type(row[k]) is type(v) for k, v in expected.items()),
+                    f"observation {slot} differs: {row!r}, expected {expected!r}")
+        require(slots[rows[-1]["confirmed"]] > anchor, "confirmation did not advance")
+        return rows
+
+    fulu, resumed, gloas = check(0, 15), check(8, 15), check(16, 39)
+    engine_checks(tmp, invoke, heads, execution, [(0, fulu), (8, resumed), (16, gloas)])
+    require(fulu[-1]["head"] == resumed[-1]["head"] and gloas[0]["finalized"] == fulu[-1]["execution"],
+            "checkpoint replay broke the execution chain")
+    require(invoke(8, 8) == [dict(resumed[0], verified=True)], "wrong Fulu anchor observation")
+    initial = schedule(16, 16)
+    # Without 17's envelope its Empty branch inherits the checked payload
+    # from 16. If the block itself is delayed, the vote supports Full 16.
+    empty = invoke(16, 17, lines=[*initial, f"17 0 block {blocks[17]}", "17 2 observe"])
+    require(empty == [gloas[0], dict(gloas[1], branch="empty", execution=execution[16], verified=True)],
+            "wrong Empty selection at 17")
+    missed = invoke(16, 17, lines=[*initial, "17 2 observe"], head=heads[16], state=states[16])
+    require(missed == [gloas[0], dict(gloas[0], slot=17, index=1, verified=True)],
+            "wrong Full selection after a missed slot")
+
+    def corrupt(path):
+        raw = bytearray(path.read_bytes())
+        raw[4] ^= 1  # First byte of the BLS signature, leaving the message unchanged.
+        bad = tmp / "bad-signature.ssz"
+        bad.write_bytes(raw)
+        return bad
+
+    for anchor, slot in ((0, 1), (16, 17)):
+        bad = corrupt(blocks[slot])
+        lines = [line.replace(str(blocks[slot]), str(bad)) for line in schedule(anchor, slot)]
+        invoke(anchor, slot, lines=lines, error="invalid BLS signature")
+    for anchor in (8, 16):
+        invoke(anchor, anchor, proof=corrupt(blocks[anchor]), error="invalid BLS signature")
+        invoke(anchor, anchor, proof=blocks[anchor + 1], error="anchor block mismatch")
+        invoke(anchor, anchor, availability=("--require-columns", config, "--column-dir", tmp),
+               error="--require-columns requires Izar")
+    invoke(16, 16, lines=[f"16 1 envelope {corrupt(envelopes[16])}", initial[1]],
+           error="invalid BLS signature")
+    invoke(16, 16, lines=initial[1:], error="unknown execution payload timestamp")
+    invoke(16, 16, lines=[f"16 0 envelope {envelopes[17]}", initial[1]], error="future execution envelope")
+    invoke(0, 16, error="event outside fixed fork")
+    invoke(0, 1, lines=[f"1 0 block {blocks[16]}", "1 1 observe"], error="block outside fixed fork")
+    invoke(16, 17, lines=[*initial, f"17 0 block {blocks[15]}", "17 1 observe"],
+           error="block outside fixed fork")
+    invoke(0, 1, lines=[f"1 0 envelope {envelopes[16]}", "1 1 observe"],
+           error="envelope requires Gloas or Izar")
+    invoke(0, 15, head=heads[14], error="target block root mismatch")
+    invoke(16, 39, state=states[38], error="target state root mismatch")
+    print("Verified Fulu 1..15 and restart at 8, Gloas 16..39, Empty and missed slots, signatures, "
+          "fork bounds and mock Engine V4/V5 with terminal FCU V3/V4")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("forks", type=Path)
+    parser.add_argument("beacon", type=Path)
+    parser.add_argument("devnet", type=Path)
+    with tempfile.TemporaryDirectory() as folder:
+        run(parser.parse_args(), Path(folder))
