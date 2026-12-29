@@ -13,7 +13,8 @@ import time
 
 TESTS = Path(__file__).resolve().parents[1] / "tests"
 CPUS = os.cpu_count() or 1
-NATIVE = {"archive_req": "archive-req-test", "range_sync": "range-sync-test"}
+NATIVE = {"archive_req": "archive-req-test", "range_sync": "range-sync-test",
+          "light_req": "light-req-test"}
 
 
 def suites(args):
@@ -58,17 +59,33 @@ def suites(args):
         for name, argv in tasks:
             if name in ("izar_proposal", "ptc_pool"):
                 argv.extend(["--vectors", args.vectors])
-    for name in ("build_columns", "recover_columns"):
-        if args.vectors or name in (args.only or ()):
+    selected = set(args.only or ())
+    minimal = args.vectors and args.vectors / "minimal"
+    if args.vectors or "light_req" in selected:
+        tasks.append(("light_req", [minimal, args.devnet]))
+    if args.vectors or "range_light" in selected:
+        tasks.append(("range_light", [args.build, args.devnet, minimal,
+                                      *(["--cache", args.cache] if args.cache else [])]))
+    for name in ("column_responder", "build_columns", "recover_columns"):
+        if args.vectors or name in selected:
             binary = args.build / (name.replace("_", "-") + "-test")
-            tasks.insert(1, (name, [binary, "--vectors", args.vectors, "--setup", args.setup,
-                                    "--threads", jobs]))
-    if args.bogota or "build_payload" in (args.only or ()):
+            argv = [binary, "--vectors", args.vectors, "--setup", args.setup]
+            if name != "column_responder":
+                argv.extend(["--threads", jobs])
+            tasks.insert(1, (name, argv))
+    if args.columns or "column_sync" in selected:
+        tasks.insert(2, ("column_sync", [args.build / "column-sync", "--cache", args.cache,
+                                        "--columns", args.columns, "--setup", args.setup]))
+    if args.siblings or "orbit_siblings" in selected:
+        tasks.append(("orbit_siblings", [beacon, "--cache", args.siblings, "--jobs", jobs]))
+    if args.bogota or "build_payload" in selected:
         tasks.append(("build_payload", [beacon, args.build / "build-payload",
                                         args.execution, *cache, "--proposal", args.build / "izar-proposal"]))
-    if args.blob_fixture or "build_blob" in (args.only or ()):
-        tasks.append(("build_blob", [args.build / "build-blob-test", args.execution,
-                                     "--fixture", args.blob_fixture, "--setup", args.setup]))
+    for name in ("build_blob", "get_blobs"):
+        if args.blob_fixture or name in selected:
+            binary = args.build / (name.replace("_", "-") + "-test")
+            tasks.append((name, [binary, args.execution, "--fixture", args.blob_fixture,
+                                 "--setup", args.setup]))
     if args.only:
         missing = set(args.only).difference(name for name, _ in tasks)
         if missing:
@@ -77,21 +94,25 @@ def suites(args):
     for name, argv in tasks:
         if None in argv:
             raise ValueError(f"{name} is missing a required fixture or executable argument")
-        for flag in ("cache", "devnet", "snapshot", "ptc", "next", "vectors"):
+        for flag in ("cache", "devnet", "snapshot", "ptc", "next", "vectors", "columns", "siblings"):
             path = getattr(args, flag)
             if path in argv and not path.is_dir():
                 raise ValueError(f"{name} needs --{flag} directory {path}")
+        if name in ("light_req", "range_light") and not minimal.is_dir():
+            raise ValueError(f"{name} needs directory {minimal}")
         if name in NATIVE:
             bins = [args.build / NATIVE[name]]
+        elif name == "range_light":
+            bins = [beacon, args.build / "range-sync"]
         elif name in ("proposal_cli", "izar_envelope"):
             bins = argv[:2]
         elif name == "build_payload":
             bins = [*argv[:2], args.build / "izar-proposal"]
-        elif name in ("build_columns", "recover_columns"):
+        elif name in ("build_columns", "recover_columns", "column_responder", "column_sync"):
             bins = [argv[0]]
             if not args.setup.is_file():
                 raise ValueError(f"{name} needs file {args.setup}")
-        elif name == "build_blob":
+        elif name in ("build_blob", "get_blobs"):
             bins = [argv[0]]
             for path in (args.blob_fixture, args.setup):
                 if not path.is_file():
@@ -184,10 +205,12 @@ def main():
     parser.add_argument("--build", type=Path, default=Path("build"), help="C++ executable directory")
     parser.add_argument("--cache", type=Path, help="cached Orb 1–322 inputs and EL genesis")
     parser.add_argument("--execution", type=Path, help="Orbit-capable eth-cpp binary")
-    parser.add_argument("--vectors", type=Path, help="add signed column, proposal and PTC fixtures")
+    parser.add_argument("--vectors", type=Path, help="add column, light client, proposal and PTC fixtures")
+    parser.add_argument("--columns", type=Path, help="public Orb slot 7814 data column capture")
+    parser.add_argument("--siblings", type=Path, help="public Orb 8096–8128 sibling branch capture")
     parser.add_argument("--libp2p", type=Path, help="interpose the independent Go test transport")
     parser.add_argument("--bogota", action="store_true", help="add the V6 payload construction suite")
-    parser.add_argument("--blob-fixture", type=Path, help="add the V6 blob suite using this pinned JSON")
+    parser.add_argument("--blob-fixture", type=Path, help="add build and retrieval suites using this pinned JSON")
     parser.add_argument("--setup", type=Path, default=Path(".deps/c-kzg/src/trusted_setup.txt"),
                         help="KZG setup for the V6 blob suite")
     parser.add_argument("--snapshot", type=Path, help="public orb_snapshot.py directory")

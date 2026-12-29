@@ -41,9 +41,17 @@ Use only public fixture directories. Paths are relative to the directory where y
 - `izar_envelope` [assembles execution payload envelopes](IZAR-ENVELOPE.md) from checked blocks and execution requests and verifies the archived signatures.
 - `inclusion` checks signed Izar votes, participant bits and branch anchors.
 
-Two extra suites require a Bogota-capable `eth-cpp`. Append `--bogota` for `build_payload` and `--blob-fixture ../eth-c++/tests/blob.json` for `build_blob`. The latter checks a [pinned public transaction and the entire bundle](BUILD-PAYLOAD.md#blob-fixture) against the local Engine on disposable chain 31337. It uses the KZG setup at `.deps/c-kzg/src/trusted_setup.txt` unless you pass `--setup FILE`.
+The full run has 33 suites. Add the following options to the command above to enable the other ten.
 
-Pass `--vectors ../eth-cl-refs/vectors/tests` to run two more suites, [column production](BUILD-COLUMNS.md) and [column recovery](RECOVER-COLUMNS.md). This option also adds signed proposer and PTC vectors to the corresponding core suites. Use the extracted consensus-spec-tests v1.7.3 tree and the pinned KZG setup. The Beacon API suite checks returned SSZ using the local `light` verifier.
+| Option | Additional checks |
+| --- | --- |
+| `--bogota` | `build_payload` checks V6 payload construction with a Bogota-capable eth-cpp. |
+| `--blob-fixture ../eth-c++/tests/blob.json` | `build_blob` checks the [complete bundle](BUILD-PAYLOAD.md#blob-fixture) for a pinned transaction on disposable chain 31337. `get_blobs` checks [Engine retrieval](GET-BLOBS.md). |
+| `--vectors ../eth-cl-refs/vectors/tests` | `build_columns`, `recover_columns` and `column_responder` cover [production](BUILD-COLUMNS.md), [recovery](RECOVER-COLUMNS.md) and [serving](COLUMN-RESPONDER.md). `light_req` and `range_light` check the four [light client protocols](LIGHT-REQ.md) and stream negotiation. This also enables signed proposer and PTC vectors. |
+| `--columns build/columns-7814` | `column_sync` uses the [public sidecars and parent state](COLUMN-SYNC.md#public-orb-check) to reconstruct Orb blobs. |
+| `--siblings build/peer-siblings` | `orbit_siblings` replays [two signed children of slot 8113](ORB-SIBLINGS.md) and compares with the finalized checkpoint at 8128. |
+
+Use the extracted consensus-spec-tests v1.7.3 tree. Blob and column tests default to the KZG setup at `.deps/c-kzg/src/trusted_setup.txt`. Override this with `--setup FILE`. The Beacon API suite verifies returned SSZ using the local `light` executable.
 
 Focused runs require only the chosen executables and inputs. For example, to check the range client and responder with no execution server or validator captures, run
 

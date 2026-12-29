@@ -103,6 +103,8 @@ The [attester guide](docs/ORB-VALIDATOR.md) covers read-only checks, repeatable 
 
 Use the [parallel offline checks](docs/ORB-TESTS.md) for repeated testing with saved public inputs and a local eth-cpp. The [inclusion check](docs/ORB-VALIDATOR.md#verify-inclusion-without-a-key) verifies an Izar vote against a public key, parent state and branch tip. Offline tests also cover [PTC voting](docs/PTC.md), [proposer attestation selection](docs/IZAR-POOL.md), [unsigned block assembly](docs/IZAR-PROPOSAL.md) and [Bogota execution payload construction](docs/BUILD-PAYLOAD.md). The [self-build path](docs/SELF-BUILD.md) connects the Engine to the [unsigned proposal CLI](docs/PROPOSAL-CLI.md).
 
+The [signed sibling regression](docs/ORB-SIBLINGS.md) exercises both lookup modes on a real Orb fork. The [range peer](docs/RANGE-CLI.md) serves blocks by head and can serve [light client updates](docs/LIGHT-REQ.md) from a checked branch. Data availability tests cover [Engine blob retrieval](docs/GET-BLOBS.md) and [column recovery from peer responses](docs/COLUMN-SYNC.md).
+
 ## Verify light-client updates
 
 ```sh
