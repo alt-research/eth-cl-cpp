@@ -206,8 +206,12 @@ def run(args, tmp):
           flush=True)
     if not args.execution:
         return
+    paired(args, tmp, invoke, events, canonical)
 
-    spec = cache / "execution/genesis-spec.json"
+
+def paired(args, tmp, invoke, events, canonical):
+    two = events[:6]
+    spec = args.cache.resolve() / "execution/genesis-spec.json"
     require(sha256(spec.read_bytes()).hexdigest() == GENESIS_SHA, "wrong execution genesis")
     database = tmp / "database"
 

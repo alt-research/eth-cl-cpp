@@ -2,12 +2,16 @@
 #include "cl/column_subset.hpp"
 #include "cl/execution.hpp"
 #include "cl/fork_choice.hpp"
+#include "cl/gossip.hpp"
 #include <charconv>
 #include <cstdlib>
+#include <deque>
 #include <fstream>
 #include <iostream>
 #include <set>
 #include <sstream>
+#include <type_traits>
+#include <variant>
 
 using namespace cl;
 namespace {
@@ -22,7 +26,13 @@ constexpr auto usage = R"(beacon-forks --config FILE --events FILE
 Replay signed events in receipt order within one Fulu, Gloas, Heze or Izar fork.
 Each line contains
   SLOT OFFSET_MS block|envelope|attestation|payload_vote|slashing SSZ_FILE
+  SLOT OFFSET_MS gossip TOPIC SSZ_SNAPPY_FILE
   SLOT OFFSET_MS observe
+Gossip requires a full /eth2/.../ssz_snappy topic and one raw Snappy block.
+Use beacon_block, execution_payload, beacon_attestation_<subnet>, beacon_aggregate_and_proof,
+attester_slashing or payload_attestation_message. Ignored messages fail replay.
+Current-slot attestation gossip counts from the next logged slot only.
+Use a raw envelope event for a missed boundary's earlier anchor.
 Start at slot 1 for Fulu or Izar genesis, or at a trusted epoch boundary
 block's slot with its signed block and post-state. Gloas and Heze require a checkpoint.
 Use --hegota-devnet-0 only for legacy Heze registration encodings on that devnet.
@@ -134,25 +144,57 @@ Args parse(int argc, char **argv) {
     return a;
 }
 
-Buffer read_limited(const fs::path &path, usize limit, bool ssz = false) {
+std::pair<std::ifstream, usize> open_limited(const fs::path &path, usize limit) {
     ensure(fs::is_regular_file(path), "expected regular input file");
     std::ifstream input(path, std::ios::binary | std::ios::ate);
     auto size = input.tellg();
     ensure(size > 0 && u64(size) <= limit, "empty or oversized input file");
-    Buffer bytes(static_cast<usize>(size));
-    ensure(bool(input.seekg(0).read(reinterpret_cast<char *>(bytes.data()), size)), "input read failed");
+    input.seekg(0);
+    return {std::move(input), static_cast<usize>(size)};
+}
+Buffer read_limited(const fs::path &path, usize limit, bool ssz = false) {
+    auto [input, size] = open_limited(path, limit);
+    Buffer bytes(size);
+    ensure(bool(input.read(reinterpret_cast<char *>(bytes.data()), size)), "input read failed");
     if (ssz && path.extension() == ".ssz_snappy")
         return unsnappy(bytes, limit);
     return bytes;
 }
 
+// Reserve the larger of wire and decoded sizes before decoding or updating
+// gossip's seen sets. Keep the exact prefix checked here for the full decoder.
+Buffer read_gossip(const fs::path &path, usize limit, usize &remaining) {
+    auto [input, size] = open_limited(path, std::min(remaining, 32 + limit + limit / 6));
+    Bytes<5> prefix;
+    usize used = 0;
+    u64 plain = 0;
+    for (;;) {
+        ensure(used < prefix.size(), "Snappy length overflow");
+        ensure(used < size, "short Snappy input");
+        const int byte = input.get();
+        ensure(byte >= 0, "input read failed");
+        plain |= u64(byte & 127) << (7 * used);
+        prefix[used++] = u8(byte);
+        if (byte < 128)
+            break;
+    }
+    ensure(plain && plain <= limit && plain <= remaining && plain <= size * 64, "invalid Snappy length");
+    remaining -= std::max(size, usize(plain));
+    Buffer bytes(size);
+    std::copy_n(prefix.begin(), used, bytes.begin());
+    ensure(bool(input.read(reinterpret_cast<char *>(bytes.data() + used), size - used)),
+           "input read failed");
+    return bytes;
+}
+
 struct Event {
     u64 slot, time_ms;
-    std::string operation;
+    std::string operation, topic;
     fs::path file;
 };
 // Check the complete sequence and all receipt times before contacting an Engine.
-std::vector<Event> schedule(const fs::path &file, const Spec &s, u64 origin, u64 first) {
+std::vector<Event> schedule(const fs::path &file, const Spec &s, const Root &genesis, u64 origin,
+                            u64 first) {
     auto bytes = read_limited(file, 8u << 20);
     std::istringstream input(std::string(bytes.begin(), bytes.end()));
     std::vector<Event> events;
@@ -161,7 +203,7 @@ std::vector<Event> schedule(const fs::path &file, const Spec &s, u64 origin, u64
         ensure(events.size() < 65536 && line.size() <= 4096 && line.find('\0') == line.npos,
                "invalid or oversized event log");
         std::istringstream row(line);
-        std::string slot, offset, op, path, extra;
+        std::string slot, offset, op, topic, path, extra;
         ensure(bool(row >> slot >> offset >> op), "incomplete event line");
         const auto n = number(slot, "invalid event slot");
         const auto ms = number(offset, "invalid event offset");
@@ -174,7 +216,16 @@ std::vector<Event> schedule(const fs::path &file, const Spec &s, u64 origin, u64
         previous = time;
         if (op == "observe")
             expected = add(expected, 1);
-        else {
+        else if (op == "gossip") {
+            ensure(bool(row >> topic >> path), "expected gossip topic and Snappy file");
+            const auto parsed = wire::Topic::parse(topic);
+            using wire::Kind;
+            ensure(parsed.kind == Kind::Block || parsed.kind == Kind::Payload ||
+                       parsed.kind == Kind::Vote || parsed.kind == Kind::Aggregate ||
+                       parsed.kind == Kind::AttesterSlashing || parsed.kind == Kind::PayloadVote,
+                   "unsupported branch gossip topic");
+            parsed.validate(s, n / s.slots_per_epoch, genesis);
+        } else {
             ensure(op == "block" || op == "envelope" || op == "attestation" || op == "payload_vote" ||
                        op == "slashing",
                    "unknown event operation");
@@ -183,7 +234,7 @@ std::vector<Event> schedule(const fs::path &file, const Spec &s, u64 origin, u64
             ensure(bool(row >> path), "missing event SSZ file");
         }
         ensure(!(row >> extra), "unexpected event fields");
-        events.push_back({n, time, std::move(op), path});
+        events.push_back({n, time, std::move(op), std::move(topic), path});
     }
     ensure(input.eof() && !input.bad() && !events.empty() && events.back().operation == "observe",
            "missing terminal observation");
@@ -218,6 +269,71 @@ SignedExecutionPayloadEnvelope read_envelope(const Spec &s, View raw, u64 curren
            "future execution envelope");
     return decode<SignedExecutionPayloadEnvelope>(s, raw);
 }
+
+wire::GossipObject read_event(const Spec &s, const Event &event, Gossip &gossip, usize &remaining) {
+    if (!event.topic.empty()) {
+        auto raw = read_gossip(event.file, s.max_payload_size, remaining);
+        gossip.time_ms(event.time_ms);
+        try {
+            auto packet = gossip.receive(event.slot / s.slots_per_epoch, event.topic, raw);
+            if (auto *proof = std::get_if<SignedAggregateAndProof>(&packet.object))
+                return std::move(proof->message.aggregate);
+            return std::move(packet.object);
+        } catch (const Ignore &e) {
+            throw Invalid(std::string("gossip ignored: ") + e.what());
+        }
+    }
+    auto raw = read_limited(event.file, std::min<usize>(s.max_payload_size, remaining), true);
+    remaining -= raw.size();
+    const auto &op = event.operation;
+    if (op == "block")
+        return read_block(s, raw, event.slot);
+    if (op == "envelope")
+        return read_envelope(s, raw, event.slot);
+    if (op == "attestation") {
+        fixed_slot(s, raw, sizeof(u32), "attestation outside fixed fork");
+        return decode<Attestation>(s, raw);
+    }
+    if (op == "payload_vote") {
+        fixed_slot(s, raw, sizeof(u64) + sizeof(Root), "payload vote outside fixed fork");
+        return decode<PayloadAttestationMessage>(s, raw);
+    }
+    // Each IndexedAttestation begins with its attesting_indices offset.
+    ensure(op == "slashing", "unknown event operation");
+    for (usize at : {usize(0), sizeof(u32)})
+        fixed_slot(s, raw, usize(offset_at(raw, at)) + sizeof(u32), "slashing outside fixed fork");
+    return decode<AttesterSlashing>(s, raw);
+}
+
+// Gossip checks signatures and subnet/aggregator duties at receipt. Fork
+// choice checks the target branch and signatures when a vote becomes eligible.
+// Keep signed values, never references or store indices that prune can move.
+class PendingVotes {
+    using Vote = std::variant<SingleAttestation, Attestation>;
+    std::deque<Vote> votes;
+    usize bytes = 0;
+
+  public:
+    template <class T> void receive(ForkChoice &store, const T &vote) {
+        if (vote.data.slot < store.slot())
+            return store.attest(vote);
+        ensure(vote.data.slot == store.slot(), "future gossip attestation");
+        usize size = sizeof(Vote);
+        if constexpr (std::is_same_v<T, Attestation>)
+            size += vote.aggregation_bits.bytes.size() + vote.committee_bits.bytes.size() +
+                    vote.pq_signatures.size() * sizeof(PqSignature);
+        ensure(votes.size() < 4096 && size <= (16u << 20) - bytes,
+               "pending gossip attestation limit exceeded");
+        votes.emplace_back(vote);
+        bytes += size;
+    }
+    void apply(ForkChoice &store) {
+        for (const auto &vote : votes)
+            std::visit([&](const auto &a) { store.attest(a); }, vote);
+        votes.clear();
+        bytes = 0;
+    }
+};
 
 BeaconBlock checked_anchor(const Args &a, const Spec &s, BeaconState &state, const Root &expected) {
     const bool genesis = a.anchor_block.empty();
@@ -345,9 +461,11 @@ void replay(const Args &a) {
     const auto capacity = std::min<usize>(256, (2ull << 30) / snapshot_size - (post ? 1 : 0));
     auto anchor = checked_anchor(a, s, post ? *post : state,
                                  post ? state.latest_block_header.state_root : a.anchor);
+    const auto genesis = state.genesis_validators_root;
     ForkChoice store = post ? ForkChoice(s, std::move(state), anchor, std::move(*post))
                             : ForkChoice(s, std::move(state), anchor);
-    const auto events = schedule(a.events, s, store.genesis_ms(), slot ? slot : 1);
+    const auto events = schedule(a.events, s, genesis, store.genesis_ms(), slot ? slot : 1);
+    Gossip gossip(store);
 
     std::optional<Kzg> kzg;
     if (!a.setup.empty()) {
@@ -396,8 +514,12 @@ void replay(const Args &a) {
         if (slot)
             embedded(s, fulu_request(s, anchor));
     }
+    PendingVotes pending;
     for (const auto &event : events) {
+        const auto before = store.slot();
         store.tick(event.time_ms);
+        if (store.slot() != before)
+            pending.apply(store);
         const auto &op = event.operation;
         if (op == "observe") {
             const auto tip = store.head();
@@ -433,48 +555,57 @@ void replay(const Args &a) {
             continue;
         }
 
-        auto raw = read_limited(event.file, std::min<usize>(s.max_payload_size, remaining), true);
-        remaining -= raw.size();
-        if (op == "block") {
-            auto block = read_block(s, raw, event.slot);
-            ensure(a.post_block.empty() || block.message.slot > slot,
+        // Gossip validates the packet. Only this common path mutates fork
+        // choice and submits payloads. Preserve the object's own fork and
+        // slot bounds even within the gossip clock disparity allowance.
+        const auto object = read_event(s, event, gossip, remaining);
+        auto same_fork = [&](u64 at) { return s.fork_at(at / s.slots_per_epoch) == s.fork; };
+        if (const auto *block = std::get_if<SignedBeaconBlock>(&object)) {
+            ensure(same_fork(block->message.slot), "block outside fixed fork");
+            ensure(block->message.slot <= event.slot, "future beacon block");
+            ensure(a.post_block.empty() || block->message.slot > slot,
                    "block conflicts with trusted missed slots");
             // ForkChoice accepts a known root to retry previously unknown
             // vote targets. A replay must validate each supplied signature.
-            ensure(!store.contains(hash_tree_root(s, block.message)), "duplicate beacon block");
+            ensure(!store.contains(hash_tree_root(s, block->message)), "duplicate beacon block");
             ensure(store.size() < capacity, "retained state limit exceeded");
-            store.block(block, true, embedded);
-        } else if (op == "envelope") {
-            auto envelope = read_envelope(s, raw, event.slot);
-            const auto id = envelope.message.beacon_block_root;
+            store.block(*block, true, embedded);
+        } else if (const auto *envelope = std::get_if<SignedExecutionPayloadEnvelope>(&object)) {
+            const auto at = envelope->message.payload.slot_number;
+            ensure(same_fork(at), "envelope outside fixed fork");
+            ensure(at <= event.slot, "future execution envelope");
+            const auto id = envelope->message.beacon_block_root;
             ensure(envelopes.insert(id).second, "duplicate execution envelope");
             // ForkChoice authenticates the envelope before this synchronous callback.
             // Look up this branch's bid only here, never across a prune operation.
-            store.envelope(envelope, true, [&, id](const Spec &fork, const NewPayloadRequest &request) {
+            store.envelope(*envelope, true, [&, id](const Spec &fork, const NewPayloadRequest &request) {
                 return validate(fork, request, &id);
             });
-        } else if (op == "attestation") {
-            // AttestationData follows the aggregation_bits offset.
-            fixed_slot(s, raw, sizeof(u32), "attestation outside fixed fork");
-            store.attest(decode<Attestation>(s, raw));
-        } else if (op == "payload_vote") {
-            fixed_slot(s, raw, sizeof(u64) + sizeof(Root), "payload vote outside fixed fork");
-            auto vote = decode<PayloadAttestationMessage>(s, raw);
-            ensure(vote.data.slot == event.slot &&
-                       vote.data.slot == store.state(vote.data.beacon_block_root).slot,
+        } else if (const auto *single = std::get_if<SingleAttestation>(&object)) {
+            ensure(same_fork(single->data.slot), "attestation outside fixed fork");
+            pending.receive(store, *single);
+        } else if (const auto *attestation = std::get_if<Attestation>(&object)) {
+            ensure(same_fork(attestation->data.slot), "attestation outside fixed fork");
+            if (event.topic.empty())
+                store.attest(*attestation);
+            else
+                pending.receive(store, *attestation);
+        } else if (const auto *vote = std::get_if<PayloadAttestationMessage>(&object)) {
+            ensure(same_fork(vote->data.slot), "payload vote outside fixed fork");
+            ensure(vote->data.slot == event.slot &&
+                       vote->data.slot == store.state(vote->data.beacon_block_root).slot,
                    "payload vote slot mismatch");
-            store.payload_vote(vote);
-        } else {
-            // Each IndexedAttestation begins with its attesting_indices offset.
-            for (usize at : {usize(0), sizeof(u32)})
-                fixed_slot(s, raw, usize(offset_at(raw, at)) + sizeof(u32),
-                           "slashing outside fixed fork");
-            auto slashing = decode<AttesterSlashing>(s, raw);
-            ensure(slashing.attestation_1.data.slot <= event.slot &&
-                       slashing.attestation_2.data.slot <= event.slot,
+            store.payload_vote(*vote);
+        } else if (const auto *slashing = std::get_if<AttesterSlashing>(&object)) {
+            ensure(same_fork(slashing->attestation_1.data.slot) &&
+                       same_fork(slashing->attestation_2.data.slot),
+                   "slashing outside fixed fork");
+            ensure(slashing->attestation_1.data.slot <= event.slot &&
+                       slashing->attestation_2.data.slot <= event.slot,
                    "future slashing evidence");
-            store.slash(slashing);
-        }
+            store.slash(*slashing);
+        } else
+            throw Invalid("unsupported branch gossip topic");
     }
     const auto report = std::move(output).str();
     if (notify)

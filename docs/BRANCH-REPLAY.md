@@ -36,7 +36,7 @@ Start the log at the boundary slot. On Gloas and later forks, supply the earlier
 
 ## Event log
 
-Each line has a decimal receipt slot, milliseconds into the slot, and an operation. Times must be nondecreasing. Every slot ends with exactly one `observe`, including missed slots. A block can arrive after its own slot. All other operations require one unquoted SSZ path, absolute or relative to the working directory. Paths cannot contain whitespace. The `.ssz_snappy` extension selects raw Snappy compression.
+Each line has a decimal receipt slot, milliseconds into the slot, and an operation. Times must be nondecreasing. Every slot ends with exactly one `observe`, including missed slots. A block can arrive after its own slot. Every operation except `observe` ends with one unquoted file path, absolute or relative to the working directory. Paths cannot contain whitespace. The `.ssz_snappy` extension selects raw Snappy compression for direct SSZ inputs. Gossip packets always use raw Snappy.
 
 | Operation | Input |
 | --- | --- |
@@ -45,9 +45,40 @@ Each line has a decimal receipt slot, milliseconds into the slot, and an operati
 | `attestation` | Aggregate attestation received after its data slot |
 | `payload_vote` | Signed payload attestation message for the receipt slot |
 | `slashing` | Attester slashing |
+| `gossip` | Full topic name followed by a file containing one compressed SSZ message |
 | `observe` | No file. Record selected head, unsigned vote and execution labels |
 
 The log accepts at most 8 MiB, 65,536 events, 4,096 bytes per line and 8,192 consecutive slots. Decoded event inputs and column responses share a 1 GiB budget. Each input state is limited to 128 MiB. For the retained entry limit, divide 2 GiB by the larger input state size, reserve one entry for a missed boundary if applicable, then cap the count at 256. This estimate cannot bound process RSS. An observation that lacks a selected execution payload timestamp fails, including when the only available hash is from EL genesis.
+
+## Replaying gossip packets
+
+A log can mix direct events and recorded gossip messages. These lines show the first slot of an Orb replay. Each file contains the raw Snappy payload of the gossip message.
+
+```text
+1 0 gossip /eth2/8f08b7c1/beacon_block/ssz_snappy block-1.snappy
+1 1 gossip /eth2/8f08b7c1/execution_payload/ssz_snappy envelope-1.snappy
+1 2 observe
+```
+
+The runner checks the topic and fork digest for the receipt epoch, including blob schedule rotations, before contacting the Engine. It charges the larger of the compressed length and the declared SSZ size to the input budget before decoding. The [gossip validator](../src/gossip.cpp) checks each packet at its recorded receipt time. A rejected or ignored packet aborts this strict replay, withholding observations and the terminal fork-choice update. Payloads that already reached the Engine can remain in its database.
+
+The supported topics are `beacon_block`, `execution_payload`, `beacon_attestation_<subnet>`, `beacon_aggregate_and_proof`, `attester_slashing` and `payload_attestation_message`. Use the decimal subnet number without leading zeros. All four supported forks accept signed `SingleAttestation` messages. Izar disables aggregate gossip. For an earlier anchor at a missed boundary, use a direct `envelope` event because that packet predates the trusted checkpoint.
+
+The runner checks individual and aggregate attestations at receipt, including signatures, committee duties and the applicable subnet or aggregator proof. A future data slot fails replay even within the gossip clock tolerance. The [fork-choice timing rule](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/phase0/fork-choice.md#validate_on_attestation) delays the effect of a current-slot vote. At the next logged slot the runner advances the clock, applies queued votes in receipt order, then processes the first new event. Older eligible votes apply immediately. Direct `attestation` events still require a later receipt slot.
+
+Fork choice checks the target branch and indexed signatures again when applying a vote. For a single vote it checks membership in the named committee at the target checkpoint and uses exactly the signed validator index. A queued vote whose branch was pruned fails replay. The queue accepts at most 4,096 messages and 16 MiB of signed values and variable fields per slot. The final observation leaves any same-slot votes unapplied. Replay ends there and saves no queue.
+
+```sh
+python3 -B tests/branch_gossip.py build/beacon-forks --cache ../eth-cl-refs/orb-devnet-1 \
+  --execution "$ETH_CPP"
+python3 -B tests/branch_payload_gossip.py build/beacon-forks --vectors ../eth-cl-refs/vectors/tests
+```
+
+The [Orb driver](../tests/branch_gossip.py) builds topic names and raw Snappy packets independently from the saved signed inputs. It compares 192 observations with direct replay of 177 blocks and 176 envelopes. The optional eth-cpp run checks every canonical execution header after restart. The Fulu and Gloas tests compare the exact calls to a mock Engine.
+
+In a separate test the driver derives the first two slots' committees from Orb genesis and recovers 451 individual votes from signed blocks. It withholds block 3 to check whether those votes advance confirmation from genesis to block 1. Queuing all 451 votes or delivering the 223 slot-2 votes one slot late has the same effect as applying the slot-2 aggregate directly.
+
+The [payload test](../tests/branch_payload_gossip.py) replays 95 occurrences of 17 distinct signed messages in 17 minimal Izar scenarios. All slot-1 prefixes pass. Seven two-slot runs match direct input. The other ten select an empty branch whose genesis execution timestamp is unknown, so the runner withholds the report. These tests use saved packets. Live GossipSub and successful aggregate-and-proof and slashing ingestion through the CLI remain untested.
 
 ## Trust and output
 

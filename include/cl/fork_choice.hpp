@@ -89,6 +89,8 @@ class ForkChoice {
     void update(Checkpoint, Checkpoint);
     void record(Entry &, u64, const PayloadAttestationData &);
     void stop(const AttesterSlashing &);
+    usize vote_head(const AttestationData &, bool included) const;
+    void record_vote(usize, const AttestationData &, std::span<const u64>);
     void vote(const Attestation &, BeaconState *included);
     usize prior_payload(usize) const;
     void tally();
@@ -128,6 +130,7 @@ class ForkChoice {
     bool optimistic(const Root &, Branch) const;
     void block(const SignedBeaconBlock &, bool available, const ValidatePayload &);
     void attest(const Attestation &a) { vote(a, nullptr); }
+    void attest(const SingleAttestation &);
     void slash(const AttesterSlashing &);
     void envelope(const SignedExecutionPayloadEnvelope &, bool available, const ValidatePayload &);
     void payload_vote(const PayloadAttestationMessage &);

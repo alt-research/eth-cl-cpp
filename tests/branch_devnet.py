@@ -14,6 +14,7 @@ import tempfile
 from threading import Thread
 
 from backfill_cli import GLOAS_16, GLOAS_GENESIS, GLOAS_HEAD, GLOAS_STATE
+from branch_gossip import fork_digest, gossip_event
 from orbit import require
 
 ZERO = "0x" + "00" * 32
@@ -78,7 +79,7 @@ def fixture(data, blocks, envelopes):
     return heads, states, execution
 
 
-def engine_checks(tmp, invoke, heads, execution, cases):
+def engine_checks(tmp, invoke, heads, execution, cases, schedule):
     secret = secrets.token_bytes(32)
     jwt = tmp / "jwt.hex"
     jwt.write_text(secret.hex())
@@ -147,6 +148,7 @@ def engine_checks(tmp, invoke, heads, execution, cases):
             require(calls[-1][1] == [state, None] + [None] * split, f"wrong fork choice at {last}")
         if not error:
             require(result == [dict(row, execution_mode="engine") for row in rows], "Engine changed heads")
+        return calls
 
     with ThreadingHTTPServer(("127.0.0.1", 0), Engine) as server:
         engine = ("--engine", f"http://127.0.0.1:{server.server_port}", "--jwt", jwt)
@@ -154,7 +156,17 @@ def engine_checks(tmp, invoke, heads, execution, cases):
         worker.start()
         try:
             for anchor, rows, replay in cases:
-                check(anchor, rows, replay, "")
+                raw_calls = check(anchor, rows, replay, "")
+                if not replay:
+                    wire = schedule(anchor, rows[-1]["slot"], gossip=True)
+                    require(check(anchor, rows, dict(lines=wire), "") == raw_calls,
+                            f"gossip changed Engine calls from slot {anchor}")
+                    # A duplicate after two valid payloads must neither
+                    # resubmit the payload nor send a terminal fork choice.
+                    prefix = schedule(anchor, rows[1]["slot"], gossip=True)
+                    prefix.insert(-1, prefix[-2])
+                    partial = check(anchor, rows[:2], dict(lines=prefix), "duplicate", "gossip ignored")
+                    require(partial == raw_calls[:3], "duplicate gossip changed Engine prefix")
                 if anchor:
                     for fault, error in (("payload", "execution engine did not return VALID"),
                                          ("hash", "engine hash mismatch"),
@@ -187,13 +199,24 @@ def run(args, tmp):
         require("state_root " + states[slot] in lines and "block_root " + heads[slot] in lines,
                 f"wrong checkpoint at {slot}")
 
-    def schedule(anchor, end):
+    # Derive both topic digests from the signed fixture network. Its blob
+    # schedule starts at epoch zero with 21 blobs on both sides of the fork.
+    genesis_root = checkpoints[0].read_bytes()[8:40]
+    fulu_digest = fork_digest(bytes.fromhex("70000038"), genesis_root, 0, 21)
+    gloas_digest = fork_digest(bytes.fromhex("80000038"), genesis_root, 0, 21)
+    require((fulu_digest, gloas_digest) == ("b11e37f7", "637c25d2"), "wrong devnet topic digests")
+    wire_blocks = {s: gossip_event(tmp, s, 0, fulu_digest if s < 16 else gloas_digest, "beacon_block", path)
+                   for s, path in blocks.items() if s != 16}
+    wire_payloads = {s: gossip_event(tmp, s, 1, gloas_digest, "execution_payload", path)
+                     for s, path in envelopes.items()}
+
+    def schedule(anchor, end, *, gossip=False):
         lines = []
         for s in range(anchor or 1, end + 1):
             if s != anchor:
-                lines.append(f"{s} 0 block {blocks[s]}")
+                lines.append(wire_blocks[s] if gossip else f"{s} 0 block {blocks[s]}")
             if s in envelopes:
-                lines.append(f"{s} 1 envelope {envelopes[s]}")
+                lines.append(wire_payloads[s] if gossip else f"{s} 1 envelope {envelopes[s]}")
             lines.append(f"{s} 2 observe")
         return lines
 
@@ -221,6 +244,8 @@ def run(args, tmp):
 
     def check(anchor, end):
         rows = invoke(anchor, end)
+        wire = schedule(anchor, end, gossip=True)
+        require(invoke(anchor, end, lines=wire) == rows, f"gossip changed observations from {anchor}")
         first = anchor or 1
         require(len(rows) == end - first + 1, "missing slot observation")
         split = anchor == 16
@@ -326,6 +351,10 @@ def run(args, tmp):
                                               "source_epoch", "target_epoch", "target_root", "execution")),
                     "restart changed the selected branch or vote")
         if split:
+            # The trusted checkpoint needs 23's payload to establish its
+            # execution timestamp, but gossip older than slot 24 is stale.
+            old = gossip_event(tmp, slot, 0, gloas_digest, "execution_payload", envelopes[prior])
+            restart(lines=[old, *observations], error="gossip ignored: old envelope")
             # A running node knows payload 22's timestamp on the Empty
             # branch. A fresh checkpoint by itself cannot establish it.
             empty = invoke(anchor, prior, lines=prefix[:-2] + [prefix[-1]] + observations)
@@ -368,7 +397,25 @@ def run(args, tmp):
 
     for slot, trusted in SKIPPED.items():
         skip(slot, trusted)
-    engine_checks(tmp, invoke, heads, execution, cases)
+    engine_checks(tmp, invoke, heads, execution, cases, schedule)
+
+    # Valid SSZ on a different fork's topic, an envelope ahead of its block,
+    # and a full child before the selected parent payload are all fatal.
+    wrong = wire_blocks[1].replace(fulu_digest, gloas_digest, 1)
+    invoke(0, 1, lines=[wrong, "1 2 observe"], error="wrong topic digest")
+    start = schedule(16, 16, gossip=True)
+    invoke(16, 17, lines=[*start, wire_payloads[17], "17 2 observe"], error="gossip ignored: unknown block")
+    invoke(16, 18, lines=[*start, wire_blocks[17], "17 2 observe", wire_blocks[18], "18 2 observe"],
+           error="gossip ignored: missing parent payload")
+    invalid = tmp / "invalid"
+    invalid.mkdir()
+    for anchor, slot, digest in ((0, 1, fulu_digest), (16, 17, gloas_digest)):
+        bad = gossip_event(invalid, slot, 0, digest, "beacon_block", corrupt(blocks[slot]))
+        lines = schedule(anchor, slot, gossip=True)
+        lines[lines.index(wire_blocks[slot])] = bad
+        invoke(anchor, slot, lines=lines, error="invalid BLS signature")
+    bad = gossip_event(invalid, 17, 1, gloas_digest, "execution_payload", corrupt(envelopes[17]))
+    invoke(16, 17, lines=[*start, wire_blocks[17], bad, "17 2 observe"], error="invalid BLS signature")
 
     for anchor, slot in ((0, 1), (16, 17)):
         bad = corrupt(blocks[slot])
@@ -395,7 +442,7 @@ def run(args, tmp):
     invoke(0, 15, head=heads[14], error="target block root mismatch")
     invoke(16, 39, state=states[38], error="target state root mismatch")
     print("Verified Fulu 1..15 and restart at 8, Gloas 16..39, missed checkpoints 8 and 24, signatures, "
-          "fork bounds and mock Engine V4/V5 with terminal FCU V3/V4")
+          "raw SSZ and gossip, fork bounds and mock Engine V4/V5 with terminal FCU V3/V4")
 
 
 if __name__ == "__main__":

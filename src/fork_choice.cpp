@@ -272,8 +272,7 @@ void ForkChoice::slash(const AttesterSlashing &slashing) {
     st.settle();
     stop(slashing);
 }
-void ForkChoice::vote(const Attestation &a, BeaconState *included) {
-    const auto &d = a.data;
+usize ForkChoice::vote_head(const AttestationData &d, bool included) const {
     auto e = epoch(slot());
     ensure(included || d.target.epoch == e || d.target.epoch == saturating_sub(e, 1),
            "attestation epoch outside window");
@@ -284,6 +283,33 @@ void ForkChoice::vote(const Attestation &a, BeaconState *included) {
            "vote does not match branch or clock");
     if (split())
         ensure(!d.index || (d.index == 1 && b.slot < d.slot && b.payload), "unknown voted payload");
+    return i;
+}
+void ForkChoice::attest(const SingleAttestation &a) {
+    const auto &d = a.data;
+    ensure(spec.has(Fork::Electra) && (split() || !d.index), "invalid single attestation index");
+    const auto head = vote_head(d, false);
+    Shared shared;
+    Step st(spec, checkpoint(d.target), shared);
+    // The subnet check used the gossip head. Independently establish that
+    // this validator belongs to the named committee on the target branch.
+    const auto members = st.committee(d.slot, a.committee_index);
+    ensure(std::find(members.begin(), members.end(), a.attester_index) != members.end(),
+           "single attester outside target committee");
+    IndexedAttestation indexed;
+    indexed.data = d;
+    indexed.attesting_indices.push_back(a.attester_index);
+    if (spec.has(Fork::Izar))
+        indexed.pq_signatures.push_back(a.pq_signature);
+    else
+        indexed.signature = a.signature;
+    st.check_indexed_attestation(indexed);
+    st.settle();
+    record_vote(head, d, indexed.attesting_indices.items());
+}
+void ForkChoice::vote(const Attestation &a, BeaconState *included) {
+    const auto &d = a.data;
+    const auto i = vote_head(d, included != nullptr);
     Shared shared;
     std::vector<u64> ids;
     if (included) {
@@ -295,6 +321,9 @@ void ForkChoice::vote(const Attestation &a, BeaconState *included) {
         st.settle();
         ids = indexed.attesting_indices.items();
     }
+    record_vote(i, d, ids);
+}
+void ForkChoice::record_vote(usize i, const AttestationData &d, std::span<const u64> ids) {
     for (auto id : ids) {
         if (id >= messages.size())
             messages.resize(id + 1);

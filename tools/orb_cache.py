@@ -38,6 +38,10 @@ def column_inputs(args, name):
 def vectors(base, name):
     # Only the groups actually consumed by the pinned drivers. The surrounding
     # checkout includes many GB of unrelated state transition vectors.
+    if name == "branch_payload_gossip":
+        for group in ("get_head", "payload_boost", "payload_data_availability", "payload_timeliness"):
+            yield base / "minimal/izar/fork_choice" / group / "pyspec_tests"
+        return
     if name in ("light_req", "range_light"):
         forks = ("altair", "bellatrix", "capella", "deneb", "electra", "fulu")
         for fork in (forks if name == "light_req" else ("fulu",)):

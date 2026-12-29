@@ -54,7 +54,7 @@ class OrbCache(unittest.TestCase):
         for name in ("check-orb.py", "orb_cache.py"):
             shutil.copyfile(SOURCE / name, self.root / "tools" / name)
         for name in ("network", "range_engine", "orbit_engine", "orb_missed_anchor", "column_sync",
-                     "backfill_cli", "backfill_peer", "branch_missed", "branch_hegota",
+                     "backfill_cli", "backfill_peer", "branch_missed", "branch_hegota", "branch_payload_gossip",
                      "deposit_check", "orbit_availability", "build_columns", "build_blob",
                      "range_light", "range_columns", "range_column_selection", "availability_engine"):
             (self.root / "tests" / (name + ".py")).write_text(DRIVER)
@@ -370,6 +370,20 @@ class OrbCache(unittest.TestCase):
         rules = cache.read_text() + "\nif 0:\n    def selected(*args): raise ValueError('new rules')\n"
         edit(cache, rules, rules.replace("if 0:", "if 1:"))
         self.assertIn("new rules", self.invoke("network", executed=[], code=2))
+
+    def test_branch_payload_gossip(self):
+        folder = self.root / "vectors/minimal/izar/fork_choice"
+        for group in ("get_head", "payload_boost", "payload_data_availability", "payload_timeliness"):
+            (folder / group / "pyspec_tests").mkdir(parents=True)
+        names = ("branch_payload_gossip",)
+        flags = ["--vectors", "vectors"]
+        self.invoke(*names, code=2)
+        self.invoke(*names, options=flags, executed=names)
+        (folder / "unrelated").touch()
+        self.invoke(*names, options=flags, executed=[])
+        for file in (folder / "get_head/pyspec_tests/steps.yaml", self.build / "beacon-forks"):
+            file.write_text("updated")
+            self.invoke(*names, options=flags, executed=names)
 
     def test_column_subset(self):
         fixtures = []

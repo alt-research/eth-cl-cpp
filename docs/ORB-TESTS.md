@@ -27,6 +27,8 @@ Use only public fixture directories. Paths are relative to the directory where y
 
 ## What runs
 
+The `branch_gossip` suite compares [gossip packet replay](BRANCH-REPLAY.md#replaying-gossip-packets) with direct SSZ import and a real disposable eth-cpp chain. It also checks a synthetic digest rotation, malformed packets, duplicate handling and the delivery time of individual votes. Pass `--vectors` to add `branch_payload_gossip`, which replays signed payload votes from the minimal Izar fork-choice fixtures.
+
 - `orbit_engine`, `orbit_follow` and `orbit_pending` check authenticated imports, persisted execution labels, restarts and missing envelopes.
 - `watch_retry` tests a transient HTTP 404 for a payload selected by its child. In watch mode the client retries the same root after delays of 250, 750 and 2,000 ms. A missing terminal envelope stays pending. A persistent failure, invalid envelope or HTTP 503 stops the range before checkpoint publication or an Engine fork-choice update.
 - `network`, `bogota_engine` and `rest` cover HTTP behavior, malformed inputs, checkpoint preservation, Engine version boundaries and read-only Beacon responses.

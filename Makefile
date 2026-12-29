@@ -148,7 +148,7 @@ $(BUILD)/block-rewards-test: $(BASE) $(BUILD)/tests/block_rewards.o $(LIBS)
 REWARD_VECTORS ?= ../eth-cl-refs/vectors/tests
 test-block-rewards: $(BUILD)/block-rewards-test
 	$(BUILD)/block-rewards-test "$(REWARD_VECTORS)"
-$(BUILD)/beacon-forks: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o fork_choice.o confirmation.o network.o branch_main.o) $(COLUMN_VERIFICATION) $(LIBS)
+$(BUILD)/beacon-forks: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o fork_choice.o confirmation.o gossip.o topics.o proof.o network.o branch_main.o) $(COLUMN_VERIFICATION) $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(NET_LIBS) -o $@
 all: $(BUILD)/beacon-forks
 .PHONY: test-prune

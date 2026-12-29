@@ -65,6 +65,7 @@ def suites(args):
         ("attestation_engine", [args.build / "attestation-data-test", args.execution, *cache]),
         ("prune", [args.cache]),
         ("branch_replay", [args.build / "beacon-forks", "--execution", args.execution, *cache]),
+        ("branch_gossip", [args.build / "beacon-forks", "--execution", args.execution, "--jobs", jobs, *cache]),
         ("branch_devnet", [args.build / "beacon-forks", beacon, args.devnet]),
         ("rest_rewards", [args.build, args.devnet, "--orb", args.cache]),
         ("rest_block_rewards", [args.build, args.devnet, "--orb", args.cache]),
@@ -92,6 +93,8 @@ def suites(args):
                 argv.extend(["--vectors", args.vectors])
     selected = set(args.only or ())
     minimal = args.vectors and args.vectors / "minimal"
+    if args.vectors or "branch_payload_gossip" in selected:
+        tasks.append(("branch_payload_gossip", [args.build / "beacon-forks", "--vectors", args.vectors]))
     if args.vectors or "light_req" in selected:
         tasks.append(("light_req", [minimal, args.devnet]))
     if args.vectors or "range_light" in selected:
@@ -298,7 +301,7 @@ def main():
     parser.add_argument("--build", type=Path, default=Path("build"), help="C++ executable directory")
     parser.add_argument("--cache", type=Path, help="cached Orb 1–322 inputs and EL genesis")
     parser.add_argument("--execution", type=Path, help="Orbit-capable eth-cpp binary")
-    parser.add_argument("--vectors", type=Path, help="add column, light client, proposal and PTC fixtures")
+    parser.add_argument("--vectors", type=Path, help="add column, light client, proposal, PTC and gossip fixtures")
     parser.add_argument("--columns", type=Path,
                         help="public Orb slot 7814 column capture, optionally with slot 7813 parent data")
     parser.add_argument("--selection", type=Path,
