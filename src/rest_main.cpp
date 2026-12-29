@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Immutable, root-pinned checkpoint view. No remote access to the filesystem.
+#include "cl/builder.hpp"
 #include "cl/node.hpp"
 #include <json.hpp>
 #include <arpa/inet.h>
@@ -106,6 +107,7 @@ struct Response {
     unsigned status = 200;
     string body;
     const Buffer *ssz = nullptr;
+    string_view cached_json;
     string version;
     string_view allow = "GET, HEAD";
     std::function<void(int)> stream;
@@ -118,6 +120,63 @@ struct Response {
     }
     static Response error(unsigned code, string_view message) {
         return json({{"code", code}, {"message", message}}, code);
+    }
+};
+
+// Render the same fork-specific fields as the SSZ codec, including omitted
+// fields at upgrades and bitlist delimiters. The only uint256 in a block is
+// base_fee_per_gas, whose little-endian bytes become a decimal string.
+struct BlockJson : Gaps {
+    const Spec &spec;
+    Json object = Json::object();
+    explicit BlockJson(const Spec &s) : spec(s) {}
+    static string base_fee(const Root &bytes) {
+        string digits = "0";
+        for (auto it = bytes.rbegin(); it != bytes.rend(); ++it) {
+            unsigned carry = *it;
+            for (char &digit : digits) {
+                carry += 256u * unsigned(digit - '0');
+                digit = char('0' + carry % 10);
+                carry /= 10;
+            }
+            while (carry) {
+                digits += char('0' + carry % 10);
+                carry /= 10;
+            }
+        }
+        std::reverse(digits.begin(), digits.end());
+        return digits;
+    }
+    template <usize N> Json field(const Bytes<N> &x) const { return hex(x); }
+    template <usize N> Json field(const RegistrationData<N> &x) const { return hex(encode(spec, x)); }
+    template <Shape S> Json field(const Bits<S> &x) const { return hex(encode(spec, x)); }
+    template <typename T, Shape S, bool Track> Json field(const Sequence<T, S, Track> &seq) const {
+        if constexpr (std::is_same_v<T, u8>)
+            return hex(seq.items());
+        auto rows = Json::array();
+        for (const auto &x : seq)
+            rows.push_back(field(x));
+        return rows;
+    }
+    template <typename T> Json field(const T &x) const {
+        if constexpr (std::is_same_v<T, bool>)
+            return x;
+        else if constexpr (std::is_integral_v<T>)
+            return to_string(x);
+        else {
+            BlockJson child(spec);
+            T::visit(spec, x, child);
+            return std::move(child.object);
+        }
+    }
+    template <typename T> void operator()(const T &value, const char *name) {
+        if constexpr (std::is_same_v<T, Root>) {
+            if (string_view(name) == "base_fee_per_gas") {
+                object[name] = base_fee(value);
+                return;
+            }
+        }
+        object[name] = field(value);
     }
 };
 
@@ -261,6 +320,8 @@ struct Snapshot {
     decltype(BeaconState::builders) builders;
     SyncCommittee current_sync, next_sync;
     Buffer lookahead_bytes, builder_payment_bytes, builder_withdrawal_bytes;
+    Buffer attestation_bytes, blinded_bytes;
+    string block_json, attestations_json, blinded_json;
     decltype(BeaconState::randao_mixes) mixes;
     Buffer state_bytes, block_bytes, deposit_bytes, partial_withdrawal_bytes, consolidation_bytes;
     Root state_root, block_root;
@@ -311,9 +372,9 @@ struct Snapshot {
                     {"finalized", checkpoint(finalized)}};
 
         // A state alone contains the unsigned header. Never invent the signature.
+        index_duties(state);
         if (!block_path.empty())
             load_block(state, block_path);
-        index_duties(state);
         validators = std::move(state.validators);
         balances = std::move(state.balances);
         if (spec.has(Fork::Electra)) {
@@ -591,6 +652,13 @@ struct Snapshot {
                                  {"source", checkpoint(data.source)},
                                  {"target", checkpoint(data.target)}}}});
     }
+    string block_response(Json data) const {
+        Json answer = {{"version", names[usize(spec.fork)]},
+                       {"execution_optimistic", optimistic},
+                       {"finalized", at_checkpoint(finalized, false)}};
+        answer["data"] = std::move(data);
+        return answer.dump();
+    }
     void load_block(BeaconState &state, const fs::path &block_path) {
         ensure(header.slot == slot && slot != 0,
                "--block requires the checkpoint at its nonzero block slot");
@@ -614,6 +682,29 @@ struct Snapshot {
         else
             signed_header["signature"] = hex(block.signature);
         header_data = {{"root", hex(block_root)}, {"canonical", true}, {"header", signed_header}};
+
+        const auto &votes = block.message.body.attestations;
+        attestation_bytes = encode(spec, votes);
+        BlockJson json(spec);
+        attestations_json = block_response(json.field(votes));
+        block_json = block_response(json.field(block));
+        if (spec.has(Fork::Bellatrix) && !spec.has(Fork::Gloas)) {
+            // Swap only the execution payload for the matching header. Its root
+            // must be identical so the original proposer signature remains valid.
+            builder::SignedBlindedBeaconBlock blinded;
+            auto &b = block.message;
+            blinded.signature = block.signature;
+            blinded.message = {.slot = b.slot,
+                               .proposer_index = b.proposer_index,
+                               .parent_root = b.parent_root,
+                               .state_root = b.state_root,
+                               .body = {.consensus = std::move(b.body)}};
+            auto &body = blinded.message.body;
+            body.execution_payload_header = execution_header(spec, body.consensus.execution_payload);
+            ensure(hash_tree_root(spec, blinded.message) == block_root, "blinded block root mismatch");
+            blinded_bytes = encode(spec, blinded);
+            blinded_json = block_response(json.field(blinded));
+        }
     }
 
     bool at_checkpoint(const Checkpoint &c, bool state) const {
@@ -1005,6 +1096,22 @@ struct Snapshot {
         };
         return result;
     }
+    Response block_view(const Request &req, const Buffer &ssz, const string &json,
+                        bool default_ssz = false) const {
+        ensure(req.query.empty(), "unexpected block query");
+        if (block_bytes.empty() || json.empty())
+            return Response::error(404, "Signed block unavailable");
+        Response result;
+        result.version = names[usize(spec.fork)];
+        const auto weight = req.quality("application/json");
+        if ((default_ssz && req.accept.empty()) || req.quality("application/octet-stream") > weight)
+            result.ssz = &ssz;
+        else if (weight)
+            result.cached_json = json;
+        else
+            return Response::error(406, "Request application/json or application/octet-stream");
+        return result;
+    }
     Response binary(const Request &req, const Buffer &bytes) const {
         if (!req.accepts("application/octet-stream"))
             return Response::error(406, "Request application/octet-stream");
@@ -1038,9 +1145,23 @@ struct Snapshot {
         }
         if (path.starts_with("/eth/v2/beacon/blocks/")) {
             path.remove_prefix(string_view("/eth/v2/beacon/blocks/").size());
-            if (matches(path, false))
-                return binary(req, block_bytes);
-            return Response::error(404, "Block unavailable");
+            constexpr string_view suffix = "/attestations";
+            const bool votes = path.ends_with(suffix);
+            if (votes)
+                path.remove_suffix(suffix.size());
+            if (!matches(path, false))
+                return Response::error(404, "Block unavailable");
+            if (votes)
+                return block_view(req, attestation_bytes, attestations_json);
+            return block_view(req, block_bytes, block_json, true);
+        }
+        if (path.starts_with("/eth/v1/beacon/blinded_blocks/")) {
+            path.remove_prefix(string_view("/eth/v1/beacon/blinded_blocks/").size());
+            if (!matches(path, false) || spec.has(Fork::Gloas))
+                return Response::error(404, "Blinded block unavailable");
+            if (!spec.has(Fork::Bellatrix))
+                return block_view(req, block_bytes, block_json);
+            return block_view(req, blinded_bytes, blinded_json);
         }
         if (path.starts_with(states_route)) {
             path.remove_prefix(states_route.size());
@@ -1232,7 +1353,8 @@ string_view reason(unsigned status) {
     }
 }
 void reply(int fd, const Response &r, bool head) {
-    View body = r.ssz ? View(*r.ssz) : bytes_of(r.body);
+    View body =
+        r.ssz ? View(*r.ssz) : bytes_of(r.cached_json.empty() ? string_view(r.body) : r.cached_json);
     string headers =
         "HTTP/1.1 " + to_string(r.status) + " " + string(reason(r.status)) +
         "\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n";

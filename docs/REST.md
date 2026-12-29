@@ -44,9 +44,27 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/validator/duties/ptc/{epoch}` | POST unique validator index strings for payload timeliness duties in the previous, current or next epoch. |
 | `v1/beacon/blocks/{block_id}/root` | Root of the latest block in the checkpoint, which can precede the state slot after skipped slots. |
 | `v1/beacon/headers`, `v1/beacon/headers/{block_id}` | Verified signed header. Query the collection by `slot` and `parent_root`. |
-| `v2/beacon/blocks/{block_id}`, `v2/debug/beacon/states/{state_id}` | Binary SSZ with `Eth-Consensus-Version`. Requests requiring JSON receive 406. |
+| `v2/beacon/blocks/{block_id}` | Full signed block in JSON or SSZ. With no `Accept` header the server retains its SSZ default. |
+| `v2/beacon/blocks/{block_id}/attestations` | All included attestations in block order, as versioned JSON or the SSZ list. |
+| `v1/beacon/blinded_blocks/{block_id}` | Deprecated companion route through Fulu. Returns 404 from Gloas. |
+| `v2/debug/beacon/states/{state_id}` | Binary SSZ with `Eth-Consensus-Version`. Requests requiring JSON receive 406. |
 
 Identifiers accept `head`, the exact slot or the matching 32-byte root. The aliases `genesis`, `finalized` and state-only `justified` resolve only when the snapshot establishes the requested identity. Unavailable objects return 404. Invalid identifiers return 400. The server reports execution optimism when Bellatrix has transitioned to execution payloads and for every Capella or later state. A trusted state root alone does not establish local execution validity or data availability. Izar SSZ and its `pq_signature` header field extend the pinned API, which specifies forks through Heze.
+
+## Signed block and included attestations
+
+Supply `--block` for the [full block](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/blocks/block.v2.yaml), included attestations and blinded block routes. Without the signed block they return 404. The JSON envelope includes `version`, `execution_optimistic`, `finalized` and `data`. JSON and SSZ both return the fork in `Eth-Consensus-Version`.
+
+The pinned [block attestations API](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/blocks/attestations.v2.yaml) defines v2 JSON. This server additionally accepts `application/octet-stream` and returns the exact SSZ list contained in the block. An empty list yields zero bytes. Bitlists retain their SSZ delimiters. From Electra each attestation includes `committee_bits`. On Izar the `pq_signatures` array carries the individual signatures.
+
+The deprecated [blinded block route](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/blocks/blinded_block.yaml) returns the original block on Phase 0 and Altair. From Bellatrix through Fulu the server replaces the execution payload with its header and checks the resulting block root against the signed block before listening.
+
+```sh
+curl -fsS -H 'Accept: application/json' http://127.0.0.1:5052/eth/v2/beacon/blocks/head
+curl -fsS http://127.0.0.1:5052/eth/v2/beacon/blocks/head/attestations
+curl -fsS -H 'Accept: application/octet-stream' \
+    http://127.0.0.1:5052/eth/v2/beacon/blocks/head/attestations -o attestations.ssz
+```
 
 ## Validator records, balances and identities
 
@@ -145,12 +163,12 @@ curl -fsS -H 'Content-Type: application/json' --data '["10","27"]' \
 
 Run `python3 -B tests/rest.py build CAPTURE` with the same Fulu-to-Gloas fixture as `tests/network.py`. The test verifies independently computed block-header roots, signed data, exact SSZ, validator fields, bulk filters, streamed JSON and SSZ balances and identities, RANDAO, startup rejection of wrong roots or signatures and parallel requests.
 
-Append an optional public [Orb snapshot](ORB-VALIDATOR.md) directory to check both duty roots, all proposers, every ordered committee, sampled duties and every attester's position against the public captures. Add `--refs DIR` to test the ten minimal `slots_1` genesis checkpoints from Phase 0 through Izar plus seven attestation fixtures spanning skipped slots, epoch boundaries and the Bellatrix execution transition, five nonempty pending queues, ten Gloas and Izar builder fixtures including nonempty payments and withdrawals, and an Altair checkpoint with distinct current and next sync committees. With mainnet vectors installed, the same command checks duplicate positions on the 512-seat Altair `random_high_participation_with_duplicates` fixture. This directory must contain the pinned `consensus-specs` checkout and the extracted `vectors/tests` tree.
+Append an optional public [Orb snapshot](ORB-VALIDATOR.md) directory to check both duty roots, all proposers, every ordered committee, sampled duties and every attester's position against the public captures. Add `--refs DIR` to test the ten minimal `slots_1` genesis checkpoints from Phase 0 through Izar plus ten signed blocks, seven attestation fixtures spanning skipped slots, epoch boundaries and the Bellatrix execution transition, five nonempty pending queues, ten Gloas and Izar builder fixtures including nonempty payments and withdrawals, and an Altair checkpoint with distinct current and next sync committees. With mainnet vectors installed, the same command checks duplicate positions on the 512-seat Altair `random_high_participation_with_duplicates` fixture. This directory must contain the pinned `consensus-specs` checkout and the extracted `vectors/tests` tree.
 
 ```sh
 python3 -B tests/rest.py build CAPTURE build/public-orb --refs ../eth-cl-refs
 ```
 
-Optionally append `--pending-7816 PATH` with the uncompressed Orb slot 7,816 state and the public Orb snapshot directory above. The test pins its state root, checks both Izar lookup encodings and verifies that the two deposit records encoded from JSON match the SSZ response and the corresponding bytes in the input state. No key files are needed.
+Optionally append `--pending-7816 PATH` with the uncompressed Orb slot 7,816 state and the public Orb snapshot directory above. The test pins its state root, checks both Izar lookup encodings and verifies that the two deposit records encoded from JSON match the SSZ response and the corresponding bytes in the input state. If the signed block `7816.ssz` sits beside the state, the test also verifies its proposer signature and compares the included Izar attestations in JSON and SSZ against the raw block. No key files are needed.
 
-Use `--orb-ptc DIR` and `--orb-next DIR` with the public captures from `tests/orb_ptc.py` and `tests/orb_next.py` to compare ordered seats, duties, committee members and dependent roots. These options are independent of the optional primary Orb snapshot. Add `--replay-fork` with `BUILD/beacon` available to replay the first 16 Fulu-to-Gloas blocks and verify the activation epoch's PTC dependent root. All tests use local snapshots and loopback requests.
+Use `--orb-ptc DIR` and `--orb-next DIR` with the public captures from `tests/orb_ptc.py` and `tests/orb_next.py` to compare ordered seats, duties, committee members and dependent roots. These options are independent of the optional primary Orb snapshot. Add `--replay-fork` with `BUILD/beacon` available to replay the first 16 Fulu-to-Gloas blocks and verify the activation epoch's PTC dependent root. With `--refs`, the replay option also reconstructs the intermediate state of every fork’s two-block attestation fixture and checks that its signed child commits to the same block root. All tests use local snapshots and loopback requests.

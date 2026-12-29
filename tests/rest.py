@@ -521,6 +521,118 @@ def ptc_window(state, current, fork_epoch):
 attestation_path = "v1/validator/attestation_data"
 
 
+def uint32(value):
+    return int(value).to_bytes(4, "little")
+
+
+def attestation_ssz(row, fork, mainnet):
+    bits = bytes.fromhex(row["aggregation_bits"][2:])
+    assert bits and bits[-1] and row["aggregation_bits"] == hexstr(bits)
+    data = row["data"]
+    fixed = uint64(data["slot"]) + uint64(data["index"]) + raw_hex(data["beacon_block_root"], 32)
+    for name in ("source", "target"):
+        fixed += uint64(data[name]["epoch"]) + raw_hex(data[name]["root"], 32)
+    committee = b""
+    if fork in ("electra", "fulu", "gloas", "heze", "izar"):
+        committee = raw_hex(row["committee_bits"], 8 if mainnet else 1)
+    else:
+        assert "committee_bits" not in row
+    if fork == "izar":
+        assert "signature" not in row
+        signatures = b"".join(raw_hex(sig, 2264) for sig in row["pq_signatures"])
+        offset = 4 + len(fixed) + 4 + len(committee)
+        return uint32(offset) + fixed + uint32(offset + len(bits)) + committee + bits + signatures
+    assert "pq_signatures" not in row
+    fixed += raw_hex(row["signature"], 96) + committee
+    return uint32(4 + len(fixed)) + fixed + bits
+
+
+def block_checks(fork, expected_block=None, mainnet=False):
+    full_path = "v2/beacon/blocks/head"
+    route = full_path + "/attestations"
+    header = data("beacon/headers/head")
+    slot = header["header"]["message"]["slot"]
+    root = header["root"]
+    raw = request(full_path, Accept=binary_type)[0]
+    if expected_block is not None:
+        assert raw == expected_block
+    full, headers = request(full_path, Accept="application/json")
+    assert headers["Eth-Consensus-Version"] == full["version"] == fork
+    assert full == request(full_path, Accept="*/*,application/octet-stream;q=0")[0]
+    message = full["data"]["message"]
+    body = message["body"]
+    for key in ("slot", "proposer_index", "parent_root", "state_root"):
+        assert message[key] == header["header"]["message"][key]
+    signature = "pq_signature" if fork == "izar" else "signature"
+    assert full["data"][signature] == header["header"][signature]
+    meta = request("v1/beacon/blocks/head/root")[0]
+    for key in ("execution_optimistic", "finalized"):
+        assert full[key] == meta[key]
+    obj, headers = request(route)
+    assert headers["Eth-Consensus-Version"] == obj["version"] == fork
+    assert obj == {**full, "data": body["attestations"]}
+    for block_id in (slot, root):
+        assert request(f"v2/beacon/blocks/{block_id}/attestations")[0] == obj
+    # Locate the exact SSZ list inside the signed block, independently of its decoded body.
+    start = int.from_bytes(raw[:4], "little")
+    assert raw[4:start] == raw_hex(full["data"][signature], 2264 if fork == "izar" else 96)
+    signed_message = raw[start:]
+    block_body = signed_message[int.from_bytes(signed_message[80:84], "little"):]
+    randao_size = 33*40 if fork == "izar" else 96
+    eth1_size = 0 if fork in ("heze", "izar") else 72
+    if fork == "izar":
+        assert b"".join(raw_hex(r, 40) for r in body["vrf_reveal"]) == block_body[:randao_size]
+    else:
+        assert raw_hex(body["randao_reveal"], 96) == block_body[:96]
+    offset = randao_size + eth1_size + 32 + 4 + 4
+    first = int.from_bytes(block_body[offset:offset+4], "little")
+    end = int.from_bytes(block_body[offset+4:offset+8], "little")
+    expected = block_body[first:end]
+    encoded = [attestation_ssz(row, fork, mainnet) for row in obj["data"]]
+    offsets, pos = bytearray(), 4*len(encoded)
+    for row in encoded:
+        offsets += uint32(pos)
+        pos += len(row)
+    assert expected == offsets + b"".join(encoded)
+    payload, headers = request(route, Accept=binary_type)
+    assert payload == expected and headers["Eth-Consensus-Version"] == fork
+    assert headers.get_content_type() == binary_type
+    assert int(request(route, method="HEAD", Accept=binary_type)[1]["Content-Length"]) == len(expected)
+    request(route, 406, Accept="text/plain")
+    request(route, 405, method="POST")
+    request(route + "?slot=1", 400)
+    request(route.replace("head", zero), 404)
+    request(route.replace("head", "0x14"), 400)
+    request("v1/beacon/blocks/head/attestations", 404)
+
+    blinded_path = "v1/beacon/blinded_blocks/head"
+    if fork in ("gloas", "heze", "izar"):
+        request(blinded_path, 404)
+    else:
+        blinded, headers = request(blinded_path)
+        assert headers["Eth-Consensus-Version"] == fork
+        masked = request(blinded_path, Accept=binary_type)[0]
+        if fork in ("phase0", "altair"):
+            assert masked == raw and blinded == full
+        else:
+            payload = body["execution_payload"]
+            blinded_body = blinded["data"]["message"]["body"]
+            assert "execution_payload" not in blinded_body
+            summary = blinded_body["execution_payload_header"]
+            assert all(summary[k] == v for k, v in payload.items() if k not in ("transactions", "withdrawals"))
+            expected_header = {k: v for k, v in payload.items() if k not in ("transactions", "withdrawals")}
+            expected_header["transactions_root"] = summary["transactions_root"]
+            if "withdrawals" in payload:
+                expected_header["withdrawals_root"] = summary["withdrawals_root"]
+            assert summary == expected_header
+            assert masked[:start+84] == raw[:start+84]
+            assert int(payload["base_fee_per_gas"]).to_bytes(32, "little") + raw_hex(payload["block_hash"], 32) in masked
+            assert raw_hex(summary["transactions_root"], 32) in masked
+            assert blinded_body["attestations"] == body["attestations"]
+        request(blinded_path, 406, Accept="text/plain")
+    return len(obj["data"])
+
+
 def attestation_data(slot, state=None):
     # Only pre-execution minimal fixtures pass state here. Historical checkpoint
     # reads must never bypass the mandatory optimistic-head rejection.
@@ -692,6 +804,9 @@ with serve("--state-root", genesis_root, start) as port:
         assert obj["finalized"] and obj["data"]["root"] == genesis_root
     request("v1/beacon/headers/head", 404)
     request("v2/beacon/blocks/head", 404)
+    request("v2/beacon/blocks/head/attestations", 404)
+    request("v2/beacon/blocks/head/attestations", 404, Accept=binary_type)
+    request("v1/beacon/blinded_blocks/head", 404)
     raw, headers = request("v2/debug/beacon/states/head", Accept="application/octet-stream")
     assert raw == start.read_bytes() and headers["Eth-Consensus-Version"] == "fulu"
 
@@ -711,6 +826,7 @@ with serve("--state-root", state_root, "--block", signed, before) as port:
     pending_queue(consolidation_route, "gloas")
     duty_rejections()
     block = signed.read_bytes()
+    block_checks("gloas", block)
     assert data("node/version")["version"].startswith("eth-cl-cpp/")
     sync = data("node/syncing")
     assert sync["head_slot"] == "39" and sync["is_optimistic"] and sync["el_offline"]
@@ -765,8 +881,10 @@ with serve("--state-root", state_root, "--block", signed, before) as port:
         assert headers.get_content_type() == "application/octet-stream"
         _, headers = request(path, method="HEAD")
         assert int(headers["Content-Length"]) == len(expected)
-        request(path, 406, Accept="application/json")
-        request(path, 406, Accept="*/*,application/octet-stream;q=0")
+        if path.startswith("v2/debug/"):
+            request(path, 406, Accept="application/json")
+            request(path, 406, Accept="*/*,application/octet-stream;q=0")
+        request(path, 406, Accept="text/plain")
     request("v1/beacon/states/head/root", 406, Accept="application/octet-stream")
     request("v1/beacon/states/not-a-slot/root", 400)
     request("v1/beacon/states/18446744073709551616/root", 400)
@@ -854,7 +972,13 @@ if orb:
 
     if args.pending_7816:
         root = "0xfeea30d54f254746ba9e13e2469d73154112d34f335fd0ff253b0638d7a1f7a2"
-        with serve("--state-root", root, args.pending_7816) as port:
+        signed_7816 = args.pending_7816.with_name("7816.ssz")
+        extra = ["--block", signed_7816] if signed_7816.is_file() else []
+        with serve("--state-root", root, *extra, args.pending_7816) as port:
+            if extra:
+                count = block_checks("izar", signed_7816.read_bytes(), mainnet=True)
+                assert count > 0
+                print("Orb signed block matched", count, "Izar attestations in JSON and SSZ")
             state = args.pending_7816.read_bytes()
             izar_lookup(state)
             deposits("izar", state, count=2)
@@ -912,6 +1036,18 @@ if args.refs:
         "gloas": "0xaffb886e31c3c5ce8717233707041b56a708214a9250bd29c988bd5a018f4d5e",
         "heze": "0xbae56f1f2bf34a5cdedd39b97a31bce61d93bc8726aba5dc375f6a754278f7d5",
         "izar": "0x2ac1279561c663f07fc853c8638919902e637e11673d7558cc76008c0a18fe76",
+    }
+    block_roots = {
+        "phase0": "0xf0fd92060ad19804218a57e22533034da64f3cdb8760cf4f4d1a5caab451bc3e",
+        "altair": "0x6dd9159d45e341ec72737b77d6458529598f0b47f4285715da76191dc466088a",
+        "bellatrix": "0x5d987f4aee6039fffc77d14701637d35dc14f3720d2608355635509c36ebbaaf",
+        "capella": "0x19043cf05db646e3cae738cbc47dbb707a12736310b20e3ce53c3b32497b3bf0",
+        "deneb": "0x481a6c28f3eff5b3d27c6b9c4e6e2d3db96a91a25b50b07b50f9fafb7b5e41a6",
+        "electra": "0x32efe0173d63aa11ec8d93797f2ac61b83ded4dc70327965ccbbbe1e5c940719",
+        "fulu": "0xf96f79a61986da273e8870c53e994e11a09ef7bf1351a079e7cb0776e476bc61",
+        "gloas": "0xe832ad3740a88c58119b53b9861f44470bdcf673183d46430e4fd0ec538907e9",
+        "heze": "0x1ead59bd7b350b564357bf19eebdcf43b2748e55502dd1054244841bca11b986",
+        "izar": "0x685014bdcafa9e13a35073392a4c6d6091068166c1c2a6a886a65b3bcc4f6012",
     }
     # Nonempty queue fixtures cover the Electra list and Gloas progressive list.
     withdrawal_roots = {
@@ -1001,6 +1137,22 @@ if args.refs:
                 assert all(len(d["pubkey"]) == (82 if fork == "izar" else 98)
                            for d in proposals["data"] + votes["data"])
             path = args.refs / "vectors/tests/minimal" / fork
+            blocks_path = path / "sanity/blocks/pyspec_tests/attestation"
+            with serve("--state-root", block_roots[fork], "--block", blocks_path / "blocks_1.ssz_snappy",
+                       blocks_path / "post.ssz_snappy") as port:
+                # The second block is empty and commits to the first block carrying the attestation.
+                assert block_checks(fork) == 0
+                parent_root = data("beacon/headers/head")["header"]["message"]["parent_root"]
+            if args.replay_fork:
+                intermediate = pathlib.Path(tmp) / "intermediate.ssz"
+                first_block = blocks_path / "blocks_0.ssz_snappy"
+                replay = subprocess.run([build / "beacon", "blocks", "--quiet", "--config", preset,
+                                         "--out", intermediate, blocks_path / "pre.ssz_snappy", first_block],
+                                        check=True, timeout=30, stdout=subprocess.PIPE, text=True)
+                root = next(line.split()[1] for line in replay.stdout.splitlines() if line.startswith("state_root "))
+                with serve("--state-root", root, "--block", first_block, intermediate) as port:
+                    assert data("beacon/blocks/head/root")["root"] == parent_root
+                    assert block_checks(fork) == 1
             if fork == "altair":
                 fixture_path = (path / "epoch_processing/sync_committee_updates/pyspec_tests" /
                                 "sync_committees_progress_not_genesis/pre.ssz_snappy")
@@ -1055,7 +1207,7 @@ if args.refs:
         with serve("--state-root", root, path / "post.ssz_snappy") as port:
             raw = request("v2/debug/beacon/states/head", Accept=binary_type)[0]
             attestation_data(slot, None if optimistic else raw)
-    print("REST passed on 10 minimal forks, 7 attestation, 5 queue, 10 builder and 1 sync rotation fixtures")
+    print("REST passed on 10 minimal forks, 10 signed blocks, 7 attestation, 5 queue, 10 builder and 1 sync rotation fixtures")
     mainnet = (args.refs / "vectors/tests/mainnet/altair/operations/sync_aggregate/pyspec_tests" /
                "random_high_participation_with_duplicates")
     if mainnet.is_dir():
