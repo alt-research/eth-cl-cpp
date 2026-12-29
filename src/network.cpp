@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/node.hpp"
+#include "cl/execution.hpp"
 #include <curl/curl.h>
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
@@ -157,21 +158,8 @@ Json request_params(const Spec &s, const NewPayloadRequest &req) {
     }
     if (s.has(Fork::Electra)) {
         auto out = Json::array();
-        auto put = [&](u8 kind, const auto &list) {
-            if (!list.empty()) {
-                Buffer b{kind};
-                append(b, encode(s, list));
-                out.push_back(hex(b));
-            }
-        };
-        const auto &r = req.execution_requests;
-        put(0, r.deposits);
-        put(1, r.withdrawals);
-        put(2, r.consolidations);
-        put(3, r.builder_deposits);
-        put(4, r.builder_exits);
-        put(5, r.validator_pq_registrations);
-        put(6, r.builder_pq_registrations);
+        for (const auto &data : encoded_requests(s, req.execution_requests))
+            out.push_back(hex(data));
         params.push_back(std::move(out));
     }
     return params;

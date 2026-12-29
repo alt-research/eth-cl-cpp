@@ -1,0 +1,12 @@
+{"platform": "macOS-27.2.1-arm64-arm-64bit", "threads": 6, "config": "843701348657d0f518e8915fe27fc8097457ae7f4094029feca25593b1601e15", "hegota_devnet_0": true, "envelopes": true, "expected": "a785fcaa8697448eafb9814f066bc232065e4527c56e42b3f0b40d4bfba5c774", "binaries": {"cpp": "ed03973c0e3ca39d6220d6eaa0762c76751412b4dbb8ab47ff663ae9caa79b88", "rattle": "17f1ebf234f710327d466dc6ddf2841b43c9be664eab5a7019a64d923f2fa1a8"}, "blocks": 972, "first": "000000060065.ssz", "last": "000000061088.ssz", "start": "2795d4739882130a702519e606edc68288476362c561726766bf638335e4bdbe"}
+{"run": 1, "client": "cpp", "seconds": 3.57257475, "post": "a785fcaa8697448eafb9814f066bc232065e4527c56e42b3f0b40d4bfba5c774"}
+{"run": 1, "client": "rattle", "seconds": 5.448400167000001, "post": "a785fcaa8697448eafb9814f066bc232065e4527c56e42b3f0b40d4bfba5c774"}
+{"run": 2, "client": "rattle", "seconds": 5.444630291999999, "post": "a785fcaa8697448eafb9814f066bc232065e4527c56e42b3f0b40d4bfba5c774"}
+{"run": 2, "client": "cpp", "seconds": 3.625846082999999, "post": "a785fcaa8697448eafb9814f066bc232065e4527c56e42b3f0b40d4bfba5c774"}
+{"run": 3, "client": "cpp", "seconds": 3.573133458000001, "post": "a785fcaa8697448eafb9814f066bc232065e4527c56e42b3f0b40d4bfba5c774"}
+{"run": 3, "client": "rattle", "seconds": 5.486951458, "post": "a785fcaa8697448eafb9814f066bc232065e4527c56e42b3f0b40d4bfba5c774"}
+{"run": 4, "client": "rattle", "seconds": 5.516553334000001, "post": "a785fcaa8697448eafb9814f066bc232065e4527c56e42b3f0b40d4bfba5c774"}
+{"run": 4, "client": "cpp", "seconds": 3.7519875840000054, "post": "a785fcaa8697448eafb9814f066bc232065e4527c56e42b3f0b40d4bfba5c774"}
+{"run": 5, "client": "cpp", "seconds": 3.600320250000003, "post": "a785fcaa8697448eafb9814f066bc232065e4527c56e42b3f0b40d4bfba5c774"}
+{"run": 5, "client": "rattle", "seconds": 5.539851249999998, "post": "a785fcaa8697448eafb9814f066bc232065e4527c56e42b3f0b40d4bfba5c774"}
+{"median_seconds": {"cpp": 3.600320250000003, "rattle": 5.486951458}, "speedup": 1.524017608711335}

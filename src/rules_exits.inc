@@ -131,6 +131,14 @@ void Step::leave(usize place, u64 epoch) {
     auto &validator = this->state.validators.edit(place);
     validator.exit_epoch = epoch;
     validator.withdrawable_epoch = withdrawable_epoch;
+    if (s.hegota_devnet_0 && s.has(Fork::Heze)) {
+        if (auto found = validator_registration(place)) {
+            auto &registrations = state.validator_pq_registrations;
+            auto last = registrations.pop();
+            if (*found < registrations.size())
+                registrations.set(*found, last);
+        }
+    }
 }
 
 void Step::initiate_consolidation(usize source, usize target) {

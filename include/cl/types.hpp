@@ -513,10 +513,29 @@ struct BuilderExitRequest {
         v(x.pubkey, "pubkey");
     }
 };
+// Hegota devnet 0 used the beta.6 registration schema. Its shorter
+// fields are zero-extended internally and serialized at the original size.
+template <usize N> struct RegistrationData : Bytes<N> {};
+template <usize N> struct Codec<RegistrationData<N>> {
+    using T = RegistrationData<N>;
+    static void init(const Spec &, T &) {}
+    static usize fixed(const Spec &s) { return s.hegota_devnet_0 ? N * 9 / 10 : N; }
+    static void read(const Spec &s, View b, T &value) {
+        ensure(b.size() == fixed(s), "wrong registration data length");
+        value.fill(0);
+        std::copy(b.begin(), b.end(), value.begin());
+    }
+    static void write(const Spec &s, Buffer &b, const T &value) {
+        append(b, View(value).first(fixed(s)));
+    }
+    static Root root(const Spec &s, const T &value) {
+        return bytes_root(View(value).first(fixed(s)), fixed(s));
+    }
+};
 struct ValidatorPqRegistrationRequest {
     Address source_address{};
     Pubkey validator_pubkey{};
-    Bytes<80> pq_data{};
+    RegistrationData<80> pq_data{};
     u16 sweep_threshold{};
     bool operator==(const ValidatorPqRegistrationRequest &) const = default;
     static constexpr bool progressive = false;
@@ -525,13 +544,14 @@ struct ValidatorPqRegistrationRequest {
         v(x.source_address, "source_address");
         v(x.validator_pubkey, "validator_pubkey");
         v(x.pq_data, "pq_data");
-        v(x.sweep_threshold, "sweep_threshold");
+        if (!s.hegota_devnet_0)
+            v(x.sweep_threshold, "sweep_threshold");
     }
 };
 struct BuilderPqRegistrationRequest {
     Address source_address{};
     Pubkey builder_pubkey{};
-    Bytes<40> pq_data{};
+    RegistrationData<40> pq_data{};
     bool operator==(const BuilderPqRegistrationRequest &) const = default;
     static constexpr bool progressive = false;
     template <class Self, class Visitor>
@@ -885,7 +905,7 @@ struct BuilderPendingPayment {
 };
 struct ValidatorPqRegistration {
     u64 validator_index{};
-    Bytes<80> pq_data{};
+    RegistrationData<80> pq_data{};
     u64 target_index{};
     u16 sweep_threshold{};
     u64 slot{};
@@ -895,6 +915,8 @@ struct ValidatorPqRegistration {
     static void visit([[maybe_unused]] const Spec &s, Self &x, Visitor &v) {
         v(x.validator_index, "validator_index");
         v(x.pq_data, "pq_data");
+        if (s.hegota_devnet_0)
+            return;
         v(x.target_index, "target_index");
         v(x.sweep_threshold, "sweep_threshold");
         v(x.slot, "slot");
@@ -902,7 +924,7 @@ struct ValidatorPqRegistration {
 };
 struct BuilderPqRegistration {
     Pubkey builder_pubkey{};
-    Bytes<40> pq_data{};
+    RegistrationData<40> pq_data{};
     u64 slot{};
     bool operator==(const BuilderPqRegistration &) const = default;
     static constexpr bool progressive = false;
@@ -910,7 +932,8 @@ struct BuilderPqRegistration {
     static void visit([[maybe_unused]] const Spec &s, Self &x, Visitor &v) {
         v(x.builder_pubkey, "builder_pubkey");
         v(x.pq_data, "pq_data");
-        v(x.slot, "slot");
+        if (!s.hegota_devnet_0)
+            v(x.slot, "slot");
     }
 };
 using Validators = Tracked<Validator, Shape::Registry>;

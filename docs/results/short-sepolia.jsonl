@@ -1,0 +1,8 @@
+{"platform": "Linux-7.0.0-1021-gcp-x86_64-with-glibc2.39", "threads": 12, "binaries": {"cpp": "08d47de7c946e623a165b544deb45dc669f62d11f01719bdc9bba47ab19357a6", "rattle": "bc7e4c4ab0da3c8cf4ed7cc395312a94a5f3a19931e45fb8b7d980f0add4bf1a"}, "blocks": 48, "first": "11833825.ssz", "last": "11833876.ssz", "start": "288d6b3d9736860e64e816321f501cba5cc3e5f93ed8b19c085648a7766c0e08"}
+{"run": 1, "client": "cpp", "seconds": 1.456114677945152, "post": "2eb5f8e83476275af34200ef557314750932b0e37febd7cd393db86a9fadaad7"}
+{"run": 1, "client": "rattle", "seconds": 1.0468674360308796, "post": "2eb5f8e83476275af34200ef557314750932b0e37febd7cd393db86a9fadaad7"}
+{"run": 2, "client": "rattle", "seconds": 0.9964849379612133, "post": "2eb5f8e83476275af34200ef557314750932b0e37febd7cd393db86a9fadaad7"}
+{"run": 2, "client": "cpp", "seconds": 1.1959333679405972, "post": "2eb5f8e83476275af34200ef557314750932b0e37febd7cd393db86a9fadaad7"}
+{"run": 3, "client": "cpp", "seconds": 1.2483596260426566, "post": "2eb5f8e83476275af34200ef557314750932b0e37febd7cd393db86a9fadaad7"}
+{"run": 3, "client": "rattle", "seconds": 1.1025757609168068, "post": "2eb5f8e83476275af34200ef557314750932b0e37febd7cd393db86a9fadaad7"}
+{"median_seconds": {"cpp": 1.2483596260426566, "rattle": 1.0468674360308796}, "speedup": 0.8385944356030528}

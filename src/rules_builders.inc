@@ -100,6 +100,14 @@ void Step::process_builder_exit_request(const BuilderExitRequest &request) {
     }
     auto epoch = add(this->current_epoch(), this->s.min_builder_withdrawability_delay);
     this->state.builders.edit(place).withdrawable_epoch = epoch;
+    if (s.hegota_devnet_0 && s.has(Fork::Heze)) {
+        if (auto found = builder_registration(request.pubkey)) {
+            auto &registrations = state.builder_pq_registrations;
+            auto last = registrations.pop();
+            if (*found < registrations.size())
+                registrations.set(*found, last);
+        }
+    }
 }
 
 void Step::settle_payment(usize place) {

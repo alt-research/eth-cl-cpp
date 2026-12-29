@@ -10,6 +10,7 @@ beacon blocks [options] STATE BLOCK [BLOCK ...]
 beacon slots [options] STATE TARGET_SLOT
 beacon follow [options] STATE --source URL [--watch]
   --config FILE         network config.yaml (default mainnet)
+  --hegota-devnet-0     legacy Heze v1.7.0-beta.6 registration format
   --state-root HASH     require a specific starting state root
   --threads N           cryptography and state hashing workers
   --max-gap N           maximum slots per advance (default 8192)
@@ -43,6 +44,7 @@ int main(int argc, char *argv[]) {
             return 0;
         }
         Options opts;
+        bool hegota = false;
         fs::path config;
         std::vector<std::string> files;
         std::optional<Root> expected;
@@ -54,6 +56,8 @@ int main(int argc, char *argv[]) {
             };
             if (flag == "--config")
                 config = value();
+            else if (flag == "--hegota-devnet-0")
+                hegota = true;
             else if (flag == "--threads") {
                 auto n = decimal(value());
                 ensure(n <= 256, "too many threads");
@@ -97,6 +101,12 @@ int main(int argc, char *argv[]) {
         Spec s(small);
         if (!config.empty())
             configure(s, config);
+        if (hegota) {
+            ensure(s.version(Fork::Heze) == Bytes<4>{0x90, 0x38, 0x95, 0x25} &&
+                       s.start_of(Fork::Heze) == 20,
+                   "expected the Hegota devnet 0 config");
+            s.hegota_devnet_0 = true;
+        }
         where = files[0];
         auto start = std::chrono::steady_clock::now();
         auto state = load_state(s, read_file(where));

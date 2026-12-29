@@ -16,4 +16,5 @@ done | xargs -P "${JOBS:-6}" -n1 bash -c '
   echo "$suite $(cat "$out.count")"
   exit "$status"
 ' _ "$bin" "$tests" "$log"
-awk '{ok+=$1;fail+=$3} END{print ok,"passed,",fail,"failed"; if(NR!=18 || fail || !ok) exit 1}' "$log"/*.count
+# Pin the total so missing directories cannot silently reduce coverage.
+awk '{ok+=$1;fail+=$3} END{print ok,"passed,",fail,"failed"; if(NR!=18 || fail || ok!=71147) exit 1}' "$log"/*.count

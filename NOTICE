@@ -9,6 +9,11 @@ https://github.com/jiayaoqijia/eth-cl-rattle/tree/32df904beb911d11afec18de716c78
 On 2026-12-29 the consensus rules, type layouts, presets and portions of
 the test dispatch were translated from crates/transition, crates/types and
 the associated tests, using mechanical translation followed by editing.
+The light client, SSZ proof helpers and execution headers also draw on
+crates/light, crates/ssz, crates/payload_hash and their tests. Execution
+header known answers are from tests/others_chain/tests/hashes.rs, which
+credits Lodestar's root_test.zig. The Hegota profile follows the upstream
+devnet/heze-1.7.0.patch and devnet/heze-beta6.patch.
 Changes include the C++ container and error model, fork rules for the
 v1.7.3 fixtures, SSZ implementation, parallel hashing, signature validation,
 committee computation, checkpoint handling, API clients and test runners.
@@ -22,5 +27,6 @@ outside version control. Dependencies keep their own terms.
 
 supranational/blst v0.3.16 (Apache-2.0)
 OffchainLabs/hashtree v0.2.6 (MIT, Copyright 2021 Prysmatic Labs)
+chfast/ethash 1.1.0, Keccak library (Apache-2.0, Pawel Bylica)
 nlohmann/json v3.11.3 (MIT, Copyright 2013-2023 Niels Lohmann)
 OpenSSL 3 (Apache-2.0) and libcurl (curl license) from the system

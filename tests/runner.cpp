@@ -4,6 +4,7 @@
 #include <iostream>
 namespace cl {
 void check_state_case(Spec, const fs::path &, const std::string &, const std::string &);
+void check_light(Spec, const fs::path &, const std::string &);
 void check_static(const Spec &, const fs::path &, const std::string &);
 } // namespace cl
 int main(int argc, char **argv) {
@@ -21,7 +22,7 @@ int main(int argc, char **argv) {
             auto prefix = fs::path(preset) / names[usize(fork)];
             for (std::string suite :
                  {"ssz_static", "epoch_processing", "sanity", "random", "finality", "operations", "fork",
-                  "transition", "rewards", "shuffling", "genesis"}) {
+                  "transition", "rewards", "shuffling", "genesis", "merkle_proof", "light_client"}) {
                 auto p = base / prefix / suite;
                 if (!fs::is_directory(p))
                     continue;
@@ -29,6 +30,8 @@ int main(int argc, char **argv) {
                     if (!handler.is_directory())
                         continue;
                     auto name = handler.path().filename().string();
+                    if (suite == "light_client" && name == "data_collection")
+                        continue;
                     if (argc > 2 && !(prefix / suite / name).string().starts_with(argv[2]))
                         continue;
                     for (auto &group : fs::directory_iterator(handler.path()))
@@ -38,6 +41,8 @@ int main(int argc, char **argv) {
                                     try {
                                         if (suite == "ssz_static")
                                             check_static(s, entry.path(), name);
+                                        else if (suite == "light_client" || suite == "merkle_proof")
+                                            check_light(s, entry.path(), name);
                                         else
                                             check_state_case(s, entry.path(), suite, name);
                                         ++ok;

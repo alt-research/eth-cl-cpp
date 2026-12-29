@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/node.hpp"
+#include "cl/execution.hpp"
 #include <iostream>
 #include <numeric>
 
@@ -71,11 +72,70 @@ void check_workers() {
         std::array<u8, 13> visited{};
         parallel_for(visited.size(), [&](usize lo, usize hi) {
             for (auto i = lo; i < hi; ++i)
-                ++visited[i];
+                ++visited.at(i);
         });
         for (auto i : visited)
             ensure(i == 1, "pool did not recover");
     }
+}
+// Known answers from eth-cl-rattle/tests/others_chain/tests/hashes.rs,
+// using the Lodestar fixture with RLP indices on both sides of 0x80.
+void check_execution() {
+    NewPayloadRequest req{};
+    auto &p = req.execution_payload;
+    p.parent_hash.fill(0x11);
+    p.fee_recipient.fill(0x22);
+    p.state_root.fill(0x33);
+    p.receipts_root.fill(0x44);
+    for (usize i = 0; i < 256; ++i)
+        p.logs_bloom[i] = u8(i);
+    p.prev_randao.fill(0x55);
+    p.block_number = 21000000;
+    p.gas_limit = 36000000;
+    p.gas_used = 12345678;
+    p.timestamp = 1750000000;
+    for (auto c : std::string_view("lodestar"))
+        p.extra_data.push_back(u8(c));
+    p.base_fee_per_gas = number_chunk(1234567890123);
+    req.parent_beacon_block_root.fill(0x66);
+    for (usize i = 0; i < 200; ++i) {
+        Buffer tx(1 + (i % 9) * 11);
+        for (usize j = 0; j < tx.size(); ++j)
+            tx[j] = u8(i * 31 + j * 7);
+        tx[0] = 2;
+        p.transactions.push_back(Transaction(std::move(tx)));
+    }
+    auto check = [&](Fork fork, const char *expected) {
+        ensure(hex(execution_hash(Spec(false, fork), req)) == expected, "execution header mismatch");
+    };
+    check(Fork::Bellatrix, "0x33ae12e22cfee539420823b73464325df4d86120febe6eab2b91df89bf9247da");
+    for (u64 i = 0; i < 16; ++i) {
+        Withdrawal w{1000000 + i, 500000 + i * 3, {}, 17000000 + i * 1000};
+        w.address.fill(u8(0x70 + i));
+        p.withdrawals.push_back(w);
+    }
+    check(Fork::Capella, "0xb6f59257a3ce673b367c7ff2b40744e840d85ce6416e8710502242ed980a324c");
+    p.blob_gas_used = 393216;
+    p.excess_blob_gas = 1234;
+    check(Fork::Deneb, "0xe4719330bc2498bf325ca88bd3a80baa9c250a9bbff7390c54d4cb68ffec3d68");
+    auto &r = req.execution_requests;
+    DepositRequest deposit{};
+    deposit.amount = 32000000000;
+    deposit.index = 7;
+    r.deposits.push_back(deposit);
+    r.deposits.push_back({});
+    r.withdrawals.push_back({});
+    r.consolidations.push_back({});
+    for (auto fork : {Fork::Electra, Fork::Fulu})
+        check(fork, "0x1941d61f1d59dc8efee161dfe1810bde75996f499087dccccf44bf34e432ce45");
+    p.block_access_list.replace({0xc3, 1, 2, 3});
+    p.slot_number = 13000000;
+    r.builder_deposits.push_back({});
+    r.builder_exits.push_back({});
+    check(Fork::Gloas, "0x0384d7d2f4f88f1ac3927ae9059a08e063e6a5cf7a9088572b52a693ac71ce5f");
+    r.validator_pq_registrations.push_back({});
+    r.builder_pq_registrations.push_back({});
+    check(Fork::Heze, "0x7e9eec301ec9ace56b872927044e9736ac6f90ca45b4a0fc82c53d292b16585e");
 }
 void check_wire() {
     Spec s(true, Fork::Deneb);
@@ -108,10 +168,11 @@ void check_wire() {
 }
 int main() {
     try {
+        check_execution();
         check_wire();
         check_workers();
         check_pages();
-        std::cout << "SSZ, hashing, workers, shuffle and rejection checks passed\n";
+        std::cout << "Execution headers, SSZ, hashing, workers, shuffle and rejection checks passed\n";
     } catch (const std::exception &ex) {
         std::cerr << ex.what() << "\n";
         return 1;

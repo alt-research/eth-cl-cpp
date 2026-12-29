@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/node.hpp"
+#include "cl/execution.hpp"
 #include <iostream>
 #include <unistd.h>
 #include <fcntl.h>
@@ -104,6 +105,8 @@ void Chain::check_parent_payload(const BeaconBlock *next) {
         auto data = fetch(step.state.slot, head);
         auto payload = decode<SignedExecutionPayloadEnvelope>(step.s, data);
         auto req = verify_envelope(step, payload, head);
+        ensure(execution_hash(step.s, req) == req.execution_payload.block_hash,
+               "envelope execution hash mismatch");
         if (execute)
             execute(step.s, req);
         ++verified_envelopes;
@@ -125,8 +128,13 @@ void Chain::apply(View data, std::optional<u64> expected_slot) {
     step.payload_request.reset();
     step.apply(block);
     ensure(spec.fork == step.s.fork, "unexpected fork transition");
-    if (step.payload_request && execute)
-        execute(step.s, *step.payload_request);
+    if (step.payload_request) {
+        const auto &req = *step.payload_request;
+        ensure(execution_hash(step.s, req) == req.execution_payload.block_hash,
+               "execution block hash mismatch");
+        if (execute)
+            execute(step.s, req);
+    }
     needs_envelope = step.s.has(Fork::Gloas);
     root = block.message.state_root;
     head = latest_root(step.s, step.state, root);

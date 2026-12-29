@@ -27,14 +27,19 @@ def run():
     p.add_argument("--threads", type=int, default=12)
     p.add_argument("--runs", type=int, default=3)
     p.add_argument("--payload-dir")
+    p.add_argument("--hegota-devnet-0", action="store_true",
+                   help="Use the C++ legacy schema and a matching patched Rattle binary.")
+    p.add_argument("--expected", help="Saved reference SSZ post-state")
     args = p.parse_args()
     if args.runs < 1:
         p.error("need a positive number of runs")
     names = ["cpp", "rattle"]
     binaries = dict(zip(names, [args.client, args.reference]))
     samples = {name: [] for name in names}
-    expected = None
+    expected = digest(args.expected) if args.expected else None
     print(json.dumps({"platform": platform.platform(), "threads": args.threads,
+                      "config": digest(args.config), "hegota_devnet_0": args.hegota_devnet_0,
+                      "envelopes": bool(args.payload_dir), "expected": expected,
                       "binaries": {n: digest(path) for n, path in binaries.items()},
                       "blocks": len(args.blocks), "first": pathlib.Path(args.blocks[0]).name,
                       "last": pathlib.Path(args.blocks[-1]).name, "start": digest(args.state)}), flush=True)
@@ -44,6 +49,8 @@ def run():
                 out = pathlib.Path(tmp) / (n + ".ssz")
                 cmd = [binaries[n], "blocks", "--config", args.config, "--threads", str(args.threads),
                        "--out", str(out)]
+                if args.hegota_devnet_0 and n == "cpp":
+                    cmd.append("--hegota-devnet-0")
                 if args.payload_dir:
                     cmd += ["--payload-dir", args.payload_dir]
                 cmd += [args.state, *args.blocks]

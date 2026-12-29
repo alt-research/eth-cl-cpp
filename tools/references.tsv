@@ -19,3 +19,4 @@ mainnet	https://github.com/eth-clients/mainnet.git	8b2c59b0cc847907ff867c485491e
 ethlambda	https://github.com/lambdaclass/ethlambda.git	675e530d907332656439e066d0be5d4fefc1a408
 rattle	https://github.com/jiayaoqijia/eth-cl-rattle.git	32df904beb911d11afec18de716c78ba67abca05
 hashtree	https://github.com/OffchainLabs/hashtree.git	76c54d6dcf3596c03788ea5bc0ef030e9f1b43f4
+ethash	https://github.com/chfast/ethash.git	17e80309ceb592b9b5175b831549a1cc160d1a08

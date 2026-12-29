@@ -13,11 +13,11 @@ The shared type visitors describe the active fields, fixed sizes, dynamic offset
 
 A validator page hashes all public keys in one batch, then the eight fields per validator one level at a time. Hashtree chooses the CPU implementation. Ordinary SHA-256 and BLS verification use blst. Public keys are decoded and subgroup checked once per validator index. This cache is private to one append-only branch. Sharing it across competing branches would require a different key. A separate open-addressed table resolves validator indices by their full keys.
 
-A caller-owned worker pool divides large page ranges and disjoint shuffle pairs. Each shuffle round finishes before the next begins. Sorted unique attesting indices allow independent public-key cache writes, followed by reduction of the partial sums. Verification checks each signature separately. Exceptions are forwarded after workers finish. The pool size includes the caller. The transition itself stays ordered.
+A pool owned by the calling thread divides large page ranges and disjoint shuffle pairs. Each shuffle round finishes before the next begins. Sorted unique attesting indices allow independent public-key cache writes, followed by reduction of the partial sums. Verification checks each signature separately. Exceptions are forwarded after workers finish. The pool size includes the caller. The transition itself stays ordered.
 
 ## Reference checkouts
 
-Run `tools/references.sh ../refs` to fetch the exact commits listed in [references.tsv](../tools/references.tsv). This is optional. External clients, archives, captures and credentials are excluded from this tree. The review focused on the following portions of client implementations, their docs and their tests. The checkout list is a dated sample, not a claim to cover every historical implementation.
+Run `tools/references.sh ../refs` to fetch the exact commits listed in [references.tsv](../tools/references.tsv). This is optional. External clients, archives, captures and credentials are excluded from this tree. The review focused on the following portions of client implementations, their docs and their tests. The checkout list records the projects reviewed in December 2026.
 
 | Checkout | Reference path | Design or test question |
 | --- | --- | --- |
@@ -42,3 +42,10 @@ The remaining checkouts supply network presets, SSZ and API references, executio
 State cases compare serialized SSZ byte for byte, then compare the cached root with the root of a freshly decoded expected state. Invalid cases must reject. Static cases also check the reference root and exact encoding. The harness is separate from the CLI, so test-only execution and signature settings cannot be selected by a node operator.
 
 `python3 tests/network.py build/beacon CAPTURE` uses a saved 39-block Fulu to Gloas devnet fixture containing `config.yaml`, `states/start.ssz`, `states/before.ssz`, `blocks/` and `envelopes/`. The test checks JWT authentication, 15 V4 calls, 24 V5 calls, the resulting SSZ, and preservation of an existing checkpoint after malformed input or a negative Engine response. The capture is external.
+
+
+## Payload and header checks
+
+The execution header verifier sorts RLP list indices by their encoded byte order. Keys 1 through 127 precede the encoding of zero. Larger keys follow zero. A Merkle Patricia trie encodes short child nodes inline and uses Keccak-256 for longer children. The header check covers the transaction root and, as forks activate, withdrawals, parent beacon root, requests, block access list and slot. Both Engine requests and the local header hash use the same typed execution request encoder.
+
+The light client stores the beacon header and a verified execution commitment independently of the container layout in which they arrived. It checks each proof using the slot's generalized index and requires any leading padding to be zero. Sync signatures use the fork of the slot preceding the signature. Participation and committee periods control optimistic and finalized updates separately. The conformance runner exercises the specified timeout rule. The user-facing light command never forces a checkpoint.

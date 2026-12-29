@@ -50,6 +50,7 @@ struct Spec {
     u64 attester_slashings_disabled_epoch = FAR_FUTURE;
     u64 unsupported_epoch = FAR_FUTURE;
     bool checks_signatures = true;
+    bool hegota_devnet_0 = false;
     u64 max_committees_per_slot = 64ULL;
     u64 target_committee_size = 128ULL;
     u64 max_validators_per_committee = 2048ULL;

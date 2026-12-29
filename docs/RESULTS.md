@@ -1,0 +1,76 @@
+# Verification and timings
+
+Measurements taken on December 29, 2026. The work measured here is state transition and signed block replay from an existing checkpoint. No timing measures peer sync, disk database compaction, validator production or a live execution client.
+
+## Replay timing
+
+Each pair starts two new processes in alternating order. Both clients use the same thread count, config, starting state and ordered signed blocks. The timer includes input, initial cache construction, signature and state-root checks, serialization and writing a post-state. It excludes hashing that output for comparison. The harness rejects any post-state digest mismatch. Relative throughput is reference time divided by C++ time for the same number of blocks.
+
+| Network and blocks | Machine | Threads | Pairs | C++ median | eth-cl-rattle median | Relative throughput |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| [Hegota devnet 0, 972](results/hegota-arm.jsonl) | M3 Pro | 6 | 5 | 3.600 s | 5.487 s | 1.52× |
+| [Hoodi, 403](results/release-hoodi.jsonl) | Xeon VM | 24 | 3 | 53.387 s | 45.182 s | 0.85× |
+| [Sepolia, 423](results/release-sepolia.jsonl) | Xeon VM | 24 | 3 | 8.505 s | 9.688 s | 1.14× |
+| [Hoodi, first 48](results/short-hoodi.jsonl) | Xeon VM | 12 | 3 | 26.191 s | 26.397 s | 1.01× |
+| [Sepolia, first 48](results/short-sepolia.jsonl) | Xeon VM | 12 | 3 | 1.248 s | 1.047 s | 0.84× |
+
+The Mac used Apple Silicon and macOS ARM64. The reference was a Cargo release build of [eth-cl-rattle 32df904](https://github.com/jiayaoqijia/eth-cl-rattle/tree/32df904beb911d11afec18de716c78ba67abca05) with its two upstream Hegota patches. The Hegota run checks signed envelopes and execution hashes. All ten output files matched the independently saved checkpoint digest. The profile is specific to that devnet.
+
+The shared Linux machine reported 32 vCPUs, Intel Xeon at 2.20 GHz and GCC 13.3. The Linux reference binary identified itself as eth-cl-rattle v0.5.3. The Linux measurements used the transition build from the initial port before the envelope hash verifier landed. Both programs processed Gloas blocks without separate envelopes. Other workloads were active. C++ Hoodi runs ranged from 41.7 to 73.1 seconds. That spread precludes a reliable ranking from this sample. The Mac and VM workloads are different and should be compared only within a row.
+
+The JSON Lines files record the machine platform, binary digests, input anchor digest, block range, timing of every process and output digest. No other client has been timed under this protocol.
+
+### Repeat a comparison
+
+```sh
+python3 tools/compare.py --runs 3 --threads 24 build/beacon "$RATTLE" \
+  config.yaml start.ssz blocks/*.ssz
+```
+
+For Hegota, build the reference from a separate checkout of the pinned revision. Apply `devnet/heze-1.7.0.patch` and `devnet/heze-beta6.patch` in that order, then run `cargo build --locked --release -p beacon`. The C++ profile is built in.
+
+```sh
+python3 tools/compare.py --runs 5 --threads 6 --hegota-devnet-0 \
+  --payload-dir envelopes --expected expected.ssz build/beacon "$RATTLE" \
+  config.yaml start.ssz blocks/*.ssz
+```
+
+## Captured chains
+
+| Capture | Slot range | Blocks | Signed envelopes checked | Verification |
+| --- | --- | ---: | ---: | --- |
+| Hegota devnet 0 | 60,064–61,088 | 972 | 969 | Exact saved SSZ and block root |
+| Hoodi | 4,627,200–4,627,629 | 403 | 0 | Exact saved SSZ |
+| Hoodi, separate branch capture | 4,637,632–4,637,823 | 177 | 177 | Stored target block root and execution hashes |
+| Sepolia | 11,833,824–11,834,279 | 423 | 0 | Exact saved SSZ |
+| Fulu to Gloas devnet | 0–39 | 39 | 24 | Exact saved SSZ, loopback Beacon and mock Engine responses |
+
+Hegota ends at block `0x580a31733331457abd8569c7faad1aa25bd2ae8996fe7033efa238fe85d85891`. The 177-block Hoodi run ends at `0xbe846eb92645a9320044516bda44a9e279b091fd89875d25ada5004b36915475`. Both runs verified locally derived execution block hashes. External snapshots are excluded from Git.
+
+## Consensus-only differential checks
+
+The mainnet-preset synthetic fixture from [eth-cl-rattle tests/speed](https://github.com/jiayaoqijia/eth-cl-rattle/tree/32df904beb911d11afec18de716c78ba67abca05/tests/speed) uses one million validators. Saved outputs from Lighthouse, Nimbus and Teku were compared with the C++ output byte for byte. All nine comparisons matched. These are consensus-layer checks with mock execution. The generator sets a synthetic payload hash in `tests/speed/src/chain.rs`. The beacon node rejects both blocks when it recomputes the execution hash. The test executable has no option to save a checkpoint.
+
+```sh
+make build/differential
+build/differential fulu before_epoch.ssz +1 lh_epoch.ssz teku_epoch.ssz nimbus_epoch.ssz
+build/differential fulu state_before.ssz block.ssz lh_post.ssz teku_post.ssz nimbus_post.ssz
+build/differential fulu state_before.ssz block_partial.ssz \
+  lh_post_partial.ssz teku_post_partial.ssz nimbus_post_partial.ssz
+```
+
+## Official cases
+
+Both machines passed all 71,147 selected [v1.7.3](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.3) fixtures. The standalone tests, 520 representative official cases, the loopback tests and the 972-block Hegota replay also passed a macOS AddressSanitizer and UndefinedBehaviorSanitizer build of the C++ code. The separately built native dependency libraries are outside that instrumentation.
+
+| Fork | Minimal | Mainnet |
+| --- | ---: | ---: |
+| Phase0 | 3,946 | 740 |
+| Altair | 5,111 | 596 |
+| Bellatrix | 5,640 | 650 |
+| Capella | 6,092 | 747 |
+| Deneb | 6,369 | 785 |
+| Electra | 7,577 | 1,009 |
+| Fulu | 8,148 | 989 |
+| Gloas | 9,967 | 1,263 |
+| Heze | 10,170 | 1,348 |

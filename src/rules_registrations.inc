@@ -30,7 +30,8 @@ bool Step::is_key_taken(const ValidatorPqRegistrationRequest &request, u64 index
     {
         for (const auto &registration : this->state.validator_pq_registrations) {
             if ((registration.validator_index != index) &&
-                (slice(registration.pq_data, 0, 40) == slice(request.pq_data, 0, 40))) {
+                (slice(registration.pq_data, 0, s.hegota_devnet_0 ? 36 : 40) ==
+                 slice(request.pq_data, 0, s.hegota_devnet_0 ? 36 : 40))) {
                 return true;
             }
         }
@@ -63,7 +64,7 @@ void Step::process_validator_pq_registration(const ValidatorPqRegistrationReques
     }
     auto pq_data = request.pq_data;
     auto target_index = index;
-    if (slice(request.pq_data, 0, 32) != Bytes<32>{}) {
+    if (s.hegota_devnet_0 || slice(request.pq_data, 0, 32) != Bytes<32>{}) {
         if (this->is_key_taken(request, index)) {
             return;
         }
@@ -82,7 +83,7 @@ void Step::process_validator_pq_registration(const ValidatorPqRegistrationReques
             return;
         }
         target_index = static_cast<u64>(target);
-        pq_data = Bytes<80>{};
+        pq_data = {};
     }
     auto registration = ValidatorPqRegistration{.validator_index = index,
                                                 .pq_data = pq_data,
