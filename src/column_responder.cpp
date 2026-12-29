@@ -136,8 +136,8 @@ void ColumnResponder::admit(const Spec &s, u64 block_slot, const Root &parent, c
     stored += added;
 }
 
-void ColumnResponder::respond(rpc::Protocol method, View request,
-                              const std::function<void(View)> &send) const {
+void ColumnResponder::respond(rpc::Protocol method, View request, const std::function<void(View)> &send,
+                              const std::function<bool(u64)> &in_range) const {
     using enum rpc::Protocol;
     ensure(method == ColumnsByRange || method == ColumnsByRoot, "unsupported column protocol");
     auto query = rpc::Request::read(network, method, request);
@@ -173,7 +173,16 @@ void ColumnResponder::respond(rpc::Protocol method, View request,
                     select(it->first, it->second, index);
         }
     }
+    // Evaluate caller policy outside the lock once per distinct range slot.
+    std::optional<u64> last;
+    bool visible = true;
     for (auto [slot, raw] : selected) {
+        if (method == ColumnsByRange && in_range && last != slot) {
+            last = slot;
+            visible = in_range(slot);
+        }
+        if (!visible)
+            continue;
         const auto s = network.at(network.fork_at(slot / network.slots_per_epoch));
         send(response.write(decode<DataColumnSidecar>(s, *raw)));
     }

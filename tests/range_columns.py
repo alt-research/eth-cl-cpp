@@ -15,7 +15,7 @@ from threading import Thread
 
 from orbit import require
 from orbit_availability import ANCHOR, BLOCK, POST, ROOTS, check_archived_columns, public_columns, trial
-from range_light import VERSION, frame, method, query, serve
+from range_light import PING, VERSION, frame, method, query, serve
 from range_peer import exchange, process
 
 BY_ROOT = method("data_column_sidecars_by_root")
@@ -35,6 +35,28 @@ def check_range(peer, columns):
     body = pack("<QQI3Q", 7813, 2, 20, *indices)
     expected = b"".join(PREFIX + frame(columns[slot][i]) for slot in ROOTS for i in indices)
     require(query(peer, BY_RANGE, body) == expected, "wrong ColumnsByRange data or fork context")
+
+
+def check_request_limits(peer, columns):
+    # Exercise the entire Fulu identifier list. The two archived roots at
+    # opposite ends verify that the last Snappy chunk reaches the responder.
+    roots = [bytes.fromhex(ROOTS[7813][2:]), *(i.to_bytes(32, "little") for i in range(126)),
+             bytes.fromhex(ROOTS[7814][2:])]
+    records = [pack("<32sI128Q", root, 36, *range(128)) for root in roots]
+    offsets = [4 * len(records) + i * len(records[0]) for i in range(128)]
+    body = pack("<128I", *offsets) + b"".join(records)
+    require(len(body) == 136192, "unexpected full ColumnsByRoot SSZ length")
+    expected = b"".join(PREFIX + frame(c) for slot in (7813, 7814) for c in columns[slot])
+    require(query(peer, BY_ROOT, body) == expected, "full ColumnsByRoot request failed")
+
+    # One byte beyond the SSZ bound, then beyond the negotiated wire bound.
+    # Both streams must end without returning even a prefix of the sidecars.
+    require(not query(peer, BY_ROOT, body + b"\0"), "accepted oversized column SSZ")
+    limit = 10 + 32 + len(body) + len(body) // 6
+    require(exchange(peer, VERSION + BY_ROOT + bytes(limit + 1)) == BY_ROOT,
+            "accepted oversized column stream")
+    require(exchange(peer, VERSION + PING + bytes(65537)) == PING + b"\1\0",
+            "invalid control request did not preserve the 64 KiB limit")
 
 
 @contextmanager
@@ -197,6 +219,7 @@ def run(args, tmp):
     sync("reuse follow columns", local=source / "columns")
     with serve(server, state, source, light=False) as peer:
         check_range(peer, columns)
+        check_request_limits(peer, columns)
         sync("without column checks", peer=peer, requests=0)
         sync("forward", peer=peer)
         sync("by head", peer=peer, head=True)

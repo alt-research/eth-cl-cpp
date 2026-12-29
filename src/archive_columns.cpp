@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/archive_columns.hpp"
+#include "cl/archive_req.hpp"
 #include <cerrno>
 #include <fcntl.h>
 #include <sys/stat.h>
@@ -81,8 +82,8 @@ void ArchiveColumns::add(const Spec &s, const BeaconState &state, const Root &he
     store.add(state, head, columns.items(), kzg);
 }
 
-void ArchiveColumns::respond(rpc::Protocol method, View request,
+void ArchiveColumns::respond(const ArchiveResponder &branch, rpc::Protocol method, View request,
                              const std::function<void(View)> &send) const {
-    store.respond(method, request, send);
+    store.respond(method, request, send, [&](u64 slot) { return branch.columns_in_range(slot); });
 }
 } // namespace cl

@@ -45,7 +45,9 @@ On success the CLI reports `verified_columns` and `column_requests`. A smaller `
 
 By default each method gets a fresh `AF_UNIX`, `SOCK_STREAM` pair. The requester pipelines the version and method name. The peer independently selects the method from the supported archive, Status and control methods. Each side checks the multistream-select version and varint lengths. Tokens are capped at 1,024 bytes including the newline. The responder answers unsupported offers with `na` for up to 32 attempts. The requester sends SSZ-snappy bytes and half-closes its write side. The responder streams ordinary req/resp chunks and closes its endpoint. Reads handle fragmentation and coalescing using the response code, fork context, varint and Snappy frame lengths. The codec validates the decoded payload and its request association.
 
-The two endpoints use nonblocking I/O and share an absolute per-exchange deadline. `--timeout-ms` defaults to 30000 and accepts 1 through 300000. This bounds socket I/O. Archive opening, local verification and Engine calls have separate lifetimes. Request data is capped at 64 KiB and response buffers are bounded by the network payload limit plus framing overhead. Use `--slots-per-request`, `--max-buffered-bytes` and `--max-gap` to tune the client limits.
+The two endpoints use nonblocking I/O and share an absolute per-exchange deadline. `--timeout-ms` defaults to 30000 and accepts 1 through 300000. This bounds socket I/O. Archive opening, local verification and Engine calls have separate lifetimes. Response buffers are bounded by the network payload limit plus framing overhead. Use `--slots-per-request`, `--max-buffered-bytes` and `--max-gap` to tune the client limits.
+
+Framed requests are capped at 64 KiB except for `DataColumnSidecarsByRoot`. That method allows up to `MAX_REQUEST_BLOCKS_DENEB` identifiers, each containing up to `NUMBER_OF_COLUMNS` indices. With 128 of each, the maximum is 136,192 SSZ bytes, or 158,932 bytes including the Snappy expansion allowance and size prefix. The network payload limit still applies to the uncompressed request.
 
 ## Local peer metadata and liveness
 

@@ -3,6 +3,7 @@
 #include "column_responder.hpp"
 
 namespace cl {
+class ArchiveResponder;
 // Load custody for a trusted anchor and its verified child post-states, in
 // order. Only publish the responder after the entire archive replay succeeds.
 // Files are unpadded decimal SLOT.ssz Beacon API lists. Missing files mean
@@ -18,6 +19,7 @@ class ArchiveColumns {
     ArchiveColumns(const ArchiveColumns &) = delete;
     ArchiveColumns &operator=(const ArchiveColumns &) = delete;
     void add(const Spec &, const BeaconState &, const Root &verified_head);
-    void respond(rpc::Protocol, View, const std::function<void(View)> &send) const;
+    void respond(const ArchiveResponder &, rpc::Protocol, View,
+                 const std::function<void(View)> &send) const;
 };
 } // namespace cl

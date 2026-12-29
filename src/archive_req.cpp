@@ -133,17 +133,20 @@ ArchiveResponder::ArchiveResponder(Spec spec, BeaconState state, const Root &tru
             auto data = bounded_read(path, spec.max_payload_size);
             auto previous = state.slot;
             auto bid = state.latest_execution_payload_bid.block_hash;
+            const bool has_bid = chain.step.s.has(Fork::Gloas);
             chain.apply(data, slot);
             remember();
             ensure(expected == hex(chain.head) && post == hex(chain.root), "archive root mismatch");
+            // A starting checkpoint may have no local envelope. Its signed
+            // child still tells us whether the anchor's bid was selected.
+            const bool included = has_bid && state.latest_execution_payload_bid.parent_block_hash == bid;
+            slots.at(previous).included = included;
             if (status != "none") {
-                bool included = state.latest_execution_payload_bid.parent_block_hash == bid;
                 // A verified terminal from a previous range can still be
                 // skipped. Inside one range the manifest records that skip.
                 ensure(status == "verified" ? included || (!first && marker == "none")
                                             : status == "skipped" && !included,
                        "archive envelope disagrees with verified child");
-                slots.at(previous).included = included;
             }
             ensure(roots.emplace(chain.head, slot).second, "repeated archive block");
             slots[slot].block = {path, sha256(data)};

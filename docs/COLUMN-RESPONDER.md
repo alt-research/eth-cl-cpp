@@ -41,6 +41,8 @@ The loader rejects repeated indices, including byte-identical duplicates, before
 
 The responder first parses and bounds the entire request. Range responses contain all available requested columns in increasing slot and column-index order, skipping missing slots. By-root responses follow the requested identifier and index order. Each block and index pair is returned at most once. Unknown or uncustodied columns are omitted. An empty result ends cleanly with no response chunks.
 
+The archive applies the [Prysm Gloas range policy](https://github.com/OffchainLabs/prysm/blob/24cc458b58fcd0a5c054d9f7f0313974d06ec1f4/beacon-chain/sync/rpc_data_column_sidecars_by_range.go#L186-L210). A checked child determines whether its parent payload was selected, even when the parent is the initial checkpoint. A by-range request omits skipped payloads. At the branch tip the archive must have verified the envelope before it returns columns by range. By-root requests can still retrieve a known sidecar in either case. The standalone store has no child or envelope policy unless the caller supplies a range filter.
+
 The response selects a fixed set of matching buffers before calling the sender. Concurrent additions and additions from the callback become visible to the next request. The sender receives one SSZ-Snappy frame with the appropriate fork digest at a time. A callback error propagates to the caller, which must abort that stream.
 
 The CLI negotiates both [Fulu column request formats](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/p2p-interface.md#datacolumnsidecarsbyrange-v1) with Gloas block association only when an archive column source is configured. The local responder makes no custody assignment or retention guarantee. Metadata still advertises zero custody groups. A live peer would need a policy for unavailable history and independent branch selection. See [column recovery](RECOVER-COLUMNS.md) for reconstructing missing data.
@@ -54,3 +56,12 @@ make -j3 test-column-responder COLUMN_RESPONDER_VECTORS=../eth-cl-refs/vectors/t
 The test verifies eight signed Gloas and Izar gossip blocks, covering both minimal and mainnet presets with one and 15 blobs. It takes column zero from each official fixture and regenerates three more from the original public sample data. A separate response reader decodes every returned frame. Tests exercise partial custody, backfill during streaming, bad proofs, duplicate and malformed requests, wrong fork digests, admission limits, storage ownership and interrupted callbacks. Additional synthetic branch metadata tests isolate missed slots, ancestry and multi-block ordering.
 
 The [range column test](../tests/range_columns.py) independently checks the by-range response for indices 0, 63 and 127 at Orb slots 7813 and 7814. It also exercises by-root queries, malformed responses and a damaged source proof. See the [offline runner](ORB-TESTS.md) for capture requirements and the optional loopback bridge.
+
+The [selection test](../tests/range_column_selection.py) uses Orb slot 8033, whose signed bid skipped the seven-blob payload at 8032. It checks the same by-root and by-range queries with a verified terminal envelope and then with a simulated pending head. The old responder sent both slots by range. The corrected responder sends only 8033 in the first case and no columns in the second. Both queries by root succeed in both cases.
+
+```sh
+python3 -B tests/range_column_selection.py --config ../eth-cl-refs/orb-devnet-1/cl/config.yaml \
+  --fixture build/columns-8033 --state STATE_8032.ssz --download
+```
+
+Supply the saved slot-8032 checkpoint. The public API declined the historical state request with HTTP 403. The download requires a fresh directory and access to the historical block, envelope and sidecars. Omit `--state` and `--download` for an offline run. The test pins the checkpoint, signed child, envelope and both column-zero lists by SHA-256.

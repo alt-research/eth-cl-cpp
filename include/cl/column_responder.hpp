@@ -37,7 +37,10 @@ class ColumnResponder {
     void add(const BeaconState &, const Root &verified_block_root, std::span<const DataColumnSidecar>,
              const Kzg &);
     // The send callback consumes each complete response frame synchronously.
-    void respond(rpc::Protocol, View, const std::function<void(View)> &send) const;
+    // An archive can further restrict by-range replies to included payloads.
+    // By-root lookups are independent of the current execution branch.
+    void respond(rpc::Protocol, View, const std::function<void(View)> &send,
+                 const std::function<bool(u64)> &in_range = {}) const;
     usize size() const;
     usize bytes() const;
 };

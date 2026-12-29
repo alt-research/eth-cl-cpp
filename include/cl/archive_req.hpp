@@ -61,6 +61,13 @@ class ArchiveResponder {
             return {};
         return it->second.envelope.load(network.max_payload_size);
     }
+    // Gloas column range walks follow the selected execution branch. A
+    // terminal bid needs a checked envelope until the child is known.
+    bool columns_in_range(u64 slot) const {
+        const auto it = slots.find(slot);
+        return it != slots.end() && (it->second.included || (slot == advertised.head_slot &&
+                                                             !it->second.envelope.path.empty()));
+    }
     // A complete negotiated request. The callback consumes one complete
     // response chunk synchronously. Abort the stream on any exception.
     void respond(rpc::Protocol, View, const std::function<void(View)> &send) const;

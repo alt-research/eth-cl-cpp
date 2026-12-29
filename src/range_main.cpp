@@ -117,11 +117,19 @@ class Stream {
         write(request);
         ensure(shutdown(fd, SHUT_WR) == 0, "cannot finish range request");
     }
-    Buffer request() const {
-        // Small control, status and range requests avoid a full 64 KiB
-        // allocation. Read one extra byte to detect an oversized message.
-        constexpr usize limit = 65536;
-        Buffer raw(128);
+    Buffer request(const Spec &s, rpc::Protocol method) const {
+        usize limit = 65536;
+        if (method == rpc::Protocol::ColumnsByRoot) {
+            // A full root list exceeds 64 KiB. Each identifier contributes
+            // a list offset, a root, an inner offset and uint64 indices.
+            auto width = add(40, multiply(8, s.number_of_columns));
+            auto bytes = std::min(s.max_payload_size, multiply(s.max_request_blocks_deneb, width));
+            ensure(bytes <= (64u << 20), "invalid column request bound");
+            // wire::unframe permits this Snappy expansion after the varint.
+            limit = 10 + 32 + bytes + bytes / 6;
+        }
+        // Keep small requests cheap and read one extra byte to detect overflow.
+        Buffer raw(std::min<usize>(128, limit + 1));
         usize size = 0;
         while (size < raw.size()) {
             auto n = read(std::span(raw).subspan(size));
@@ -205,7 +213,7 @@ struct ArchivePeer {
         constexpr wire::Metadata local{};
         rpc::Request query{method};
         try {
-            query = rpc::Request::read(network, method, server.request());
+            query = rpc::Request::read(network, method, server.request(network, method));
         } catch (const Invalid &) {
             // There is no decoded request to bind a Response to.
             Buffer error{1}; // InvalidRequest, empty ErrorMessage
@@ -245,10 +253,10 @@ struct ArchivePeer {
             server.write(control(method, server));
             return;
         }
-        auto input = server.request();
+        auto input = server.request(network, method);
         auto send = [&](View chunk) { server.write(chunk); };
         if (columns && (method == ColumnsByRoot || method == ColumnsByRange))
-            columns->respond(method, input, send);
+            columns->respond(blocks, method, input, send);
         else if (light && std::ranges::find(updates, method) != updates.end())
             light->respond(method, input, send);
         else
