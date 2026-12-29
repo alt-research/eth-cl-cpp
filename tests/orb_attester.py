@@ -82,18 +82,18 @@ def main(binary, config, source):
         mutate("head", ["execution_optimistic"])
         for field in ["slot", "proposer_index", "parent_root", "body_root", "state_root"]:
             mutate("head", ["data", "header", "message", field])
-        for name in ("committees","proposers"):
+        for name in ("committees", "proposers"):
             mutate(name, ["execution_optimistic"])
-            mutate(name, ["data",0,"slot"])
-            rows=documents[name]["data"]
-            mutate(name, ["data"],rows[:-1])
-            mutate(name, ["data"],rows[:-1]+[rows[0]])
+            mutate(name, ["data", 0, "slot"])
+            rows = documents[name]["data"]
+            mutate(name, ["data"], rows[:-1])
+            mutate(name, ["data"], rows[:-1] + [rows[0]])
         mutate("proposers", ["dependent_root"])
-        mutate("proposers", ["data",0,"pubkey"])
-        mutate("proposers", ["data",0,"validator_index"])
-        mutate("committees", ["data",0,"index"])
-        mutate("committees", ["data",0,"validators",0])
-        mutate("committees", ["data",0,"validators"],[])
+        mutate("proposers", ["data", 0, "pubkey"])
+        mutate("proposers", ["data", 0, "validator_index"])
+        mutate("committees", ["data", 0, "index"])
+        mutate("committees", ["data", 0, "validators", 0])
+        mutate("committees", ["data", 0, "validators"], [])
         mutate("duties", ["execution_optimistic"])
         mutate("duties", ["dependent_root"])
         for field in ["pubkey", "validator_index", "committee_index", "committee_length",

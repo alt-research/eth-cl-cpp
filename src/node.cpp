@@ -148,8 +148,13 @@ void Chain::validate_execution(const NewPayloadRequest &req) {
     ensure(execution_hash(step.s, req) == p.block_hash, "execution block hash mismatch");
     if (execute) {
         execute(step.s, req);
-        execution_head = p.block_hash;
-        pending_update = true;
+        if (opts.update_forkchoice && !opts.source.empty() && step.s.has(Fork::Gloas)) {
+            awaiting_child = {p.block_hash, p.timestamp};
+        } else {
+            execution_head = p.block_hash;
+            execution_time = p.timestamp;
+            pending_update = true;
+        }
     }
     if (opts.trace_payloads)
         std::cout << "payload " << step.state.slot << " " << p.block_number << " " << hex(p.block_hash)
@@ -189,10 +194,24 @@ void Chain::apply(View data, std::optional<u64> expected_slot) {
     ensure(block.message.parent_root == head, "block does not extend checkpoint");
     ensure(spec.permits_attester_slashings(slot) || block.message.body.attester_slashings.empty(),
            "block contains disabled attester slashing");
+    // On restart the prior HEAD may be known to the EL only as a side block.
+    // Recheck the anchor's envelope if the first child includes that bid.
+    if (!blocks && opts.update_forkchoice && !opts.source.empty() && step.s.has(Fork::Gloas) &&
+        step.state.slot && step.state.latest_block_header.slot == step.state.slot &&
+        step.state.latest_execution_payload_bid.block_hash != Root{})
+        needs_envelope = true;
     check_parent_payload(&block.message);
     step.payload_request.reset();
     step.apply(block);
     ensure(spec.fork == step.s.fork, "unexpected fork transition");
+    if (awaiting_child) {
+        if (step.state.latest_execution_payload_bid.parent_block_hash == awaiting_child->first) {
+            execution_head = awaiting_child->first;
+            execution_time = awaiting_child->second;
+            pending_update = true;
+        }
+        awaiting_child.reset();
+    }
     if (step.payload_request)
         validate_execution(*step.payload_request);
     needs_envelope = step.s.has(Fork::Gloas);
@@ -217,7 +236,7 @@ void Chain::persist() {
         // Single-branch replay cannot infer fast confirmation from gossip.
         // Limit the safe label to locally established finality.
         usable = false;
-        notify(step.s, {execution_head, finalized_execution, finalized_execution});
+        notify(step.s, {execution_head, finalized_execution, finalized_execution, execution_time});
         usable = true;
         pending_update = false;
         std::cout << "execution_head " << hex(execution_head) << " safe " << hex(finalized_execution)

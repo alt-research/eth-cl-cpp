@@ -1,6 +1,9 @@
 #!/usr/bin/env python3
 """Independent wire and signing-root checks using a disposable height-11 fixture."""
 import hashlib
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from threading import Thread
+import os
 import json
 from pathlib import Path
 import struct
@@ -70,3 +73,43 @@ with tempfile.TemporaryDirectory() as tmp:
     assert (data / "leaves.journal").read_bytes() == leaves(3)
     assert (data / "attester.receipt").is_file()
 print("Offline Izar attestation, domain, wire, restart and double-vote checks passed")
+
+
+class Pool(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        self.server.received.append((self.path, self.headers["Eth-Consensus-Version"],
+                                     self.headers["Content-Type"], body))
+        self.send_response(self.server.status)
+        if self.server.status == 307:
+            self.send_header("Location", "/unexpected")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+
+# Post only synthetic signatures to an ephemeral loopback server. A redirect
+# or failure must never automatically repeat the request.
+with HTTPServer(("127.0.0.1", 0), Pool) as pool:
+    pool.received = []
+    Thread(target=pool.serve_forever, daemon=True).start()
+    try:
+        for i, status in enumerate([200, 400, 503, 307]):
+            pool.status = status
+            sample = rows[i % 2]
+            result = subprocess.run([Path(sys.argv[1]).resolve(), "--post-fixture",
+                                     str(pool.server_port)], input=sample, text=True,
+                                    capture_output=True, timeout=5,
+                                    env=dict(os.environ, NO_PROXY="127.0.0.1", no_proxy="127.0.0.1"))
+            assert result.returncode == int(status != 200), (status, result.stderr)
+            if status != 200:
+                assert f"HTTP {status}" in result.stderr
+            assert len(pool.received) == i + 1
+            assert pool.received[-1] == ("/eth/v2/beacon/pool/attestations", "izar",
+                                         "application/octet-stream",
+                                         bytes.fromhex(sample.removeprefix("0x")))
+    finally:
+        pool.shutdown()
+print("Loopback Izar POST body, headers, empty success, failure and redirect checks passed")

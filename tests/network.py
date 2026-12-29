@@ -96,11 +96,12 @@ class Server(BaseHTTPRequestHandler):
             assert self.update and req["method"] == "engine_forkchoiceUpdatedV4"
             state, attributes, custody = req["params"]
             assert attributes is None and custody is None
-            assert len(self.heads) == 39 and state["headBlockHash"] == self.heads[-1]
+            # The terminal envelope is valid but its inclusion needs a child.
+            assert len(self.heads) == 39 and state["headBlockHash"] == self.heads[-2]
             assert state["safeBlockHash"] == state["finalizedBlockHash"]
             assert state["safeBlockHash"] in self.heads + ["0x" + "00" * 32]
             status = dict(status="INVALID" if self.fault == "fcu-invalid" else "VALID",
-                          latestValidHash=self.heads[0 if self.fault == "fcu-hash" else -1])
+                          latestValidHash=self.heads[-1 if self.fault == "fcu-hash" else -2])
             result = dict(payloadStatus=status, payloadId="0x1234" if self.fault == "fcu-id" else None)
             self.answer(json.dumps(dict(jsonrpc="2.0", id=req["id"], result=result)).encode())
             return

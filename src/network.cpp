@@ -36,7 +36,7 @@ class Http {
 
   public:
     Buffer request(const std::string &url, bool binary = false, const std::string &body = {},
-                   const std::string &auth = {}, bool attestation = false) {
+                   const std::string &auth = {}, bool attestation = false, long timeout_ms = 45000) {
         ensure(url.starts_with("http://") || url.starts_with("https://"), "expected HTTP(S) endpoint");
         auto h = handle.get();
         ensure(h, "curl initialization failed");
@@ -68,7 +68,8 @@ class Http {
         set(CURLOPT_WRITEFUNCTION, &Response::write);
         set(CURLOPT_WRITEDATA, &result);
         set(CURLOPT_CONNECTTIMEOUT, 10L);
-        set(CURLOPT_TIMEOUT, 45L);
+        ensure(timeout_ms > 0, "request deadline expired");
+        set(CURLOPT_TIMEOUT_MS, timeout_ms);
         set(CURLOPT_NOSIGNAL, 1L);
         if (!body.empty()) {
             set(CURLOPT_POSTFIELDS, body.c_str());
@@ -168,12 +169,29 @@ Json request_params(const Spec &s, const NewPayloadRequest &req) {
     }
     return params;
 }
+bool valid_hash(const Json &status, const Root &expected) {
+    auto &value = status.at("latestValidHash").get_ref<const std::string &>();
+    return value.size() == 66 && value.starts_with("0x") &&
+           (!status.contains("validationError") || status.at("validationError").is_null()) &&
+           std::ranges::equal(unhex(value), expected);
+}
 struct Engine {
     Http http;
     std::string url;
     Buffer secret;
     u64 id = 0;
     std::vector<std::string> methods;
+    std::optional<u64> bogota_time;
+    bool bogota(const Spec &s, u64 timestamp) const {
+        // Capabilities alone do not say when the EL activates a fork. The
+        // pinned Orb genesis has bogotaTime=0, but its original eth-cpp only
+        // understood the Amsterdam API. Explicit schedules are always strict.
+        if (bogota_time)
+            return timestamp >= *bogota_time;
+        return s.deposit_chain_id == 708091751 && s.has(Fork::Izar) &&
+               s.version(Fork::Izar) == Bytes<4>{0xa0, 0x88, 0x22, 0x95} &&
+               s.start_of(Fork::Izar) == 0 && supports("engine_newPayloadV6");
+    }
     bool supports(const std::string &method) const {
         return std::find(methods.begin(), methods.end(), method) != methods.end();
     }
@@ -195,7 +213,7 @@ struct Engine {
         }
         return std::move(reply.at("result"));
     }
-    explicit Engine(const Options &opts) : url(opts.engine) {
+    explicit Engine(const Options &opts) : url(opts.engine), bogota_time(opts.bogota_time) {
         auto input = text(opts.secret);
         while (!input.empty() && std::isspace(static_cast<unsigned char>(input.back())))
             input.pop_back();
@@ -216,14 +234,14 @@ struct Engine {
     }
 };
 } // namespace
-Buffer beacon_query(const std::string &url, bool binary, const std::string &body) {
+Buffer beacon_query(const std::string &url, bool binary, const std::string &body, long timeout_ms) {
     thread_local Http client;
-    return client.request(url, binary, body);
+    return client.request(url, binary, body, {}, false, timeout_ms);
 }
-void submit_izar_attestation(const std::string &url, View bytes) {
+void submit_izar_attestation(const std::string &url, View bytes, long timeout_ms) {
     ensure(!bytes.empty(), "empty attestation");
     Http client;
-    client.request(url, false, std::string(bytes.begin(), bytes.end()), {}, true);
+    client.request(url, false, std::string(bytes.begin(), bytes.end()), {}, true, timeout_ms);
 }
 Execution engine_client(const Options &opts, bool report, NotifyForkchoice *notify) {
     auto client = std::make_shared<Engine>(opts);
@@ -232,11 +250,11 @@ Execution engine_client(const Options &opts, bool report, NotifyForkchoice *noti
             std::cout << method << "\n";
     if (notify)
         *notify = [client](const Spec &s, const ForkchoiceUpdate &choice) {
-            int version = s.has(Fork::Heze) && client->supports("engine_newPayloadV6") ? 5
-                          : s.has(Fork::Gloas)                                         ? 4
-                          : s.has(Fork::Deneb)                                         ? 3
-                          : s.has(Fork::Capella)                                       ? 2
-                                                                                       : 1;
+            int version = client->bogota(s, choice.timestamp) ? 5
+                          : s.has(Fork::Gloas)                ? 4
+                          : s.has(Fork::Deneb)                ? 3
+                          : s.has(Fork::Capella)              ? 2
+                                                              : 1;
             auto method = "engine_forkchoiceUpdatedV" + std::to_string(version);
             ensure(std::find(client->methods.begin(), client->methods.end(), method) !=
                        client->methods.end(),
@@ -251,18 +269,19 @@ Execution engine_client(const Options &opts, bool report, NotifyForkchoice *noti
             const auto &status = reply.at("payloadStatus");
             ensure(reply.at("payloadId").is_null() && status.at("status") == "VALID",
                    "execution engine rejected fork choice");
-            ensure(status.at("latestValidHash") == hex(choice.head), "fork choice hash mismatch");
+            ensure(valid_hash(status, choice.head), "fork choice hash mismatch");
             if (version == 5)
                 ensure(status.at("inclusionListSatisfied") == true,
                        "fork choice inclusion list not satisfied");
         };
     return [client](const Spec &s, const NewPayloadRequest &req) {
-        int v = s.has(Fork::Heze) && client->supports("engine_newPayloadV6") ? 6
-                : s.has(Fork::Gloas)                                         ? 5
-                : s.has(Fork::Electra)                                       ? 4
-                : s.has(Fork::Deneb)                                         ? 3
-                : s.has(Fork::Capella)                                       ? 2
-                                                                             : 1;
+        int v = client->bogota(s, req.execution_payload.timestamp) ? 6
+                : s.has(Fork::Gloas)                               ? 5
+                : s.has(Fork::Electra)                             ? 4
+                : s.has(Fork::Deneb)                               ? 3
+                : s.has(Fork::Capella)                             ? 2
+                                                                   : 1;
+        ensure(v != 6 || s.has(Fork::Gloas), "Bogota requires an Amsterdam payload");
         auto method = "engine_newPayloadV" + std::to_string(v);
         ensure(std::find(client->methods.begin(), client->methods.end(), method) !=
                    client->methods.end(),
@@ -275,8 +294,7 @@ Execution engine_client(const Options &opts, bool report, NotifyForkchoice *noti
         ensure(status.at("status") == "VALID", "execution engine did not return VALID");
         if (v == 6)
             ensure(status.at("inclusionListSatisfied") == true, "payload inclusion list not satisfied");
-        ensure(status.at("latestValidHash") == hex(req.execution_payload.block_hash),
-               "engine hash mismatch");
+        ensure(valid_hash(status, req.execution_payload.block_hash), "engine hash mismatch");
     };
 }
 void follow(Chain &chain, const Options &opts) {

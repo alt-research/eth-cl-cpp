@@ -10,6 +10,8 @@ Each pair starts two new processes in alternating order. Both clients use the sa
 
 On an M3 Pro with six threads, the C++ client processed 33 mainnet blocks in a median **6.073 seconds**. Rattle took **5.317 seconds** in the same three pairs. Relative throughput was **0.88×**. All post-states matched the saved reference. The third pair took 9.020 seconds and 7.508 seconds respectively while the machine was busy. All three samples are included in the [C++ and Rattle log](results/mainnet-cache-rattle.jsonl).
 
+Using all 11 hardware threads on the same Mac, [five more alternating pairs](results/mainnet-11.jsonl) measured median wall times of **5.145 seconds** for C++ and **4.358 seconds** for Rattle. Relative throughput was **0.85×**. All ten outputs matched the independently saved post-state. This run used the updated Engine client with execution disabled, the same signed blocks and the same mainnet configuration.
+
 A separate comparison used the same inputs and alternated two C++ builds. Each build starts from the same trusted checkpoint. The following labels are the first ten hexadecimal digits of the executable SHA-256 digests.
 
 | C++ build | Median elapsed time, three pairs | Peak resident memory, one separate run |
@@ -68,6 +70,7 @@ python3 tools/compare.py --runs 5 --threads 6 --hegota-devnet-0 \
 | Hoodi, separate branch capture | 4,637,632–4,637,823 | 177 | 177 | Stored target block root and execution hashes |
 | Sepolia | 11,833,824–11,834,279 | 423 | 0 | Exact saved SSZ |
 | [Orbit devnet 1](ORBIT.md) | 0–192 | 177 | 176 | Finalized public header, byte-identical reference state and all 176 eth-cpp execution hashes |
+| [Orb live follower](results/orb-live.txt) | 7,488–7,648 | 154 | 152 | Three saved states matched the public API byte for byte |
 | Fulu to Gloas devnet | 0–39 | 39 | 24 | Exact saved SSZ, loopback Beacon and mock Engine responses |
 
 The mainnet run started from a 341,337,317-byte [Sigma Prime checkpoint](https://mainnet.checkpoint.sigp.io) with 2,428,004 validators. The start state root was pinned to [PublicNode slot 15,976,032](https://ethereum-beacon-api.publicnode.com/eth/v1/beacon/headers/15976032). Blocks 15,976,033 through 15,976,065 came from that Beacon API. Both roots agreed with its [ending header](https://ethereum-beacon-api.publicnode.com/eth/v1/beacon/headers/15976065). A separate `follow` invocation reached the [source-finalized slot 15,976,064](https://ethereum-beacon-api.publicnode.com/eth/v1/beacon/headers/15976064) over HTTPS. Reloading its saved state and applying block 15,976,065 produced byte-identical SSZ to the uninterrupted replay. These checks used public data with no local execution engine. The endpoints advance and may prune old data.

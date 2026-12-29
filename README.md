@@ -1,6 +1,6 @@
 # eth-cl-cpp
 
-A C++20 Ethereum consensus client for replaying signed beacon blocks and following one chain from a trusted checkpoint. The current release is experimental. Use it for testing and independent state comparisons. Keep validator keys and production duties on a mature client. See [measured results and limitations](docs/RESULTS.md).
+A C++20 Ethereum consensus client for replaying signed beacon blocks and following one chain from a trusted checkpoint. The current release is experimental. Use it for testing and independent state comparisons. Keep production keys and duties on a mature client. The [experimental C++ attester](docs/ORB-VALIDATOR.md) is restricted to disposable Orb devnet 1 keys. See [measured results and limitations](docs/RESULTS.md).
 
 The implementation covers Phase 0 through Izar for the [consensus-specs v1.7.3](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.3) fixtures. It uses blst, hashtree, OpenSSL SHAKE256 and the C Keccak library from ethash. No Rust or Rattle toolchain is required.
 
@@ -49,7 +49,7 @@ The node independently derives the execution block hash for included payloads an
 
 Add `--execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret /path/to/jwt.hex` to submit payloads to an execution client. The client exchanges capabilities at startup and requires the appropriate `engine_newPayload` version for each payload. Only `VALID` with the expected block hash is accepted. Use `build/beacon engine` with the same two flags to check authentication and list methods without submitting a payload. Without this option the summary reports `engine unchecked`. The replay benchmark uses this consensus-only mode.
 
-With a trusted `--state-root` and an execution endpoint, `--update-forkchoice` opts into sending one Engine fork-choice update after checking the complete range or new source target. This changes the execution client's canonical head. Use an isolated execution database. Safe follows locally established finality. If the checkpoint is outside the retained history, the last known finalized execution hash is retained, initially zero. A failed Engine response prevents checkpoint publication. An execution update and a local file rename are separate operations.
+With a trusted `--state-root` and an execution endpoint, `--update-forkchoice` opts into sending one Engine fork-choice update after checking the complete range or new source target. This changes the execution client's canonical head. Use an isolated execution database. Safe follows locally established finality. If the checkpoint is outside the retained history, the last known finalized execution hash is retained, initially zero. In `follow`, a Gloas or later envelope becomes eligible for the canonical head only after a verified child references its payload. In `blocks` the supplied terminal envelope is part of the requested branch. A failed Engine response prevents checkpoint publication. An execution update and a local file rename are separate operations.
 
 The fork-choice store, gossip validator, KZG checks, light-client data collector and [request and response codec](docs/REQRESP.md) are available as C++ components. The codec checks 23 protocol IDs, fork contexts and the association between requests and response chunks. The replay and follow commands consume a single source. They do not provide peer discovery, live gossip transport, independent branch sync, data availability or production validator duties.
 
@@ -70,9 +70,21 @@ python3 tests/orbit_engine.py build/beacon ../eth-c++/build/eth-cpp --jobs 6
 python3 tests/orbit_engine.py build/beacon ../eth-c++/build/eth-cpp --jobs 6 --offline
 ```
 
+Use `--bogota-time SECONDS` on the beacon command to require Engine V6 from an explicit execution timestamp. Without this flag the pinned Orb profile negotiates V6 when available, with compatibility for its original V5 client. Other networks retain their existing version schedule. Historical replay supplies an empty inclusion list.
+
 The runner starts a disposable authenticated Engine, replays the chain, updates fork choice, restarts eth-cpp and checks every canonical execution header. The older `tests/orbit.py` compares independent replays. The separate `tests/engine_peer.py` checks JWT negotiation on the bundled development chain.
 
 Use `--trace-payloads` with `blocks` or `follow` to print one line per locally checked payload. The fields after `payload` are beacon slot, execution height, block hash, parent hash, execution state root, transaction count and gas used. A complete replay also needs a successful exit status.
+
+## Test Orb duties without a key
+
+```sh
+python3 -B tests/orb_snapshot.py build/orb-validator build/public-orb
+build/orb-validator audit build/public-orb/config.yaml
+build/orb-validator probe build/public-orb/config.yaml
+```
+
+The [attester guide](docs/ORB-VALIDATOR.md) covers read-only checks, repeatable fixture tests, prerequisites for the separate signing process and limitations. The snapshot command needs a new directory. The probe checks a future slot and can miss a block if the public node falls behind.
 
 ## Verify light-client updates
 

@@ -2,6 +2,8 @@
 // Offline signing test with tests/xmss_sign.cpp's synthetic height-11 key.
 // Leaf 2047 belongs to the published fixture. These checks use leaves 0 to 2.
 #include "cl/attester.hpp"
+#include "cl/beacon_http.hpp"
+#include <charconv>
 #include <iostream>
 
 using namespace cl;
@@ -120,6 +122,22 @@ void run(const fs::path &dir, const Root &domain, const Root &first, const Root 
 } // namespace
 int main(int argc, char **argv) {
     try {
+        if (argc == 3 && std::string_view(argv[1]) == "--post-fixture") {
+            std::string_view raw = argv[2];
+            unsigned port = 0;
+            auto [end, error] = std::from_chars(raw.data(), raw.data() + raw.size(), port);
+            ensure(error == std::errc{} && end == raw.data() + raw.size() && port > 1023 &&
+                       port <= 65535,
+                   "invalid test port");
+            std::string wire;
+            std::getline(std::cin, wire);
+            auto bytes = unhex(wire);
+            ensure(bytes.size() == 2408, "invalid fixture size");
+            submit_izar_attestation("http://127.0.0.1:" + std::to_string(port) +
+                                        "/eth/v2/beacon/pool/attestations",
+                                    bytes, 1000);
+            return 0;
+        }
         ensure(argc == 5, "fixture directory, domain and two expected signing roots required");
         set_threads(4);
         run(argv[1], fixed<32>(argv[2]), fixed<32>(argv[3]), fixed<32>(argv[4]));

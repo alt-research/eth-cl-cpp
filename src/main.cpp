@@ -17,6 +17,7 @@ beacon engine --execution-endpoint URL --execution-jwt-secret FILE
   --max-gap N           maximum slots per advance (default 8192)
   --payload-dir DIR     verify signed Gloas envelopes DIR/SLOT.ssz
   --execution-endpoint URL --execution-jwt-secret FILE
+  --bogota-time SEC     require Engine V6 from this execution timestamp
   --update-forkchoice   set EL head after checked replay, safe follows finality
   --out FILE            atomically save the verified SSZ state
   --trace-payloads      print slot, EL height, hash, parent, state, tx count and gas
@@ -83,7 +84,10 @@ int main(int argc, char *argv[]) {
                 opts.engine = value();
             else if (flag == "--execution-jwt-secret")
                 opts.secret = value();
-            else if (flag == "--update-forkchoice")
+            else if (flag == "--bogota-time") {
+                ensure(!opts.bogota_time, "duplicate Bogota activation");
+                opts.bogota_time = decimal(value());
+            } else if (flag == "--update-forkchoice")
                 opts.update_forkchoice = true;
             else if (flag == "--trace-payloads")
                 opts.trace_payloads = true;
@@ -95,6 +99,8 @@ int main(int argc, char *argv[]) {
                 files.push_back(flag);
         }
 #ifdef CL_NETWORK
+        ensure(!opts.bogota_time || ((mode == "blocks" || mode == "follow") && !opts.engine.empty()),
+               "Bogota activation requires an execution endpoint and replay");
         ensure(!opts.update_forkchoice || ((mode == "blocks" || mode == "follow") &&
                                            !opts.engine.empty() && expected.has_value()),
                "fork choice updates require blocks or follow, an Engine endpoint and --state-root");

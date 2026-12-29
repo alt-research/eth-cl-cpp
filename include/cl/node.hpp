@@ -9,11 +9,13 @@ struct Options {
     std::string source, engine;
     fs::path secret, output, envelopes;
     bool quiet = false, watch = false, trace_payloads = false, update_forkchoice = false;
+    std::optional<u64> bogota_time;
     u64 max_gap = 8192;
 };
 using FetchEnvelope = std::function<Buffer(u64, const Root &)>;
 struct ForkchoiceUpdate {
     Root head, safe, finalized;
+    u64 timestamp;
 };
 using NotifyForkchoice = std::function<void(const Spec &, const ForkchoiceUpdate &)>;
 using Execution = std::function<void(const Spec &, const NewPayloadRequest &)>;
@@ -33,6 +35,10 @@ class Chain {
     // from before our anchor may have an unknown execution ancestor.
     std::deque<std::pair<Root, Root>> checkpoints;
     Root execution_head{}, finalized_execution{}, last_finalized{};
+    u64 execution_time = 0;
+    // With ePBS a signed envelope may be available but a child may skip it.
+    // The HTTP follower can promote it only after checking a child's bid.
+    std::optional<std::pair<Root, u64>> awaiting_child;
     bool pending_update = false;
     void remember_checkpoint();
     void check_parent_payload(const BeaconBlock *);

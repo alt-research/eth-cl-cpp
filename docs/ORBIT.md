@@ -11,7 +11,30 @@ python3 tests/orbit_engine.py build/beacon ../eth-c++/build/eth-cpp --jobs 6
 python3 tests/orbit_engine.py build/beacon ../eth-c++/build/eth-cpp --jobs 6 --offline
 ```
 
-All 176 `engine_newPayloadV5` calls received VALID and the expected hash. After `engine_forkchoiceUpdatedV4`, latest was execution height 176 and safe and finalized were 117. The finalized epoch-4 block at beacon slot 128 commits to its bid's parent hash. The runner checked the labels again after restarting eth-cpp and verified every canonical execution block against the CL trace. This measures interoperability on the pinned prefix. Live peer sync, later Engine versions and the full Bogota draft are outside the test.
+With the original pinned execution client, all 176 `engine_newPayloadV5` calls received VALID and the expected hash. After `engine_forkchoiceUpdatedV4`, latest was execution height 176 and safe and finalized were 117. The finalized epoch-4 block at beacon slot 128 commits to its bid's parent hash. The runner checked the labels again after restarting eth-cpp and verified every canonical execution block against the CL trace. This measures interoperability on the pinned prefix. Live peer sync and the full Bogota draft are outside the test.
+
+A newer local build based on [eth-cpp at 5886ce0](https://github.com/jiayaoqijia/eth-cpp/tree/5886ce02d9eeab7ee5f8b8989c0f6f5c0cca0990) passed the same authenticated replay and restart on the Mac. The working tree was under development. The tested executable had SHA-256 `c80982fea4b8cddcb0a8eb17c43b03c274603851aff1c935b26f537ae4c78117`. The [Bogota Engine API](https://github.com/ethereum/execution-apis/blob/074c220c6a19b89f5c75642c23a44e036c35a60c/src/engine/bogota.md) uses `engine_newPayloadV6` with inclusion list transactions and `engine_forkchoiceUpdatedV5`. The historical importer has no locally collected list. It sends an empty array, null attributes and null custody columns and requires a matching valid hash and a true inclusion result. It does not collect or enforce live EIP-7805 transactions.
+
+The EL genesis sets `bogotaTime` to zero. An explicit `--bogota-time 0` requires V6 even when a server omits the method. The default for this specific Orb chain allows the original V5 engine. Method advertisement alone cannot determine a fork's activation time on other chains.
+
+### Follow and restart
+
+After caching the inputs above, run these tests without external connections.
+
+```sh
+python3 -B tests/bogota_engine.py build/beacon --cache build/orb-devnet-1
+python3 -B tests/orbit_follow.py build/beacon ../eth-c++/build/eth-cpp --jobs 6
+```
+
+The first command runs 62 checks with a loopback Engine, including activation at a payload timestamp, unsupported methods, malformed JSON-RPC replies, inclusion results, hash encoding and checkpoint preservation. The second serves the actual signed blocks and envelopes over a loopback Beacon API. It uses the real authenticated execution server, restarts both clients at slot 96 and restarts the execution client again at 192. Both client pairs passed.
+
+In `follow`, a signed envelope may be available before the chain selects its payload. At slot 96 the EL head was 87, with 88 awaiting the child. The restarted follower rechecked the anchor envelope once its child arrived. At slot 192 the head was 175, with 176 pending and safe and finalized at 117. The final SSZ bytes matched the direct `blocks` replay, which explicitly selected the terminal envelope. A missing terminal envelope can still stall this follower.
+
+### Public network checks
+
+The [live log](results/orb-live.txt) starts at the trusted beacon state for slot 7,488. Three runs of `beacon follow` processed 154 signed blocks and 152 signed payload envelopes over 160 slots. All three output files matched the public debug state API byte for byte at slots 7,520, 7,584 and 7,648. The last SSZ file had SHA-256 `b5e6cd7a9fa5032b19d7348d5f2e078b504354c414e0b289603a3737a2eece67`. This live run checked consensus and the local payload hash. The public source supplied branch selection and finality. No local execution client replayed those later slots.
+
+The [keyless duty and vote checks](ORB-VALIDATOR.md) exercise the public validator API separately.
 
 ## Independent replay
 

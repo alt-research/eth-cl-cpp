@@ -1,0 +1,47 @@
+# Orb devnet 1 C++ attester
+
+This executable is specific to [Orb devnet 1](https://orb-devnet-1.ethpandaops.io/) and experimental Izar test keys. Use only disposable keys on this network. The process trusts the public beacon service for branch selection and execution validity. It does not use an execution wallet, send deposits or start another validator implementation.
+
+## Reproduce without keys
+
+From this repository, after `make`, choose a new snapshot directory. Capturing two consecutive public slots may take a minute.
+
+```sh
+p=build/public-orb
+python3 -B tests/orb_snapshot.py build/orb-validator "$p"
+build/orb-validator audit "$p/config.yaml"
+build/orb-validator probe "$p/config.yaml"
+python3 -B tests/orb_attester.py build/orb-validator "$p/config.yaml" "$p"
+python3 -B tests/orb_probe.py build/orb-validator "$p/config.yaml" "$p"
+```
+
+The snapshot script checks the published configuration digest. It records only public inputs and runs both checks against them. To repeat the checks offline, append `--fixture "$p"` to each binary invocation. The attester mutation test needs an epoch with an assignment among the first 128 validators. If the capture reports zero sampled assignments, use a fresh directory in another epoch.
+
+The audit verifies chain ID 708091751, fork versions, genesis time, genesis validators root, deposit contract, service health and the head state against its canonical header. It recomputes all committee members and their positions, every proposer, and the attester assignments requested for indices 0–127. It checks both duty anchors.
+
+The vote probe downloads the parent state before the slot, then requests a canonical child header. It fetches the signed block and attestation data concurrently. The C++ state transition checks ancestry, the scheduled proposer, signatures and the post-state root. The vote must agree with this block, its justified source, epoch target and a locally derived committee. The probe uses a member of committee zero. It cannot sign or publish.
+
+## Test-only signing
+
+`build/orb-validator check CONFIG HOME` decrypts the provisioned test keystore, verifies deposit calldata and requires exclusive access to the matching [journals](JOURNAL.md). It reports registration, activation or a scheduled duty and exits. The C++ process reads these files under a private directory outside the checkout.
+
+| Path | Purpose |
+| --- | --- |
+| `keys/orb1.json`, `secrets/orb1` | Encrypted test keystore and its password file |
+| `keys/orb1.xmss-cache` | Matching height-20 tree cache |
+| `address` | Nonzero withdrawal address in hexadecimal |
+| `deposit.txt` | Last line contains 420 bytes of ABI calldata as hex |
+| `data/` | Original exclusive lock, slashing and one-time leaf journals, then the C++ reservation receipt |
+
+The test setup used the [pinned offline key generator](https://github.com/jiayaoqijia/eth-cl-rattle/tree/32df904beb911d11afec18de716c78ba67abca05/bin/validator) for a fresh devnet identity. All active duty logic is C++. Do not copy or reset a signing directory. Never use an existing or production validator key. Verify the network, actual transaction destination and value separately from the calldata check.
+
+`build/orb-validator run CONFIG HOME` holds the journal lock and monitors registration. Once eligible, it requests the validator's assignment and checks it locally. The client prepares its next epoch near the boundary. It votes only for a verified same-slot block, using the actual assigned committee and index. Preparation stops at six seconds into the slot. The signer durably reserves one leaf and the vote before signing. The SSZ list of one single attestation goes to the public v2 attestation pool with a deadline at slot end. An ambiguous submission consumes the reservation. It is never signed again.
+
+Routine missed slots skip the duty. Repeated failures fetching epoch data eventually stop the process, as do inconsistent identity, state or journal records. The process needs a synchronized clock and a reachable, responsive public endpoint. It provides no independent peer sync, proposal, builder, payload-timeliness committee or high-availability service. The public endpoint may refuse submissions. The tests below establish local preparation and rejection behavior. Actual inclusion requires an activated validator and an observed on-chain attestation.
+
+## Results on December 29, 2026
+
+- At slot 7,730 the C++ audit matched all 64 committees, 8,192 positions, 32 proposers and the sampled assignment. The following signed block and vote at slot 7,731 passed the offline probe.
+- The Linux x86-64 VM and macOS ARM64 rejected 47 altered duty inputs and 54 altered vote inputs on public captures. The same tests ran with AddressSanitizer and UndefinedBehaviorSanitizer on macOS.
+- [Three live unsigned probes](results/orb-live.txt) at slots 7,706, 7,708 and 7,710 finished 2.782, 2.974 and 4.898 seconds into their slots. An earlier attempt skipped a missing or changed head. The elapsed figures exclude prefetch and any signing or publication.
+- `make test` uses synthetic signing material, checks restart and duplicate-vote handling, and tests each of the 420 calldata byte positions. A loopback server also checks the signed SSZ body, fork header, empty success response, rejected submissions and redirects. It never needs a live key.

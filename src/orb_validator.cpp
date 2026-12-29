@@ -11,6 +11,7 @@
 #include <chrono>
 #include <charconv>
 #include <iostream>
+#include <future>
 #include <map>
 #include <thread>
 using namespace cl;
@@ -43,15 +44,37 @@ Root root(const J &v) {
     ensure(b.size() == 32, "bad root length");
     return chunk(b);
 }
+struct Unavailable : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+void wait_until_ms(u64 deadline) {
+    auto now = now_ms();
+    if (now < deadline)
+        std::this_thread::sleep_for(std::chrono::milliseconds(deadline - now));
+}
+long remaining(u64 deadline) {
+    auto now = now_ms();
+    if (now >= deadline)
+        throw Unavailable("request deadline elapsed");
+    return long(std::min<u64>(deadline - now, 45000));
+}
 struct Beacon {
     fs::path fixture;
+    u64 deadline = UINT64_MAX;
     Buffer get(const string &file, const string &path, bool binary = false,
                const string &body = {}) const {
         if (!fixture.empty()) {
             ensure(!file.empty(), "fixture may not issue requests");
             return read_file(fixture / file);
         }
-        return beacon_query(endpoint + path, binary, body);
+        try {
+            auto bytes = beacon_query(endpoint + path, binary, body, remaining(deadline));
+            if (bytes.empty())
+                throw Unavailable("missing beacon data");
+            return bytes;
+        } catch (const std::runtime_error &e) {
+            throw Unavailable(e.what());
+        }
     }
     J json(const string &file, const string &path, const string &body = {}) const {
         return J::parse(get(file, path, false, body));
@@ -60,7 +83,8 @@ struct Beacon {
         ensure(s.deposit_chain_id == chain_id &&
                    s.version(Fork::Izar) == Bytes<4>{0xa0, 0x88, 0x22, 0x95} &&
                    s.start_of(Fork::Izar) == 0 && s.slots_per_epoch == 32 &&
-                   s.slot_duration_ms == 12000 &&
+                   s.slot_duration_ms == 12000 && s.attestation_due_bps_gloas == 2500 &&
+                   s.aggregate_due_bps_gloas == 5000 &&
                    s.version(Fork::Phase0) == Bytes<4>{0x10, 0x88, 0x22, 0x95} &&
                    std::ranges::equal(s.deposit_contract_address, deposit_contract),
                "expected Orb devnet 1 config");
@@ -74,12 +98,12 @@ struct Beacon {
                    unhex(c.at("address").get<string>()) == deposit_contract,
                "wrong deposit network");
     }
-    BeaconState head(Spec &s) const {
-        auto sync = json("sync.json", "v1/node/syncing").at("data");
-        ensure(sync.at("is_syncing") == false && sync.at("is_optimistic") == false &&
-                   sync.at("el_offline") == false && number(sync.at("sync_distance")) <= 2,
-               "node not ready");
-        auto res = json("head.json", "v1/beacon/headers/head");
+    BeaconBlockHeader header(const Spec &s, bool child = false) const {
+        auto sync = json(child ? "child-sync.json" : "sync.json", "v1/node/syncing").at("data");
+        if (sync.at("is_syncing") != false || sync.at("is_optimistic") != false ||
+            sync.at("el_offline") != false || number(sync.at("sync_distance")) > 2)
+            throw Unavailable("node not ready");
+        auto res = json(child ? "child.json" : "head.json", "v1/beacon/headers/head");
         auto &h = res.at("data");
         ensure(res.at("execution_optimistic") == false && h.at("canonical") == true, "unsafe head");
         auto &m = h.at("header").at("message");
@@ -88,17 +112,23 @@ struct Beacon {
                "head disagreement");
         if (fixture.empty()) {
             auto current = clock_slot();
-            ensure(slot <= current && current - slot <= 2, "stale or future head");
+            if (slot > current || current - slot > 2)
+                throw Unavailable("stale or future head");
         }
+        BeaconBlockHeader header{slot, number(m.at("proposer_index")), root(m.at("parent_root")),
+                                 root(m.at("state_root")), root(m.at("body_root"))};
+        ensure(hash_tree_root(s, header) == root(h.at("root")), "wrong head root");
+        return header;
+    }
+    BeaconState head(Spec &s) const {
+        auto h = header(s);
+        auto slot = h.slot;
         auto state = load_state(s, get("state.ssz", "v2/debug/beacon/states/" + to_string(slot), true));
         ensure(s.fork == Fork::Izar && state.slot == slot && state.genesis_time == launch &&
                    state.genesis_validators_root == genesis,
                "wrong Orb state");
-        BeaconBlockHeader header{slot, number(m.at("proposer_index")), root(m.at("parent_root")),
-                                 root(m.at("state_root")), root(m.at("body_root"))};
         auto state_root = hash_tree_root(s, state);
-        ensure(state_root == header.state_root && hash_tree_root(s, header) == root(h.at("root")) &&
-                   latest_root(s, state, state_root) == root(h.at("root")),
+        ensure(state_root == h.state_root && latest_root(s, state, state_root) == hash_tree_root(s, h),
                "inconsistent head state");
         return state;
     }
@@ -108,8 +138,7 @@ struct Duty {
     bool operator==(const Duty &) const = default;
 };
 using Duties = std::map<u64, Duty>;
-Duties compare_duties(const Beacon &node, Step &step, const std::vector<u64> &ids) {
-    auto e = step.current_epoch();
+Duties compare_duties(const Beacon &node, Step &step, const std::vector<u64> &ids, u64 e) {
     const auto &cs = step.committees(e);
     J request = J::array();
     for (auto i : ids)
@@ -204,7 +233,7 @@ void audit(const Beacon &node, Spec s) {
     std::vector<u64> ids;
     for (u64 i = 0; i < 128; ++i)
         ids.push_back(i);
-    (void)compare_duties(node, step, ids);
+    (void)compare_duties(node, step, ids, step.current_epoch());
     compare_epoch(node, step);
 }
 Address address_from(const fs::path &dir) {
@@ -247,41 +276,97 @@ void verify_key(const BeaconState &state, u64 index, const ValidatorKey &key,
                v.pq().execution_address == withdrawal,
            "validator identity mismatch");
 }
-void publish(const Beacon &node, Spec s, const Duty &duty, const ValidatorKey &key,
-             const Address &withdrawal, LeafJournal &journal, View cache) {
-    ensure(node.fixture.empty(), "cannot publish from fixtures");
-    auto start = launch * 1000 + duty.slot * 12000;
-    auto due = start + s.slot_duration_ms * s.attestation_due_bps_gloas / 10000;
-    if (auto now = now_ms(); now < due)
-        std::this_thread::sleep_for(std::chrono::milliseconds(due - now));
-    ensure(clock_slot() == duty.slot, "attestation slot elapsed");
-    auto state = node.head(s);
-    verify_key(state, duty.index, key, withdrawal);
-    ensure(is_active(state.validators.at(duty.index), duty.slot / 32) && state.slot == duty.slot,
-           "no active same-slot duty");
-    Shared shared;
-    Step step(s, state, shared);
-    auto response =
-        node.json("", "v1/validator/attestation_data?committee_index=" + to_string(duty.committee) +
-                          "&slot=" + to_string(duty.slot));
+// Load the parent out of the signing window. Verify the signed child through
+// the full consensus transition, including scheduled proposer and state root.
+// The public node supplies the canonical branch and execution validity.
+SingleAttestation prepare_vote(Beacon node, Spec s, u64 slot, std::optional<Duty> assigned,
+                               BeaconState &state) {
+    const bool live = node.fixture.empty();
+    auto start = launch * 1000 + slot * 12000;
+    if (live) {
+        wait_until_ms(start - 9500);
+        node.deadline = start + 6000;
+    }
+    state = node.head(s);
+    if (!live)
+        slot = state.slot + 1;
+    if (state.slot >= slot || slot - state.slot > 3)
+        throw Unavailable("no recent parent state");
+    Options opts;
+    opts.quiet = true;
+    Chain chain(s, state, opts);
+    if (live)
+        wait_until_ms(start + 1000);
+    auto h = node.header(s, true);
+    while (live && h.slot < slot && now_ms() < start + 3000) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(250));
+        h = node.header(s, true);
+    }
+    if (h.slot != slot || h.parent_root != chain.head)
+        throw Unavailable("missing same-slot block or changed parent");
+    auto child_root = hash_tree_root(s, h);
+    auto vote = std::async(std::launch::async, [&] {
+        return node.json("attestation.json",
+                         "v1/validator/attestation_data?committee_index=0&slot=" + to_string(slot));
+    });
+    auto block = node.get("block.ssz", "v2/beacon/blocks/" + hex(child_root), true);
+    chain.apply(block, slot);
+    ensure(chain.head == child_root && chain.root == h.state_root, "wrong attestation block");
+    auto response = vote.get();
     auto &row = response.at("data");
     AttestationData data{number(row.at("slot")), number(row.at("index")),
                          root(row.at("beacon_block_root")), checkpoint(row.at("source")),
                          checkpoint(row.at("target"))};
-    validate_vote(step, duty, data);
-    auto block = decode<SignedBeaconBlock>(
-        s, node.get("", "v2/beacon/blocks/" + hex(data.beacon_block_root), true));
-    ensure(hash_tree_root(s, block.message) == data.beacon_block_root, "wrong attestation block");
-    step.expect_block_signature(block);
-    step.settle();
-    ensure(now_ms() < start + 11000 && clock_slot() == duty.slot, "insufficient signing time");
-    SingleAttestation unsigned_vote{
-        .committee_index = duty.committee, .attester_index = duty.index, .data = data};
+    if (!assigned) {
+        const auto &cs = chain.step.committees(chain.step.current_epoch());
+        auto members = cs.get(s, slot, 0);
+        ensure(!members.empty(), "empty probe committee");
+        assigned = Duty{slot, members.front(), 0, cs.per_slot, 0, members.size()};
+    }
+    validate_vote(chain.step, *assigned, data);
+    if (live && (clock_slot() != slot || now_ms() >= node.deadline))
+        throw Unavailable("signing window elapsed");
+    return {.committee_index = assigned->committee, .attester_index = assigned->index, .data = data};
+}
+// This path takes no key directory and cannot reserve a leaf, sign or publish.
+void probe(const Beacon &node, Spec s) {
+    node.network(s);
+    auto slot = clock_slot() + 1;
+    if (now_ms() > launch * 1000 + slot * 12000 - 8500)
+        ++slot;
+    BeaconState state;
+    auto data = prepare_vote(node, s, slot, {}, state).data;
+    std::cout << "verified unsigned vote slot " << data.slot << " head " << hex(data.beacon_block_root)
+              << " source " << data.source.epoch << " target " << data.target.epoch;
+    if (node.fixture.empty())
+        std::cout << " slot_elapsed_ms " << now_ms() - launch * 1000 - data.slot * 12000;
+    std::cout << std::endl;
+}
+void publish(const Beacon &node, Spec s, const Duty &duty, const ValidatorKey &key,
+             const Address &withdrawal, LeafJournal &journal, View cache) {
+    ensure(node.fixture.empty(), "cannot publish from fixtures");
+    auto start = launch * 1000 + duty.slot * 12000;
+    BeaconState state;
+    auto unsigned_vote = prepare_vote(node, s, duty.slot, duty, state);
+    verify_key(state, duty.index, key, withdrawal);
+    ensure(is_active(state.validators.at(duty.index), duty.slot / 32), "no active same-slot duty");
+    if (clock_slot() != duty.slot || now_ms() >= start + 6000)
+        throw Unavailable("insufficient signing time");
     auto vote = sign_izar_attestation(s, genesis, unsigned_vote, key, journal, cache);
     auto wire = encode(s, vote); // SSZ list of one fixed-size SingleAttestation
-    ensure(clock_slot() == duty.slot, "expired before submission");
-    submit_izar_attestation(endpoint + "v2/beacon/pool/attestations", wire);
-    std::cout << "submitted attestation slot " << duty.slot << " index " << duty.index << std::endl;
+    // Never retry a signature, even when dispatch timed out.
+    if (clock_slot() != duty.slot || now_ms() >= start + 12000) {
+        std::cerr << "slot elapsed after signing, reservation spent" << std::endl;
+        return;
+    }
+    try {
+        submit_izar_attestation(endpoint + "v2/beacon/pool/attestations", wire,
+                                remaining(start + 12000));
+        std::cout << "submitted attestation slot " << duty.slot << " index " << duty.index << std::endl;
+    } catch (const std::runtime_error &e) {
+        std::cerr << "submission unconfirmed for slot " << duty.slot
+                  << ", reservation spent: " << e.what() << std::endl;
+    }
 }
 void validator(Spec s, const fs::path &home, bool run) {
     auto key = load_validator_key(home / "keys/orb1.json", home / "secrets/orb1");
@@ -298,49 +383,64 @@ void validator(Spec s, const fs::path &home, bool run) {
     std::cout << "deposit SSZ, keystore and journals verified for " << hex(key.public_key) << std::endl;
     const Beacon node{};
     node.network(s);
+    unsigned failures = 0;
     do {
-        auto state = node.head(s);
-        auto epoch = state.slot / 32;
-        ensure(state.slot < 1048576, "devnet key lifetime reached");
-        auto count = state.validators.size();
-        u64 index = count;
-        for (usize i = 0; i < count; ++i) {
-            if (state.validators[i].pq().pq_pubkey != key.public_key)
-                continue;
-            ensure(index == count, "duplicated validator key");
-            index = i;
-        }
-        if (index == count) {
-            auto pending =
-                std::ranges::any_of(state.pending_deposits.items(), [&](const PendingDeposit &d) {
-                    return d.pubkey == as_pubkey(key.public_key);
-                });
-            std::cout << "slot " << state.slot
-                      << (pending ? " deposit pending" : " validator not registered") << std::endl;
-        } else {
-            verify_key(state, index, key, withdrawal);
-            auto &v = state.validators.at(index);
-            if (is_active(v, epoch)) {
-                Shared shared;
-                Step step(s, state, shared);
-                auto duties = compare_duties(node, step, {index});
-                if (duties.contains(index)) {
-                    auto d = duties.at(index);
-                    std::cout << "attestation assigned " << d.slot << std::endl;
-                    if (run && clock_slot() <= d.slot)
-                        publish(node, s, d, key, withdrawal, journal, cache);
-                }
-            } else {
-                ensure(epoch < v.exit_epoch, "validator exited");
-                std::cout << "index " << index << " activation epoch " << v.activation_epoch
-                          << std::endl;
+        try {
+            auto state = node.head(s);
+            auto epoch = state.slot / 32;
+            // Request the next epoch near its boundary to cover first-slot duties.
+            if (run && state.slot % 32 >= 30)
+                ++epoch;
+            auto count = state.validators.size();
+            u64 index = count;
+            for (usize i = 0; i < count; ++i) {
+                if (state.validators[i].pq().pq_pubkey != key.public_key)
+                    continue;
+                ensure(index == count, "duplicated validator key");
+                index = i;
             }
+            if (index == count) {
+                auto pending =
+                    std::ranges::any_of(state.pending_deposits.items(), [&](const PendingDeposit &d) {
+                        return d.pubkey == as_pubkey(key.public_key);
+                    });
+                std::cout << "slot " << state.slot
+                          << (pending ? " deposit pending" : " validator not registered") << std::endl;
+            } else {
+                verify_key(state, index, key, withdrawal);
+                auto &v = state.validators.at(index);
+                if (is_active(v, epoch)) {
+                    Shared shared;
+                    Step step(s, state, shared);
+                    auto duties = compare_duties(node, step, {index}, epoch);
+                    if (duties.contains(index)) {
+                        auto d = duties.at(index);
+                        std::cout << "attestation assigned " << d.slot << std::endl;
+                        if (run && clock_slot() < d.slot) {
+                            try {
+                                publish(node, s, d, key, withdrawal, journal, cache);
+                            } catch (const Unavailable &e) {
+                                std::cerr << "missed slot " << d.slot << ": " << e.what() << std::endl;
+                            }
+                        }
+                    }
+                } else {
+                    ensure(epoch < v.exit_epoch, "validator exited");
+                    std::cout << "index " << index << " activation epoch " << v.activation_epoch
+                              << std::endl;
+                }
+            }
+            if (!run)
+                return;
+            failures = 0;
+            const u64 wake = launch * 1000 + (epoch + 1) * 32 * 12000 - 21000;
+            wait_until_ms(std::max<u64>(wake, now_ms() + 1000));
+        } catch (const Unavailable &e) {
+            if (!run || ++failures > 6)
+                throw;
+            std::cerr << "beacon temporarily unavailable: " << e.what() << std::endl;
+            std::this_thread::sleep_for(std::chrono::seconds(1u << failures));
         }
-        if (!run)
-            return;
-        const u64 wake = launch * 1000 + (epoch + 1) * 32 * 12000 + 1200;
-        std::this_thread::sleep_for(
-            std::chrono::milliseconds(std::max<u64>(1000, saturating_sub(wake, now_ms()))));
     } while (run);
 }
 } // namespace
@@ -349,10 +449,11 @@ int main(int argc, char **argv) {
         ensure(argc >= 3, "expected audit CONFIG [--fixture DIR]");
         auto s = read_network(text(argv[2]));
         set_threads(4);
-        if (string(argv[1]) == "audit") {
+        if (string(argv[1]) == "audit" || string(argv[1]) == "probe") {
             ensure(argc == 3 || (argc == 5 && string(argv[3]) == "--fixture"),
                    "invalid audit arguments");
-            audit(Beacon{argc == 5 ? argv[4] : ""}, s);
+            auto inspect = string(argv[1]) == "audit" ? audit : probe;
+            inspect(Beacon{argc == 5 ? argv[4] : ""}, s);
             return 0;
         }
         ensure(argc == 4 && (string(argv[1]) == "check" || string(argv[1]) == "run"),
