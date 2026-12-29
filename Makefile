@@ -37,7 +37,7 @@ $(BUILD)/column-subset-test: $(BASE) $(COLUMN_VERIFICATION) $(BUILD)/tests/colum
 COLUMN_SUBSET_VECTORS ?= ../eth-cl-refs/vectors/tests
 test-column-subset: $(BUILD)/column-subset-test
 	python3 -B tests/build_columns.py $< --vectors $(COLUMN_SUBSET_VECTORS)
-$(BUILD)/light: $(BASE) $(addprefix $(BUILD)/src/,light_main.o light_http.o light_json.o light_binary.o light.o proof.o) $(LIBS)
+$(BUILD)/light: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o light_main.o light_http.o light_json.o light_binary.o light.o proof.o) $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(NET_LIBS) -o $@
 $(BUILD)/src/light_http.o: CPPFLAGS += $(NET_INCLUDES)
 $(BUILD)/src/light_json.o: CPPFLAGS += -I.deps
@@ -57,6 +57,10 @@ $(BUILD)/light-binary-test: $(BASE) $(addprefix $(BUILD)/src/,light_binary.o lig
 test-light-http: $(BUILD)/light-binary-test $(BUILD)/light
 	$(BUILD)/light-binary-test
 	python3 -B tests/ethrex_http.py $(BUILD)/light $(UPSTREAM_EXTRA_REFS)
+.PHONY: test-light-checkpoint
+LIGHT_CHECKPOINT_REFS ?= ../eth-cl-refs
+test-light-checkpoint: $(BUILD)/light $(BUILD)/beacon-rest $(BUILD)/beacon
+	python3 -B tests/light_checkpoint.py $(BUILD) $(LIGHT_CHECKPOINT_REFS)
 $(BUILD)/conformance: $(BASE) $(addprefix $(BUILD)/tests/,states.o static.o runner.o proofs.o bls.o) $(BUILD)/src/light.o $(BUILD)/src/proof.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 $(BUILD)/differential: $(BASE) $(BUILD)/tests/differential.o $(LIBS)

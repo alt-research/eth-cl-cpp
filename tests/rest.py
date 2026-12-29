@@ -25,6 +25,8 @@ parser.add_argument("--orb-next", type=pathlib.Path, help="public Orb snapshot w
 parser.add_argument("--replay-fork", action="store_true", help="use BUILD/beacon to replay to the Gloas fork")
 parser.add_argument("--archive-orb", type=pathlib.Path, help="Orb genesis, blocks and payloads through slot 135")
 parser.add_argument("--light", type=pathlib.Path, help="verify file and HTTP light client results in JSON and SSZ")
+parser.add_argument("--light-checkpoint", action="store_true",
+                    help="with --light and --replay-fork, resume from a downloaded finalized Gloas state")
 args = parser.parse_args()
 if args.pending_7816 and not args.orb:
     parser.error("--pending-7816 requires the Orb snapshot directory for config.yaml")
@@ -1249,6 +1251,12 @@ def update_checks(fork, attested, signature, periods, digest=None):
     if digest:
         assert finalized_header["slot"] == "72"
         assert finality == {k: v for k, v in objects[-1]["data"].items() if not k.startswith("next_sync_")}
+        if args.light_checkpoint:
+            route = "v2/debug/beacon/states/"
+            raw, headers = request(route + finalized_header["state_root"], Accept=binary_type)
+            assert headers["Eth-Consensus-Version"] == fork and raw[40:48] == uint64(72)
+            assert request(route + "72", Accept=binary_type)[0] == raw
+            assert request(route + "finalized", Accept=binary_type)[0] == raw
     elif fork == "gloas":
         assert header_root(finalized_header) == finalized
 
@@ -1282,6 +1290,56 @@ def update_checks(fork, attested, signature, periods, digest=None):
                     light_source_checks(params, "optimistic", checkpoint, optimistic)
                 blob.write_bytes(update[:-1] + bytes([update[-1] ^ 128]))
                 assert subprocess.run([args.light, *params, *files], capture_output=True, timeout=10).returncode == 1
+
+
+def light_checkpoint_checks(directory, blocks):
+    # Trust the Fulu genesis block from the local slot-1 block's parent.
+    # The API supplies neither the trust anchor nor the expected state bytes.
+    first = blocks[0].read_bytes()
+    assert first[:4] == uint32(100) and first[100:108] == uint64(1)
+    trusted = hexstr(first[116:148])
+    genesis = hexstr(start.read_bytes()[8:40])
+    seed = request(bootstrap_path + trusted)[0]
+    initial = seed["data"]["header"]["beacon"]
+    assert seed["version"] == "fulu" and initial["slot"] == "0"
+    assert header_root(initial) == trusted and initial["state_root"] == genesis_root
+    route = "v2/debug/beacon/states/"
+    raw, headers = request(route + fork_root, Accept=binary_type)
+    assert headers.get_content_type() == binary_type and headers["Eth-Consensus-Version"] == "gloas"
+    assert headers.get("Content-Encoding", "identity") == "identity"
+    assert raw == fork_state and raw[40:48] == uint64(16)
+    for alias in ("16", "finalized"):
+        assert request(route + alias, Accept=binary_type)[0] == raw
+    assert request(route + state_root, Accept=binary_type)[0] == before.read_bytes()
+    request(route + fork_root, 406, Accept="application/json")
+    for wrong in (zero, finalized, head):
+        request(route + wrong, 404, Accept=binary_type)
+
+    for mode in ("--source", "--ssz-source"):
+        checkpoint = directory / f"{mode[2:]}-16.ssz"
+        cmd = [args.light, mode, f"http://127.0.0.1:{port}", "--out", checkpoint,
+               config, genesis, trusted, "39", "finality", "optimistic"]
+        result = subprocess.run(cmd, check=True, text=True, stdout=subprocess.PIPE, timeout=30)
+        final, optimistic = result.stdout.splitlines()
+        assert final.startswith(f"finalized slot 16 block_root {finalized} state_root {fork_root} ")
+        assert optimistic.startswith(f"optimistic slot 38 block_root {hexstr(signed.read_bytes()[116:148])} ")
+        assert checkpoint.read_bytes() == fork_state
+        # The automatic sequence prepends a full committee update. It must
+        # select the same checkpoint as the explicit individual actions.
+        default = directory / f"auto-{mode[2:]}.ssz"
+        automatic = [*cmd[:4], default, *cmd[5:-2]]
+        result = subprocess.run(automatic, check=True, text=True, stdout=subprocess.PIPE, timeout=30)
+        assert result.stdout.splitlines() == [final, optimistic] and default.read_bytes() == fork_state
+        resumed = directory / f"{mode[2:]}-39.ssz"
+        subprocess.run([build / "beacon", "blocks", "--quiet", "--threads", "2", "--config", config,
+                        "--state-root", fork_root, "--target-root", head, "--payload-dir", capture / "envelopes",
+                        "--out", resumed, checkpoint, *blocks[16:]], check=True, stdout=subprocess.PIPE, timeout=30)
+        assert resumed.read_bytes() == before.read_bytes()
+        # Publication is create-only even after a successful authenticated download.
+        checkpoint.write_bytes(b"existing checkpoint")
+        refused = subprocess.run(cmd, capture_output=True, timeout=30)
+        assert refused.returncode == 1 and not refused.stdout and checkpoint.read_bytes() == b"existing checkpoint"
+    print("Light JSON and SSZ clients saved finalized slot 16 and resumed to the signed slot 39 state")
 
 
 def archived_block(slot, raw, fork, is_final):
@@ -1331,6 +1389,8 @@ if args.replay_fork:
         reject("--state-root", state_root, "--archive-light", before)
         with serve(*prefix, *ranges, "--archive-light", before) as port:
             update_checks("gloas", 38, 39, 1)
+            if args.light and args.light_checkpoint:
+                light_checkpoint_checks(root, blocks)
         # At the fork, the signature is Gloas but the attested block is Fulu.
         boundary = root / "boundary.ssz"
         replay_archive(root, config, start, boundary, capture / "envelopes", blocks[:16])
@@ -1339,6 +1399,7 @@ if args.replay_fork:
                    "--archive-head-root", finalized, "--archive-range", extra, "--archive-light", boundary) as port:
             update_checks("fulu", 15, 16, 1)
         with serve(*prefix, *ranges, before) as port:
+            request("v2/debug/beacon/states/" + fork_root, 404, Accept=binary_type)
             for route in (*latest_routes, updates_route + "?start_period=0&count=5"):
                 request(route, 404)
             block_checks("gloas", signed.read_bytes())

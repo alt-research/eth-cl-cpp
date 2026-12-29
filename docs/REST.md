@@ -52,7 +52,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/light_client/bootstrap/{block_root}` | JSON or SSZ by verified block root from Altair through Heze. |
 | `v1/beacon/light_client/updates` | Best available archive updates by sync committee period. |
 | `v1/beacon/light_client/optimistic_update`, `.../finality_update` | Latest valid archive update for the requested type. |
-| `v2/debug/beacon/states/{state_id}` | Binary SSZ with `Eth-Consensus-Version`. Requests requiring JSON receive 406. |
+| `v2/debug/beacon/states/{state_id}` | Binary SSZ with `Eth-Consensus-Version`. With `--archive-light`, this can include the finalized block’s post-state. Requests requiring JSON receive 406. |
 
 Identifiers accept `head`, the exact slot or the matching 32-byte root. The aliases `genesis`, `finalized` and state-only `justified` resolve only when the snapshot establishes the requested identity. Unavailable objects return 404. Invalid identifiers return 400. The server reports execution optimism when Bellatrix has transitioned to execution payloads and for every Capella or later state. A trusted state root alone does not establish local execution validity or data availability. Izar SSZ and its `pq_signature` header field extend the pinned API, which specifies forks through Heze.
 
@@ -106,7 +106,7 @@ build/beacon-rest --config config.yaml --port 5052 \
 
 Before listening, the server checks both states' genesis information and replays the branch with the [archive responder](ARCHIVE-REQ.md). It verifies parent links, signatures, state roots, supplied envelopes, execution block hashes and range boundaries. A missing range, conflicting root or invalid object aborts startup. Replay does not establish execution validity, fork choice or data availability. The server keeps the same execution optimism rules even if a manifest records an Engine check.
 
-The block, root, header, attestation and blinded block routes now accept slots and roots from the selected branch. `finalized` resolves when the checkpoint's finalized block is present. A query by `parent_root` finds the next actual child across missed slots. For a missed slot, a single-block request returns 404 and the header collection returns an empty list. The initial state supplies no signed block of its own. State, debug and validator routes continue to use only the current checkpoint.
+The block, root, header, attestation and blinded block routes now accept slots and roots from the selected branch. `finalized` resolves when the checkpoint's finalized block is present. A query by `parent_root` finds the next actual child across missed slots. For a missed slot, a single-block request returns 404 and the header collection returns an empty list. The initial state supplies no signed block of its own. State and validator queries use the current checkpoint. The debug state route can also return one finalized state with `--archive-light`.
 
 ```sh
 curl -fsS http://127.0.0.1:5052/eth/v1/beacon/headers/finalized
@@ -132,6 +132,8 @@ curl -fsS "$api/updates?start_period=0&count=2"
 curl -fsS -H 'Accept: application/octet-stream' "$api/finality_update" -o finality.ssz
 curl -fsS "$api/optimistic_update"
 ```
+
+During archive replay, the server also retains at most one extra SSZ state in memory for [light client checkpoint downloads](LIGHT-JSON.md#save-a-verified-checkpoint). This is the immediate post-state of the block named by the terminal snapshot's finalized checkpoint, when that state was verified in the selected history. Request it at `/eth/v2/debug/beacon/states/{state_id}` by state root or exact block slot. The `finalized` state alias resolves to this copy only if the block lies at the start of the finalized epoch. If the boundary slot was missed, the earlier block's state and the boundary state are different. A state outside the retained history returns HTTP 404.
 
 The terminal fork must lie between Altair and Heze. A verified genesis body can seed the first bootstrap. For other starting states, collection begins with the first replayed block with a sync committee. The collector keeps bootstraps for that initial block and finalized epoch boundaries, including the last block before a boundary when its slot was missed. A later archive can advance finality to a block before its first available body. Until replay reaches an available finalized block, the server withholds that incomplete collection and returns 404. The current snapshot's own bootstrap remains independent.
 

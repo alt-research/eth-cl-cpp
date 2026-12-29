@@ -125,6 +125,8 @@ Use [`light --beacon-json`](docs/LIGHT-JSON.md) for saved Beacon API responses. 
 
 Use [`light --source URL` or `light --ssz-source URL`](docs/LIGHT-JSON.md#sync-from-a-beacon-api) to check those responses directly from a Beacon API. Supply the same configuration, genesis validators root, trusted block root and current slot. With no extra actions the client fetches the bootstrap, committee updates, finality and optimistic heads.
 
+Add [`--out checkpoint.ssz`](docs/LIGHT-JSON.md#save-a-verified-checkpoint) immediately after the URL to save the finalized post-block state. The source must expose that state by root. The client verifies the state against the selected light header before creating the file.
+
 ## Replay a saved Rattle branch
 
 ```sh

@@ -3,6 +3,8 @@
 #include "cl/io.hpp"
 #include "cl/light_binary.hpp"
 #include "cl/light_json.hpp"
+#include "cl/node.hpp"
+#include "cl/publish.hpp"
 #include "http.hpp"
 #include <charconv>
 
@@ -93,8 +95,8 @@ class Source {
     Http http;
     Reply get(const string &path) {
         Http::Headers headers;
-        auto bytes =
-            http.request(base + path, binary, {}, {}, false, 45000, &headers, max_light_json_bytes);
+        auto bytes = http.request(base + "/eth/v1/beacon/light_client/" + path, binary, {}, {}, false,
+                                  45000, &headers, max_light_json_bytes);
         check_type(headers, binary);
         Reply reply{std::move(bytes), {}};
         if (headers.consensus_version)
@@ -112,7 +114,6 @@ class Source {
         ensure(base.size() > authority && base[authority] != '/', "missing Beacon API host");
         while (base.back() == '/')
             base.pop_back();
-        base += "/eth/v1/beacon/light_client/";
     }
     std::pair<Fork, LightClientBootstrap> bootstrap(const Root &trusted) {
         auto response = get("bootstrap/" + hex(trusted));
@@ -148,11 +149,30 @@ class Source {
             response.check(entry.first);
         return results;
     }
+    void checkpoint(const BeaconBlockHeader &header, const fs::path &output) {
+        // A moving finalized alias might refer to a newer checkpoint or a
+        // missed slot. Ask for the precise post-block state committed here.
+        Http::Headers headers;
+        auto raw = http.request(base + "/eth/v2/debug/beacon/states/" + hex(header.state_root), true, {},
+                                {}, false, 180000, &headers, 512u << 20);
+        check_type(headers, true);
+        auto s = network;
+        const auto fork = s.fork_at(header.slot / s.slots_per_epoch);
+        ensure(headers.consensus_version && *headers.consensus_version == names[usize(fork)],
+               "wrong checkpoint response version");
+        ensure(read_slot(raw, 40) == header.slot, "wrong checkpoint slot");
+        const auto state = load_state(s, raw);
+        ensure(state.genesis_validators_root == genesis, "wrong checkpoint genesis");
+        ensure(hash_tree_root(s, state) == header.state_root, "checkpoint state root mismatch");
+        ensure(latest_root(s, state, header.state_root) == hash_tree_root(s, header),
+               "checkpoint does not match finalized header");
+        publish(output, raw);
+    }
 };
 } // namespace
 
 LightHeads sync_light(const Spec &s, const Root &genesis, const Root &trusted, u64 now, std::string url,
-                      bool binary, std::span<const std::string_view> actions) {
+                      bool binary, std::span<const std::string_view> actions, const fs::path &output) {
     // Parse the whole plan before contacting the source.
     std::vector<Query> plan;
     for (auto action : actions) {
@@ -203,6 +223,8 @@ LightHeads sync_light(const Spec &s, const Root &genesis, const Root &trusted, u
         for (auto query : plan)
             if (query.kind != Query::Bootstrap)
                 apply(query);
+    if (!output.empty())
+        source.checkpoint(store.finalized().beacon, output);
     return {store.finalized(), store.optimistic()};
 }
 } // namespace cl

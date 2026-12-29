@@ -325,6 +325,13 @@ struct ArchiveInput {
 };
 
 struct Snapshot {
+    struct ArchivedState {
+        Root root;
+        Fork fork;
+        u64 slot;
+        Buffer bytes;
+    };
+    std::optional<ArchivedState> finalized_state;
     std::optional<ArchiveResponder> archive;
     std::optional<LightResponder> light;
     std::optional<u64> finalized_slot;
@@ -456,8 +463,20 @@ struct Snapshot {
         if (collect_light) {
             ensure(spec.has(Fork::Altair) && !spec.has(Fork::Izar),
                    "archive light updates require Altair through Heze");
+            // Keep one extra post-block state for clients following the
+            // finalized header. Replay authenticates it before we listen.
+            auto remember = [&](const Spec &s, const BeaconState &post, const Root &root, View) {
+                if (root != finalized.root || post.slot == slot ||
+                    post.latest_block_header.slot != post.slot)
+                    return;
+                auto commitment = hash_tree_root(s, post);
+                ensure(latest_root(s, post, commitment) == root, "wrong finalized archive header");
+                finalized_state.emplace(ArchivedState{commitment, s.fork, post.slot, encode(s, post)});
+            };
+            if (anchor == anchor_block)
+                remember(network, initial, latest_root(network, initial, trusted), {});
             auto [branch, responses] =
-                LightResponder::open(network, std::move(initial), trusted, terminal, ranges);
+                LightResponder::open(network, std::move(initial), trusted, terminal, ranges, remember);
             archive.emplace(std::move(branch));
             if (responses.available())
                 light.emplace(std::move(responses));
@@ -1542,6 +1561,20 @@ struct Snapshot {
             path.remove_prefix(string_view("/eth/v2/debug/beacon/states/").size());
             if (matches(path, true))
                 return binary(req, state_bytes);
+            if (finalized_state) {
+                const auto &post = *finalized_state;
+                // The finalized epoch can start with missed slots. An older
+                // post-block state must not answer for that epoch boundary.
+                if ((path.starts_with("0x") && parse_root(path) == post.root) ||
+                    path == std::to_string(post.slot) ||
+                    (path == "finalized" &&
+                     post.slot == multiply(finalized.epoch, spec.slots_per_epoch))) {
+                    auto response = binary(req, post.bytes);
+                    if (response.ssz)
+                        response.version = names[usize(post.fork)];
+                    return response;
+                }
+            }
             return Response::error(404, "State unavailable");
         }
         if (path.starts_with(bootstrap_route)) {

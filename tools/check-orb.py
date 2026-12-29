@@ -69,7 +69,7 @@ def suites(args):
         ("bogota_engine", [beacon, *cache]),
         ("rest", [args.build, args.devnet, args.snapshot, "--orb-next", args.next,
                   "--orb-ptc", args.ptc, "--replay-fork", "--archive-orb", args.cache,
-                  "--light", args.build / "light"]),
+                  "--light", args.build / "light", "--light-checkpoint"]),
         ("inclusion", [args.build / "inclusion", "--cache", args.cache]),
         ("ptc_prepare", [args.build / "ptc-prepare", "--cache", args.cache]),
         ("ptc_pool", [args.build / "ptc-pool-test", "--cache", args.cache]),

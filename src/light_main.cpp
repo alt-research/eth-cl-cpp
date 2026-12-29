@@ -72,8 +72,9 @@ int main(int argc, char *argv[]) {
                "FORK:BOOTSTRAP [FORK:UPDATE ...]\n"
                "light --beacon-json CONFIG GENESIS_VALIDATORS_ROOT TRUSTED_BLOCK_ROOT CURRENT_SLOT "
                "BOOTSTRAP.json [UPDATE.json ...]\n"
-               "light (--source URL | --ssz-source URL) CONFIG GENESIS_VALIDATORS_ROOT "
+               "light (--source URL | --ssz-source URL) [--out NEW_FILE] CONFIG GENESIS_VALIDATORS_ROOT "
                "TRUSTED_BLOCK_ROOT CURRENT_SLOT [ACTION ...]\n"
+               "  --out creates an uncompressed SSZ state at the verified finalized header.\n"
                "  Default: sync committee periods, finality and optimistic updates.\n"
                "  ACTION: updates:START_PERIOD:COUNT, finality, optimistic or bootstrap alone.\n";
         return mode == "--help" && args.size() == 1 ? 0 : 2;
@@ -83,6 +84,14 @@ int main(int argc, char *argv[]) {
         if (remote)
             url = args[1];
         args = args.subspan(remote ? 2 : json ? 1 : 0);
+        fs::path output;
+        if (remote && args.front() == "--out") {
+            ensure(args.size() >= 6 && !args[1].empty(), "expected --out FILE and network arguments");
+            output = args[1];
+            ensure(output.extension() != ".ssz_snappy", "checkpoint is uncompressed SSZ");
+            ensure(!fs::exists(fs::symlink_status(output)), "checkpoint output already exists");
+            args = args.subspan(2);
+        }
         Spec s = read_network(text(args[0]));
         auto genesis = root_arg(args[1]), trusted = root_arg(args[2]);
         u64 now = 0;
@@ -90,8 +99,9 @@ int main(int argc, char *argv[]) {
         auto result = std::from_chars(slot.data(), slot.data() + slot.size(), now);
         ensure(result.ec == std::errc{} && result.ptr == slot.data() + slot.size(),
                "invalid current slot");
-        LightHeads heads = remote ? sync_light(s, genesis, trusted, now, url, binary, args.subspan(4))
-                                  : local(s, genesis, trusted, now, json, args.subspan(4));
+        LightHeads heads =
+            remote ? sync_light(s, genesis, trusted, now, url, binary, args.subspan(4), output)
+                   : local(s, genesis, trusted, now, json, args.subspan(4));
         auto fork_at = [&](u64 at) { return s.fork_at(at / s.slots_per_epoch); };
         auto print = [&](const char *type, const LightHead &h) {
             std::cout << type << " slot " << h.beacon.slot << " block_root "

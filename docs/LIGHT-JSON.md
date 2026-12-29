@@ -43,17 +43,33 @@ The second command checks just the bootstrap. To select updates manually, replac
 
 The [HTTP reader](../src/light_http.cpp) reuses its connection where possible and sends GET requests only. It requires HTTP 200, the selected content type and a nonempty response. Each light client body is limited to 16 MiB. Redirects stop the run. Single SSZ responses require `Eth-Consensus-Version`. The [range decoder](../src/light_binary.cpp) checks each eight-byte little-endian length and the four-byte fork digest included in that length. It recomputes the digest at the attested slot, including blob parameter changes. A JSON version and any supplied version header must agree. Neither transport prints a partial result on failure.
 
+## Save a verified checkpoint
+
+Pass `--out` after the source URL to create an uncompressed beacon state. The destination must be new. Either transport can fetch the light client responses. The state download always uses SSZ.
+
+```sh
+build/light --ssz-source "$BEACON" --out checkpoint.ssz config.yaml \
+  "$GENESIS_VALIDATORS_ROOT" "$TRUSTED_BLOCK_ROOT" "$CURRENT_SLOT"
+build/beacon state --config config.yaml --state-root "$FINALIZED_STATE_ROOT" checkpoint.ssz
+```
+
+For the second command, set `FINALIZED_STATE_ROOT` from the `finalized` line of the first command. The client requests the post-block state by its exact state root from the [debug state endpoint](https://github.com/ethereum/beacon-APIs/tree/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/debug). It checks the version, slot, network genesis validators root, full SSZ hash tree root and latest beacon header. Only then does it publish the bytes and print both heads. A response larger than 512 MiB or a state download taking over 180 seconds fails.
+
+The source must retain that state. A newer optimistic update never determines the output file. With `bootstrap` alone, the file corresponds to the supplied trust anchor and carries no additional finality evidence. The light client does not establish execution validity, data availability or freshness of that anchor.
+
 ## HTTP interoperability checks
 
 ```sh
-make -j4 build/beacon build/beacon-rest test-light-http
+make -j4 test-light-checkpoint test-light-http
 python3 -B tests/rest.py build ../eth-cl-refs/devnet \
-  --refs ../eth-cl-refs --replay-fork --light build/light
+  --refs ../eth-cl-refs --replay-fork --light build/light --light-checkpoint
 ```
 
 The [Ethrex loopback test](../tests/ethrex_http.py) serves the same pinned Sepolia Gloas responses as JSON and as SSZ encoded independently in Python. Ten sequences succeeded and 61 were rejected. The automatic mode used one connection for four requests and matched the saved JSON heads in both encodings. Failure cases include incomplete pagination, fork and media type mismatches, damaged SSZ frames and bad signatures. The fixture's reduced network configuration determines the test digest.
 
 The [C++ server integration](../tests/rest.py) compares live results with the signed archive and SSZ files. It checks six upstream Altair through Fulu archives and the Fulu to Gloas transition. The upstream first period lacks enough participation to learn the next committee, so each period uses its own trusted checkpoint. These are loopback tests. They do not measure public network latency or independently establish a recent checkpoint.
+
+The [checkpoint tests](../tests/light_checkpoint.py) exercise both encodings on each of eight forks and reopen the verified bytes using `beacon state`. The cross-fork test starts with a Fulu genesis root, checks Gloas finality at slot 16 and an optimistic head at slot 38, then replays the saved slot-16 state through slot 39. Both automatic sync and explicit finality and optimistic requests reproduced the independently replayed slot-16 state. The resumed replay matched the original slot-39 state byte for byte.
 
 ## Test coverage
 
