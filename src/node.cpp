@@ -115,9 +115,9 @@ Chain::Chain(const Spec &s, BeaconState &st, const Options &o) : opts(o), step(s
     ensure(s.checks_signatures, "chain requires signature verification");
     root = step.state_root();
     head = latest_root(s, st, root);
-    remember_checkpoint();
     if (!opts.archive_dir.empty())
         archive = std::make_unique<ArchiveStore>(opts.archive_dir, opts.output, st.slot, head, root);
+    remember_checkpoint();
     // A post-block SSZ checkpoint records the bid, not whether this process
     // already checked its envelope. The synthetic upgrade bid and genesis
     // have no outstanding payload.
@@ -151,6 +151,11 @@ void Chain::remember_checkpoint() {
     if (it != checkpoints.rend()) {
         finalized_execution = it->second;
         checkpoints.erase(checkpoints.begin(), std::prev(it.base()));
+    } else if (archive) {
+        // A restart can put the newly finalized block before the anchor.
+        // Only use a payload commitment bound to this exact checkpoint root.
+        if (auto hash = archive->finalized_hash(step))
+            finalized_execution = *hash;
     }
 }
 void Chain::validate_execution(const NewPayloadRequest &req) {

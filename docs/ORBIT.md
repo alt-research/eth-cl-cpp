@@ -27,7 +27,7 @@ python3 -B tests/orbit_follow.py build/beacon ../eth-c++/build/eth-cpp --jobs 6
 python3 -B tests/orbit_pending.py build/beacon ../eth-c++/build/eth-cpp --jobs 6
 ```
 
-The first command runs 62 checks with a loopback Engine, including activation at a payload timestamp, unsupported methods, malformed JSON-RPC replies, inclusion results, hash encoding and checkpoint preservation. The second serves the actual signed blocks and envelopes over a loopback Beacon API. It uses the real authenticated execution server, restarts both clients at slot 96 and restarts the execution client again at 192. Both client pairs passed.
+The first command runs 62 checks with a loopback Engine, including activation at a payload timestamp, unsupported methods, malformed JSON-RPC replies, inclusion results, hash encoding and checkpoint preservation. The second serves the actual signed blocks and envelopes over a loopback Beacon API. It uses the real authenticated execution server, restarts both clients at slots 96 and 135 and restarts the execution client again at 192. The slot 135 checkpoint comes after the block at 128 that later finalizes. The archived block recovers its execution parent when that happens. Both client pairs passed.
 
 In `follow`, a signed envelope may be available before the chain selects its payload. At slot 96 the EL head was 87, with 88 awaiting the child. The restarted follower rechecked the anchor envelope once its child arrived. At slot 192 the head was 175, with 176 pending and safe and finalized at 117. The final SSZ bytes matched the direct `blocks` replay, which explicitly selected the terminal envelope.
 
@@ -48,6 +48,26 @@ Downloads may finish in any order. The follower consumes responses in slot order
 The [live log](results/orb-live.txt) starts at the trusted beacon state for slot 7,488. Three runs of `beacon follow` processed 154 signed blocks and 152 signed payload envelopes over 160 slots. All three output files matched the public debug state API byte for byte at slots 7,520, 7,584 and 7,648. The last SSZ file had SHA-256 `b5e6cd7a9fa5032b19d7348d5f2e078b504354c414e0b289603a3737a2eece67`. This live run checked consensus and the local payload hash. The public source supplied branch selection and finality. No local execution client replayed those later slots.
 
 The [keyless duty and vote checks](ORB-VALIDATOR.md) exercise the public validator API separately.
+
+### Paired replay across the validator deposit
+
+On December 29, 2026 UTC the Mac replayed a second, disjoint section of the [public Orb chain](https://orb-devnet-1.ethpandaops.io/). The starting consensus state came from the earlier verified follower. The starting execution database came from a local eth-cpp peer sync through height 7,424. The tested eth-cpp binary had SHA-256 `98c42fb38c8ce8416e29dcbc67bdbd5bd32924e92a48abb11d8d71c40f954783`. The test forced Bogota V6 payload and V5 fork-choice calls. Both end states matched the public debug API byte for byte.
+
+| Beacon slots | Signed blocks | Payloads | New EL heights | EL head | Finalized EL |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 7,777–7,904 | 127 | 126 | 53 | 7,477 | 7,412 |
+| 7,905–7,936 after restart | 31 | 31 | 31 | 7,508 | 7,444 |
+
+The test rechecked 157 stored execution records covering 47,098 transactions after restarting the Engine. It compared hashes, parent links, state roots, slot numbers, gas and transaction counts. The first 73 records overlapped the starting execution database. Blocks were absent at slots 7,802 and 7,921. The block after slot 7,839 skipped its payload. This replay leaves a gap between the genesis prefix and slot 7,776. The selected terminal envelopes were tested explicitly. The replay does not establish independent peer consensus.
+
+The first attempt left the finalized execution marker at 7,412 after the second leg. The new finalized consensus checkpoint was at slot 7,872, before the restart. With `--archive-dir`, the importer now locates the older block using the state's retained block roots and rehashes its message before using the payload bid's parent. A fresh two-leg run and a restart both confirmed finalized execution block 7,444. If the required history is unavailable, the client still cannot infer the mapping from a single checkpoint.
+
+To reproduce the test, supply a closed, checkpointed `chain.sqlite` from eth-cpp at Orb height 7,424. The test copies it into a temporary directory and writes only to that copy. Allow about 6 GiB of free disk space. The first run downloads the public inputs if the service retains historical states. Add `--offline` to reuse a complete cache.
+
+```sh
+python3 -B tests/orbit_recent.py build/beacon ../eth-c++/build/eth-cpp \
+  "$SNAPSHOT/chain.sqlite" --cache build/orb-recent
+```
 
 ## Independent replay
 

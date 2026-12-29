@@ -118,6 +118,18 @@ def local(args, tmp, server, url):
              "--state-root", "0x1ceb10e6edb3d765b73433d0c88ab43b96096fbbe6b37d10e9622a6c546a6778"]
     engine = [*cmd, *flags, *blocks[:2]]
     server.reached, server.release = Event(), Event()
+    server.release.set()
+    server.interrupted = False
+    server.status = "VALID"
+    zero = "0x" + "00" * 32
+    run([*engine, "--target-root", zero], "trusted target block root mismatch")
+    run([*engine, "--target-root", zero, "--target-root", zero], "expected one --target-root")
+    run([*engine, "--target-root", "00"], "invalid target root")
+    run([*engine, "--state-root", zero], "duplicate state root")
+    run([args.beacon, "state", "--target-root", zero, state], "expected one --target-root")
+    require(not server.reached.is_set() and not list(root.glob("ranges/*")) and
+            out.read_bytes() == b"old", "bad target published checkpoint or fork choice")
+    server.release.clear()
     server.interrupted = True
     with subprocess.Popen(engine, stdout=subprocess.DEVNULL) as proc:
         try:
@@ -146,7 +158,7 @@ def local(args, tmp, server, url):
     require(anchor[0] == 0 and anchor[-1] == "unchecked", "wrong range anchor")
     require([r["envelope"] for r in rows] == ["none"] * 15 + ["verified"] * 24, "wrong statuses")
     inode = path.stat().st_ino
-    run([*cmd, *blocks])
+    run([*cmd, "--target-root", rows[-1]["block_root"], *blocks])
     require(path.stat().st_ino == inode, "replaced existing identical range")
     expected = (data / "states/before.ssz").read_bytes()
     require(out.read_bytes() == expected, "wrong checkpoint")

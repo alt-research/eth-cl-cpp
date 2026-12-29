@@ -13,6 +13,7 @@ beacon engine --execution-endpoint URL --execution-jwt-secret FILE
   --config FILE         network config.yaml (default mainnet)
   --hegota-devnet-0     legacy Heze v1.7.0-beta.6 registration format
   --state-root HASH     require a specific starting state root
+  --target-root HASH    require this final block root before publishing a blocks replay
   --threads N           cryptography and state hashing workers
   --max-gap N           maximum slots per advance (default 8192)
   --prefetch N          concurrent block downloads in follow (1..8, default 1)
@@ -53,7 +54,7 @@ int main(int argc, char *argv[]) {
         bool hegota = false;
         fs::path config;
         std::vector<std::string> files;
-        std::optional<Root> expected;
+        std::optional<Root> expected, target_root;
         for (int i = 2; i < argc; ++i) {
             std::string flag = argv[i];
             auto value = [&]() {
@@ -69,9 +70,15 @@ int main(int argc, char *argv[]) {
                 ensure(n <= 256, "too many threads");
                 set_threads(unsigned(n));
             } else if (flag == "--state-root") {
+                ensure(!expected, "duplicate state root");
                 auto b = unhex(value());
                 ensure(b.size() == 32, "invalid state root");
                 expected = chunk(b);
+            } else if (flag == "--target-root") {
+                ensure(mode == "blocks" && !target_root, "expected one --target-root in blocks");
+                auto b = unhex(value());
+                ensure(b.size() == 32, "invalid target root");
+                target_root = chunk(b);
             } else if (flag == "--max-gap")
                 opts.max_gap = decimal(value());
             else if (flag == "--prefetch") {
@@ -173,6 +180,8 @@ int main(int argc, char *argv[]) {
             chain.root = chain.step.state_root();
             chain.head = latest_root(chain.step.s, state, chain.root);
         }
+        if (target_root)
+            ensure(chain.head == *target_root, "trusted target block root mismatch");
         chain.finish();
         if (mode != "follow")
             chain.persist();

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Replay Orb from a loopback Beacon API, restart both clients at 96, then reach 192."""
+"""Replay Orb from a loopback Beacon API, restart both clients at 96 and 135."""
 import argparse
 from hashlib import sha256
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -12,6 +12,7 @@ from threading import Thread
 
 from orbit import GENESIS, HEAD, PAYLOADS, STATE, STATE_SHA, capture, require
 from orbit_engine import GENESIS_SHA, server
+from orbit_pending import TARGETS
 
 MID = "0x359ce1212bec3447212267852e22b5122b07c19f44c8b7eb5caf09e11c84776a"
 MID_HEAD = "0x60e227401d7088c69e427ce4b6d7dd7637b61e0450325edee15032e8758347e2"
@@ -56,12 +57,13 @@ def run(args, tmp):
         url = f"http://127.0.0.1:{source.server_port}"
         try:
             for start, end, anchor, expected, head in ((0, 96, GENESIS, MID, MID_HEAD),
-                                                       (96, 192, MID, STATE, HEAD)):
+                                                       (96, 135, MID, TARGETS[135][1], TARGETS[135][0]),
+                                                       (135, 192, TARGETS[135][1], STATE, HEAD)):
                 out = tmp / f"{end}.ssz"
                 with server(args, db, genesis) as (engine, read):
                     cmd = [args.beacon, "follow", "--state-root", anchor, "--config", config,
                            "--threads", str(args.jobs), "--source", url, "--out", out,
-                           "--trace-payloads", "--update-forkchoice", "--quiet", *engine, state]
+                           "--archive-dir", tmp / "archive", "--trace-payloads", "--update-forkchoice", "--quiet", *engine, state]
                     result = subprocess.check_output(cmd, text=True, timeout=480)
                     rows = [line.split() for line in result.splitlines() if line.startswith("payload ")]
                     require([int(r[1]) for r in rows] == [i for i in PAYLOADS if start <= i <= end],
@@ -72,6 +74,11 @@ def run(args, tmp):
                     require(latest["hash"] == rows[-1][4] == rows[-2][3] and
                             int(latest["number"], 16) == int(rows[-1][2]) - 1,
                             "promoted a pending envelope")
+                    if end == 192:
+                        # Finality at 128 predates the 135 anchor. The saved
+                        # block commits to height 117 through its parent bid.
+                        require(int(read("finalized")["number"], 16) == 117,
+                                "failed to recover finalized parent across restart")
                     print("followed beacon slot", end, "canonical EL", int(latest["number"], 16),
                           "pending EL", rows[-1][2], flush=True)
                 state = out

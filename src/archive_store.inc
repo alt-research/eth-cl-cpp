@@ -141,6 +141,49 @@ class ArchiveStore {
             close(manifest);
         discard();
     }
+    std::optional<Root> finalized_hash(Step &step) const {
+        const auto &state = step.state;
+        const auto &final = state.finalized_checkpoint;
+        // If the boundary slot was missed, the ring records the preceding
+        // block at every skipped slot. Never search outside retained history.
+        if (final.epoch > step.current_epoch() || !state.slot)
+            return {};
+        u64 slot = step.start_of(final.epoch);
+        auto oldest = saturating_sub(state.slot, step.s.slots_per_historical_root);
+        if (slot < oldest || slot >= state.slot || step.block_root_at(slot) != final.root)
+            return {};
+        while (slot > oldest && step.block_root_at(slot - 1) == final.root)
+            --slot;
+        if (!slot || !fs::is_directory(fs::symlink_status(dir)) ||
+            !fs::is_directory(fs::symlink_status(dir / "ranges")))
+            return {};
+        auto spec = step.s.at(step.s.fork_at(step.epoch_of(slot)));
+        if (!spec.has(Fork::Bellatrix))
+            return {};
+        const auto key = archive_slot(slot);
+        // Ranges from competing branches may overlap. Filenames select
+        // candidates only. Recompute the SSZ root before using any EL hash.
+        for (const auto &range : fs::directory_iterator(dir / "ranges")) {
+            const auto name = range.path().filename().string();
+            if (name.size() != 108 || name[20] != '-' || name[41] != '-' ||
+                name.compare(0, 20, key) > 0 || name.compare(21, 20, key) < 0 ||
+                !fs::is_directory(range.symlink_status()))
+                continue;
+            const auto blocks = range.path() / "blocks";
+            const auto file = blocks / (key + ".ssz");
+            if (!fs::is_directory(fs::symlink_status(blocks)) ||
+                !fs::is_regular_file(fs::symlink_status(file)))
+                continue;
+            ensure(fs::file_size(file) <= spec.max_payload_size, "oversized archived finality block");
+            auto block = decode<SignedBeaconBlock>(spec, read_file(file));
+            if (block.message.slot != slot || hash_tree_root(spec, block.message) != final.root)
+                continue;
+            const auto &body = block.message.body;
+            return spec.has(Fork::Gloas) ? body.signed_execution_payload_bid.message.parent_block_hash
+                                         : body.execution_payload.block_hash;
+        }
+        return {};
+    }
     void append(u64 slot, Root block, Root parent, Root state, View bytes, bool bid, bool engine) {
         ensure(slot > last.slot && parent == last.block, "discontinuous archive range");
         begin();

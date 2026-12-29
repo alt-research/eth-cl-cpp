@@ -66,3 +66,9 @@ Run the offline regression suite with both cached captures using
 python3 -B tests/archive_store.py build/beacon ../eth-cl-refs/devnet \
   --cache ../eth-cl-refs/orb-devnet-1
 ```
+
+## Pinning a replay and resuming finality
+
+With `blocks`, supply `--target-root HASH` to verify the final beacon block root before the fork-choice update, archive publication and checkpoint replacement. This check is separate from `--state-root`, which anchors the initial state. A failed replay may already have submitted individual payloads to the execution client.
+
+On restart, reuse the same archive directory with `--update-forkchoice`. When a new finalized checkpoint predates the restart, the client looks for the corresponding block in published ranges. It checks the retained state history, walks back repeated roots for missed slots and recomputes the candidate's SSZ root. Only an exact match supplies an execution commitment. Starting with Gloas, that commitment is the payload bid's parent hash. Missing history cannot supply a new finalized label. The [Orb replay](ORBIT.md#paired-replay-across-the-validator-deposit) exercises this path.
