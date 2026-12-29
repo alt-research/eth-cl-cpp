@@ -130,6 +130,21 @@ Run `python3 -B tests/envelope_bench.py build/beacon --cache build/peer-siblings
 
 For signed block replay, each pair starts two new processes in alternating order. Both clients use the same thread count, config, starting state and ordered signed blocks. The timer includes input, initial cache construction, signature and state-root checks, serialization and writing a post-state. It excludes hashing that output for comparison. The harness rejects any post-state digest mismatch. Relative throughput is reference time divided by C++ time for the same number of blocks.
 
+### Releasing caches before checkpoint output
+
+On December 30 the M3 Pro ran six alternating pairs per reference with six threads and no excluded warm-up. Each replay covered mainnet slots 15,976,033 through 15,976,065. All 24 output files matched the saved state with SHA-256 `004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46`. Each row gives medians for C++ revision `a6778d8` and its reference. The [comparison tool](../tools/compare.py) measures peak resident memory for each child separately via `wait4`.
+
+| Reference | C++ time | Reference time | C++ peak bytes | Reference peak bytes | Pairs faster for C++ |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Previous C++ at a3f8171](results/offline-output-previous-arm64.jsonl) | 10.765 s | 12.409 s | 869,179,392 | 1,079,918,592 | 4 of 6 |
+| [eth-cl-rattle at 32df904](results/offline-output-rattle-arm64.jsonl) | 8.300 s | 7.602 s | 871,104,512 | 1,600,438,272 | 2 of 6 |
+
+The offline command now releases its validation caches before allocating the output buffer. Peak memory fell in every pair, with a 19.5% lower median than the prior C++ build. C++ used 45.6% less peak memory than Rattle and achieved 0.92× its throughput. Other work ran on the same Mac. The same executable took substantially different times in the two series, so the timings provide limited evidence of a speed change.
+
+A [separate comparison](results/offline-output-load-arm64.jsonl) advanced one empty slot without writing a checkpoint. Twenty alternating pairs after one warm-up pair gave median load times of 339.3 ms for C++ and 332.1 ms for the earlier build. Both used approximately 749 MB at peak. The cache release applies only when an offline run writes a checkpoint. A running follower keeps the caches.
+
+To repeat the signed runs, add `--metrics --threads 6 --runs 6` to the [comparison command](#repeat-a-comparison). Use `--reference-label previous_cpp` for the earlier binary. For the one-slot control use the epoch command below with slot `15976033` and `--pairs 20`.
+
 ### Applying epoch rewards
 
 The Altair and later transition now applies the source, target, head and inactivity deltas to a staged balance vector in that order. It avoids storing all eight full-registry reward and penalty vectors during normal replay. The [reward API](REST.md#attestation-rewards) still computes the individual components on demand.
