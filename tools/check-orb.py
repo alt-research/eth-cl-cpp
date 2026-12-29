@@ -48,11 +48,21 @@ def suites(args):
         ("orb_ptc", [validator, args.ptc]),
         ("bogota_engine", [beacon, *cache]),
         ("rest", [args.build, args.devnet, args.snapshot, "--orb-next", args.next,
-                  "--orb-ptc", args.ptc, "--replay-fork", "--archive-orb", args.cache]),
+                  "--orb-ptc", args.ptc, "--replay-fork", "--archive-orb", args.cache,
+                  "--light", args.build / "light"]),
         ("inclusion", [args.build / "inclusion", "--cache", args.cache]),
         ("ptc_prepare", [args.build / "ptc-prepare", "--cache", args.cache]),
         ("ptc_pool", [args.build / "ptc-pool-test", "--cache", args.cache]),
     ]
+    if args.vectors:
+        for name, argv in tasks:
+            if name in ("izar_proposal", "ptc_pool"):
+                argv.extend(["--vectors", args.vectors])
+    for name in ("build_columns", "recover_columns"):
+        if args.vectors or name in (args.only or ()):
+            binary = args.build / (name.replace("_", "-") + "-test")
+            tasks.insert(1, (name, [binary, "--vectors", args.vectors, "--setup", args.setup,
+                                    "--threads", jobs]))
     if args.bogota or "build_payload" in (args.only or ()):
         tasks.append(("build_payload", [beacon, args.build / "build-payload",
                                         args.execution, *cache, "--proposal", args.build / "izar-proposal"]))
@@ -67,7 +77,7 @@ def suites(args):
     for name, argv in tasks:
         if None in argv:
             raise ValueError(f"{name} is missing a required fixture or executable argument")
-        for flag in ("cache", "devnet", "snapshot", "ptc", "next"):
+        for flag in ("cache", "devnet", "snapshot", "ptc", "next", "vectors"):
             path = getattr(args, flag)
             if path in argv and not path.is_dir():
                 raise ValueError(f"{name} needs --{flag} directory {path}")
@@ -77,13 +87,17 @@ def suites(args):
             bins = argv[:2]
         elif name == "build_payload":
             bins = [*argv[:2], args.build / "izar-proposal"]
+        elif name in ("build_columns", "recover_columns"):
+            bins = [argv[0]]
+            if not args.setup.is_file():
+                raise ValueError(f"{name} needs file {args.setup}")
         elif name == "build_blob":
             bins = [argv[0]]
             for path in (args.blob_fixture, args.setup):
                 if not path.is_file():
                     raise ValueError(f"{name} needs file {path}")
         elif name == "rest":
-            bins = [beacon, args.build / "beacon-rest"]
+            bins = [beacon, args.build / "beacon-rest", args.build / "light"]
         else:
             bins = [argv[0]]
         if args.execution is not None and args.execution in argv:
@@ -170,6 +184,7 @@ def main():
     parser.add_argument("--build", type=Path, default=Path("build"), help="C++ executable directory")
     parser.add_argument("--cache", type=Path, help="cached Orb 1–322 inputs and EL genesis")
     parser.add_argument("--execution", type=Path, help="Orbit-capable eth-cpp binary")
+    parser.add_argument("--vectors", type=Path, help="add signed column, proposal and PTC fixtures")
     parser.add_argument("--libp2p", type=Path, help="interpose the independent Go test transport")
     parser.add_argument("--bogota", action="store_true", help="add the V6 payload construction suite")
     parser.add_argument("--blob-fixture", type=Path, help="add the V6 blob suite using this pinned JSON")

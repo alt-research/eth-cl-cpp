@@ -23,6 +23,20 @@ Kzg::Kzg(const std::filesystem::path &path) : data(std::make_unique<Data>()) {
 Kzg::~Kzg() {
     free_trusted_setup(&data->settings);
 }
+namespace {
+Kzg::Extension extension(const KZGCommitment &key, std::span<const ::Cell> cells,
+                         std::span<const KZGProof> proofs) {
+    Kzg::Extension out;
+    out.commitment = std::bit_cast<Pubkey>(key);
+    out.cells.reserve(cells.size());
+    out.proofs.reserve(proofs.size());
+    for (auto &cell : cells)
+        out.cells.emplace_back(Buffer(std::begin(cell.bytes), std::end(cell.bytes)));
+    for (auto &proof : proofs)
+        out.proofs.push_back(std::bit_cast<Pubkey>(proof));
+    return out;
+}
+} // namespace
 Kzg::Extension Kzg::extend_blob(View bytes, bool with_proofs) const {
     ensure(bytes.size() == BYTES_PER_BLOB, "wrong blob length");
     auto input = std::make_unique<::Blob>();
@@ -34,15 +48,33 @@ Kzg::Extension Kzg::extend_blob(View bytes, bool with_proofs) const {
     ensure(compute_cells_and_kzg_proofs(cells.data(), with_proofs ? proofs.data() : nullptr, input.get(),
                                         &data->settings) == C_KZG_OK,
            "cell generation failed");
-    Extension out;
-    out.commitment = std::bit_cast<Pubkey>(key);
-    out.cells.reserve(cells.size());
-    out.proofs.reserve(proofs.size());
-    for (auto &cell : cells)
-        out.cells.emplace_back(Buffer(std::begin(cell.bytes), std::end(cell.bytes)));
-    for (auto &proof : proofs)
-        out.proofs.push_back(std::bit_cast<Pubkey>(proof));
-    return out;
+    return extension(key, cells, proofs);
+}
+Kzg::Recovered Kzg::recover_cells(std::span<const u64> indices, std::span<const View> supplied) const {
+    ensure(indices.size() == supplied.size() && indices.size() >= CELLS_PER_BLOB &&
+               indices.size() <= CELLS_PER_EXT_BLOB,
+           "wrong recovery cell count");
+    std::vector<::Cell> input(indices.size());
+    for (usize i = 0; i < indices.size(); ++i) {
+        ensure(indices[i] < CELLS_PER_EXT_BLOB && (!i || indices[i] > indices[i - 1]),
+               "invalid recovery index order");
+        ensure(supplied[i].size() == BYTES_PER_CELL, "wrong recovery cell length");
+        std::memcpy(input[i].bytes, supplied[i].data(), BYTES_PER_CELL);
+    }
+    std::vector<::Cell> cells(CELLS_PER_EXT_BLOB);
+    std::vector<KZGProof> proofs(cells.size());
+    ensure(recover_cells_and_kzg_proofs(cells.data(), proofs.data(), indices.data(), input.data(),
+                                        input.size(), &data->settings) == C_KZG_OK,
+           "column recovery failed");
+
+    // The first half of an extended blob holds the original blob in wire order.
+    auto blob = std::make_unique<::Blob>();
+    for (usize i = 0; i < CELLS_PER_BLOB; ++i)
+        std::memcpy(blob->bytes + i * BYTES_PER_CELL, cells[i].bytes, BYTES_PER_CELL);
+    KZGCommitment key;
+    ensure(blob_to_kzg_commitment(&key, blob.get(), &data->settings) == C_KZG_OK,
+           "invalid recovered blob");
+    return {extension(key, cells, proofs), Buffer(std::begin(blob->bytes), std::end(blob->bytes))};
 }
 bool Kzg::blob(const BlobSidecar &b) const {
     if (b.blob.size() != BYTES_PER_BLOB)

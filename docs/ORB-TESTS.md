@@ -43,6 +43,8 @@ Use only public fixture directories. Paths are relative to the directory where y
 
 Two extra suites require a Bogota-capable `eth-cpp`. Append `--bogota` for `build_payload` and `--blob-fixture ../eth-c++/tests/blob.json` for `build_blob`. The latter checks a [pinned public transaction and the entire bundle](BUILD-PAYLOAD.md#blob-fixture) against the local Engine on disposable chain 31337. It uses the KZG setup at `.deps/c-kzg/src/trusted_setup.txt` unless you pass `--setup FILE`.
 
+Pass `--vectors ../eth-cl-refs/vectors/tests` to run two more suites, [column production](BUILD-COLUMNS.md) and [column recovery](RECOVER-COLUMNS.md). This option also adds signed proposer and PTC vectors to the corresponding core suites. Use the extracted consensus-spec-tests v1.7.3 tree and the pinned KZG setup. The Beacon API suite checks returned SSZ using the local `light` verifier.
+
 Focused runs require only the chosen executables and inputs. For example, to check the range client and responder with no execution server or validator captures, run
 
 ```sh
