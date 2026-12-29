@@ -9,6 +9,7 @@
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <array>
 #include <bit>
 #include <cerrno>
 #include <charconv>
@@ -64,6 +65,7 @@ constexpr string_view bootstrap_route = "/eth/v1/beacon/light_client/bootstrap/"
 constexpr string_view envelope_route = "/eth/v1/beacon/execution_payload_envelopes/";
 constexpr string_view states_route = "/eth/v1/beacon/states/";
 constexpr string_view attester_route = "/eth/v1/validator/duties/attester/";
+constexpr string_view liveness_route = "/eth/v1/validator/liveness/";
 constexpr string_view block_rewards_route = "/eth/v1/beacon/rewards/blocks/";
 constexpr string_view sync_rewards_route = "/eth/v1/beacon/rewards/sync_committee/";
 constexpr string_view attestation_rewards_route = "/eth/v1/beacon/rewards/attestations/";
@@ -351,6 +353,8 @@ struct Snapshot {
     decltype(BeaconState::builders) builders;
     SyncCommittee current_sync, next_sync;
     std::optional<SyncAggregate> head_aggregate;
+    // Indexed by distance from the checkpoint epoch, then validator index.
+    std::array<std::vector<u8>, 2> activity;
     u64 sync_reward = 0;
     mutable std::once_flag reward_once;
     mutable AttestationRewards rewards;
@@ -471,19 +475,21 @@ struct Snapshot {
                    initial.genesis_validators_root == genesis_validators_root,
                "archive genesis differs from checkpoint");
         const auto anchor = initial.slot, anchor_block = initial.latest_block_header.slot;
+        auto remember = [&](const Spec &s, const BeaconState &post, const Root &root, View raw) {
+            // Only replayed signed blocks are observations. The initial
+            // checkpoint can supply a light proof but has no signature.
+            if (!raw.empty())
+                observe_proposal(post.latest_block_header);
+            if (!collect_light || root != finalized.root || post.slot == slot ||
+                post.latest_block_header.slot != post.slot)
+                return;
+            auto commitment = hash_tree_root(s, post);
+            ensure(latest_root(s, post, commitment) == root, "wrong finalized archive header");
+            finalized_state.emplace(ArchivedState{commitment, s.fork, post.slot, encode(s, post)});
+        };
         if (collect_light) {
             ensure(spec.has(Fork::Altair) && !spec.has(Fork::Izar),
                    "archive light updates require Altair through Heze");
-            // Keep one extra post-block state for clients following the
-            // finalized header. Replay authenticates it before we listen.
-            auto remember = [&](const Spec &s, const BeaconState &post, const Root &root, View) {
-                if (root != finalized.root || post.slot == slot ||
-                    post.latest_block_header.slot != post.slot)
-                    return;
-                auto commitment = hash_tree_root(s, post);
-                ensure(latest_root(s, post, commitment) == root, "wrong finalized archive header");
-                finalized_state.emplace(ArchivedState{commitment, s.fork, post.slot, encode(s, post)});
-            };
             if (anchor == anchor_block)
                 remember(network, initial, latest_root(network, initial, trusted), {});
             auto [branch, responses] =
@@ -492,7 +498,7 @@ struct Snapshot {
             if (responses.available())
                 light.emplace(std::move(responses));
         } else
-            archive.emplace(network, std::move(initial), trusted, terminal, ranges);
+            archive.emplace(network, std::move(initial), trusted, terminal, ranges, remember);
         ensure(archive->block_slot(terminal) == header.slot, "archive terminal slot mismatch");
         // A recovered anchor envelope can belong to a finalized block. Do not
         // treat an anchor advanced through missed slots as the block's slot.
@@ -506,9 +512,43 @@ struct Snapshot {
     string public_key(const Validator &v) const {
         return spec.has(Fork::Izar) ? hex(v.pq().pq_pubkey) : hex(v.pubkey);
     }
+    void index_activity(Step &step) {
+        const auto &state = step.state;
+        if (spec.has(Fork::Altair)) {
+            activity[0] = state.current_epoch_participation.to_vec();
+            activity[1] = state.previous_epoch_participation.to_vec();
+            return;
+        }
+        // Phase 0 records pending attestations instead of participation flags.
+        // A vote included this epoch may use last epoch's shuffled committee.
+        const auto current = step.current_epoch();
+        for (usize age = 0; age < activity.size() && age <= current; ++age) {
+            auto &observed = activity[age];
+            observed.resize(state.validators.size());
+            const auto &pending =
+                age ? state.previous_epoch_attestations : state.current_epoch_attestations;
+            for (const auto &vote : pending) {
+                const auto &data = vote.data;
+                ensure(data.target.epoch == current - age && step.epoch_of(data.slot) == current - age,
+                       "wrong pending attestation epoch");
+                const auto committee = step.committee(data.slot, data.index);
+                ensure(committee.size() == vote.aggregation_bits.size(), "wrong pending vote length");
+                for (usize i = 0; i < committee.size(); ++i)
+                    if (vote.aggregation_bits.get(i))
+                        observed.at(committee[i]) = 1;
+            }
+        }
+    }
+    void observe_proposal(const BeaconBlockHeader &block) {
+        const auto current = slot / spec.slots_per_epoch;
+        const auto epoch = block.slot / spec.slots_per_epoch;
+        if (block.slot && block.slot <= slot && current - epoch < activity.size())
+            activity[current - epoch].at(block.proposer_index) = 1;
+    }
     void index_duties(BeaconState &state) {
         Shared cache;
         Step step(spec, state, cache);
+        index_activity(step);
         const auto epoch = step.current_epoch(), start = step.start_of(epoch);
         if (spec.has(Fork::Altair) && !spec.has(Fork::Izar))
             sync_reward = step.sync_rewards().first;
@@ -681,6 +721,19 @@ struct Snapshot {
             assigned.push_back(id);
         }
         return assigned;
+    }
+    Response liveness(const Request &req, string_view body) const {
+        ensure(req.query.empty(), "unexpected validator liveness query");
+        const auto epoch = decimal(req.path.substr(liveness_route.size()));
+        const auto current = slot / spec.slots_per_epoch;
+        ensure(epoch <= current && current - epoch < activity.size(), "unavailable liveness epoch");
+        if (!req.accepts("application/json"))
+            return Response::error(406, "Request application/json");
+        const auto &observed = activity[current - epoch];
+        auto rows = Json::array();
+        for (auto id : duty_indices(body, 2048))
+            rows.push_back({{"index", to_string(id)}, {"is_live", observed.at(id) != 0}});
+        return Response::json({{"data", rows}});
     }
     Response ptc_duties(const Request &req, string_view body) const {
         ensure(req.query.empty(), "unexpected PTC duties query");
@@ -870,6 +923,7 @@ struct Snapshot {
             head_aggregate = aggregate;
         }
         step.settle();
+        observe_proposal(header);
         if (can_bootstrap() && bootstrap_bytes.empty())
             build_bootstrap(state, &block.message.body);
         header_data = signed_header(spec, header, block, block_root);
@@ -2018,6 +2072,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
     req.query = target;
     ensure(req.path.find("//") == req.path.npos, "empty path component");
     const bool attesters = req.path.starts_with(attester_route);
+    const bool liveness = req.path.starts_with(liveness_route);
     const bool ptc = req.path.starts_with(ptc_route);
     const bool sync = req.path.starts_with(sync_route);
     const bool rewards =
@@ -2029,8 +2084,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
     }
     const bool ids_only = route == "validator_balances" || route == "validator_identities";
     const bool collection = route == "validators" || ids_only || route == "builders";
-    const bool post_only =
-        attesters || ptc || sync || rewards || route == "validator_identities" || route == "builders";
+    const bool post_only = attesters || liveness || ptc || sync || rewards ||
+                           route == "validator_identities" || route == "builders";
     const bool post = method == "POST";
     if (post_only ? !post : method != "GET" && !head && !(collection && post)) {
         auto error = Response::error(405, "Method not allowed");
@@ -2098,6 +2153,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
         return snapshot.ptc_duties(req, body);
     if (sync)
         return snapshot.sync_duties(req, body);
+    if (liveness)
+        return snapshot.liveness(req, body);
     return attesters ? snapshot.attesters(req, body) : snapshot.get(req, body);
 }
 

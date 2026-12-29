@@ -17,7 +17,7 @@ curl -fsS -H 'Accept: application/octet-stream' \
     http://127.0.0.1:5052/eth/v2/debug/beacon/states/head -o snapshot.ssz
 ```
 
-The supported operations follow the [pinned Beacon APIs](https://github.com/ethereum/beacon-APIs/tree/21bc2c853978ec286b85a98e0eaf07546048d4d5). Requests use one HTTP/1.1 connection per response. The server supports four concurrent requests with a 16 KiB request-header limit. Routes support GET and HEAD except for attester, sync and PTC duties, sync committee and attestation rewards, validator identities and builders, which require POST. Validator and balance collections also support POST. It does not enable CORS.
+The supported operations follow the [pinned Beacon APIs](https://github.com/ethereum/beacon-APIs/tree/21bc2c853978ec286b85a98e0eaf07546048d4d5). Requests use one HTTP/1.1 connection per response. The server supports four concurrent requests with a 16 KiB request-header limit. Routes support GET and HEAD except for attester, sync and PTC duties, validator liveness, sync committee and attestation rewards, validator identities and builders, which require POST. Validator and balance collections also support POST. It does not enable CORS.
 
 | Path under `/eth/` | Behavior |
 | --- | --- |
@@ -39,6 +39,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/states/{state_id}/committees` | Current or next epoch committees in slot and index order. Each `validators` array preserves committee position. |
 | `v1/beacon/states/{state_id}/randao` | State's RANDAO mix, optionally for a retained `epoch`. |
 | `v1/validator/attestation_data` | Historical JSON or SSZ at the exact checkpoint slot. An execution-optimistic head returns 503. |
+| `v1/validator/liveness/{epoch}` | POST validator indices for observed activity in the checkpoint epoch or its predecessor. |
 | `v1/validator/duties/proposer/{epoch}`, `v2/validator/duties/proposer/{epoch}` | Both versions serve this epoch. V2 also serves the next epoch from Fulu when the lookahead covers it. |
 | `v1/validator/duties/attester/{epoch}` | POST decimal validator index strings for current or next epoch duties in slot, committee and position order. |
 | `v1/validator/duties/sync/{epoch}` | POST decimal validator index strings for all positions assigned to each participating validator in the current or following sync period. |
@@ -237,6 +238,20 @@ curl -fsS -H 'Content-Type: application/json' --data '["10","27"]' \
 ```
 
 Attester POST requests require `Content-Length` and `application/json`. They accept 1–2,048 indices and at most 65,536 bytes. Duplicate indices return one assignment. Validators without a duty are omitted. Invalid indices and unavailable epochs return 400. The service never signs, updates the checkpoint or publishes data.
+
+### Validator liveness
+
+The [liveness endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/validator/liveness.yaml) accepts the checkpoint epoch and, after epoch zero, the preceding epoch. POST a JSON array of 1–2,048 decimal validator index strings with `Content-Length` and `Content-Type: application/json`. A body over 65,536 bytes returns 413. Invalid indices, counts and epochs return 400. The JSON `data` array preserves order and duplicates. Each row contains an `index` string and an `is_live` boolean.
+
+```sh
+# With a checkpoint in epoch 241
+curl -fsS -H 'Content-Type: application/json' --data '["27","10","27"]' \
+    http://127.0.0.1:5052/eth/v1/validator/liveness/240
+```
+
+The server records activity once at startup. In Phase 0 it maps each set aggregation bit in the epoch's pending attestations to a validator using that vote's slot and committee index. From Altair onward any nonzero participation flags for the epoch count. On every fork it also counts a proposal in that epoch if the server verified the non-genesis signed block through `--block` or replayed it on the selected archive branch. A scheduled duty, unsigned checkpoint header or missed slot adds no evidence.
+
+This fixed snapshot has no gossip feed and does not count sync committee messages. The checkpoint can predate later activity or omit votes that earned no flags. **A false result cannot establish that a validator is offline or that it is safe to start another signer.**
 
 ### Block rewards
 

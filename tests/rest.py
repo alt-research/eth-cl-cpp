@@ -331,6 +331,91 @@ def post(path, obj, code=200, **headers):
                    **{"Content-Type": "application/json", **headers})[0]
 
 
+liveness_path = "v1/validator/liveness/"
+
+
+def check_live(epoch, ids, observed):
+    ids = list(ids)
+    reply = post(liveness_path + str(epoch), list(map(str, ids)))
+    expected = [{"index": str(i), "is_live": i in observed} for i in ids]
+    assert reply == {"data": expected}, (epoch, ids[:3], len(ids))
+    assert all(type(row["is_live"]) is bool for row in reply["data"])
+
+
+def liveness(state, fork, blocks=(), mainnet=False):
+    # Compare against the SSZ participating validators and the distinct
+    # authenticated signed block inputs. A scheduled duty alone is insufficient.
+    def number(buf, pos, size=8):
+        assert pos + size <= len(buf)
+        return int.from_bytes(buf[pos:pos+size], "little")
+
+    slots, history, mixes = (32, 8192, 65536) if mainnet else (8, 64, 64)
+    slot = number(state, 40)
+    current = slot // slots
+    reg = 176 + history * 64 + 4 + (0 if fork in ("heze", "izar") else 84)
+    registry, balances = number(state, reg, 4), number(state, reg+4, 4)
+    # RANDAO mixes and slashings precede the two dynamic participation fields.
+    flags = reg + 8 + mixes * 32 + history * 8
+    previous, present = number(state, flags, 4), number(state, flags+4, 4)
+    count = (previous - balances) // 8
+    assert count and balances - registry == count * (150 if fork == "izar" else 121)
+    live = {}
+    for epoch in range(max(0, current-1), current+1):
+        start_at = present if epoch == current else previous
+        if fork != "phase0":
+            assert present - previous == count and start_at + count <= len(state)
+            live[epoch] = {i for i, flags in enumerate(state[start_at:start_at+count]) if flags}
+        else:
+            # Minimal sanity/blocks/attestation has one PendingAttestation.
+            # All four bits of slot 8 committee 0 are set. The pinned members
+            # come from Phase0 compute_shuffled_index over 64 active indices
+            # at positions 0..3, epoch 1, RANDAO mix 63 and 10 rounds.
+            pending = state[start_at:present if epoch < current else len(state)]
+            live[epoch] = set()
+            if pending:
+                assert count == 64 and epoch == 1 and number(pending, 0, 4) == 4
+                assert number(pending, 8) == 8 and number(pending, 16) == 0
+                assert pending[4 + number(pending, 4, 4):] == b"\x1f"
+                live[epoch].update((2, 9, 25, 43))
+    for block in blocks:
+        if isinstance(block, pathlib.Path):
+            with block.open("rb") as stream:
+                stream.seek(number(stream.read(4), 0, 4))
+                header = stream.read(16)
+        else:
+            at = number(block, 0, 4)
+            header = block[at:at+16]
+        proposed, index = number(header, 0), number(header, 8)
+        assert 0 < proposed <= slot and index < count
+        if proposed // slots in live:
+            live[proposed // slots].add(index)
+    for epoch, observed in live.items():
+        for first in range(0, count, 2048):
+            check_live(epoch, range(first, min(first + 2048, count)), observed)
+    return live
+
+
+def liveness_rejections(observed):
+    path = liveness_path + "4"
+    for method in ("GET", "HEAD", "PUT"):
+        assert request(path, 405, method)[1]["Allow"] == "POST"
+    for epoch in ("2", "5", "-1", str(2**64), "head", "4?index=0"):
+        post(liveness_path + epoch, ["0"], 400)
+    post(path, ["0"], 406, Accept=binary_type)
+    post(path, ["0"], 415, **{"Content-Type": "text/plain"})
+    for ids in ([], ["0", "256"], ["-1"], ["00"], [str(2**64)], [0], [True], [None],
+                [["0"]], {"indices": ["0"]}, ["0"] * 2049):
+        post(path, ids, 400)
+    for body in ("", '["0",', '["0"][]'):
+        request(path, 400, "POST", payload=body, **{"Content-Type": "application/json"})
+    request(path, 413, "POST", payload=b"", **{"Content-Length": "65537", "Content-Type": "application/json"})
+    # Preserve duplicates, order and epoch separation, even at the batch limit.
+    ids = [232, 136, 69, 136] * 512
+    assert observed[4].intersection(ids) == {136} and observed[3].issuperset(ids)
+    with concurrent.futures.ThreadPoolExecutor(4) as clients:
+        list(clients.map(lambda epoch: check_live(epoch, ids, observed[epoch]), (3, 4, 4, 3)))
+
+
 def registry_checks(count=None):
     single = request(registry_path + "/0")[0]
     pair = [single["data"], request(registry_path + "/1")[0]["data"]]
@@ -1141,6 +1226,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
 with serve("--state-root", genesis_root, start) as port:
     devnet_spec = spec_checks(config, errors=True)
+    assert liveness(start.read_bytes(), "fulu") == {0: set()}
+    post(liveness_path + "1", ["0"], 400)
     minimal_duties(0, start.read_bytes())
     initial_rows = lookahead("fulu", 0, start.read_bytes())
     signed_proposers(initial_rows, [capture / f"blocks/{i:08}.ssz" for i in range(8, 16)])
@@ -1206,12 +1293,16 @@ LOCAL_METADATA:
 
 with serve("--state-root", state_root, before) as port:
     assert data("config/spec") == devnet_spec
+    standalone_live = liveness(before.read_bytes(), "gloas")
+    assert len(standalone_live[3]) == 256 and len(standalone_live[4]) == 224
+    liveness_rejections(standalone_live)
     # Post-Capella execution proofs require the body, even for the correct root.
     assert data("beacon/blocks/head/root")["root"] == head
     request(bootstrap_path + head, 404)
 
 with serve("--state-root", state_root, "--block", signed, before) as port:
     state = before.read_bytes()
+    assert liveness(state, "gloas", [signed]) == standalone_live
     minimal_duties(4, state)
     lookahead("gloas", 4, state)
     attestation_data(39)
@@ -1650,7 +1741,11 @@ if args.replay_fork:
         with serve("--state-root", fork_root, "--archive-state", start, "--archive-state-root", genesis_root,
                    "--archive-head-root", finalized, "--archive-range", extra, "--archive-light", boundary) as port:
             update_checks("fulu", 15, 16, 1)
+            assert len(liveness(boundary.read_bytes(), "gloas", blocks[:16])[2]) == 1
         with serve(*prefix, *ranges, before) as port:
+            observed = liveness(before.read_bytes(), "gloas", blocks)
+            # Only the proposers at slots 33 and 34 have no participation flags.
+            assert observed[4] - standalone_live[4] == {69, 232} and observed[3] == standalone_live[3]
             request("v2/debug/beacon/states/" + fork_root, 404, Accept=binary_type)
             for route in (*latest_routes, updates_route + "?start_period=0&count=5"):
                 request(route, 404)
@@ -1663,6 +1758,14 @@ if args.replay_fork:
             damaged.write_bytes(b"changed")
             post(sync_rewards_path + "38", [], 503)
             damaged.write_bytes(raw)
+            # Recorded proposals remain immutable even when the backing
+            # block file can no longer be returned by the archive.
+            proposal = second / "blocks" / f"{33:020}.ssz"
+            raw = proposal.read_bytes()
+            proposal.write_bytes(b"changed")
+            request("v2/beacon/blocks/33", 503)
+            check_live(4, [69, 232], observed[4])
+            proposal.write_bytes(raw)
             for i in (1, 15, 16, 17, 38, 39):
                 archived_block(i, blocks[i - 1].read_bytes(), "fulu" if i < 16 else "gloas", i <= 16)
             assert data("beacon/headers/finalized") == data("beacon/headers/16")
@@ -1766,6 +1869,7 @@ if args.archive_orb:
                    "--archive-head-root", "0x3b7a984797e8ddf3960c80335a5e7e9eaafe65b73ace9c0964bf94d02a9e205c",
                    "--archive-range", directory, end) as port:
             spec_checks(cfg)
+            liveness(end.read_bytes(), "izar", blocks, mainnet=True)
             upcoming = lookahead("izar", 0, end.read_bytes(), 32)
             signed_proposers(upcoming, [path for i in range(32, 64)
                                         if (path := source / f"blocks/{i}.ssz").is_file()])
@@ -1793,6 +1897,7 @@ if args.archive_orb:
                    "--archive-head-root", "0xb892d42fd81e3d815c565f267b9e7fbaa661fb6d8f633c48124c36f9ea9e6a51",
                    "--archive-range", first, "--archive-range", second, last) as port:
             lookahead("izar", 4, last.read_bytes(), 32)
+            liveness(last.read_bytes(), "izar", blocks + rest, mainnet=True)
             archived_envelope(source, 64, "izar", True, "finalized")
             archived_envelope(source, 130, "izar", False)
             for missed in ("131", "132"):
@@ -1815,6 +1920,7 @@ if orb:
     base = [server, "--port", "0", "--config", orb / "config.yaml"]
     with serve("--state-root", message["state_root"], orb / "state.ssz") as port:
         spec_checks(orb / "config.yaml")
+        liveness((orb / "state.ssz").read_bytes(), "izar", mainnet=True)
         izar_lookup((orb / "state.ssz").read_bytes())
         registry_checks()
         attestation_data(int(message["slot"]))
@@ -2029,6 +2135,7 @@ if args.refs:
                 votes = attesters(0, range(64))
                 registry_checks(64)
                 raw = request("v2/debug/beacon/states/head", Accept=binary_type)[0]
+                assert liveness(raw, fork) == {0: set()}
                 if fork in ("phase0", "altair"):
                     attestation_data(0, raw)
                 elif fork != "bellatrix":
@@ -2076,11 +2183,19 @@ if args.refs:
                        blocks_path / "post.ssz_snappy") as port:
                 # The second block is empty and commits to the first block carrying the attestation.
                 assert block_checks(fork) == 0
+                raw = request("v2/debug/beacon/states/head", Accept=binary_type)[0]
+                proposal = request("v2/beacon/blocks/head", Accept=binary_type)[0]
+                observed = liveness(raw, fork, [proposal])
+                assert len(observed[1]) == 4 and len(observed[2]) == 1
                 if fork in ("phase0", "izar"):
                     post(sync_rewards_path + "head", [], 400)
                 else:
                     sync_rewards()
                 parent_root = data("beacon/headers/head")["header"]["message"]["parent_root"]
+            # Same trusted state, without the signed proposal. The latest
+            # block header alone must not establish liveness in epoch 2.
+            with serve("--state-root", block_roots[fork], blocks_path / "post.ssz_snappy") as port:
+                assert liveness(raw, fork) == {1: observed[1], 2: set()}
             if args.replay_fork:
                 intermediate = pathlib.Path(tmp) / "intermediate.ssz"
                 first_block = blocks_path / "blocks_0.ssz_snappy"
@@ -2194,6 +2309,10 @@ if args.refs:
         with serve("--state-root", post_root, "--block", case / "blocks_0.ssz_snappy",
                    case / "post.ssz_snappy") as port:
             assert sync_rewards(before=original, mainnet=preset_name == "mainnet") == count
+            # Even a full sync aggregate must not mark every seat as live.
+            raw = request("v2/debug/beacon/states/head", Accept=binary_type)[0]
+            proposal = request("v2/beacon/blocks/head", Accept=binary_type)[0]
+            assert len(liveness(raw, "altair", [proposal], mainnet=preset_name == "mainnet")[0]) == 1
             if preset_name == "mainnet":
                 bootstrap("altair")
     print("REST matched sync committee rewards to", len(reward_cases), "signed pre/post balance fixtures")
