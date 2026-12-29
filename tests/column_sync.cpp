@@ -69,6 +69,28 @@ void exercise_column_sync(const Spec &s, const Root &genesis, const BeaconBlock 
     auto unneeded = [](rpc::Protocol, View, const auto &) {
         throw std::runtime_error("redundant peer request");
     };
+    usize bytes = 3;
+    auto partial = fetch_columns(s, genesis, block, root, {{1, 31, 32}, peer(a)}, kzg, bytes);
+    ensure(bytes > 3 && partial.size() == 2 && partial[0] == full[1] && partial[1] == full[31],
+           "fetched columns differ");
+    auto before = bytes;
+    for (const auto &bad : std::array<ColumnPeer, 4>{
+             ColumnPeer{{}, unneeded}, {{1, 1}, unneeded}, {{128}, unneeded}, {{0}, {}}}) {
+        try {
+            fetch_columns(s, genesis, block, root, bad, kzg, bytes);
+        } catch (const Invalid &) {
+            ensure(bytes == before, "invalid request reached peer");
+            continue;
+        }
+        throw Invalid("accepted invalid column request");
+    }
+    bool rejected = false;
+    try {
+        fetch_columns(s, genesis, block, root, {{1, 2}, corrupt}, kzg, bytes);
+    } catch (const Invalid &) {
+        rejected = true;
+    }
+    ensure(rejected && bytes > before, "corrupt peer response accepted or not counted");
     std::array<ColumnPeer, 9> choices{ColumnPeer{{1, 2}, interrupted},
                                       {{1, 2}, corrupt},
                                       {{1, 2}, duplicate},

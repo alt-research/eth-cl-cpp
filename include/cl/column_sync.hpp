@@ -10,6 +10,11 @@ struct ColumnPeer {
     std::vector<u64> indices;
     RangeExchange exchange;
 };
+// Fetch one peer's subset. Return only after clean EOF and verification of all
+// responses. Count bytes from rejected responses too. Indices must be distinct.
+std::vector<DataColumnSidecar> fetch_columns(const Spec &, const Root &genesis, const BeaconBlock &,
+                                             const Root &verified_block_root, const ColumnPeer &,
+                                             const Kzg &, usize &received_bytes);
 struct ColumnSyncResult {
     RecoveredColumns recovered;
     usize requests = 0, rejected = 0, received_bytes = 0;
