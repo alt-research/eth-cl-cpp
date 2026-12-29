@@ -2,14 +2,19 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Distinguish skipped and undecided Gloas bids in Orb by-range and by-root replies."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
 from pathlib import Path
 import shutil
 from struct import pack
 import subprocess
 from tempfile import TemporaryDirectory
+from threading import Thread
 
 from orbit import BEACON, CONFIG_SHA, require
+from orbit_availability import BLOCKS, COLUMNS, ENVELOPES, FINALIZED, INDICES
 from range_columns import BY_RANGE, BY_ROOT, PREFIX
 from range_light import frame, query, serve
 
@@ -29,6 +34,81 @@ FILES = {
     "columns/8033.ssz": (f"v1/debug/beacon/data_column_sidecars/{HEAD}?indices=0",
                          "913257221fb15c5d69f640f53d26c35484ca45bd848e189cd22aef9447a1d63a"),
 }
+
+
+def follow(args, tmp, reference, mode):
+    # The child skipped the parent bid. Only the terminal bid can need an
+    # envelope or columns. The capture has just index zero, so a speculative
+    # reply must be ignored for a pending envelope but fail if it is selected.
+    pending = mode != "short"
+    prefetch = mode != "sequential"
+    message = dict(slot="8033", state_root=POST)
+    header = dict(canonical=True, root=HEAD, header=dict(message=message))
+    target = json.dumps(dict(finalized=True, execution_optimistic=False, data=header)).encode()
+    column_path = COLUMNS + HEAD + INDICES
+    routes = {BLOCKS + HEAD: args.fixture / "block.ssz",
+              column_path: args.fixture / "columns/8033.ssz"}
+    if not pending:
+        routes[ENVELOPES + HEAD] = args.fixture / "envelopes/8033.ssz"
+    calls = []
+
+    class Source(BaseHTTPRequestHandler):
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            calls.append((self.path, self.headers.get("Accept")))
+            if self.path != FINALIZED and self.path not in routes:
+                return self.send_error(404)
+            data = target if self.path == FINALIZED else routes[self.path].read_bytes()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json" if self.path == FINALIZED
+                             else "application/octet-stream")
+            self.send_header("Content-Length", str(len(data)))
+            self.end_headers()
+            self.wfile.write(data)
+
+    out, archive = tmp / f"{mode}.ssz", tmp / mode
+    out.write_bytes(b"previous checkpoint")
+    with ThreadingHTTPServer(("127.0.0.1", 0), Source) as server:
+        cmd = [args.beacon, "follow", "--config", args.config, "--state-root", ANCHOR,
+               "--by-root", "--require-columns", args.setup, "--quiet", "--trace-payloads",
+               "--source", f"http://127.0.0.1:{server.server_port}", "--threads", "2",
+               "--out", out, "--archive-dir", archive]
+        if prefetch:
+            cmd += ["--prefetch-columns", "4"]
+        thread = Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        try:
+            proc = subprocess.run([*cmd, args.fixture / "parent.ssz"], capture_output=True,
+                                  text=True, timeout=90)
+        finally:
+            server.shutdown()
+            thread.join()
+    binary = "application/octet-stream"
+    expected = [(ENVELOPES + HEAD, binary)]
+    if prefetch:
+        expected.append((column_path, binary))
+    problem = f"{mode} GETs {calls} {proc.stderr} {proc.stdout}"
+    require(calls[:2] == [(FINALIZED, "application/json"), (BLOCKS + HEAD, binary)]
+            and sorted(calls[2:]) == sorted(expected), problem)
+    lines = proc.stdout.splitlines()
+    require("Sanitizer" not in proc.stderr and "runtime error:" not in proc.stderr
+            and not any(line.startswith(("payload ", "verified_columns ")) for line in lines)
+            and not list(archive.glob(".stage-*")), problem)
+    if not pending:
+        require(proc.returncode == 1 and "wrong column subset response size" in proc.stderr
+                and out.read_bytes() == b"previous checkpoint" and not list(archive.glob("ranges/*"))
+                and "source_finalized " not in proc.stdout, problem)
+        return
+    require(proc.returncode == 0 and out.read_bytes() == reference
+            and f"pending_envelope 8033 {HEAD}" in lines and f"source_finalized 8033 {HEAD}" in lines
+            and f"state_root {POST}" in lines and "blocks 1 envelopes 0 engine unchecked" in lines, problem)
+    branch, = (archive / "ranges").iterdir()
+    manifest = (branch / "manifest.tsv").read_text().splitlines()
+    require(manifest[0].endswith("\tskipped\tunchecked") and manifest[-1].endswith("\tpending")
+            and not (branch / "columns").exists() and not list((branch / "envelopes").iterdir()), problem)
+    return {p.relative_to(archive): p.read_bytes() for p in branch.rglob("*") if p.is_file()}
 
 
 def run(args, tmp):
@@ -51,11 +131,13 @@ def run(args, tmp):
         require(sha256(path.read_bytes()).hexdigest() == expected, f"wrong Orb file {name}")
     state = directory / "parent.ssz"
     common = ["--config", args.config, "--state-root", ANCHOR, "--target-root", HEAD, "--threads", "2"]
-    result = subprocess.run([args.beacon, "blocks", *common, "--archive-dir", tmp,
+    reference = tmp / "reference.ssz"
+    result = subprocess.run([args.beacon, "blocks", *common, "--archive-dir", tmp / "offline",
+                             "--out", reference,
                              "--payload-dir", directory / "envelopes", state, directory / "block.ssz"],
                             check=True, stdout=subprocess.PIPE, text=True, timeout=60)
     require(f"state_root {POST}\n" in result.stdout, "wrong child state")
-    source, = (tmp / "ranges").iterdir()
+    source, = (tmp / "offline/ranges").iterdir()
     server = [args.client, *common, "--require-columns", args.setup,
               "--archive-columns", directory / "columns"]
     expected = {}
@@ -80,6 +162,12 @@ def run(args, tmp):
             require(query(peer, BY_RANGE, body) == (b"" if pending else expected[8033]),
                     "range exposed a skipped or unconfirmed payload, or lost a checked head")
     print("Orb 8032 skipped, 8033 checked then pending. All four by-root lookups survived.")
+    checkpoint = reference.read_bytes()
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        sequential, prefetched, _ = pool.map(lambda mode: follow(args, tmp, checkpoint, mode),
+                                            ("sequential", "prefetched", "short"))
+    require(sequential == prefetched, "column prefetch changed the pending archive")
+    print("By-root follow skipped 8032, preserved the pending checkpoint and rejected short 8033 data.")
 
 
 if __name__ == "__main__":

@@ -42,6 +42,31 @@ On December 30 Singapore time, two independent runs of [the column-aware followe
 
 The restart required another check of slot 8,352 and its 14 blobs. Counting that root once gives **62 distinct blob-bearing bids, 446 blob commitments, 3,968 sidecars and 28,544 verified cells**. Each request covered indices 0 through 63. A separate redownload of all 128 sidecars at slots 7,813 and 7,814 returned both sets in a different order. Every sidecar matched the saved bytes at its own index.
 
+## Fetching signed Orb columns
+
+The [paired benchmark](../tests/column_prefetch_bench.py) replays the [pinned Orb branch from 8384 to 8415](ORBIT.md#checking-orb-columns-from-slot-8384-through-8415) over loopback. Both modes use four verification threads and up to four concurrent envelope requests. Only the column window changes. The server holds the 87 signed objects and sidecar lists in memory. It optionally delays each of the 28 sidecar reads by 40 ms. The other 60 responses have no artificial delay.
+
+| Host and added delay per sidecar list | Serial median | Four in flight | Serial time / parallel time |
+| --- | ---: | ---: | ---: |
+| [M3 Pro, 0 ms](results/column-prefetch-arm64-0.jsonl) | 1.921 s | 1.906 s | 1.01× |
+| [M3 Pro, 40 ms](results/column-prefetch-arm64-40.jsonl) | 3.373 s | 2.044 s | 1.65× |
+| [Xeon VM, 0 ms](results/column-prefetch-x86_64-0.jsonl) | 5.034 s | 4.916 s | 1.02× |
+| [Xeon VM, 40 ms](results/column-prefetch-x86_64-40.jsonl) | 6.130 s | 5.003 s | 1.23× |
+
+Each row excludes one warm-up pair and includes five alternating pairs of new processes. Times include startup, fetching, signed transitions, KZG checks and writing the checkpoint. Both hosts reached four simultaneous delayed reads. Without added delay the difference was small. These measurements exclude execution and describe the fixture server and two machines only. The [eth-cpp test](ORBIT.md#checking-orb-columns-from-slot-8384-through-8415) separately exercises missing columns, retry and restart.
+
+Every run matched the 88 expected HTTP requests, 28 verified column lists in chain order, 30 payload slots and the exact output digest. To repeat after capturing the fixture, run
+
+```sh
+for delay in 0 40
+do
+  python3 -B tests/column_prefetch_bench.py --beacon build/beacon \
+    --config "$config" --state "$state" --fixture "$fixture" --runs 5 --delay-ms "$delay"
+done
+```
+
+A separate read from the public Orb Beacon API used both windows at four from slot 8640 to 8672. The follower checked 32 blocks, 33 envelopes and 14,464 cell proofs over 226 commitments. Its 31 archived lists contained 1,984 sorted sidecars. The [saved state](results/orb-columns-8672.jsonl) matched both the public state and the independent C++ pair byte for byte. The pair reported canonical execution height 8221. Only the pair had an Engine attached.
+
 ## Fetching signed Orb envelopes
 
 On the M3 Pro, [five alternating pairs](results/envelope-prefetch-arm64.jsonl) following the [signed fork at slot 8115](ORB-SIBLINGS.md) took a median **2.099 s** with serial downloads and **0.649 s** with four envelope requests in flight. The 3.23× ratio describes this loopback setup. Its server adds 50 ms per envelope request and no delay to block or header requests. All ten processes requested the same 31 signed blocks and 32 signed envelopes and wrote the exact public 8128 checkpoint. Each used three verification threads. There was no external Engine in this measurement.

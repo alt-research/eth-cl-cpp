@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/node.hpp"
 #ifdef CL_NETWORK
-#include "cl/beacon_http.hpp"
 #include "cl/column_subset.hpp"
 #endif
 #include <chrono>
@@ -25,6 +24,7 @@ beacon engine --execution-endpoint URL --execution-jwt-secret FILE
   --prefetch-envelopes N  concurrent bid envelope reads with --by-root (1..4)
   --prefetch N          concurrent block downloads in follow (1..8, default 1)
   --require-columns FILE  check 64 columns per nonempty Gloas bid using KZG setup
+  --prefetch-columns N  concurrent column reads with --by-root and --require-columns (1..4)
   --archive-dir DIR     store checked block and envelope SSZ ranges (blocks, follow)
   --payload-dir DIR     verify signed Gloas envelopes DIR/SLOT.ssz
   --execution-endpoint URL --execution-jwt-secret FILE
@@ -35,32 +35,22 @@ beacon engine --execution-endpoint URL --execution-jwt-secret FILE
   --quiet               omit per-block output
 )";
 }
-static u64 decimal(std::string_view arg) {
+static u64 decimal(std::string_view arg, const char *error = "invalid numeric argument") {
     u64 n = 0;
     auto parsed = std::from_chars(arg.data(), arg.data() + arg.size(), n);
-    ensure(parsed.ec == std::errc{} && parsed.ptr == arg.data() + arg.size(),
-           "invalid numeric argument");
+    ensure(parsed.ec == std::errc{} && parsed.ptr == arg.data() + arg.size(), error);
     return n;
 }
 #ifdef CL_NETWORK
-static CheckColumns require_columns(std::string url, const fs::path &setup) {
-    while (!url.empty() && url.back() == '/')
-        url.pop_back();
-    url += "/eth/v1/debug/beacon/data_column_sidecars/";
-    // The systematic half of a 128-column matrix suffices to recover all
-    // blobs locally. This fixed request is independent of peer custody.
-    std::array<u64, 64> indices{};
-    std::string query = "?indices=";
-    for (usize i = 0; i < indices.size(); ++i) {
+static CheckColumns require_columns(const FetchByRoot &fetch, const fs::path &setup) {
+    std::array<u64, follow_column_count> indices{};
+    for (usize i = 0; i < indices.size(); ++i)
         indices[i] = i;
-        if (i)
-            query += ',';
-        query += std::to_string(i);
-    }
-    return [url, query, indices, kzg = std::make_shared<Kzg>(setup)](
+    return [&fetch, indices, kzg = std::make_shared<Kzg>(setup)](
                const Spec &s, const Root &root, u64 slot, std::span<const Pubkey> commitments,
                const ColumnSink &save) {
-        auto data = beacon_query(url + hex(root) + query, true);
+        ensure(bool(fetch), "missing data column source");
+        auto data = fetch(slot, root);
         ensure(!data.empty(), "required data columns unavailable");
         auto columns = verify_column_subset(s, root, slot, commitments, indices, data, *kzg);
         if (save)
@@ -131,6 +121,14 @@ int main(int argc, char *argv[]) {
                 auto n = decimal(value());
                 ensure(n && n <= Options::max_envelope_prefetch, "prefetch-envelopes must be 1..4");
                 opts.envelope_prefetch = n;
+            } else if (flag == "--prefetch-columns") {
+                ensure(mode == "follow" && !opts.column_prefetch,
+                       "expected one --prefetch-columns in follow");
+                const auto error = "prefetch-columns must be 1..4";
+                ensure(i + 1 < argc, error);
+                auto n = decimal(value(), error);
+                ensure(n && n <= Options::max_column_prefetch, error);
+                opts.column_prefetch = n;
             } else if (flag == "--prefetch") {
                 ensure(mode == "follow" && !opts.prefetch, "expected one --prefetch in follow");
                 auto n = decimal(value());
@@ -193,6 +191,8 @@ int main(int argc, char *argv[]) {
                    (mode == "blocks" && files.size() > 1) || (mode == "follow" && files.size() == 1),
                "see beacon --help for usage");
         ensure(!opts.envelope_prefetch || opts.by_root, "--prefetch-envelopes requires --by-root");
+        ensure(!opts.column_prefetch || (opts.by_root && !column_setup.empty()),
+               "--prefetch-columns requires --by-root and --require-columns");
         ensure(!opts.by_root || !opts.prefetch, "--prefetch cannot be used with --by-root");
         ensure((mode == "follow") == !opts.source.empty() && (!opts.watch || mode == "follow"),
                "invalid source or watch option");
@@ -224,7 +224,7 @@ int main(int argc, char *argv[]) {
         if (!column_setup.empty()) {
             ensure(s.has(Fork::Gloas) && s.number_of_columns == 128,
                    "--require-columns needs a Gloas or later checkpoint with 128 columns");
-            chain.check_columns = require_columns(opts.source, column_setup);
+            chain.check_columns = require_columns(chain.fetch_columns, column_setup);
         }
         if (!opts.engine.empty())
             chain.execute = engine_client(opts, false, opts.update_forkchoice ? &chain.notify : nullptr);

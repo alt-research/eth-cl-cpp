@@ -132,6 +132,12 @@ def inputs(source, columns, download):
     return files, blobs
 
 
+class FixtureServer(ThreadingHTTPServer):
+    # Both pools may connect four workers at once. The standard backlog
+    # of five can drop one of those connections on macOS.
+    request_queue_size = 16
+
+
 @contextmanager
 def serve_http(files):
     # follow checks the pending envelope from slot 8384 as well as the 29
@@ -161,7 +167,7 @@ def serve_http(files):
             self.end_headers()
             self.wfile.write(raw)
 
-    with ThreadingHTTPServer(("127.0.0.1", 0), Source) as server:
+    with FixtureServer(("127.0.0.1", 0), Source) as server:
         worker = Thread(target=server.serve_forever, args=(0.02,), daemon=True)
         worker.start()
         try:

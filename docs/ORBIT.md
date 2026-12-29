@@ -125,7 +125,7 @@ python3 -B tests/range_column_engine.py --execution "$el" --genesis "$genesis" \
   --seed build/orb-seed/chain.sqlite --config "$config" --state "$state" --fixture "$fixture"
 ```
 
-The two transports are a local Beacon API and a [loopback libp2p bridge](RANGE-CLI.md#independent-libp2p-transport-check). Each run withholds the final column list first and then retries with the complete set. The test checks the execution call order, the saved checkpoint, every archived sidecar and every canonical execution block after restarting eth-cpp. The first run exercises a late failure when earlier payloads may already be stored by the Engine. Neither transport exercises discovery or network-wide sampling.
+The two transports are a local Beacon API and a [loopback libp2p bridge](RANGE-CLI.md#independent-libp2p-transport-check). The HTTP replay runs with four envelope and four column requests allowed in flight. Each run withholds the final column list first and then retries with the complete set. The test checks the execution call order, the saved checkpoint, every archived sidecar and every canonical execution block after restarting eth-cpp. The first run exercises a late failure when earlier payloads may already be stored by the Engine. Neither transport exercises discovery or network-wide sampling.
 
 On the Mac, the isolated eth-cpp seed executed 7,946 blocks and 2,405,129 transactions from genesis. The two C++ receivers produced the same result with that seed in the release build and under AddressSanitizer and UndefinedBehaviorSanitizer. The execution binary was unchanged across runs.
 

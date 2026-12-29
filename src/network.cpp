@@ -390,28 +390,32 @@ struct Download {
     Http client;
     std::future<Buffer> result;
 };
-struct EnvelopePlan {
+struct RootEndpoint {
+    std::string path, query;
+    std::string operator()(const Root &root) const { return path + hex(root) + query; }
+};
+struct PlannedRead {
     u64 slot;
     Root root;
 };
 // Keep at most one live request per HTTP handle. The verifier consumes the
-// results in chain order, even if later payloads arrive first.
-class EnvelopeDownloads {
-    std::vector<EnvelopePlan> jobs;
+// results in chain order, even if later envelopes or columns arrive first.
+class OrderedDownloads {
+    std::vector<PlannedRead> jobs;
     std::vector<Download> workers;
-    std::string endpoint;
+    RootEndpoint endpoint;
     usize next = 0;
     void start(usize index) {
         if (index >= jobs.size())
             return;
         auto &worker = workers[index % workers.size()];
-        auto url = endpoint + hex(jobs[index].root);
+        auto url = endpoint(jobs[index].root);
         worker.result = std::async(std::launch::async,
                                    [&client = worker.client, url] { return client.request(url, true); });
     }
 
   public:
-    EnvelopeDownloads(std::vector<EnvelopePlan> plan, usize window, const std::string &url)
+    OrderedDownloads(std::vector<PlannedRead> plan, usize window, const RootEndpoint &url)
         : jobs(std::move(plan)), workers(std::min(window, jobs.size())), endpoint(url) {
         std::ranges::reverse(jobs);
         for (usize i = 0; i < workers.size(); ++i)
@@ -419,20 +423,25 @@ class EnvelopeDownloads {
     }
     Buffer receive(u64 slot, const Root &root) {
         ensure(next < jobs.size() && jobs[next].slot == slot && jobs[next].root == root,
-               "envelope plan disagrees with chain");
+               "download plan disagrees with chain");
         auto bytes = workers[next % workers.size()].result.get();
         start(next + workers.size());
         ++next;
         return bytes;
     }
     bool done() const { return next == jobs.size(); }
+    bool pending_only(u64 slot, const Root &root) const {
+        return next + 1 == jobs.size() && jobs[next].slot == slot && jobs[next].root == root;
+    }
+};
+struct Prefetch {
+    std::shared_ptr<OrderedDownloads> envelopes, columns;
 };
 // Resolve the advertised root's ancestry before applying any blocks. Spool
 // transient bytes to an anonymous file so a long range has bounded memory.
-std::shared_ptr<EnvelopeDownloads> follow_roots(Chain &chain, const Options &opts, Http &http,
-                                                const std::string &blocks, u64 end,
-                                                const std::string &target,
-                                                const std::string &envelopes) {
+Prefetch follow_roots(Chain &chain, const Options &opts, Http &http, const std::string &blocks, u64 end,
+                      const std::string &target, const RootEndpoint &envelopes,
+                      const RootEndpoint &columns) {
     const auto anchor = chain.step.state.slot;
     if (end == anchor)
         return {};
@@ -440,9 +449,16 @@ std::shared_ptr<EnvelopeDownloads> follow_roots(Chain &chain, const Options &opt
     ensure(bytes.size() == 32, "invalid finalized block root");
     auto root = chunk(bytes);
     BlockSpool history;
-    std::vector<EnvelopePlan> plan;
+    std::vector<PlannedRead> envelope_plan, column_plan;
     std::optional<Root> selected;
-    const auto window = opts.envelope_prefetch.value_or(1);
+    const auto envelope_window = opts.envelope_prefetch.value_or(1);
+    const auto column_window = opts.column_prefetch.value_or(1);
+    auto plan = [&](u64 slot, const Root &root, const ExecutionPayloadBid &bid) {
+        if (envelope_window > 1)
+            envelope_plan.push_back({slot, root});
+        if (column_window > 1 && !bid.blob_kzg_commitments.empty())
+            column_plan.push_back({slot, root});
+    };
     u64 child = end;
     while (root != chain.head) {
         ensure(history.size() < 65536 && child > anchor, "finalized ancestry does not reach checkpoint");
@@ -453,14 +469,14 @@ std::shared_ptr<EnvelopeDownloads> follow_roots(Chain &chain, const Options &opt
                    (history.empty() ? slot == end : slot < child) && child - slot <= opts.max_gap &&
                    parent != root,
                "invalid finalized ancestry");
-        if (window > 1) {
+        if (envelope_window > 1 || column_window > 1) {
             auto fork = chain.step.s.at(chain.step.s.fork_at(slot / chain.step.s.slots_per_epoch));
             if (fork.has(Fork::Gloas)) {
                 auto block = decode<SignedBeaconBlock>(fork, raw);
                 ensure(hash_tree_root(fork, block.message) == root, "fetched block root mismatch");
                 const auto &bid = block.message.body.signed_execution_payload_bid.message;
                 if (slot == end || selected == bid.block_hash)
-                    plan.push_back({slot, root});
+                    plan(slot, root, bid);
                 selected = bid.parent_block_hash;
             }
         }
@@ -469,13 +485,23 @@ std::shared_ptr<EnvelopeDownloads> follow_roots(Chain &chain, const Options &opt
         root = parent;
     }
     ensure(!history.empty() && child - anchor <= opts.max_gap, "disconnected finalized ancestry");
-    std::shared_ptr<EnvelopeDownloads> downloads;
-    if (window > 1) {
-        if (chain.needs_envelope() &&
-            selected == chain.step.state.latest_execution_payload_bid.block_hash)
-            plan.push_back({anchor, chain.head});
-        downloads = std::make_shared<EnvelopeDownloads>(std::move(plan), window, envelopes);
-        chain.fetch = [downloads](u64 slot, const Root &root) { return downloads->receive(slot, root); };
+    const auto &anchor_bid = chain.step.state.latest_execution_payload_bid;
+    if (chain.needs_envelope() && selected == anchor_bid.block_hash)
+        plan(anchor, chain.head, anchor_bid);
+    Prefetch downloads;
+    if (envelope_window > 1) {
+        downloads.envelopes =
+            std::make_shared<OrderedDownloads>(std::move(envelope_plan), envelope_window, envelopes);
+        chain.fetch = [queue = downloads.envelopes](u64 slot, const Root &root) {
+            return queue->receive(slot, root);
+        };
+    }
+    if (column_window > 1) {
+        downloads.columns =
+            std::make_shared<OrderedDownloads>(std::move(column_plan), column_window, columns);
+        chain.fetch_columns = [queue = downloads.columns](u64 slot, const Root &root) {
+            return queue->receive(slot, root);
+        };
     }
     Buffer raw;
     while (!history.empty()) {
@@ -491,14 +517,26 @@ void follow(Chain &chain, const Options &opts) {
     std::string url = opts.source;
     while (!url.empty() && url.back() == '/')
         url.pop_back();
-    const auto envelopes = url + "/eth/v1/beacon/execution_payload_envelopes/";
+    const RootEndpoint envelopes{url + "/eth/v1/beacon/execution_payload_envelopes/", {}};
+    RootEndpoint columns{url + "/eth/v1/debug/beacon/data_column_sidecars/", "?indices=0"};
+    if (chain.check_columns)
+        for (usize i = 1; i < follow_column_count; ++i)
+            columns.query += "," + std::to_string(i);
     auto direct = [http, envelopes](u64, const Root &root) {
-        return http->request(envelopes + hex(root), true);
+        return http->request(envelopes(root), true);
+    };
+    auto direct_columns = [http, columns](u64, const Root &root) {
+        return http->request(columns(root), true);
     };
     chain.fetch = direct;
+    if (chain.check_columns)
+        chain.fetch_columns = direct_columns;
     ensure(!opts.envelope_prefetch || (opts.by_root && *opts.envelope_prefetch &&
                                        *opts.envelope_prefetch <= Options::max_envelope_prefetch),
            "invalid envelope prefetch window");
+    ensure(!opts.column_prefetch || (opts.by_root && chain.check_columns && *opts.column_prefetch &&
+                                     *opts.column_prefetch <= Options::max_column_prefetch),
+           "invalid prefetch-columns window");
     const auto window = opts.prefetch.value_or(1);
     ensure(window && window <= Options::max_prefetch, "invalid prefetch window");
     const auto blocks = url + "/eth/v2/beacon/blocks/";
@@ -518,10 +556,10 @@ void follow(Chain &chain, const Options &opts) {
         const auto &state = chain.step.state;
         if (end >= state.slot && (!opts.resume_after || end > opts.resume_after)) {
             u64 consumed = std::max(state.slot, opts.resume_after), requested = consumed;
-            std::shared_ptr<EnvelopeDownloads> downloads;
+            Prefetch downloads;
             if (opts.by_root)
                 downloads = follow_roots(chain, opts, *http, blocks, end,
-                                         target.at("root").get<std::string>(), envelopes);
+                                         target.at("root").get<std::string>(), envelopes, columns);
             while (!opts.by_root && consumed < end) {
                 ensure(consumed - state.slot < opts.max_gap, "gap exceeds limit");
                 // Workers only download SSZ. Never speculate past this target
@@ -560,10 +598,19 @@ void follow(Chain &chain, const Options &opts) {
                        hex(chain.root),
                    "finalized state root mismatch");
             chain.finish();
-            if (downloads) {
-                ensure(downloads->done(), "unconsumed envelope plan");
+            if (downloads.envelopes) {
+                ensure(downloads.envelopes->done(), "unconsumed envelope plan");
                 chain.fetch = direct;
             }
+            if (downloads.columns) {
+                // A terminal 404 defers the bid. Discard its speculative columns
+                // (or download error) without checking or publishing them.
+                ensure(downloads.columns->done() ||
+                           (chain.needs_envelope() && downloads.columns->pending_only(end, chain.head)),
+                       "unconsumed column plan");
+                chain.fetch_columns = direct_columns;
+            }
+            downloads = {};
             if (saved != end) {
                 chain.persist();
                 saved = end;

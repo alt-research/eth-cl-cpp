@@ -98,7 +98,7 @@ def requester(args, tmp, mode, bad, columns, blobs):
             del files[COLUMNS + HEAD + INDICES]
         with serve_http(files) as url:
             yield [args.beacon, "follow", *common, "--source", url, "--quiet",
-                   "--by-root", "--prefetch-envelopes", "4"]
+                   "--by-root", "--prefetch-envelopes", "4", "--prefetch-columns", "4"]
         return
 
     fallback = None

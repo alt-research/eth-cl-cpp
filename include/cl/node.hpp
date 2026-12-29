@@ -15,12 +15,17 @@ struct Options {
     static constexpr u64 max_prefetch = 8;
     std::optional<u64> envelope_prefetch;
     static constexpr u64 max_envelope_prefetch = 4;
+    std::optional<u64> column_prefetch;
+    static constexpr u64 max_column_prefetch = 4;
     u64 max_gap = 8192;
     // After authenticating an earlier post-block state, the new branch must
     // still exclude all slots known to be empty in the trusted checkpoint.
     u64 resume_after = 0;
 };
-using FetchEnvelope = std::function<Buffer(u64, const Root &)>;
+using FetchByRoot = std::function<Buffer(u64, const Root &)>;
+using FetchEnvelope = FetchByRoot;
+// The systematic half of a 128-column matrix, independent of peer custody.
+inline constexpr usize follow_column_count = 64;
 // A verifier passes fully checked batches to the optional synchronous archive
 // sink. Batches cover consecutive indices, in any order within each batch.
 using ColumnSink = std::function<void(std::span<const DataColumnSidecar>)>;
@@ -67,6 +72,7 @@ class Chain {
     Step step;
     Root head, root;
     FetchEnvelope fetch;
+    FetchByRoot fetch_columns;
     CheckColumns check_columns;
     Execution execute;
     NotifyForkchoice notify;
