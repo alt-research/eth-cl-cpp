@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Network and preset configuration, following eth-cl-rattle crates/config.
-#include "cl/io.hpp"
+#include "cl/config.hpp"
 #include <yaml.h>
 #include <charconv>
 #include <cctype>
@@ -103,7 +103,7 @@ u64 legacy_pause(const Spec &s) {
         return 148672;
     return FAR_FUTURE;
 }
-Spec parse(std::string_view input, const Spec *overlay) {
+Spec parse(std::string_view input, const Spec *overlay, NetworkIdentity *identity = nullptr) {
     Document d(input);
     auto config = d.fields(yaml_document_get_root_node(&d.doc));
     ensure(overlay || !config.empty(), "empty network config");
@@ -113,6 +113,20 @@ Spec parse(std::string_view input, const Spec *overlay) {
         ensure(base == "minimal" || base == "mainnet", "unknown preset");
         ensure(!overlay || small == (base == "minimal"), "preset mismatch");
         small = base == "minimal";
+    }
+    if (identity) {
+        identity->preset_base = small ? "minimal" : "mainnet";
+        identity->config_name = {};
+        // CONFIG_NAME is a free-form YAML setting, not a consensus field.
+        // Export only recognized public names, never an arbitrary local label.
+        auto it = config.find("config_name");
+        if (it != config.end() && it->second->type == YAML_SCALAR_NODE) {
+            const auto name = Document::scalar(it->second);
+            for (std::string_view known :
+                 {"mainnet", "minimal", "testnet", "sepolia", "hoodi", "holesky", "gnosis", "chiado"})
+                if (name == known)
+                    identity->config_name = known;
+        }
     }
     Spec s = overlay ? *overlay : Spec(small);
     // A full network file is independent of mainnet fork dates. A test
@@ -183,6 +197,9 @@ Spec parse(std::string_view input, const Spec *overlay) {
 } // namespace
 Spec read_network(std::string_view yaml) {
     return parse(yaml, nullptr);
+}
+Spec read_network(std::string_view yaml, NetworkIdentity &identity) {
+    return parse(yaml, nullptr, &identity);
 }
 void configure(Spec &s, const fs::path &path) {
     s = parse(text(path), &s);

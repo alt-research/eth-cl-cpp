@@ -480,6 +480,21 @@ void check_izar() {
 }
 // Adapted from the configuration tests in eth-cl-rattle.
 void check_network() {
+    // An accidental alias would silently change a second setting and make
+    // the published configuration disagree with the supplied network.
+    Spec settings;
+    u64 marker = 0;
+    for (auto [name, member] : Spec::numeric_settings) {
+        ensure(!name.empty() && settings.set(name, ++marker) && settings.*member == marker,
+               "unwritable numeric setting");
+    }
+    marker = 0;
+    for (auto [name, member] : Spec::numeric_settings)
+        ensure(settings.*member == ++marker, "aliased numeric setting");
+    const auto saved = settings;
+    ensure(!settings.set("checks_signatures", 0) && !settings.set("unsupported_epoch", 0) &&
+               !settings.set("hegota_devnet_0", 1) && settings == saved,
+           "internal replay option exposed as a numeric setting");
     const std::string base = "PRESET_BASE: 'mainnet'\n";
     const std::string pre = base + "ALTAIR_FORK_EPOCH: 0\nBELLATRIX_FORK_EPOCH: 0\nCAPELLA_FORK_EPOCH: "
                                    "0\nDENEB_FORK_EPOCH: 0\nELECTRA_FORK_EPOCH: 0\n";

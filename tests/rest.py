@@ -111,6 +111,137 @@ def uint64(value):
     return int(value).to_bytes(8, "little")
 
 
+spec_route = "v1/config/spec"
+spec_forks = "phase0 altair bellatrix capella deneb electra fulu gloas heze izar".split()
+spec_schedules = {"BLOB_SCHEDULE": "MAX_BLOBS_PER_BLOCK", "GAS_LIMIT_SCHEDULE": "GAS_LIMIT"}
+# The pinned configs also contain two experimental forks outside this client's schedule.
+experimental = {
+    "EIP7805_FORK_VERSION", "EIP7805_FORK_EPOCH", "INCLUSION_LIST_DUE_BPS",
+    "MAX_REQUEST_INCLUSION_LIST", "MIN_SLOTS_FOR_INCLUSION_LISTS_REQUESTS",
+    "MAX_TRANSACTIONS_BYTES_PER_INCLUSION_LIST", "EIP8198_FORK_VERSION", "EIP8198_FORK_EPOCH",
+    "SLOT_DURATION_MS_EIP8198", "MIN_BLOB_DATA_RETENTION_MS",
+}
+
+
+def spec_fixture(path):
+    # Read just the flat scalar and schedule entries in the pinned YAML.
+    # Preserve byte widths, including leading zeros and the entire 256-bit TTD.
+    result = {}
+    for raw in path.read_text().splitlines():
+        line = raw.partition("#")[0].rstrip()
+        if not line or line == "---":
+            continue
+        key, value = line.strip().split(":", 1)
+        value = value.strip().strip("'\"")
+        if key in spec_schedules:
+            assert value in ("", "[]")
+            result[key] = rows = []
+            continue
+        dest = result
+        if line[0].isspace():
+            if key.startswith("- "):
+                key = key[2:]
+                rows.append({})
+            dest = rows[-1]
+        assert key not in dest and value, (path, line)
+        if value.startswith("0x"):
+            value = hexstr(bytes.fromhex(value[2:]))
+        elif key not in ("CONFIG_NAME", "PRESET_BASE"):
+            value = str(int(value))
+        dest[key] = value
+    return result
+
+
+def spec_checks(network, *, errors=False):
+    obj, headers = request(spec_route, Accept="application/json")
+    assert set(obj) == {"data"} and headers.get_content_type() == "application/json"
+    _, head_headers = request(spec_route, method="HEAD")
+    assert head_headers.get_content_type() == "application/json"
+    assert int(head_headers["Content-Length"]) == int(headers["Content-Length"]) > 0
+    if errors:
+        request(spec_route + "?epoch=1", 400)
+        request(spec_route, 405, method="POST")
+        request(spec_route, 406, Accept=binary_type)
+        request(spec_route, 406, Accept="application/json;q=0,*/*")
+        assert request(spec_route, Accept="application/octet-stream, application/json;q=0.3")[0] == obj
+    actual = obj["data"]
+    assert not experimental.intersection(actual)
+    # beacon-APIs/apis/config/spec.yaml requires quoted integers throughout,
+    # including schedule rows and participation weights.
+    def decimal(value):
+        assert isinstance(value, str) and value.isascii() and value.isdecimal() and str(int(value)) == value
+
+    for key, value in actual.items():
+        if key in spec_schedules:
+            assert isinstance(value, list)
+            for row in value:
+                assert set(row) == {"EPOCH", spec_schedules[key]}
+                for part in row.values():
+                    decimal(part)
+        elif key.startswith("PARTICIPATION_FLAG_WEIGHTS"):
+            assert isinstance(value, list)
+            for weight in value:
+                decimal(weight)
+        elif key not in ("CONFIG_NAME", "PRESET_BASE", "ENDIANNESS"):
+            assert isinstance(value, str), (key, value)
+            if value.startswith("0x"):
+                assert len(value) > 2 and value == hexstr(bytes.fromhex(value[2:])), (key, value)
+            else:
+                decimal(value)
+
+    fixture = spec_fixture(network)
+    preset = fixture["PRESET_BASE"]
+    assert preset in ("mainnet", "minimal")
+    expected = {
+        "PRESET_BASE": preset, "ENDIANNESS": "little", "GENESIS_SLOT": "0", "GENESIS_EPOCH": "0",
+        "FAR_FUTURE_EPOCH": str(2**64 - 1), "DEPOSIT_CONTRACT_TREE_DEPTH": "32",
+        "JUSTIFICATION_BITS_LENGTH": "4", "DOMAIN_BEACON_PROPOSER": "0x00000000",
+        "DOMAIN_BEACON_ATTESTER": "0x01000000", "DOMAIN_AGGREGATE_AND_PROOF": "0x06000000",
+        "DOMAIN_APPLICATION_MASK": "0x00000001", "DOMAIN_PTC_ATTESTER": "0x0c000000",
+        "BUILDER_WITHDRAWAL_PREFIX": "0xb0", "VERSIONED_HASH_VERSION_KZG": "0x01",
+        "PARTICIPATION_FLAG_WEIGHTS": ["14", "26", "14"],
+        "PARTICIPATION_FLAG_WEIGHTS_IZAR": ["15", "26", "15"],
+        "SLOTS_PER_EPOCH": "32" if preset == "mainnet" else "8",
+        "PTC_SIZE_IZAR": "32" if preset == "mainnet" else "8",
+    }
+    # The devnet file includes extra client constants and the Orb config
+    # carries every supported network field but no preset entries.
+    refs = args.refs / "consensus-specs" if args.refs else None
+    if refs and (refs / "presets" / preset).is_dir():
+        fields = {}
+        for fork in spec_forks:
+            fields.update(spec_fixture(refs / "presets" / preset / (fork + ".yaml")))
+        assert len(fields) == 87
+        expected.update(fields)
+    if refs and (refs / "configs" / (preset + ".yaml")).is_file():
+        fields = spec_fixture(refs / "configs" / (preset + ".yaml"))
+        supported = fields.keys() - experimental
+        assert len(supported) == 96
+        expected.update({key: fixture.get(key, fields[key]) for key in supported})
+    else:
+        for key in fixture:
+            if (key.endswith(("_FORK_VERSION", "_FORK_EPOCH")) and key not in experimental or
+                    key in ("CONFIG_NAME", "TERMINAL_TOTAL_DIFFICULTY", "TERMINAL_BLOCK_HASH",
+                            "SLOT_DURATION_MS", "DEPOSIT_CHAIN_ID", "DEPOSIT_NETWORK_ID",
+                            "DEPOSIT_CONTRACT_ADDRESS", "BLOB_SCHEDULE", "GAS_LIMIT_SCHEDULE")):
+                expected[key] = fixture[key]
+    for key, value in expected.items():
+        assert actual.get(key) == value, (network, key, actual.get(key), value)
+    assert actual["SECONDS_PER_SLOT"] == str(int(actual["SLOT_DURATION_MS"]) // 1000)
+    assert data("config/deposit_contract") == {
+        "chain_id": actual["DEPOSIT_CHAIN_ID"], "address": actual["DEPOSIT_CONTRACT_ADDRESS"]}
+    version = actual["GENESIS_FORK_VERSION"]
+    schedule = [{"previous_version": version, "current_version": version, "epoch": "0"}]
+    for fork in spec_forks[1:]:
+        epoch = actual[fork.upper() + "_FORK_EPOCH"]
+        if epoch != actual["FAR_FUTURE_EPOCH"]:
+            current = actual[fork.upper() + "_FORK_VERSION"]
+            schedule.append({"previous_version": version, "current_version": current, "epoch": epoch})
+            version = current
+    assert data("config/fork_schedule") == schedule
+    return actual
+
+
 def izar_lookup(state=None):
     path = "beacon/states/head/validators/"
     result = data(path + "0")
@@ -1009,6 +1140,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert b"signature" in reject("--state-root", state_root, "--block", block, before)
 
 with serve("--state-root", genesis_root, start) as port:
+    devnet_spec = spec_checks(config, errors=True)
     minimal_duties(0, start.read_bytes())
     initial_rows = lookahead("fulu", 0, start.read_bytes())
     signed_proposers(initial_rows, [capture / f"blocks/{i:08}.ssz" for i in range(8, 16)])
@@ -1034,7 +1166,46 @@ with serve("--state-root", genesis_root, start) as port:
     raw, headers = request("v2/debug/beacon/states/head", Accept="application/octet-stream")
     assert raw == start.read_bytes() and headers["Eth-Consensus-Version"] == "fulu"
 
+# Network settings are effective values, independent of which checkpoint is
+# loaded. A custom config can change future activations while retaining this
+# signed Fulu history. Local YAML metadata must never be echoed back.
+with tempfile.TemporaryDirectory() as tmp:
+    custom = pathlib.Path(tmp) / "custom.yaml"
+    overrides = {
+        "CONFIG_NAME": "local-only-label", "GLOAS_FORK_EPOCH": "7",
+        "GLOAS_FORK_VERSION": "0xABcd0012", "SLOT_DURATION_MS": "6_125",
+        "TERMINAL_TOTAL_DIFFICULTY": str(2**256 - 1),
+        "TERMINAL_BLOCK_HASH": "0x" + "00Af" * 16,
+        "DOMAIN_AGGREGATE_AND_PROOF": "0xffffffff",
+    }
+    lines = []
+    for line in config.read_text().splitlines():
+        key = line.partition(":")[0]
+        lines.append(f"{key}: {overrides[key]}" if key in overrides else line)
+        if key == "BLOB_SCHEDULE":
+            lines.extend(["  - EPOCH: 1_000", "    MAX_BLOBS_PER_BLOCK: 31", "    LOCAL_ONLY: private-label"])
+    custom.write_text("\n".join(lines) + """
+HEZE_UNUSED_SETTING: 'local-only-value'
+LOCAL_ONLY_FORK_VERSION: 0xcdefabcd
+LOCAL_ONLY_FORK_EPOCH: 18446744073709551615
+LOCAL_METADATA:
+  LABEL: 'local-only-value'
+""")
+    expected = dict(devnet_spec, GLOAS_FORK_EPOCH="7", GLOAS_FORK_VERSION="0xabcd0012",
+                    SLOT_DURATION_MS="6125", TERMINAL_TOTAL_DIFFICULTY=str(2**256 - 1),
+                    TERMINAL_BLOCK_HASH="0x" + "00af" * 16,
+                    BLOB_SCHEDULE=[{"EPOCH": "1000", "MAX_BLOBS_PER_BLOCK": "31"},
+                                   {"EPOCH": "0", "MAX_BLOBS_PER_BLOCK": "21"}])
+    del expected["CONFIG_NAME"], expected["SECONDS_PER_SLOT"]
+    base = [server, "--port", "0", "--config", custom]
+    with serve("--state-root", genesis_root, start) as port:
+        assert request(spec_route)[0] == {"data": expected}
+        assert data("config/fork_schedule")[-1] == {
+            "previous_version": "0x70000038", "current_version": "0xabcd0012", "epoch": "7"}
+    base = [server, "--port", "0", "--config", config]
+
 with serve("--state-root", state_root, before) as port:
+    assert data("config/spec") == devnet_spec
     # Post-Capella execution proofs require the body, even for the correct root.
     assert data("beacon/blocks/head/root")["root"] == head
     request(bootstrap_path + head, 404)
@@ -1594,6 +1765,7 @@ if args.archive_orb:
                    "--archive-state-root", "0xa038524f38d56a06b648f04de301ab7cecb7ec4f6b678cb6400021dda502e9d8",
                    "--archive-head-root", "0x3b7a984797e8ddf3960c80335a5e7e9eaafe65b73ace9c0964bf94d02a9e205c",
                    "--archive-range", directory, end) as port:
+            spec_checks(cfg)
             upcoming = lookahead("izar", 0, end.read_bytes(), 32)
             signed_proposers(upcoming, [path for i in range(32, 64)
                                         if (path := source / f"blocks/{i}.ssz").is_file()])
@@ -1642,6 +1814,7 @@ if orb:
     epoch = int(message["slot"]) // 32
     base = [server, "--port", "0", "--config", orb / "config.yaml"]
     with serve("--state-root", message["state_root"], orb / "state.ssz") as port:
+        spec_checks(orb / "config.yaml")
         izar_lookup((orb / "state.ssz").read_bytes())
         registry_checks()
         attestation_data(int(message["slot"]))
@@ -1744,6 +1917,25 @@ for folder in (args.orb_ptc, args.orb_next):
 
 
 if args.refs:
+    # Phase0 mainnet slots_1 pre-state commitment independently computed
+    # from the 21 SSZ field roots. Compare file-based and built-in defaults.
+    mainnet = args.refs / "vectors/tests/mainnet/phase0/sanity/slots/pyspec_tests/slots_1/pre.ssz_snappy"
+    mainnet_config = args.refs / "consensus-specs/configs/mainnet.yaml"
+    if mainnet.is_file() and mainnet_config.is_file():
+        trusted = "0x444007eacb4d4d85c67739282b4f3e856c2b4fdb4bc0ad3eac4afa6055046071"
+        base = [server, "--port", "0", "--config", mainnet_config]
+        with serve("--state-root", trusted, mainnet) as port:
+            mainnet_spec = spec_checks(mainnet_config)
+        base = [server, "--port", "0"]
+        with serve("--state-root", trusted, mainnet) as port:
+            assert data("config/spec") == mainnet_spec
+    orb_cl = args.refs / "orb-devnet-1/cl"
+    if not (args.archive_orb or orb) and (orb_cl / "genesis.ssz").is_file() and (orb_cl / "config.yaml").is_file():
+        base = [server, "--port", "0", "--config", orb_cl / "config.yaml"]
+        with serve("--state-root", "0xa038524f38d56a06b648f04de301ab7cecb7ec4f6b678cb6400021dda502e9d8",
+                   orb_cl / "genesis.ssz") as port:
+            spec_checks(orb_cl / "config.yaml")
+
     # Minimal slots_1 pre-state commitments, in fork order. Exercise the
     # genesis fallback using the selected schema through every upgrade.
     commitments = {
@@ -1818,6 +2010,7 @@ if args.refs:
             state_path = (args.refs / "vectors/tests/minimal" / fork /
                           "sanity/slots/pyspec_tests/slots_1/pre.ssz_snappy")
             with serve("--state-root", trusted, state_path) as port:
+                spec_checks(preset)
                 bootstrap(fork, bootstrap_digests.get(fork))
                 if fork in ("phase0", "altair", "bellatrix", "capella", "deneb"):
                     request("v1/beacon/states/head/pending_deposits", 400)

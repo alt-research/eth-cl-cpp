@@ -23,6 +23,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | --- | --- |
 | `v1/node/version`, `v1/node/syncing` | Reports local block slot, distance to the wall-clock slot, optimistic status and offline EL. A positive distance sets `is_syncing`. The static checkpoint cannot catch up. |
 | `v1/node/health` | Degraded HTTP 206 by default. `syncing_status` accepts a final HTTP response code from 200 to 599. |
+| `v1/config/spec` | Effective numeric settings, fork versions and epochs, constants, domains, blob and gas schedules as JSON. |
 | `v1/config/fork_schedule`, `v1/config/deposit_contract`, `v1/beacon/genesis` | Scheduled forks, deposit contract and genesis metadata from the supplied configuration and state. |
 | `v1/beacon/states/{state_id}/root`, `.../fork`, `.../finality_checkpoints` | State metadata. Returned finality checkpoints can refer to historical states outside this snapshot. |
 | `v1/beacon/states/{state_id}/validators/{id}` | Single validator by index or public key. Through Heze this is a 48-byte BLS public key. Izar accepts a 40-byte public key directly or left-padded with eight zero bytes. |
@@ -57,6 +58,16 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v2/debug/beacon/states/{state_id}` | Binary SSZ with `Eth-Consensus-Version`. With `--archive-light`, this can include the finalized block’s post-state. Requests requiring JSON receive 406. |
 
 Identifiers accept `head`, the exact slot or the matching 32-byte root. The aliases `genesis`, `finalized` and state-only `justified` resolve only when the snapshot establishes the requested identity. Unavailable objects return 404. Invalid identifiers return 400. The server reports execution optimism when Bellatrix has transitioned to execution payloads and for every Capella or later state. A trusted state root alone does not establish local execution validity or data availability. Izar SSZ and its `pq_signature` header field extend the pinned API, which specifies forks through Heze.
+
+## Effective network configuration
+
+The [spec endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/config/spec.yaml) serves GET and HEAD. The network reader and response use one table of numeric settings. The server renders the effective values once when opening the checkpoint. Integers use quoted decimal strings, byte values use hex and schedule entries are arrays of objects. `SECONDS_PER_SLOT` is available only for whole-second durations.
+
+```sh
+curl -fsS http://127.0.0.1:5052/eth/v1/config/spec
+```
+
+The response includes the selected preset and known fork schedule through Izar. Unscheduled forks retain the far-future epoch. The server includes `CONFIG_NAME` only for recognized public labels and omits unknown YAML fields and internal replay options. The experimental EIP-7805 and EIP-8198 settings in the upstream network files fall outside the supported schedule. The [HTTP tests](../tests/rest.py) compare supported values with both pinned presets, custom overrides and the Orb network configuration.
 
 ## Signed block and included attestations
 

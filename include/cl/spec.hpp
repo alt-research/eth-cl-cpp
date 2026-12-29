@@ -320,628 +320,184 @@ struct Spec {
             return max_blobs_per_block_electra;
         return blob_parameters(epoch).second;
     }
+    // These are the only unsigned settings that the network reader
+    // accepts and the Beacon API exports as numeric configuration.
+    struct NumericSetting {
+        std::string_view name;
+        u64 Spec::*member;
+    };
+    static constexpr NumericSetting numeric_settings[] = {
+        {"attester_slashings_disabled_epoch", &Spec::attester_slashings_disabled_epoch},
+        {"confirmation_byzantine_threshold", &Spec::confirmation_byzantine_threshold},
+        {"ptc_size_izar", &Spec::ptc_size_izar},
+        {"attesting_set_epochs", &Spec::attesting_set_epochs},
+        {"attesting_set_limit", &Spec::attesting_set_limit},
+        {"max_effective_balance_izar", &Spec::max_effective_balance_izar},
+        {"max_attestations_izar", &Spec::max_attestations_izar},
+        {"max_attestation_signatures_per_block", &Spec::max_attestation_signatures_per_block},
+        {"max_attester_slashing_signatures_per_block",
+         &Spec::max_attester_slashing_signatures_per_block},
+        {"max_orbit_attestation_signatures_per_block",
+         &Spec::max_orbit_attestation_signatures_per_block},
+        {"max_attester_slashings_izar", &Spec::max_attester_slashings_izar},
+        {"unregistered_validator_withdrawability_delay",
+         &Spec::unregistered_validator_withdrawability_delay},
+        {"core_size", &Spec::core_size},
+        {"orbit_size", &Spec::orbit_size},
+        {"attestation_subnet_count_izar", &Spec::attestation_subnet_count_izar},
+        {"subnets_per_node_izar", &Spec::subnets_per_node_izar},
+        {"max_committees_per_slot", &Spec::max_committees_per_slot},
+        {"target_committee_size", &Spec::target_committee_size},
+        {"max_validators_per_committee", &Spec::max_validators_per_committee},
+        {"shuffle_round_count", &Spec::shuffle_round_count},
+        {"hysteresis_quotient", &Spec::hysteresis_quotient},
+        {"hysteresis_downward_multiplier", &Spec::hysteresis_downward_multiplier},
+        {"hysteresis_upward_multiplier", &Spec::hysteresis_upward_multiplier},
+        {"min_deposit_amount", &Spec::min_deposit_amount},
+        {"max_effective_balance", &Spec::max_effective_balance},
+        {"effective_balance_increment", &Spec::effective_balance_increment},
+        {"min_attestation_inclusion_delay", &Spec::min_attestation_inclusion_delay},
+        {"slots_per_epoch", &Spec::slots_per_epoch},
+        {"min_seed_lookahead", &Spec::min_seed_lookahead},
+        {"max_seed_lookahead", &Spec::max_seed_lookahead},
+        {"epochs_per_eth1_voting_period", &Spec::epochs_per_eth1_voting_period},
+        {"slots_per_historical_root", &Spec::slots_per_historical_root},
+        {"min_epochs_to_inactivity_penalty", &Spec::min_epochs_to_inactivity_penalty},
+        {"epochs_per_historical_vector", &Spec::epochs_per_historical_vector},
+        {"epochs_per_slashings_vector", &Spec::epochs_per_slashings_vector},
+        {"historical_roots_limit", &Spec::historical_roots_limit},
+        {"validator_registry_limit", &Spec::validator_registry_limit},
+        {"base_reward_factor", &Spec::base_reward_factor},
+        {"whistleblower_reward_quotient", &Spec::whistleblower_reward_quotient},
+        {"proposer_reward_quotient", &Spec::proposer_reward_quotient},
+        {"inactivity_penalty_quotient", &Spec::inactivity_penalty_quotient},
+        {"min_slashing_penalty_quotient", &Spec::min_slashing_penalty_quotient},
+        {"proportional_slashing_multiplier", &Spec::proportional_slashing_multiplier},
+        {"max_proposer_slashings", &Spec::max_proposer_slashings},
+        {"max_attester_slashings", &Spec::max_attester_slashings},
+        {"max_attestations", &Spec::max_attestations},
+        {"max_deposits", &Spec::max_deposits},
+        {"max_voluntary_exits", &Spec::max_voluntary_exits},
+        {"inactivity_penalty_quotient_altair", &Spec::inactivity_penalty_quotient_altair},
+        {"min_slashing_penalty_quotient_altair", &Spec::min_slashing_penalty_quotient_altair},
+        {"proportional_slashing_multiplier_altair", &Spec::proportional_slashing_multiplier_altair},
+        {"sync_committee_size", &Spec::sync_committee_size},
+        {"epochs_per_sync_committee_period", &Spec::epochs_per_sync_committee_period},
+        {"min_sync_committee_participants", &Spec::min_sync_committee_participants},
+        {"update_timeout", &Spec::update_timeout},
+        {"inactivity_penalty_quotient_bellatrix", &Spec::inactivity_penalty_quotient_bellatrix},
+        {"min_slashing_penalty_quotient_bellatrix", &Spec::min_slashing_penalty_quotient_bellatrix},
+        {"proportional_slashing_multiplier_bellatrix",
+         &Spec::proportional_slashing_multiplier_bellatrix},
+        {"max_bytes_per_transaction", &Spec::max_bytes_per_transaction},
+        {"max_transactions_per_payload", &Spec::max_transactions_per_payload},
+        {"bytes_per_logs_bloom", &Spec::bytes_per_logs_bloom},
+        {"max_extra_data_bytes", &Spec::max_extra_data_bytes},
+        {"max_bls_to_execution_changes", &Spec::max_bls_to_execution_changes},
+        {"max_withdrawals_per_payload", &Spec::max_withdrawals_per_payload},
+        {"max_validators_per_withdrawals_sweep", &Spec::max_validators_per_withdrawals_sweep},
+        {"max_blob_commitments_per_block", &Spec::max_blob_commitments_per_block},
+        {"kzg_commitment_inclusion_proof_depth", &Spec::kzg_commitment_inclusion_proof_depth},
+        {"field_elements_per_blob", &Spec::field_elements_per_blob},
+        {"min_activation_balance", &Spec::min_activation_balance},
+        {"max_effective_balance_electra", &Spec::max_effective_balance_electra},
+        {"min_slashing_penalty_quotient_electra", &Spec::min_slashing_penalty_quotient_electra},
+        {"whistleblower_reward_quotient_electra", &Spec::whistleblower_reward_quotient_electra},
+        {"pending_deposits_limit", &Spec::pending_deposits_limit},
+        {"pending_partial_withdrawals_limit", &Spec::pending_partial_withdrawals_limit},
+        {"pending_consolidations_limit", &Spec::pending_consolidations_limit},
+        {"max_attester_slashings_electra", &Spec::max_attester_slashings_electra},
+        {"max_attestations_electra", &Spec::max_attestations_electra},
+        {"max_deposit_requests_per_payload", &Spec::max_deposit_requests_per_payload},
+        {"max_withdrawal_requests_per_payload", &Spec::max_withdrawal_requests_per_payload},
+        {"max_consolidation_requests_per_payload", &Spec::max_consolidation_requests_per_payload},
+        {"max_pending_partials_per_withdrawals_sweep",
+         &Spec::max_pending_partials_per_withdrawals_sweep},
+        {"max_pending_deposits_per_epoch", &Spec::max_pending_deposits_per_epoch},
+        {"kzg_commitments_inclusion_proof_depth", &Spec::kzg_commitments_inclusion_proof_depth},
+        {"field_elements_per_cell", &Spec::field_elements_per_cell},
+        {"field_elements_per_ext_blob", &Spec::field_elements_per_ext_blob},
+        {"cells_per_ext_blob", &Spec::cells_per_ext_blob},
+        {"number_of_columns", &Spec::number_of_columns},
+        {"ptc_size", &Spec::ptc_size},
+        {"max_payload_attestations", &Spec::max_payload_attestations},
+        {"max_builder_deposit_requests_per_payload", &Spec::max_builder_deposit_requests_per_payload},
+        {"max_builder_exit_requests_per_payload", &Spec::max_builder_exit_requests_per_payload},
+        {"max_builders_per_withdrawals_sweep", &Spec::max_builders_per_withdrawals_sweep},
+        {"max_validator_pq_registration_requests_per_payload",
+         &Spec::max_validator_pq_registration_requests_per_payload},
+        {"max_builder_pq_registration_requests_per_payload",
+         &Spec::max_builder_pq_registration_requests_per_payload},
+        {"terminal_block_hash_activation_epoch", &Spec::terminal_block_hash_activation_epoch},
+        {"min_genesis_active_validator_count", &Spec::min_genesis_active_validator_count},
+        {"min_genesis_time", &Spec::min_genesis_time},
+        {"genesis_delay", &Spec::genesis_delay},
+        {"slot_duration_ms", &Spec::slot_duration_ms},
+        {"seconds_per_eth1_block", &Spec::seconds_per_eth1_block},
+        {"min_validator_withdrawability_delay", &Spec::min_validator_withdrawability_delay},
+        {"shard_committee_period", &Spec::shard_committee_period},
+        {"eth1_follow_distance", &Spec::eth1_follow_distance},
+        {"proposer_reorg_cutoff_bps", &Spec::proposer_reorg_cutoff_bps},
+        {"attestation_due_bps", &Spec::attestation_due_bps},
+        {"aggregate_due_bps", &Spec::aggregate_due_bps},
+        {"sync_message_due_bps", &Spec::sync_message_due_bps},
+        {"contribution_due_bps", &Spec::contribution_due_bps},
+        {"min_builder_withdrawability_delay", &Spec::min_builder_withdrawability_delay},
+        {"attestation_due_bps_gloas", &Spec::attestation_due_bps_gloas},
+        {"aggregate_due_bps_gloas", &Spec::aggregate_due_bps_gloas},
+        {"sync_message_due_bps_gloas", &Spec::sync_message_due_bps_gloas},
+        {"contribution_due_bps_gloas", &Spec::contribution_due_bps_gloas},
+        {"payload_due_bps", &Spec::payload_due_bps},
+        {"payload_attestation_due_bps", &Spec::payload_attestation_due_bps},
+        {"inactivity_score_bias", &Spec::inactivity_score_bias},
+        {"inactivity_score_recovery_rate", &Spec::inactivity_score_recovery_rate},
+        {"ejection_balance", &Spec::ejection_balance},
+        {"min_per_epoch_churn_limit", &Spec::min_per_epoch_churn_limit},
+        {"churn_limit_quotient", &Spec::churn_limit_quotient},
+        {"max_per_epoch_activation_churn_limit", &Spec::max_per_epoch_activation_churn_limit},
+        {"min_per_epoch_churn_limit_electra", &Spec::min_per_epoch_churn_limit_electra},
+        {"max_per_epoch_activation_exit_churn_limit", &Spec::max_per_epoch_activation_exit_churn_limit},
+        {"churn_limit_quotient_gloas", &Spec::churn_limit_quotient_gloas},
+        {"consolidation_churn_limit_quotient", &Spec::consolidation_churn_limit_quotient},
+        {"max_per_epoch_activation_churn_limit_gloas",
+         &Spec::max_per_epoch_activation_churn_limit_gloas},
+        {"proposer_score_boost", &Spec::proposer_score_boost},
+        {"reorg_head_weight_threshold", &Spec::reorg_head_weight_threshold},
+        {"reorg_parent_weight_threshold", &Spec::reorg_parent_weight_threshold},
+        {"reorg_max_epochs_since_finalization", &Spec::reorg_max_epochs_since_finalization},
+        {"deposit_chain_id", &Spec::deposit_chain_id},
+        {"deposit_network_id", &Spec::deposit_network_id},
+        {"max_payload_size", &Spec::max_payload_size},
+        {"max_request_blocks", &Spec::max_request_blocks},
+        {"epochs_per_subnet_subscription", &Spec::epochs_per_subnet_subscription},
+        {"attestation_propagation_slot_range", &Spec::attestation_propagation_slot_range},
+        {"maximum_gossip_clock_disparity", &Spec::maximum_gossip_clock_disparity},
+        {"subnets_per_node", &Spec::subnets_per_node},
+        {"attestation_subnet_count", &Spec::attestation_subnet_count},
+        {"attestation_subnet_extra_bits", &Spec::attestation_subnet_extra_bits},
+        {"max_request_blocks_deneb", &Spec::max_request_blocks_deneb},
+        {"min_epochs_for_blob_sidecars_requests", &Spec::min_epochs_for_blob_sidecars_requests},
+        {"blob_sidecar_subnet_count", &Spec::blob_sidecar_subnet_count},
+        {"max_blobs_per_block", &Spec::max_blobs_per_block},
+        {"blob_sidecar_subnet_count_electra", &Spec::blob_sidecar_subnet_count_electra},
+        {"max_blobs_per_block_electra", &Spec::max_blobs_per_block_electra},
+        {"number_of_custody_groups", &Spec::number_of_custody_groups},
+        {"data_column_sidecar_subnet_count", &Spec::data_column_sidecar_subnet_count},
+        {"samples_per_slot", &Spec::samples_per_slot},
+        {"custody_requirement", &Spec::custody_requirement},
+        {"validator_custody_requirement", &Spec::validator_custody_requirement},
+        {"balance_per_additional_custody_group", &Spec::balance_per_additional_custody_group},
+        {"min_epochs_for_data_column_sidecars_requests",
+         &Spec::min_epochs_for_data_column_sidecars_requests},
+        {"max_request_payloads", &Spec::max_request_payloads},
+        {"min_transaction_gas", &Spec::min_transaction_gas},
+    };
     bool set(std::string_view name, u64 value) {
-        if (name == "attester_slashings_disabled_epoch") {
-            attester_slashings_disabled_epoch = value;
-            return true;
-        }
-        if (name == "confirmation_byzantine_threshold") {
-            confirmation_byzantine_threshold = value;
-            return true;
-        }
-        if (name == "ptc_size_izar") {
-            ptc_size_izar = value;
-            return true;
-        }
-        if (name == "attesting_set_epochs") {
-            attesting_set_epochs = value;
-            return true;
-        }
-        if (name == "attesting_set_limit") {
-            attesting_set_limit = value;
-            return true;
-        }
-        if (name == "max_effective_balance_izar") {
-            max_effective_balance_izar = value;
-            return true;
-        }
-        if (name == "max_attestations_izar") {
-            max_attestations_izar = value;
-            return true;
-        }
-        if (name == "max_attestation_signatures_per_block") {
-            max_attestation_signatures_per_block = value;
-            return true;
-        }
-        if (name == "max_attester_slashing_signatures_per_block") {
-            max_attester_slashing_signatures_per_block = value;
-            return true;
-        }
-        if (name == "max_orbit_attestation_signatures_per_block") {
-            max_orbit_attestation_signatures_per_block = value;
-            return true;
-        }
-        if (name == "max_attester_slashings_izar") {
-            max_attester_slashings_izar = value;
-            return true;
-        }
-        if (name == "unregistered_validator_withdrawability_delay") {
-            unregistered_validator_withdrawability_delay = value;
-            return true;
-        }
-        if (name == "core_size") {
-            core_size = value;
-            return true;
-        }
-        if (name == "orbit_size") {
-            orbit_size = value;
-            return true;
-        }
-        if (name == "attestation_subnet_count_izar") {
-            attestation_subnet_count_izar = value;
-            return true;
-        }
-        if (name == "subnets_per_node_izar") {
-            subnets_per_node_izar = value;
-            return true;
-        }
-
-        if (name == "max_committees_per_slot") {
-            max_committees_per_slot = value;
-            return true;
-        }
-        if (name == "target_committee_size") {
-            target_committee_size = value;
-            return true;
-        }
-        if (name == "max_validators_per_committee") {
-            max_validators_per_committee = value;
-            return true;
-        }
-        if (name == "shuffle_round_count") {
-            shuffle_round_count = value;
-            return true;
-        }
-        if (name == "hysteresis_quotient") {
-            hysteresis_quotient = value;
-            return true;
-        }
-        if (name == "hysteresis_downward_multiplier") {
-            hysteresis_downward_multiplier = value;
-            return true;
-        }
-        if (name == "hysteresis_upward_multiplier") {
-            hysteresis_upward_multiplier = value;
-            return true;
-        }
-        if (name == "min_deposit_amount") {
-            min_deposit_amount = value;
-            return true;
-        }
-        if (name == "max_effective_balance") {
-            max_effective_balance = value;
-            return true;
-        }
-        if (name == "effective_balance_increment") {
-            effective_balance_increment = value;
-            return true;
-        }
-        if (name == "min_attestation_inclusion_delay") {
-            min_attestation_inclusion_delay = value;
-            return true;
-        }
-        if (name == "slots_per_epoch") {
-            slots_per_epoch = value;
-            return true;
-        }
-        if (name == "min_seed_lookahead") {
-            min_seed_lookahead = value;
-            return true;
-        }
-        if (name == "max_seed_lookahead") {
-            max_seed_lookahead = value;
-            return true;
-        }
-        if (name == "epochs_per_eth1_voting_period") {
-            epochs_per_eth1_voting_period = value;
-            return true;
-        }
-        if (name == "slots_per_historical_root") {
-            slots_per_historical_root = value;
-            return true;
-        }
-        if (name == "min_epochs_to_inactivity_penalty") {
-            min_epochs_to_inactivity_penalty = value;
-            return true;
-        }
-        if (name == "epochs_per_historical_vector") {
-            epochs_per_historical_vector = value;
-            return true;
-        }
-        if (name == "epochs_per_slashings_vector") {
-            epochs_per_slashings_vector = value;
-            return true;
-        }
-        if (name == "historical_roots_limit") {
-            historical_roots_limit = value;
-            return true;
-        }
-        if (name == "validator_registry_limit") {
-            validator_registry_limit = value;
-            return true;
-        }
-        if (name == "base_reward_factor") {
-            base_reward_factor = value;
-            return true;
-        }
-        if (name == "whistleblower_reward_quotient") {
-            whistleblower_reward_quotient = value;
-            return true;
-        }
-        if (name == "proposer_reward_quotient") {
-            proposer_reward_quotient = value;
-            return true;
-        }
-        if (name == "inactivity_penalty_quotient") {
-            inactivity_penalty_quotient = value;
-            return true;
-        }
-        if (name == "min_slashing_penalty_quotient") {
-            min_slashing_penalty_quotient = value;
-            return true;
-        }
-        if (name == "proportional_slashing_multiplier") {
-            proportional_slashing_multiplier = value;
-            return true;
-        }
-        if (name == "max_proposer_slashings") {
-            max_proposer_slashings = value;
-            return true;
-        }
-        if (name == "max_attester_slashings") {
-            max_attester_slashings = value;
-            return true;
-        }
-        if (name == "max_attestations") {
-            max_attestations = value;
-            return true;
-        }
-        if (name == "max_deposits") {
-            max_deposits = value;
-            return true;
-        }
-        if (name == "max_voluntary_exits") {
-            max_voluntary_exits = value;
-            return true;
-        }
-        if (name == "inactivity_penalty_quotient_altair") {
-            inactivity_penalty_quotient_altair = value;
-            return true;
-        }
-        if (name == "min_slashing_penalty_quotient_altair") {
-            min_slashing_penalty_quotient_altair = value;
-            return true;
-        }
-        if (name == "proportional_slashing_multiplier_altair") {
-            proportional_slashing_multiplier_altair = value;
-            return true;
-        }
-        if (name == "sync_committee_size") {
-            sync_committee_size = value;
-            return true;
-        }
-        if (name == "epochs_per_sync_committee_period") {
-            epochs_per_sync_committee_period = value;
-            return true;
-        }
-        if (name == "min_sync_committee_participants") {
-            min_sync_committee_participants = value;
-            return true;
-        }
-        if (name == "update_timeout") {
-            update_timeout = value;
-            return true;
-        }
-        if (name == "inactivity_penalty_quotient_bellatrix") {
-            inactivity_penalty_quotient_bellatrix = value;
-            return true;
-        }
-        if (name == "min_slashing_penalty_quotient_bellatrix") {
-            min_slashing_penalty_quotient_bellatrix = value;
-            return true;
-        }
-        if (name == "proportional_slashing_multiplier_bellatrix") {
-            proportional_slashing_multiplier_bellatrix = value;
-            return true;
-        }
-        if (name == "max_bytes_per_transaction") {
-            max_bytes_per_transaction = value;
-            return true;
-        }
-        if (name == "max_transactions_per_payload") {
-            max_transactions_per_payload = value;
-            return true;
-        }
-        if (name == "bytes_per_logs_bloom") {
-            bytes_per_logs_bloom = value;
-            return true;
-        }
-        if (name == "max_extra_data_bytes") {
-            max_extra_data_bytes = value;
-            return true;
-        }
-        if (name == "max_bls_to_execution_changes") {
-            max_bls_to_execution_changes = value;
-            return true;
-        }
-        if (name == "max_withdrawals_per_payload") {
-            max_withdrawals_per_payload = value;
-            return true;
-        }
-        if (name == "max_validators_per_withdrawals_sweep") {
-            max_validators_per_withdrawals_sweep = value;
-            return true;
-        }
-        if (name == "max_blob_commitments_per_block") {
-            max_blob_commitments_per_block = value;
-            return true;
-        }
-        if (name == "kzg_commitment_inclusion_proof_depth") {
-            kzg_commitment_inclusion_proof_depth = value;
-            return true;
-        }
-        if (name == "field_elements_per_blob") {
-            field_elements_per_blob = value;
-            return true;
-        }
-        if (name == "min_activation_balance") {
-            min_activation_balance = value;
-            return true;
-        }
-        if (name == "max_effective_balance_electra") {
-            max_effective_balance_electra = value;
-            return true;
-        }
-        if (name == "min_slashing_penalty_quotient_electra") {
-            min_slashing_penalty_quotient_electra = value;
-            return true;
-        }
-        if (name == "whistleblower_reward_quotient_electra") {
-            whistleblower_reward_quotient_electra = value;
-            return true;
-        }
-        if (name == "pending_deposits_limit") {
-            pending_deposits_limit = value;
-            return true;
-        }
-        if (name == "pending_partial_withdrawals_limit") {
-            pending_partial_withdrawals_limit = value;
-            return true;
-        }
-        if (name == "pending_consolidations_limit") {
-            pending_consolidations_limit = value;
-            return true;
-        }
-        if (name == "max_attester_slashings_electra") {
-            max_attester_slashings_electra = value;
-            return true;
-        }
-        if (name == "max_attestations_electra") {
-            max_attestations_electra = value;
-            return true;
-        }
-        if (name == "max_deposit_requests_per_payload") {
-            max_deposit_requests_per_payload = value;
-            return true;
-        }
-        if (name == "max_withdrawal_requests_per_payload") {
-            max_withdrawal_requests_per_payload = value;
-            return true;
-        }
-        if (name == "max_consolidation_requests_per_payload") {
-            max_consolidation_requests_per_payload = value;
-            return true;
-        }
-        if (name == "max_pending_partials_per_withdrawals_sweep") {
-            max_pending_partials_per_withdrawals_sweep = value;
-            return true;
-        }
-        if (name == "max_pending_deposits_per_epoch") {
-            max_pending_deposits_per_epoch = value;
-            return true;
-        }
-        if (name == "kzg_commitments_inclusion_proof_depth") {
-            kzg_commitments_inclusion_proof_depth = value;
-            return true;
-        }
-        if (name == "field_elements_per_cell") {
-            field_elements_per_cell = value;
-            return true;
-        }
-        if (name == "field_elements_per_ext_blob") {
-            field_elements_per_ext_blob = value;
-            return true;
-        }
-        if (name == "cells_per_ext_blob") {
-            cells_per_ext_blob = value;
-            return true;
-        }
-        if (name == "number_of_columns") {
-            number_of_columns = value;
-            return true;
-        }
-        if (name == "ptc_size") {
-            ptc_size = value;
-            return true;
-        }
-        if (name == "max_payload_attestations") {
-            max_payload_attestations = value;
-            return true;
-        }
-        if (name == "max_builder_deposit_requests_per_payload") {
-            max_builder_deposit_requests_per_payload = value;
-            return true;
-        }
-        if (name == "max_builder_exit_requests_per_payload") {
-            max_builder_exit_requests_per_payload = value;
-            return true;
-        }
-        if (name == "max_builders_per_withdrawals_sweep") {
-            max_builders_per_withdrawals_sweep = value;
-            return true;
-        }
-        if (name == "max_validator_pq_registration_requests_per_payload") {
-            max_validator_pq_registration_requests_per_payload = value;
-            return true;
-        }
-        if (name == "max_builder_pq_registration_requests_per_payload") {
-            max_builder_pq_registration_requests_per_payload = value;
-            return true;
-        }
-        if (name == "terminal_block_hash_activation_epoch") {
-            terminal_block_hash_activation_epoch = value;
-            return true;
-        }
-        if (name == "min_genesis_active_validator_count") {
-            min_genesis_active_validator_count = value;
-            return true;
-        }
-        if (name == "min_genesis_time") {
-            min_genesis_time = value;
-            return true;
-        }
-        if (name == "genesis_delay") {
-            genesis_delay = value;
-            return true;
-        }
-        if (name == "slot_duration_ms") {
-            slot_duration_ms = value;
-            return true;
-        }
-        if (name == "seconds_per_eth1_block") {
-            seconds_per_eth1_block = value;
-            return true;
-        }
-        if (name == "min_validator_withdrawability_delay") {
-            min_validator_withdrawability_delay = value;
-            return true;
-        }
-        if (name == "shard_committee_period") {
-            shard_committee_period = value;
-            return true;
-        }
-        if (name == "eth1_follow_distance") {
-            eth1_follow_distance = value;
-            return true;
-        }
-        if (name == "proposer_reorg_cutoff_bps") {
-            proposer_reorg_cutoff_bps = value;
-            return true;
-        }
-        if (name == "attestation_due_bps") {
-            attestation_due_bps = value;
-            return true;
-        }
-        if (name == "aggregate_due_bps") {
-            aggregate_due_bps = value;
-            return true;
-        }
-        if (name == "sync_message_due_bps") {
-            sync_message_due_bps = value;
-            return true;
-        }
-        if (name == "contribution_due_bps") {
-            contribution_due_bps = value;
-            return true;
-        }
-        if (name == "min_builder_withdrawability_delay") {
-            min_builder_withdrawability_delay = value;
-            return true;
-        }
-        if (name == "attestation_due_bps_gloas") {
-            attestation_due_bps_gloas = value;
-            return true;
-        }
-        if (name == "aggregate_due_bps_gloas") {
-            aggregate_due_bps_gloas = value;
-            return true;
-        }
-        if (name == "sync_message_due_bps_gloas") {
-            sync_message_due_bps_gloas = value;
-            return true;
-        }
-        if (name == "contribution_due_bps_gloas") {
-            contribution_due_bps_gloas = value;
-            return true;
-        }
-        if (name == "payload_due_bps") {
-            payload_due_bps = value;
-            return true;
-        }
-        if (name == "payload_attestation_due_bps") {
-            payload_attestation_due_bps = value;
-            return true;
-        }
-        if (name == "inactivity_score_bias") {
-            inactivity_score_bias = value;
-            return true;
-        }
-        if (name == "inactivity_score_recovery_rate") {
-            inactivity_score_recovery_rate = value;
-            return true;
-        }
-        if (name == "ejection_balance") {
-            ejection_balance = value;
-            return true;
-        }
-        if (name == "min_per_epoch_churn_limit") {
-            min_per_epoch_churn_limit = value;
-            return true;
-        }
-        if (name == "churn_limit_quotient") {
-            churn_limit_quotient = value;
-            return true;
-        }
-        if (name == "max_per_epoch_activation_churn_limit") {
-            max_per_epoch_activation_churn_limit = value;
-            return true;
-        }
-        if (name == "min_per_epoch_churn_limit_electra") {
-            min_per_epoch_churn_limit_electra = value;
-            return true;
-        }
-        if (name == "max_per_epoch_activation_exit_churn_limit") {
-            max_per_epoch_activation_exit_churn_limit = value;
-            return true;
-        }
-        if (name == "churn_limit_quotient_gloas") {
-            churn_limit_quotient_gloas = value;
-            return true;
-        }
-        if (name == "consolidation_churn_limit_quotient") {
-            consolidation_churn_limit_quotient = value;
-            return true;
-        }
-        if (name == "max_per_epoch_activation_churn_limit_gloas") {
-            max_per_epoch_activation_churn_limit_gloas = value;
-            return true;
-        }
-        if (name == "proposer_score_boost") {
-            proposer_score_boost = value;
-            return true;
-        }
-        if (name == "reorg_head_weight_threshold") {
-            reorg_head_weight_threshold = value;
-            return true;
-        }
-        if (name == "reorg_parent_weight_threshold") {
-            reorg_parent_weight_threshold = value;
-            return true;
-        }
-        if (name == "reorg_max_epochs_since_finalization") {
-            reorg_max_epochs_since_finalization = value;
-            return true;
-        }
-        if (name == "deposit_chain_id") {
-            deposit_chain_id = value;
-            return true;
-        }
-        if (name == "deposit_network_id") {
-            deposit_network_id = value;
-            return true;
-        }
-        if (name == "max_payload_size") {
-            max_payload_size = value;
-            return true;
-        }
-        if (name == "max_request_blocks") {
-            max_request_blocks = value;
-            return true;
-        }
-        if (name == "epochs_per_subnet_subscription") {
-            epochs_per_subnet_subscription = value;
-            return true;
-        }
-        if (name == "attestation_propagation_slot_range") {
-            attestation_propagation_slot_range = value;
-            return true;
-        }
-        if (name == "maximum_gossip_clock_disparity") {
-            maximum_gossip_clock_disparity = value;
-            return true;
-        }
-        if (name == "subnets_per_node") {
-            subnets_per_node = value;
-            return true;
-        }
-        if (name == "attestation_subnet_count") {
-            attestation_subnet_count = value;
-            return true;
-        }
-        if (name == "attestation_subnet_extra_bits") {
-            attestation_subnet_extra_bits = value;
-            return true;
-        }
-        if (name == "max_request_blocks_deneb") {
-            max_request_blocks_deneb = value;
-            return true;
-        }
-        if (name == "min_epochs_for_blob_sidecars_requests") {
-            min_epochs_for_blob_sidecars_requests = value;
-            return true;
-        }
-        if (name == "blob_sidecar_subnet_count") {
-            blob_sidecar_subnet_count = value;
-            return true;
-        }
-        if (name == "max_blobs_per_block") {
-            max_blobs_per_block = value;
-            return true;
-        }
-        if (name == "blob_sidecar_subnet_count_electra") {
-            blob_sidecar_subnet_count_electra = value;
-            return true;
-        }
-        if (name == "max_blobs_per_block_electra") {
-            max_blobs_per_block_electra = value;
-            return true;
-        }
-        if (name == "number_of_custody_groups") {
-            number_of_custody_groups = value;
-            return true;
-        }
-        if (name == "data_column_sidecar_subnet_count") {
-            data_column_sidecar_subnet_count = value;
-            return true;
-        }
-        if (name == "samples_per_slot") {
-            samples_per_slot = value;
-            return true;
-        }
-        if (name == "custody_requirement") {
-            custody_requirement = value;
-            return true;
-        }
-        if (name == "validator_custody_requirement") {
-            validator_custody_requirement = value;
-            return true;
-        }
-        if (name == "balance_per_additional_custody_group") {
-            balance_per_additional_custody_group = value;
-            return true;
-        }
-        if (name == "min_epochs_for_data_column_sidecars_requests") {
-            min_epochs_for_data_column_sidecars_requests = value;
-            return true;
-        }
-        if (name == "max_request_payloads") {
-            max_request_payloads = value;
-            return true;
-        }
-        if (name == "min_transaction_gas") {
-            min_transaction_gas = value;
-            return true;
-        }
+        for (auto [key, member] : numeric_settings)
+            if (name == key) {
+                this->*member = value;
+                return true;
+            }
         return false;
     }
 };

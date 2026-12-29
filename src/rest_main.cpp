@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Immutable, root-pinned checkpoint view. No remote access to the filesystem.
 #include "cl/builder.hpp"
+#include "cl/config.hpp"
 #include "cl/light_req.hpp"
 #include "cl/node.hpp"
 #include "api_rewards.hpp"
@@ -8,6 +9,7 @@
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <bit>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
@@ -137,7 +139,7 @@ struct BlockJson : Gaps {
     const Spec &spec;
     Json object = Json::object();
     explicit BlockJson(const Spec &s) : spec(s) {}
-    static string base_fee(const Root &bytes) {
+    static string decimal256(const Root &bytes) {
         string digits = "0";
         for (auto it = bytes.rbegin(); it != bytes.rend(); ++it) {
             unsigned carry = *it;
@@ -179,13 +181,15 @@ struct BlockJson : Gaps {
     template <typename T> void operator()(const T &value, const char *name) {
         if constexpr (std::is_same_v<T, Root>) {
             if (string_view(name) == "base_fee_per_gas") {
-                object[name] = base_fee(value);
+                object[name] = decimal256(value);
                 return;
             }
         }
         object[name] = field(value);
     }
 };
+
+#include "rest_spec.inc"
 
 Json checkpoint(const Checkpoint &c) {
     return {{"epoch", to_string(c.epoch)}, {"root", hex(c.root)}};
@@ -339,6 +343,7 @@ struct Snapshot {
     std::optional<LightResponder> light;
     std::optional<u64> finalized_slot;
     Spec spec;
+    string spec_json;
     Validators validators;
     mutable Shared key_index;
     mutable std::mutex key_mutex;
@@ -378,9 +383,9 @@ struct Snapshot {
     Root attester_anchor, proposer_anchor, proposer_v2_anchor;
     Json proposers;
     std::optional<Json> next_proposers;
-    Snapshot(Spec s, const fs::path &path, const Root &expected, const fs::path &block_path,
-             const std::optional<ArchiveInput> &history)
-        : spec(s), state_bytes(read_file(path)) {
+    Snapshot(const Spec &s, const NetworkIdentity &identity, const fs::path &path, const Root &expected,
+             const fs::path &block_path, const std::optional<ArchiveInput> &history)
+        : spec(s), spec_json(render_spec(s, identity)), state_bytes(read_file(path)) {
         auto state = load_state(spec, state_bytes);
         state_root = hash_tree_root(spec, state);
         ensure(state_root == expected, "trusted state root mismatch");
@@ -1834,6 +1839,12 @@ struct Snapshot {
                                      {"is_optimistic", optimistic},
                                      {"el_offline", true}}}});
         }
+        if (path == "/eth/v1/config/spec") {
+            ensure(req.query.empty(), "unexpected spec query");
+            Response result;
+            result.cached_json = spec_json;
+            return result;
+        }
         if (path == "/eth/v1/config/deposit_contract")
             return Response::json({{"data",
                                     {{"chain_id", to_string(spec.deposit_chain_id)},
@@ -2191,8 +2202,9 @@ int main(int argc, char *argv[]) {
         std::optional<ArchiveInput> source;
         if (history)
             source.emplace(ArchiveInput{archive_state, *archive_root, *terminal, ranges, collect_light});
-        const Snapshot snapshot(config.empty() ? Spec{} : read_network(text(config)), path, *expected,
-                                block, source);
+        NetworkIdentity identity;
+        const auto spec = config.empty() ? Spec{} : read_network(text(config), identity);
+        const Snapshot snapshot(spec, identity, path, *expected, block, source);
         listen_local(snapshot, u16(port));
     } catch (const std::exception &e) {
         std::cerr << "beacon-rest " << e.what() << '\n';
