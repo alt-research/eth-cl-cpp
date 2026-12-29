@@ -40,3 +40,11 @@ crates/sidecars, crates/light, tests/conformance and tests/others_chain.
 The test sources identify upstream client fixture paths. The sidecar tests
 use the Ethereum trusted setup shipped with ethereum/c-kzg-4844 v2.1.8
 (Apache-2.0). The YAML fixture reader uses yaml/libyaml 0.2.5 (MIT).
+
+The additional consensus, SSZ, deposit and interchange adapters use
+eth-cl-rattle 32df904 tests/conformance, tests/others_chain and the
+deposits, slashing_protection, reqresp and snappy crates as references.
+The additional archives are identified by URL and digest in
+tools/extra-vectors.sh. The Nethermind fixture expectations come from
+Nethermind.BeaconChain.Test and Nethermind.LightClient.Test. The Gnosis
+capture uses the settings in Nethermind.BeaconChain/Spec.

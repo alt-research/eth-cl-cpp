@@ -109,6 +109,15 @@ void nimbus(const fs::path &dir, const Root &genesis) {
         std::copy_n(bytes.begin() + 8, 4, digest.begin());
         auto fork = digest_fork(s, digest, genesis);
         auto update = decode<LightClientUpdate>(s.at(fork), bytes.subspan(12, n - 4));
+        auto altered = update;
+        auto &bits = altered.sync_aggregate.sync_committee_bits;
+        ensure(bits.count() > 0, "empty Nimbus update");
+        for (usize id = 0; id < bits.size(); ++id)
+            if (bits.get(id)) {
+                bits.set(id, false);
+                break;
+            }
+        reject([&] { store.apply(fork, altered, altered.signature_slot); });
         store.apply(fork, update, update.signature_slot);
         bytes = bytes.subspan(n + 8);
         ++count;
@@ -127,7 +136,7 @@ void nimbus(const fs::path &dir, const Root &genesis) {
     update.sync_aggregate = opt.sync_aggregate;
     update.signature_slot = opt.signature_slot;
     store.apply(s.fork, update, opt.signature_slot);
-    ensure(count > 0 && store.finalized().beacon == fin.finalized_header.beacon &&
+    ensure(count == 21 && store.finalized().beacon == fin.finalized_header.beacon &&
                store.optimistic().beacon == opt.attested_header.beacon,
            "light client head mismatch");
     std::cout << "Nimbus range updates " << count << "\n";
@@ -177,6 +186,19 @@ void ream(const fs::path &dir, const fs::path &config) {
     chain.finish();
 }
 } // namespace
+void nethermind_gloas(const fs::path &);
+void nethermind_light(const fs::path &);
+void nethermind_gnosis(const fs::path &);
+void nethermind_gossip();
+void wire_lodestar(const fs::path &);
+void wire_ethlambda(const fs::path &);
+void wire_framing();
+void lighthouse_numbers(const fs::path &);
+void grandine_envelope(const fs::path &);
+void cell_cases(const fs::path &, const Kzg &, const string &);
+void corpus_ethlambda(const fs::path &);
+void corpus_lodestar(const fs::path &);
+void corpus_lodestar_bls(const fs::path &);
 int main(int argc, char **argv) {
     if (argc != 2) {
         std::cerr << "usage: clients REFERENCE_DIR\n";
@@ -195,6 +217,10 @@ int main(int argc, char **argv) {
             ++failed;
         }
     };
+    test("Ethlambda SSZ seeds and light rules", [&] { corpus_ethlambda(dir / "ethlambda"); });
+    test("Lodestar BLS corpus", [&] { corpus_lodestar_bls(dir / "lodestar/test/fuzz/corpus"); });
+    test("Lodestar SSZ seeds and signed blocks",
+         [&] { corpus_lodestar(dir / "lodestar/test/fuzz/corpus"); });
     Spec mainnet(false, Fork::Phase0);
     Spec minimal(true, Fork::Phase0);
     const auto genesis =
@@ -297,6 +323,20 @@ int main(int argc, char **argv) {
              dir / "lighthouse/common/eth2_network_config/built_in_network_configs/sepolia/config.yaml");
     });
     Kzg kzg(".deps/c-kzg/src/trusted_setup.txt");
+    const auto nethermind = dir / "nethermind/src/Nethermind";
+    test("Nethermind Gloas fixtures", [&] { nethermind_gloas(nethermind); });
+    test("Nethermind light client and proofs", [&] { nethermind_light(nethermind); });
+    test("Nethermind Gnosis committee rollover", [&] { nethermind_gnosis(nethermind); });
+    test("Nethermind message IDs", nethermind_gossip);
+    test("Teku and Lighthouse framing controls", wire_framing);
+    test("Lodestar Snappy corpus and recorded messages",
+         [&] { wire_lodestar(dir / "lodestar/packages/reqresp/test"); });
+    test("Ethlambda gossip and request/response seeds",
+         [&] { wire_ethlambda(dir / "ethlambda/fuzz/corpus"); });
+    test("Lighthouse number encodings", [&] { lighthouse_numbers(dir); });
+    test("Grandine Glamsterdam devnet 8 envelope", [&] { grandine_envelope(dir); });
+    for (string name : {"Lodestar", "Teku", "Lighthouse"})
+        test(name + " cell generation", [&] { cell_cases(dir, kzg, name); });
     test("Teku Fulu cell proofs", [&] {
         Spec s(false, Fork::Fulu);
         // This Teku devnet permitted ten blobs from the first epoch.

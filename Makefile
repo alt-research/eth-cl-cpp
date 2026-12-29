@@ -10,7 +10,7 @@ EXECUTION := $(BUILD)/src/execution.o
 LIBS := $(BLST)/libblst.a $(TREE)/build/lib/libhashtree.a
 
 .PHONY: all test clean sanitize
-all: $(BUILD)/beacon $(BUILD)/light $(BUILD)/conformance $(BUILD)/branches $(BUILD)/clients
+all: $(BUILD)/beacon $(BUILD)/light $(BUILD)/conformance $(BUILD)/branches $(BUILD)/clients $(BUILD)/extra
 sanitize:
 	$(MAKE) BUILD=build-sanitize CXXFLAGS="-O1 -g0 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer" LDFLAGS="-fsanitize=address,undefined" all test
 test: $(BUILD)/unit
@@ -24,7 +24,7 @@ $(BUILD)/conformance: $(BASE) $(addprefix $(BUILD)/tests/,states.o static.o runn
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 $(BUILD)/differential: $(BASE) $(BUILD)/tests/differential.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
-$(BUILD)/clients: $(BUILD)/src/kzg.o $(BUILD)/src/ckzg.o $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,light.o proof.o node.o) $(addprefix $(BUILD)/tests/,clients.o states.o) $(LIBS)
+$(BUILD)/clients: $(BUILD)/src/kzg.o $(BUILD)/src/ckzg.o $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,light.o proof.o node.o) $(addprefix $(BUILD)/tests/,clients.o corpus.o other_fixtures.o states.o) $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 $(BUILD)/unit: $(BASE) $(EXECUTION) $(BUILD)/src/node.o $(BUILD)/tests/unit.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
@@ -84,8 +84,8 @@ clean:
 $(BUILD)/src/ckzg.o: .deps/kzg.ready | .deps/blst.ready
 	@mkdir -p $(@D)
 	$(CC) -O3 -std=c11 -I.deps/c-kzg/src -I$(BLST)/bindings -c .deps/c-kzg/src/ckzg.c -o $@
-$(BUILD)/src/kzg.o $(BUILD)/tests/kzg.o: CPPFLAGS += -I.deps/c-kzg/src
-$(BUILD)/src/kzg.o $(BUILD)/tests/kzg.o: | .deps/kzg.ready
+$(BUILD)/src/kzg.o $(BUILD)/tests/crypto.o: CPPFLAGS += -I.deps/c-kzg/src
+$(BUILD)/src/kzg.o $(BUILD)/tests/crypto.o: | .deps/kzg.ready
 
 .deps/yaml.ready: tools/dependency.sh Makefile
 	$< .deps/yaml https://github.com/yaml/libyaml.git 2c891fc7a770e8ba2fec34fc6b545c672beb37e6
@@ -94,7 +94,15 @@ YAML := $(addprefix $(BUILD)/yaml/,api.o loader.o parser.o reader.o scanner.o)
 $(BUILD)/yaml/%.o: .deps/yaml.ready
 	@mkdir -p $(@D)
 	$(CC) -O3 -std=c11 -D_POSIX_C_SOURCE=200809L -I.deps/yaml/include -DYAML_VERSION_MAJOR=0 -DYAML_VERSION_MINOR=2 -DYAML_VERSION_PATCH=5 -DYAML_VERSION_STRING='"0.2.5"' -c .deps/yaml/src/$*.c -o $@
+$(BUILD)/clients: $(BUILD)/src/wire.o $(BUILD)/tests/wire.o $(YAML)
+$(BUILD)/tests/other_fixtures.o: CPPFLAGS += -I.deps -I.deps/yaml/include
+$(BUILD)/tests/other_fixtures.o: .deps/json.hpp | .deps/yaml.ready
 $(BUILD)/tests/branches.o: CPPFLAGS += -I.deps -I.deps/yaml/include
 $(BUILD)/tests/branches.o: .deps/json.hpp | .deps/yaml.ready
 $(BUILD)/branches: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o fork_choice.o confirmation.o gossip.o light.o proof.o collection.o kzg.o ckzg.o) $(BUILD)/tests/branches.o $(YAML) $(LIBS)
+	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
+
+$(BUILD)/src/validator.o $(BUILD)/tests/extra.o $(BUILD)/tests/schema.o $(BUILD)/tests/crypto.o: CPPFLAGS += -I.deps -I.deps/yaml/include
+$(BUILD)/src/validator.o $(BUILD)/tests/extra.o $(BUILD)/tests/schema.o $(BUILD)/tests/crypto.o: .deps/json.hpp | .deps/yaml.ready
+$(BUILD)/extra: $(BASE) $(BUILD)/src/validator.o $(BUILD)/tests/extra.o $(BUILD)/tests/schema.o $(BUILD)/tests/crypto.o $(BUILD)/src/ckzg.o $(YAML) $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@

@@ -5,7 +5,7 @@
 namespace cl {
 namespace fs = std::filesystem;
 Buffer read_file(const fs::path &);
-Buffer unsnappy(View);
+Buffer unsnappy(View, usize limit = 1ull << 30);
 std::string text(const fs::path &);
 std::string hex(View);
 Buffer unhex(std::string_view);

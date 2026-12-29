@@ -23,6 +23,27 @@ Kzg::Kzg(const std::filesystem::path &path) : data(std::make_unique<Data>()) {
 Kzg::~Kzg() {
     free_trusted_setup(&data->settings);
 }
+Kzg::Extension Kzg::extend_blob(View bytes, bool with_proofs) const {
+    ensure(bytes.size() == BYTES_PER_BLOB, "wrong blob length");
+    auto input = std::make_unique<::Blob>();
+    std::memcpy(input->bytes, bytes.data(), bytes.size());
+    std::vector<::Cell> cells(CELLS_PER_EXT_BLOB);
+    std::vector<Bytes48> proofs(with_proofs ? cells.size() : 0);
+    KZGCommitment key;
+    ensure(blob_to_kzg_commitment(&key, input.get(), &data->settings) == C_KZG_OK, "invalid blob");
+    ensure(compute_cells_and_kzg_proofs(cells.data(), with_proofs ? proofs.data() : nullptr, input.get(),
+                                        &data->settings) == C_KZG_OK,
+           "cell generation failed");
+    Extension out;
+    out.commitment = std::bit_cast<Pubkey>(key);
+    out.cells.reserve(cells.size());
+    out.proofs.reserve(proofs.size());
+    for (auto &cell : cells)
+        out.cells.emplace_back(Buffer(std::begin(cell.bytes), std::end(cell.bytes)));
+    for (auto &proof : proofs)
+        out.proofs.push_back(std::bit_cast<Pubkey>(proof));
+    return out;
+}
 bool Kzg::blob(const BlobSidecar &b) const {
     if (b.blob.size() != BYTES_PER_BLOB)
         return false;

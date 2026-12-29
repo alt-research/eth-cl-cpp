@@ -139,7 +139,8 @@ template <class T, Shape S, bool Track> class Sequence {
     std::vector<T> data_;
     struct Empty {};
     [[no_unique_address]] mutable std::conditional_t<Track, Pages, Empty> pages_;
-    static constexpr bool basic = std::is_same_v<T, u64> || std::is_same_v<T, u8>;
+    static constexpr bool basic = std::is_same_v<T, u64> || std::is_same_v<T, u32> ||
+                                  std::is_same_v<T, u16> || std::is_same_v<T, u8>;
     void touch(usize i) {
         if constexpr (Track)
             pages_.touch(basic ? i * sizeof(T) / 32 : i);

@@ -11,6 +11,12 @@ class Kzg {
   public:
     explicit Kzg(const std::filesystem::path &);
     ~Kzg();
+    struct Extension {
+        Pubkey commitment;
+        std::vector<Cell> cells;
+        std::vector<Pubkey> proofs;
+    };
+    Extension extend_blob(View, bool with_proofs = true) const;
     bool blob(const BlobSidecar &) const;
     bool column(const Spec &, const DataColumnSidecar &, std::span<const Pubkey>) const;
 };

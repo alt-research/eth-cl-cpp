@@ -31,7 +31,7 @@ Buffer unhex(std::string_view v) {
     return b;
 }
 // Raw Snappy blocks used for the consensus fixtures. A copy may overlap its source.
-Buffer unsnappy(View input) {
+Buffer unsnappy(View input, usize limit) {
     usize p = 0;
     auto take = [&](unsigned count = 1) {
         ensure(count <= 4 && count <= input.size() - p, "short Snappy input");
@@ -48,7 +48,7 @@ Buffer unsnappy(View input) {
         if (b < 128)
             break;
     }
-    ensure(n <= (1ull << 30) && n <= input.size() * 64, "invalid Snappy length");
+    ensure(n <= UINT32_MAX && n <= limit && n <= input.size() * 64, "invalid Snappy length");
     Buffer dst(n);
     usize out = 0;
     while (p < input.size()) {
