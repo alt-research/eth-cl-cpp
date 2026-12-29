@@ -81,11 +81,18 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         peer(q.method, bytes, [&](View packet) {
             auto max = network.max_payload_size;
             ensure(packet.size() <= max + max / 6 + 64, "oversize response frame");
-            auto reply = response.read(packet);
+            // Replay and the ancestry spool consume the original checked
+            // SSZ. Status and column handlers need only the decoded object.
+            constexpr bool keep = std::is_invocable_v<decltype(consume), rpc::Chunk &, Buffer>;
+            Buffer raw;
+            auto reply = response.read(packet, {.ssz = keep ? &raw : nullptr});
             ensure(packet.empty(), "trailing range response bytes");
             if (auto error = std::get_if<rpc::Error>(&reply))
                 throw Invalid("range peer returned error " + std::to_string(error->code));
-            consume(reply);
+            if constexpr (keep)
+                consume(reply, std::move(raw));
+            else
+                consume(reply);
         });
         response.finish();
     };
@@ -198,7 +205,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             // The wire codec checks the requested root and every descending
             // parent link. Use the last returned parent for a short response.
             request({BlocksByHead, rpc::Head{next, std::min(batch, child - state.slot)}},
-                    [&](const rpc::Chunk &reply) {
+                    [&](const rpc::Chunk &reply, Buffer raw) {
                         auto &block = std::get<SignedBeaconBlock>(reply);
                         auto &b = block.message;
                         // The count is in blocks. Across missed slots the final
@@ -213,8 +220,6 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                         ensure(child - b.slot <= settings.max_gap, "range gap exceeds limit");
                         if (history.empty())
                             ensure(b.state_root == target.state, "range target mismatch");
-                        auto fork = network.at(network.fork_at(b.slot / network.slots_per_epoch));
-                        auto raw = encode(fork, block);
                         ensure(raw.size() <= settings.max_buffered_bytes,
                                "range sync buffer limit exceeded");
                         history.push(next, b.slot, raw);
@@ -242,10 +247,6 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             peak = std::max(peak, buffered);
             return data;
         };
-        auto save = [&](const auto &value, u64 slot) {
-            auto fork = network.at(network.fork_at(slot / network.slots_per_epoch));
-            return account(encode(fork, value));
-        };
         std::vector<Block> blocks;
         std::vector<Envelope> needs;
         auto parent_slot = state.slot;
@@ -272,14 +273,14 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             }
         } else {
             request({BlocksByRange, wire::BlocksByRange{cursor + 1, count, 1}},
-                    [&](const rpc::Chunk &reply) {
+                    [&](const rpc::Chunk &reply, Buffer raw) {
                         auto &block = std::get<SignedBeaconBlock>(reply);
                         auto &b = block.message;
                         if (b.slot == target.slot)
                             ensure(b.state_root == target.state &&
                                        hash_tree_root(network, b) == target.block,
                                    "range target mismatch");
-                        append(Hint(b), b.slot, save(block, b.slot));
+                        append(Hint(b), b.slot, account(std::move(raw)));
                     });
         }
         if (blocks.empty()) {
@@ -289,14 +290,14 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         // A peer may stop after an initial prefix. Restart just after its
         // last response rather than assuming the rest of the slots were empty.
         cursor = blocks.back().slot;
-        auto receive = [&](const rpc::Chunk &reply) {
+        auto receive = [&](const rpc::Chunk &reply, Buffer raw) {
             auto &payload = std::get<SignedExecutionPayloadEnvelope>(reply);
             auto slot = payload.message.payload.slot_number;
             auto it = std::ranges::lower_bound(needs, slot, {}, &Envelope::slot);
             ensure(it != needs.end() && it->slot == slot &&
                        it->root == payload.message.beacon_block_root && it->bytes.empty(),
                    "unexpected envelope in range response");
-            it->bytes = save(payload, slot);
+            it->bytes = account(std::move(raw));
         };
         // Canonical range replies can omit the terminal bid. Fetch it by
         // root, along with any parent envelopes omitted by a partial reply.

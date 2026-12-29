@@ -636,7 +636,7 @@ void Response::accept(const Spec &s, const Chunk &c) {
     last_parent = parent;
     ++count;
 }
-Chunk Response::read(View &input) {
+Chunk Response::read(View &input, ReadOptions options) {
     View data = input;
     ensure(!data.empty() && !terminated, "missing or unexpected response");
     auto code = data[0];
@@ -644,6 +644,7 @@ Chunk Response::read(View &input) {
     auto p = query.method;
     auto s = network;
     Chunk c;
+    Buffer raw;
     if (code) {
         c = Error{code, wire::payload(data, 0, std::min<u64>(256, s.max_payload_size))};
         ensure(data.empty(), "data after terminal error");
@@ -658,7 +659,11 @@ Chunk Response::read(View &input) {
         } else if (legacy(p))
             s.fork = Fork::Phase0;
         auto l = response_length(s, p);
-        c = parse(s, p, wire::payload(data, l.min, std::min(l.max, s.max_payload_size)));
+        auto limit = std::min(l.max, s.max_payload_size);
+        if (options.remaining)
+            limit = std::min<u64>(limit, *options.remaining);
+        raw = wire::payload(data, l.min, limit);
+        c = parse(s, p, raw);
         if (has_context(p) || legacy(p)) {
             auto epoch = context_slot(p, c) / s.slots_per_epoch;
             ensure(s.fork_at(epoch) == s.fork &&
@@ -668,6 +673,12 @@ Chunk Response::read(View &input) {
     }
     accept(s, c);
     input = data;
+    if (!code) {
+        if (options.remaining)
+            *options.remaining -= raw.size();
+        if (options.ssz)
+            *options.ssz = std::move(raw);
+    }
     return c;
 }
 Buffer Response::write(const Chunk &c) {

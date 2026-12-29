@@ -72,6 +72,14 @@ using Chunk = std::variant<Error, u64, wire::Status, wire::Metadata, SignedBeaco
                            DataColumnSidecar, SignedExecutionPayloadEnvelope, LightClientBootstrap,
                            LightClientUpdate, LightClientFinalityUpdate, LightClientOptimisticUpdate>;
 
+// Optional outputs, updated only on a successfully accepted data chunk.
+// The uncompressed size is bounded before decoding. The saved SSZ excludes
+// the status, fork digest and Snappy framing and must not alias the input.
+struct ReadOptions {
+    usize *remaining = nullptr;
+    Buffer *ssz = nullptr;
+};
+
 // One response direction per stream. Consume or produce complete chunks,
 // checking their request association, schema, context, order and cardinality.
 // The caller verifies application-level signatures, transitions and KZG proofs
@@ -89,7 +97,7 @@ class Response {
 
   public:
     Response(const Spec &, const Root &genesis, Request);
-    Chunk read(View &);
+    Chunk read(View &, ReadOptions = {});
     Buffer write(const Chunk &);
     void finish() const;
 };

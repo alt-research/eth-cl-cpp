@@ -109,9 +109,21 @@ void exchange(const Spec &s, Request q, std::initializer_list<Chunk> chunks) {
     out.finish();
     View cursor = stream;
     Response repeat(s, {}, parsed);
+    usize remaining = 64u << 20;
     for (auto &expected : chunks) {
         const auto before = cursor;
-        auto got = in.read(cursor);
+        const auto available = remaining;
+        Buffer saved{0x55};
+        auto got = in.read(cursor, {.remaining = &remaining, .ssz = &saved});
+        if (std::holds_alternative<Error>(got))
+            ensure(remaining == available && saved == Buffer{0x55},
+                   "peer error charged budget or overwrote a saved payload");
+        else {
+            const auto chunk = before.first(before.size() - cursor.size());
+            const auto body = chunk.subspan(has_context(q.method) ? 5 : 1);
+            ensure(wire::request(body, 0, s.max_payload_size) == saved, "wrong saved SSZ");
+            ensure(remaining == available - saved.size(), "wrong charge for saved SSZ");
+        }
         ensure(got.index() == expected.index() &&
                    std::ranges::equal(repeat.write(got), before.first(before.size() - cursor.size())),
                "chunk round trip");
@@ -194,12 +206,31 @@ void range_tests(const Spec &s) {
     reject([&] { exchange(s, {BlocksByRoot, Roots{root(s, b), root(s, a)}}, {b, b}); });
     reject([&] { exchange(s, {BlocksByRangeV1, wire::BlocksByRange{16, 1, 1}}, {a}); });
     auto raw = Response(s, {}, query).write(f);
+    {
+        // Bound the uncompressed bytes across streams. A failed attempt
+        // consumes neither the frame nor any of the caller's budget.
+        const auto size = encode(s.at(s.fork_at(f.message.slot / s.slots_per_epoch)), f).size();
+        usize left = size - 1;
+        Response peer(s, {}, query);
+        View frame = raw;
+        reject([&] { peer.read(frame, {.remaining = &left}); });
+        ensure(frame.size() == raw.size() && left == size - 1, "charged rejected payload");
+        left = size;
+        peer.read(frame, {.remaining = &left});
+        ensure(!left && frame.empty(), "wrong uncompressed response size");
+        peer.finish();
+        frame = raw;
+        reject([&] { Response(s, {}, query).read(frame, {.remaining = &left}); });
+    }
     auto other = fork_digest(s, 13, {});
     std::copy(other.begin(), other.end(), raw.begin() + 1);
     View v = raw;
     Response in(s, {}, query);
-    reject([&] { in.read(v); });
-    ensure(v.size() == raw.size(), "failed chunk consumed input");
+    usize budget = 64u << 20;
+    Buffer saved{0x55};
+    reject([&] { in.read(v, {.remaining = &budget, .ssz = &saved}); });
+    ensure(v.size() == raw.size() && budget == (64u << 20) && saved == Buffer{0x55},
+           "failed chunk consumed input, charged budget or published SSZ");
     auto err = Response(s, {}, query).write(Error{128, {}});
     append(err, raw);
     v = err;
