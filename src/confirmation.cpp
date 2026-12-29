@@ -237,6 +237,7 @@ const Confirmation &ForkChoice::confirm_slot() {
     c.confirmed = entries[at].root;
     c.safe = split() ? entries[at].execution_parent : entries[at].execution;
     confirmation_ = c;
+    observed_tip = std::pair{current, Branch(status(h))};
     return confirmation_;
 }
 } // namespace cl

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#include "cl/column_subset.hpp"
 #include "cl/execution.hpp"
 #include "cl/fork_choice.hpp"
 #include <charconv>
@@ -12,8 +13,10 @@ using namespace cl;
 namespace {
 constexpr auto usage = R"(beacon-forks --config FILE --events FILE
              (--genesis-state-root ROOT | --anchor-state-root ROOT --anchor-block FILE)
-             --target-block-root ROOT --target-state-root ROOT --assume-available
-             (--assume-valid | --engine http://127.0.0.1:PORT --jwt FILE) STATE.ssz
+             --target-block-root ROOT --target-state-root ROOT
+             (--assume-available | --require-columns SETUP --column-dir DIR)
+             (--assume-valid | --engine http://127.0.0.1:PORT --jwt FILE [--bogota-time SEC])
+             STATE.ssz
 
 Replay signed Izar events in receipt order. Each line contains
   SLOT OFFSET_MS block|envelope|attestation|payload_vote|slashing SSZ_FILE
@@ -22,12 +25,14 @@ Start at slot 1 for genesis or at the trusted epoch boundary block's slot.
 For a checkpoint, supply its post-state and log its envelope before observing.
 End every contiguous slot with exactly one observation. Limit 8192 slots.
 Paths are relative to the working directory or absolute. Use 0x-prefixed roots.
-Data availability is assumed. --assume-valid skips Engine execution only.
+For delivered envelopes with blobs, --require-columns checks columns 0..63 in
+DIR/0x<lowercase-block-root>.ssz as one uncompressed Beacon API SSZ list.
+--assume-valid skips Engine execution only. --bogota-time activates V6 by timestamp.
 Reports appear after both terminal roots and any final Engine update pass.
 )";
 
 struct Args {
-    fs::path config, state_file, anchor_block, events;
+    fs::path config, state_file, anchor_block, events, setup, column_dir;
     Root anchor{}, block{}, state{};
     Options engine;
 };
@@ -74,6 +79,10 @@ Args parse(int argc, char **argv) {
             a.anchor_block = argv[i];
         else if (flag == "--events")
             a.events = argv[i];
+        else if (flag == "--require-columns")
+            a.setup = argv[i];
+        else if (flag == "--column-dir")
+            a.column_dir = argv[i];
         else if (flag == "--target-block-root")
             a.block = root(argv[i]);
         else if (flag == "--target-state-root")
@@ -83,6 +92,8 @@ Args parse(int argc, char **argv) {
             a.engine.engine = argv[i];
         } else if (flag == "--jwt")
             a.engine.secret = argv[i];
+        else if (flag == "--bogota-time")
+            a.engine.bogota_time = number(argv[i], "invalid Bogota time");
         else
             throw Invalid("unknown option");
     }
@@ -92,8 +103,13 @@ Args parse(int argc, char **argv) {
     ensure(!a.state_file.empty() && !a.config.empty() && !a.events.empty() &&
                flags.contains("--target-block-root") && flags.contains("--target-state-root"),
            usage);
-    ensure(flags.contains("--assume-available"), "--assume-available is required");
+    const bool assume = flags.contains("--assume-available");
+    ensure(assume || !a.setup.empty() || !a.column_dir.empty(),
+           "--assume-available is required unless both --require-columns and --column-dir are supplied");
+    ensure(assume == a.setup.empty() && assume == a.column_dir.empty(),
+           "supply --assume-available or both --require-columns and --column-dir");
     const bool engine = !a.engine.engine.empty();
+    ensure(engine || !a.engine.bogota_time, "--bogota-time requires --engine");
     ensure(engine == !a.engine.secret.empty() && engine != flags.contains("--assume-valid"),
            "supply --assume-valid or both --engine and --jwt");
     a.engine.update_forkchoice = engine;
@@ -186,6 +202,24 @@ BeaconBlock checked_anchor(const Args &a, const Spec &s, BeaconState &state) {
     return std::move(block.message);
 }
 
+usize check_columns(const Spec &s, const Root &id, const BeaconState &post, const fs::path &dir,
+                    const Kzg &kzg, usize &remaining) {
+    const auto &keys = post.latest_execution_payload_bid.blob_kzg_commitments.items();
+    if (keys.empty())
+        return 0;
+    std::array<u64, follow_column_count> indices{};
+    for (usize i = 0; i < indices.size(); ++i)
+        indices[i] = i;
+    // The SSZ list also has a four-byte offset per variable-size sidecar.
+    const auto width = column_sidecar_width(s, id, post.slot, keys);
+    const auto size = multiply(indices.size(), add(4, width));
+    ensure(size <= (64u << 20) && size <= remaining, "oversized column subset response");
+    auto data = read_limited(dir / (hex(id) + ".ssz"), size);
+    verify_column_subset(s, id, post.slot, keys, indices, data, kzg);
+    remaining -= data.size();
+    return indices.size();
+}
+
 void replay(const Args &a) {
     auto config = read_limited(a.config, 1u << 20);
     auto s = read_network(std::string(config.begin(), config.end()));
@@ -208,6 +242,14 @@ void replay(const Args &a) {
     ForkChoice store(s, std::move(state), anchor);
     const auto events = schedule(a.events, s, store.genesis_ms(), slot ? slot : 1);
 
+    std::optional<Kzg> kzg;
+    if (!a.setup.empty()) {
+        ensure(fs::is_directory(a.column_dir), "expected column directory");
+        ensure(fs::is_regular_file(a.setup) && a.setup.extension() != ".ssz_snappy" &&
+                   fs::file_size(a.setup) <= (2u << 20),
+               "invalid KZG trusted setup file");
+        kzg.emplace(a.setup);
+    }
     Execution execute;
     NotifyForkchoice notify;
     if (!a.engine.engine.empty()) {
@@ -220,27 +262,19 @@ void replay(const Args &a) {
                "cannot disable proxy for loopback Engine");
         execute = engine_client(a.engine, false, &notify);
     }
-    ValidatePayload validate = [&](const Spec &fork, const NewPayloadRequest &request) {
-        ensure(execution_hash(fork, request) == request.execution_payload.block_hash,
-               "execution block hash mismatch");
-        if (execute)
-            execute(fork, request);
-        return Verdict{Verdict::Valid};
-    };
-
     std::ostringstream output;
     output.exceptions(std::ios::failbit | std::ios::badbit);
     ForkchoiceUpdate update{};
     std::set<Root> envelopes;
-    usize remaining = 1u << 30;
+    usize remaining = 1u << 30, verified_columns = 0;
     for (const auto &event : events) {
         store.tick(event.time_ms);
         const auto &op = event.operation;
         if (op == "observe") {
             const auto tip = store.head();
             const auto vote = store.attestation_data();
-            store.confirm_slot();
-            update = store.execution_update();
+            const auto confirmed = store.confirm_slot().confirmed;
+            update = store.confirmed_execution_update();
             const auto head_slot = store.state(tip.root).slot;
             const auto post = hash_tree_root(s, store.state(tip.root));
             const bool last = &event == &events.back();
@@ -259,8 +293,13 @@ void replay(const Args &a) {
                    << hex(vote.target.root) << "\",\"finalized_epoch\":" << store.finalized().epoch
                    << ",\"execution\":\"" << hex(update.head) << "\",\"safe\":\"" << hex(update.safe)
                    << "\",\"finalized\":\"" << hex(update.finalized) << "\",\"removed\":" << removed
-                   << ",\"retained\":" << store.size() << ",\"availability\":\"assumed\""
-                   << ",\"execution_mode\":\"" << (execute ? "engine" : "assumed")
+                   << ",\"retained\":" << store.size();
+            output << ",\"confirmed\":\"" << hex(confirmed) << "\"";
+            if (kzg)
+                output << ",\"availability\":\"verified\",\"verified_columns\":" << verified_columns;
+            else
+                output << ",\"availability\":\"assumed\"";
+            output << ",\"execution_mode\":\"" << (execute ? "engine" : "assumed")
                    << "\",\"verified\":" << std::boolalpha << last << "}\n";
             continue;
         }
@@ -273,12 +312,24 @@ void replay(const Args &a) {
             // vote targets. A replay must validate each supplied signature.
             ensure(!store.contains(hash_tree_root(s, block.message)), "duplicate beacon block");
             ensure(store.size() < capacity, "retained state limit exceeded");
-            store.block(block, true, validate);
+            // Izar carries only a bid here. The envelope is the sole route to the Engine.
+            store.block(block, true, {});
         } else if (op == "envelope") {
             auto envelope = decode<SignedExecutionPayloadEnvelope>(s, raw);
-            ensure(envelopes.insert(envelope.message.beacon_block_root).second,
-                   "duplicate execution envelope");
-            store.envelope(envelope, true, validate);
+            const auto id = envelope.message.beacon_block_root;
+            ensure(envelopes.insert(id).second, "duplicate execution envelope");
+            // ForkChoice authenticates the envelope before this synchronous callback.
+            // Look up this branch's bid only here, never across a prune operation.
+            store.envelope(envelope, true, [&, id](const Spec &fork, const NewPayloadRequest &request) {
+                ensure(execution_hash(fork, request) == request.execution_payload.block_hash,
+                       "execution block hash mismatch");
+                if (kzg)
+                    verified_columns +=
+                        check_columns(fork, id, store.state(id), a.column_dir, *kzg, remaining);
+                if (execute)
+                    execute(fork, request);
+                return Verdict{Verdict::Valid};
+            });
         } else if (op == "attestation") {
             store.attest(decode<Attestation>(s, raw));
         } else if (op == "payload_vote") {

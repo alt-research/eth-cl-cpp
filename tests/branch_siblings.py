@@ -26,18 +26,18 @@ def root(raw):
 
 
 def commitments(blocks, envelopes, roots):
-    # Decode execution hashes from signed envelopes independently of the
-    # fork-choice path. The anchor's parent supplies both finality labels.
-    execution = {}
+    # The head can select its own payload, but the safe label comes from
+    # the confirmed block's bid parent. Index the latter by beacon root.
+    execution, parents = {}, {}
+    previous = None
     for slot in PAYLOADS:
         raw = envelopes[slot].read_bytes()
         message = raw[offset(raw):]
         header = message[offset(message):offset(message) + 540]
         require(root(message[16:48]) == roots[slot] and
                 int.from_bytes(header[532:540], "little") == slot, f"wrong envelope {slot}")
-        if slot == 8096:
-            final = previous = root(header[:32])
-        require(root(header[:32]) == previous, f"disconnected execution chain at {slot}")
+        parent = parents[roots[slot]] = root(header[:32])
+        require(previous is None or parent == previous, f"disconnected execution chain at {slot}")
         execution[slot] = previous = root(header[472:504])
 
     # 8115 has no envelope. Its signed Izar bid follows the fixed VRF
@@ -50,8 +50,8 @@ def commitments(blocks, envelopes, roots):
     require(root(bid[32:64]) == roots[8113] and
             root(bid[:32]) == execution[8113] == EXECUTION_8113 and
             root(bid[64:96]) != execution[8113], "wrong signed sibling bid")
-    execution[8115] = root(bid[:32])
-    return execution, final
+    execution[8115] = parents[SIBLING] = root(bid[:32])
+    return execution, parents
 
 
 def run(args, tmp):
@@ -62,7 +62,12 @@ def run(args, tmp):
     blocks = {s: files[BLOCKS + roots[s]] for s in SLOTS}
     envelopes = {s: files[ENVELOPES + roots[s]] for s in PAYLOADS}
     states = {8096: ANCHOR, **{s: m["state_root"] for s, m in messages.items()}}
-    execution, final = commitments(blocks, envelopes, roots)
+    execution, parents = commitments(blocks, envelopes, roots)
+    # Follow the parent links in the captured signed headers. Neither sibling
+    # can confirm the other, and 8115 is absent from 8116's ancestry.
+    ancestry = {ANCHOR_BLOCK: {ANCHOR_BLOCK}}
+    for slot in SLOTS:
+        ancestry[roots[slot]] = ancestry[messages[slot]["parent_root"]] | {roots[slot]}
     checkpoint, events = cache / "check-8096.ssz", tmp / "observations"
     proof = ["--anchor-state-root", ANCHOR, "--anchor-block", anchor]
 
@@ -109,10 +114,12 @@ def run(args, tmp):
             require(row["index"] == int(head < slot and head != 8115) and
                     row["target_epoch"] == slot // 32 and row["target_root"] == roots[slot // 32 * 32],
                     f"wrong attestation at {slot}")
+            require(row["confirmed"] in ancestry[row["head"]] and
+                    row["safe"] == parents[row["confirmed"]], f"wrong confirmation at {slot}: {row}")
             require(row["verified"] is (slot == 8128) and row["removed"] == 0 and
                     row["retained"] == slot - 8095 - int(unseen) and row["finalized_epoch"] == 253 and
                     row["availability"] == row["execution_mode"] == "assumed" and
-                    row["safe"] == row["finalized"] == final, f"wrong retained history at {slot}: {row}")
+                    row["finalized"] == parents[ANCHOR_BLOCK], f"wrong retained history at {slot}: {row}")
         require(rows[0]["head"] == ANCHOR_BLOCK and rows[-1]["head"] == HEAD and
                 rows[-1]["state"] == STATE and rows[-1]["retained"] == 33, "wrong terminal branch")
         if delayed:

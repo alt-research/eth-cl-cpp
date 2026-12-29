@@ -51,8 +51,19 @@ usize ForkChoice::prune() {
     // back. A pending verdict on the anchor's own payload can also need
     // its predecessor when the Engine names the last valid execution hash.
     const auto inherited = prior_payload(base);
-    if (entries[base].optimistic || (inherited != none && entries[inherited].optimistic))
+    if (entries[base].invalid || entries[base].optimistic)
         return 0;
+    if (inherited != none) {
+        const auto &p = entries[inherited];
+        if (p.optimistic || p.invalid || p.bad_payload || !p.payload)
+            return 0;
+        // Once p is discarded, this pair is the only witness of its
+        // validated execution ancestry through Empty branches.
+        const auto &e = entries[base];
+        if (split() && (!p.payload_time || p.payload_time != e.inherited_time ||
+                        p.execution != e.execution_parent || p.execution != e.state.latest_block_hash))
+            return 0;
+    }
 
     // Insertion order is topological. Keep that order so the reverse tally
     // and forward best-child pass can still use the same traversal.
@@ -481,10 +492,20 @@ void ForkChoice::verdict(const Root &r, Verdict answer) {
     if (answer.latest_valid) {
         while (true) {
             auto parent = prior_payload(first);
-            if (parent == none || !entries[parent].optimistic ||
-                entries[parent].execution == *answer.latest_valid) {
-                if (*answer.latest_valid != Root{} &&
-                    (parent == none || entries[parent].execution != *answer.latest_valid))
+            bool matches;
+            if (parent != none)
+                matches = entries[parent].execution == *answer.latest_valid;
+            else {
+                // An Empty branch can share the verified execution parent
+                // retained by prune(). A fresh checkpoint has no inherited time.
+                const auto &e = entries[first], &anchor = entries.front();
+                matches = split() && anchor.inherited_time &&
+                          e.inherited_time == anchor.inherited_time &&
+                          e.execution_parent == anchor.execution_parent &&
+                          e.execution_parent == *answer.latest_valid;
+            }
+            if (parent == none || !entries[parent].optimistic || matches) {
+                if (*answer.latest_valid != Root{} && !matches)
                     first = place;
                 break;
             }
@@ -647,6 +668,12 @@ Tip ForkChoice::head() {
     return {entries[i].root, Branch(kind), weight(i, kind)};
 }
 ForkchoiceUpdate ForkChoice::execution_update() {
+    return execution_update_impl(false);
+}
+ForkchoiceUpdate ForkChoice::confirmed_execution_update() {
+    return execution_update_impl(true);
+}
+ForkchoiceUpdate ForkChoice::execution_update_impl(bool confirmed) {
     const auto i = best(), kind = status(i);
     const auto &selected = entries[i];
     ensure(spec.has(Fork::Bellatrix) && scores[i].viable[kind] && selected.root != Root{},
@@ -675,8 +702,25 @@ ForkchoiceUpdate ForkChoice::execution_update() {
     // In particular, EL genesis may have preceded beacon genesis. A trusted
     // ePBS checkpoint alone cannot establish the previous payload's time.
     ensure(time.has_value(), "unknown execution payload timestamp");
+    // Keep Bellatrix's zero finalized label until post-genesis finality,
+    // even when a genesis ePBS bid already commits to a safe EL parent.
     const auto final = finalized_.epoch ? checked_hash(find(finalized_.root), !split()) : Root{};
-    return {hash, final, final, *time};
+    if (!confirmed)
+        return {hash, final, final, *time};
+    ensure(observed_tip && *observed_tip == std::pair{slot(), Branch(kind)} &&
+               confirmation_.current_head == selected.root,
+           "stale fork-choice observation");
+    const auto at = find(confirmation_.confirmed);
+    const auto &safe = entries[at];
+    ensure(ancestor(i, safe.slot) == at && descends(at, finalized_),
+           "confirmed root outside finalized head ancestry");
+    // The genesis beacon block may carry a zero execution commitment. In
+    // ePBS the safe commitment is the bid's parent, even for a Full head.
+    const auto commitment = split() ? safe.execution_parent : safe.execution;
+    ensure(confirmation_.safe == commitment &&
+               ((!safe.slot && commitment == Root{}) || checked_hash(at, !split()) == commitment),
+           "unavailable confirmed execution commitment");
+    return {hash, commitment, final, *time};
 }
 AttestationData ForkChoice::attestation_data() {
     const auto current = slot(), target_epoch = epoch(current), boundary = first(target_epoch);

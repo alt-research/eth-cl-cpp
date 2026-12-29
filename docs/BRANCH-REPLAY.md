@@ -30,14 +30,20 @@ Each line has a decimal receipt slot, milliseconds into the slot, and an operati
 | `slashing` | Attester slashing |
 | `observe` | No file. Record selected head, unsigned vote and execution labels |
 
-The log accepts at most 8 MiB, 65,536 events, 4,096 bytes per line, 8,192 consecutive Izar slots and 1 GiB of decoded event inputs. The initial state is limited to 128 MiB. The retained entry limit is the lesser of 256 and 2 GiB divided by the uncompressed initial state size. This estimate cannot bound process RSS. An observation that lacks a selected execution payload timestamp fails, including when the only available hash is from EL genesis.
+The log accepts at most 8 MiB, 65,536 events, 4,096 bytes per line and 8,192 consecutive Izar slots. Decoded event inputs and column responses share a 1 GiB budget. The initial state is limited to 128 MiB. The retained entry limit is the lesser of 256 and 2 GiB divided by the uncompressed initial state size. This estimate cannot bound process RSS. An observation that lacks a selected execution payload timestamp fails, including when the only available hash is from EL genesis.
 
 ## Trust and output
 
-* All runs require `--assume-available`. The runner has no sidecar acquisition or availability check.
-* With `--assume-valid`, it checks execution block hashes and skips execution. To validate execution, replace that option with `--engine http://127.0.0.1:PORT --jwt FILE` for an isolated Engine with the required parent history. The runner can send payloads before the final comparison. A failed replay can leave noncanonical payloads in the execution database. It sends a single fork-choice update only after matching both trusted terminal roots.
+* Choose `--assume-available` to skip availability checks or supply `--require-columns SETUP --column-dir DIR` to verify saved sidecars before submitting each payload. The runner performs no network sampling.
+* With `--assume-valid`, the runner checks execution block hashes and skips execution. To validate execution, replace that option with `--engine http://127.0.0.1:PORT --jwt FILE` for an isolated Engine with the required parent history. Add `--bogota-time SEC` to activate V6 payload submission at the specified Unix timestamp. The runner can send payloads before the final comparison. A failed replay can leave noncanonical payloads in the execution database. It sends a single fork-choice update only after matching both trusted terminal roots.
 * Successful output is one JSON object per observation. The final row alone has `verified` set to true, indicating the trusted target matched. Every row names its execution and availability assumptions. The state commitment belongs to the selected block, even if the receipt slot is later. Same-slot votes have index zero. An older full head can receive index one.
-* On the execution side, a full branch selects its payload. An empty branch selects its inherited payload. Both safety labels use the execution parent of the finalized ePBS checkpoint. Epoch zero uses neutral safety labels. The fast-confirmation observation does not advance the Engine's safe hash.
+* A full branch selects its payload. An empty branch selects its inherited payload. The `confirmed` field identifies the beacon block selected by [fast confirmation](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/gloas/fast-confirmation.md). The [safe execution hash](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/gloas/fork-choice.md) comes from the parent hash in that block's signed bid. The finalized execution hash comes from the bid at the finalized checkpoint, with zero used before post-genesis finality.
+
+`ForkChoice::confirmed_execution_update()` requires a matching observation for the current slot, head and branch. It rejects a confirmed root outside the selected ancestry and unresolved execution dependencies. Callers without per-slot observations can still use `execution_update()` for conservative labels based on finality.
+
+## Saved column format
+
+For each delivered envelope whose signed bid contains blob commitments, save a single uncompressed Beacon API SSZ list as `DIR/0x<lowercase-beacon-block-root>.ssz`. Include exactly one sidecar per index from 0 through 63, in any order. Each response is limited to 64 MiB. A missing, repeated, misbound or invalid sidecar aborts replay. No file is needed for a skipped bid or an envelope with no blobs. In checked mode `availability` is `verified` and `verified_columns` counts verified sidecars across all delivered envelopes, including competing branches.
 
 ## Offline tests
 
@@ -48,4 +54,16 @@ python3 -B tests/branch_siblings.py build/beacon-forks --cache build/peer-siblin
   --anchor-block build/peer-siblings/blocks/8096.ssz
 ```
 
-The genesis test checks each observation through slot 192, including the missing bid envelope at 133. The paired test restarts a disposable eth-cpp database and checks all 176 canonical execution hashes, parents, state roots and gas usage. The terminal safe and finalized heights are both 117. The sibling test exercises both arrival orders for the two signed children of slot 8113.
+The genesis test checks each observation through slot 192, including the missing bid envelope at 133. The paired test restarts a disposable eth-cpp database and checks all 176 canonical execution hashes, parents, state roots and gas usage. The last observation confirmed the beacon block at slot 190. Execution reached height 176 with safe height 173 and finalized height 117. The sibling test exercises both arrival orders for the two signed children of slot 8113.
+
+For the [Orb 8384–8415 capture](ORBIT.md#checking-orb-columns-from-slot-8384-through-8415), reuse `config`, `state` and `fixture` from the capture instructions. Fetch the anchor block by root once. The test checks its SHA-256 digest before replay.
+
+```sh
+root=0x61c17f63b23d3acc5d0b284682315cf44ad38c9d9d6f3567f8b2227f32501956
+curl -fsS -H 'Accept: application/octet-stream' -o build/anchor-8384.ssz \
+  "https://beacon.orb-devnet-1.ethpandaops.io/eth/v2/beacon/blocks/$root"
+python3 -B tests/branch_columns.py build/beacon-forks --config "$config" --state "$state" \
+  --anchor-block build/anchor-8384.ssz --fixture "$fixture" --setup .deps/c-kzg/src/trusted_setup.txt
+```
+
+Append `--execution "$el" --genesis "$genesis" --seed build/orb-seed/chain.sqlite` to run against a temporary copy of the closed eth-cpp seed at height 7946. With an incorrect terminal proof the Engine received 29 payloads and no fork-choice update. The valid replay checked 1,792 sidecars for 217 blobs, submitted 30 payloads and sent one update. After restart the latest, safe and finalized heights were 7976, 7973 and 7946. This test anchors finality at slot 8384.

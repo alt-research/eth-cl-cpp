@@ -6,6 +6,8 @@ The algorithm follows the [pinned Rattle store](../tools/references.tsv) in `cra
 
 A pending verdict for the finalized block or the execution payload it builds on defers pruning. The inherited payload can be several ancestors back across empty ePBS branches. Pruning also waits when a required justification, newer unrealized checkpoint or live confirmation observation would be lost. Older observations superseded by finality can move to the finalized checkpoint. An obsolete confirmed block moves with its safe execution hash.
 
+Before removing a validated ePBS predecessor, the store compares its execution hash and timestamp with the values inherited by the new anchor. These values let the store recognize that predecessor as the Engine's latest valid hash even across a sequence of empty branches. A fresh checkpoint without a known predecessor timestamp cannot make this inference.
+
 This is an in-memory operation. Each retained entry still owns its snapshot. There is no hard memory bound during stalled finality, on a large set of recent branches or while prerequisites for pruning are missing. Other stores, including the historical archive, are independent.
 
 ## Reproduce the checks

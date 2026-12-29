@@ -16,6 +16,115 @@ struct PruneFixture {
         return std::tie(c.previous, c.current, c.greatest, c.previous_head, c.current_head, c.confirmed,
                         c.safe);
     }
+    static void reject_update(ForkChoice &store, std::string_view reason, bool confirmed = true) {
+        try {
+            if (confirmed)
+                store.confirmed_execution_update();
+            else
+                store.execution_update();
+        } catch (const Invalid &e) {
+            ensure(e.what() == reason, "unexpected execution update rejection");
+            return;
+        }
+        throw Invalid("accepted unusable execution update");
+    }
+    static void labels(ForkChoice &store, std::optional<Root> safe) {
+        const auto tip = store.head();
+        const auto i = store.find(tip.root);
+        if (!store.entries.at(i).slot)
+            return; // The genesis anchor itself has no envelope.
+        const bool own = !store.split() || tip.status == Branch::Full;
+        const auto payload = own ? i : store.prior_payload(i);
+        if (payload == ForkChoice::none) {
+            // The skip-slots timelines never import a single ePBS envelope.
+            reject_update(store, "unknown execution payload timestamp", false);
+            return;
+        }
+        const auto &p = store.entries.at(payload);
+        const auto time = add(store.genesis_ms(), multiply(p.slot, store.spec.slot_duration_ms)) / 1000;
+        const auto &anchor = store.state(store.finalized().root);
+        const auto final = !store.finalized().epoch ? Root{}
+                           : store.split() ? anchor.latest_execution_payload_bid.parent_block_hash
+                                           : anchor.latest_execution_payload_header.block_hash;
+        auto check = [&](const ForkchoiceUpdate &u, const Root &expected) {
+            ensure(u.head == p.execution && u.timestamp == time && u.safe == expected &&
+                       u.finalized == final,
+                   "wrong execution labels or timestamp");
+        };
+        check(store.execution_update(), final);
+        if (safe)
+            check(store.confirmed_execution_update(), *safe);
+    }
+    static void confirmation_probes(ForkChoice copy) {
+        auto &c = copy.confirmation_;
+        const auto observed = c;
+        const auto head = copy.find(c.current_head);
+        const auto parent = copy.entries.at(head).parent;
+        const auto &p = copy.entries.at(parent);
+        c.confirmed = p.root;
+        c.safe = copy.split() ? p.execution_parent : p.execution;
+        auto &dependency = copy.entries.at(copy.split() ? copy.prior_payload(parent) : parent);
+        dependency.optimistic = true;
+        reject_update(copy, "optimistic execution dependency");
+        dependency.optimistic = false;
+        labels(copy, c.safe);
+
+        // A retained sibling with the same execution commitment is not a
+        // confirmed ancestor of the selected beacon head.
+        auto sibling = p;
+        sibling.root = {};
+        sibling.root.back() = 1;
+        c.confirmed = sibling.root;
+        ensure(copy.index.emplace(sibling.root, copy.size()).second, "duplicate sibling");
+        copy.entries.push_back(std::move(sibling));
+        copy.dirty = true;
+        reject_update(copy, "confirmed root outside finalized head ancestry");
+        c = observed;
+        if (copy.split()) {
+            // Same slot and beacon root, but the selected envelope changed.
+            auto &e = copy.entries.at(head);
+            e.optimistic = true;
+            copy.verdict(e.root, {Verdict::Rejected});
+            ensure(copy.head().root == c.current_head && copy.head().status == Branch::Empty,
+                   "rejected envelope discarded empty branch");
+            labels(copy, std::nullopt);
+            reject_update(copy, "stale fork-choice observation");
+        }
+    }
+    static void rejected_chain(ForkChoice copy) {
+        // Model two optimistic envelopes on the Empty side of the checkpoint.
+        // The last validated payload lies immediately before the cut.
+        const auto base = copy.find(copy.finalized().root);
+        const auto &anchor = copy.entries.at(base);
+        auto &first = copy.entries.at(base + 1), &child = copy.entries.at(base + 2);
+        ensure(first.parent == base && child.parent == base + 1 && child.kind == usize(Branch::Full) &&
+                   anchor.inherited_time,
+               "expected consecutive payloads");
+        first.kind = usize(Branch::Empty);
+        first.state.latest_execution_payload_bid.parent_block_hash = first.state.latest_block_hash =
+            first.execution_parent = anchor.execution_parent;
+        first.inherited_time = anchor.inherited_time;
+        first.optimistic = child.optimistic = true;
+        auto check = [&](ForkChoice &store, const Root &latest, bool known) {
+            store.verdict(child.root, {Verdict::Rejected, latest});
+            const auto &p = store.entries.at(store.find(first.root));
+            const auto &q = store.entries.at(store.find(child.root));
+            ensure(p.bad_payload == known && p.optimistic != known && !p.invalid && q.bad_payload &&
+                       q.invalid == known,
+                   "wrong optimistic chain invalidation");
+        };
+        auto compact = copy;
+        compact.entries.at(base).inherited_time.reset();
+        ensure(!compact.prune(), "discarded execution parent without timestamp");
+        compact.entries.at(base).inherited_time = anchor.inherited_time;
+        ensure(compact.prune() > 0, "failed to compact optimistic branch");
+        auto unknown = compact;
+        auto unrelated = anchor.execution_parent;
+        unrelated[0] ^= 1;
+        check(unknown, unrelated, false);
+        check(compact, anchor.execution_parent, true);
+        check(copy, anchor.execution_parent, true);
+    }
     static void dropped_vote(ForkChoice &original, const Attestation &vote) {
         Shared cache;
         Step step(original.spec, original.checkpoint(vote.data.target), cache);
@@ -60,6 +169,8 @@ struct PruneFixture {
         auto copy = original;
         const auto base = original.find(original.finalized().root);
         const auto &anchor = original.entries.at(base);
+        const auto safe = last ? std::optional(original.confirmation_.safe) : std::nullopt;
+        labels(original, safe);
         auto kept = [&](usize i) { return original.ancestor(i, anchor.slot) == base; };
         for (auto i : {base, original.prior_payload(base)}) {
             if (i == ForkChoice::none)
@@ -67,6 +178,8 @@ struct PruneFixture {
             copy.entries.at(i).optimistic = true;
             ensure(copy.prune() == 0 && copy.size() == original.size() && copy.optimistic(anchor.root),
                    "pruned unresolved execution dependency");
+            if (last && i == (copy.split() ? copy.prior_payload(base) : base))
+                reject_update(copy, "optimistic execution dependency");
             copy.entries.at(i).optimistic = false;
         }
         const auto removed = copy.prune();
@@ -77,6 +190,7 @@ struct PruneFixture {
                    copy.boost_root() == original.boost_root() && copy.time_ms() == original.time_ms() &&
                    copy.finalized() == original.finalized() && copy.justified() == original.justified(),
                "prune changed fork choice");
+        labels(copy, safe);
         for (const auto &[root, i] : original.index) {
             ensure(copy.contains(root) == kept(i), "incorrect finalized subtree");
             if (!kept(i))
@@ -106,12 +220,17 @@ struct PruneFixture {
         if (last) {
             ensure(observation(copy.confirmation_) == observation(original.confirmation_),
                    "changed live confirmation");
+            confirmation_probes(copy);
+            if (copy.split())
+                rejected_chain(original);
             dropped_vote(original, *last);
             auto time = add(original.time_ms(), original.spec.slot_duration_ms);
             original.tick(time);
             copy.tick(time);
+            reject_update(copy, "stale fork-choice observation");
             ensure(observation(copy.confirm_slot()) == observation(original.confirm_slot()),
                    "confirmation diverged on next slot");
+            labels(copy, original.confirmation_.safe);
         } else {
             const auto &c = copy.confirmation_;
             ensure(c.confirmed == anchor.root &&
@@ -393,9 +512,12 @@ void spec_case(Spec s, const fs::path &dir, bool check_attestations, bool prune 
             throw std::runtime_error("unknown action " + row.begin().key());
         };
         try {
-            if (row.contains("checks"))
-                check(store, row.at("checks"), attestation_spec);
-            else {
+            if (row.contains("checks")) {
+                const auto &checks = row.at("checks");
+                check(store, checks, attestation_spec);
+                if (prune && checks.contains("safe_execution_block_hash"))
+                    PruneFixture::labels(store, fixed(checks.at("safe_execution_block_hash")));
+            } else {
                 const bool expect = !row.contains("valid") || row.at("valid") == "true";
                 bool accepted = true;
                 try {

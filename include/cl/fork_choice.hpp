@@ -60,6 +60,7 @@ class ForkChoice {
     };
     Spec spec;
     Confirmation confirmation_;
+    std::optional<std::pair<u64, Branch>> observed_tip;
     std::map<Root, PowBlock> work;
     void merge(const BeaconBlock &) const;
     std::map<Root, usize> index;
@@ -92,6 +93,7 @@ class ForkChoice {
     bool equivocation(usize, bool timely_only = false) const;
     usize status(usize) const;
     usize best();
+    ForkchoiceUpdate execution_update_impl(bool confirmed);
     u64 weight(usize, usize) const;
     void remember(const Root &, const BeaconBlock &, BeaconState &&, usize, usize, bool);
 
@@ -129,6 +131,9 @@ class ForkChoice {
     // Select the execution payload of head(). Throws Invalid if its verdict
     // or timestamp is unavailable. Both safety labels use consensus finality.
     ForkchoiceUpdate execution_update();
+    // Call immediately after confirm_slot() on a per-slot timeline. The
+    // safe label uses the confirmed block, which must remain on this head.
+    ForkchoiceUpdate confirmed_execution_update();
     // Unsigned data for the store's current slot, Electra and later.
     AttestationData attestation_data();
     const Confirmation &confirm_slot();

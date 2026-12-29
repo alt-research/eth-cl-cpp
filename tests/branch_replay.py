@@ -27,7 +27,7 @@ def root(raw):
 def fixture(cache, blocks):
     # Each signed child supplies its parent's beacon root, including the
     # empty bid at 133. Independently pin the terminal block and post-state.
-    heads, states = {192: HEAD}, {}
+    heads, states, parents = {192: HEAD}, {}, {0: EL_GENESIS}
     previous = 0
     for slot, path in zip(SLOTS, blocks):
         raw = path.read_bytes()
@@ -36,6 +36,14 @@ def fixture(cache, blocks):
         require(number(header[:8]) == slot, f"wrong block at {slot}")
         heads[previous] = root(header[16:48])
         states[slot] = root(header[48:80])
+        # Gloas fast confirmation uses the parent execution hash of the
+        # confirmed bid. Decode it even for the skipped payload at 133.
+        message = raw[start:]
+        body = message[number(message[80:84]):]
+        pos = 33 * 40 + 32 + 3 * 4  # VRF proof, graffiti, three SSZ offsets
+        signed = body[number(body[pos:pos + 4]):]
+        bid = signed[number(signed[:4]):]
+        parents[slot] = root(bid[:32])
         previous = slot
     require(states[192] == STATE, "wrong terminal Orb state")
 
@@ -81,22 +89,27 @@ def fixture(cache, blocks):
         retained -= cut
         removed = floor
         # The finalized ePBS checkpoint commits to the parent execution hash.
-        safe = canonical[PAYLOADS.index(boundary)][1] if final else ZERO
+        finalized = canonical[PAYLOADS.index(boundary)][1] if final else ZERO
         expected.append(dict(slot=slot, head_slot=head, head=heads[head], state=states[head],
                              branch="empty" if head == 133 else "full", index=int(head != slot),
                              source_epoch=source, target_epoch=epoch, target_root=heads[32 * epoch],
-                             finalized_epoch=final, execution=execution[payload], safe=safe,
-                             finalized=safe, removed=cut, retained=retained, verified=slot == 192))
-    require(removed == 118 and retained == 60 and expected[-1]["safe"] == canonical[116][0],
+                             finalized_epoch=final, execution=execution[payload],
+                             finalized=finalized, removed=cut, retained=retained, verified=slot == 192))
+    require(removed == 118 and retained == 60 and expected[-1]["finalized"] == canonical[116][0] and
+            parents[190] == canonical[172][0],
             "wrong Orb pruning or finality fixture")
-    return events, expected, canonical
+    return events, expected, canonical, {heads[s]: (s, parent) for s, parent in parents.items()}
 
 
 def run(args, tmp):
     cache = args.cache.resolve()
     config, genesis, blocks = capture(cache, True)
-    events, expected, canonical = fixture(cache, blocks)
+    events, expected, canonical, commitments = fixture(cache, blocks)
     path = tmp / "events"
+
+    # Regression samples for this fixed receipt schedule. Official
+    # fast-confirmation timelines check the underlying algorithm.
+    samples = {1: 0, 32: 30, 64: 62, 96: 93, 128: 125, 133: 125, 134: 130, 160: 157, 192: 190}
 
     def invoke(lines, end=1, *, flags=ASSUME, block=None, state=None, anchor=GENESIS, omit=None, error=None):
         goal = expected[end - 1]
@@ -118,7 +131,15 @@ def run(args, tmp):
         require(len(rows) == end, f"expected {end} observations, got {len(rows)}")
         for slot, line in enumerate(rows, 1):
             row = json.loads(line)
+            confirmed = row["confirmed"]
+            at, safe = commitments[confirmed]
+            observation = expected[slot - 1]
+            require(observation["finalized_epoch"] * 32 <= at <= observation["head_slot"],
+                    f"confirmation outside retained ancestry at {slot}")
+            if slot in samples:
+                require(at == samples[slot], f"unexpected confirmed block at {slot}")
             want = dict(expected[slot - 1], verified=slot == end, availability="assumed",
+                        confirmed=confirmed, safe=safe,
                         execution_mode="engine" if "--engine" in flags else "assumed")
             require(row == want and all(type(row[k]) is type(v) for k, v in want.items()),
                     f"observation {slot} differs: {row!r}, expected {want!r}")
@@ -191,7 +212,7 @@ def run(args, tmp):
     database = tmp / "database"
 
     def labels(read):
-        for name, height in (("latest", 176), ("safe", 117), ("finalized", 117)):
+        for name, height in (("latest", 176), ("safe", 173), ("finalized", 117)):
             value = read(name)
             require((int(value["number"], 16), value["hash"]) == (height, canonical[height - 1][0]),
                     f"wrong Engine {name}")
@@ -212,7 +233,7 @@ def run(args, tmp):
             value = read(hex(height))
             require((value["hash"], value["parentHash"], value["stateRoot"], int(value["gasUsed"], 16)) == want,
                     f"wrong persisted canonical block {height}")
-    print("Restarted eth-cpp and verified all 176 canonical blocks, safe and finalized at 117")
+    print("Restarted eth-cpp and verified all 176 canonical blocks, safe at 173 and finalized at 117")
 
 
 if __name__ == "__main__":
