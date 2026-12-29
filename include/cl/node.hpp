@@ -30,7 +30,10 @@ class Chain {
     Shared cache;
     const Options &opts;
     bool usable = true;
-    bool needs_envelope = false;
+    // Only the HTTP follower may checkpoint a bid without its envelope.
+    // A later child can require it, including after restarting from the SSZ.
+    enum class Envelope { None, Pending, Deferred };
+    Envelope envelope = Envelope::None;
     // Keep checkpoint candidates for one historical window. A checkpoint
     // from before our anchor may have an unknown execution ancestor.
     std::deque<std::pair<Root, Root>> checkpoints;

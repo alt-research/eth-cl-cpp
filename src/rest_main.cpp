@@ -52,6 +52,10 @@ string lower(string_view s) {
     return t;
 }
 
+constexpr string_view attester_route = "/eth/v1/validator/duties/attester/";
+constexpr string_view proposer_route = "/eth/v1/validator/duties/proposer/";
+constexpr string_view proposer_v2_route = "/eth/v2/validator/duties/proposer/";
+
 struct Request {
     string_view path, query;
     string accept;
@@ -91,6 +95,7 @@ struct Response {
     string body;
     const Buffer *ssz = nullptr;
     string version;
+    bool post_only = false;
     static Response json(const Json &value, unsigned code = 200) {
         Response r;
         r.status = code;
@@ -137,6 +142,12 @@ struct Snapshot {
     Checkpoint finalized, justified;
     bool optimistic;
     Json genesis, fork, finality, header_data;
+    // One reverse lookup per validator. Zero denotes no assignment this epoch.
+    std::vector<u32> duty_positions;
+    std::vector<u64> committee_starts;
+    u64 committees_per_slot = 0;
+    Root attester_anchor, proposer_anchor;
+    Json proposers = Json::array();
     Snapshot(Spec s, const fs::path &path, const Root &expected, const fs::path &block_path)
         : spec(s), state_bytes(read_file(path)) {
         auto state = load_state(spec, state_bytes);
@@ -165,11 +176,102 @@ struct Snapshot {
         // A state alone contains the unsigned header. Never invent the signature.
         if (!block_path.empty())
             load_block(state, block_path);
-        if (!spec.has(Fork::Izar)) {
-            validators = std::move(state.validators);
+        index_duties(state);
+        validators = std::move(state.validators);
+        if (!spec.has(Fork::Izar))
             balances = std::move(state.balances);
-        }
         mixes = std::move(state.randao_mixes);
+    }
+    string public_key(const Validator &v) const {
+        return spec.has(Fork::Izar) ? hex(v.pq().pq_pubkey) : hex(v.pubkey);
+    }
+    void index_duties(BeaconState &state) {
+        Shared cache;
+        Step step(spec, state, cache);
+        const auto epoch = step.current_epoch(), start = step.start_of(epoch);
+        const auto &cs = step.committees(epoch);
+        // The underflow case in the Beacon API uses the block root, while
+        // the internal shuffle cache uses the genesis validators root.
+        auto before = [&](u64 epoch) {
+            auto boundary = step.start_of(epoch);
+            if (boundary)
+                return step.block_root_at(boundary - 1);
+            return slot ? step.block_root_at(0) : block_root;
+        };
+        attester_anchor = before(saturating_sub(epoch, spec.min_seed_lookahead));
+        proposer_anchor = before(epoch);
+        committees_per_slot = cs.per_slot;
+        ensure(cs.members.size() <= UINT32_MAX, "too many duties");
+        duty_positions.resize(state.validators.size());
+        u64 seen = 0;
+        for (u64 i = 0; i < spec.slots_per_epoch; ++i) {
+            auto current = add(start, i);
+            auto id = step.proposer_at(current);
+            proposers.push_back({{"slot", to_string(current)},
+                                 {"validator_index", to_string(id)},
+                                 {"pubkey", public_key(step.validator(id))}});
+            for (u64 j = 0; j < cs.per_slot; ++j) {
+                committee_starts.push_back(seen);
+                for (auto member : cs.get(spec, current, j)) {
+                    ensure(member < duty_positions.size() && !duty_positions[member],
+                           "invalid committee assignment");
+                    duty_positions[member] = u32(++seen);
+                }
+            }
+        }
+        committee_starts.push_back(seen);
+        ensure(seen == cs.members.size(), "missing committee assignment");
+    }
+    Response duties(const Root &anchor, const Json &rows) const {
+        return Response::json(
+            {{"dependent_root", hex(anchor)}, {"execution_optimistic", optimistic}, {"data", rows}});
+    }
+    void check_epoch(const Request &req, string_view route) const {
+        ensure(req.query.empty() &&
+                   decimal(req.path.substr(route.size())) == slot / spec.slots_per_epoch,
+               "only the checkpoint epoch is available");
+    }
+    Response attesters(const Request &req, string_view body) const {
+        check_epoch(req, attester_route);
+        if (!req.accepts("application/json"))
+            return Response::error(406, "Request application/json");
+        body = trim(body);
+        // Only a flat array of quoted decimal strings is valid. Reject
+        // nested containers before the general JSON parser sees them.
+        ensure(body.find_first_not_of("0123456789[],\" \t\r\n") == body.npos &&
+                   std::count(body.begin(), body.end(), '[') == 1 &&
+                   std::count(body.begin(), body.end(), ']') == 1,
+               "invalid index array");
+        auto indices = Json::parse(body, nullptr, false);
+        ensure(indices.is_array() && !indices.empty() && indices.size() <= 2048, "invalid index count");
+        std::vector<u64> assigned;
+        for (const auto &entry : indices) {
+            ensure(entry.is_string(), "expected validator index string");
+            const auto &value = entry.get_ref<const string &>();
+            auto id = decimal(value);
+            ensure(id < validators.size() && to_string(id) == value, "invalid validator index");
+            if (duty_positions[id])
+                assigned.push_back(id);
+        }
+        std::sort(assigned.begin(), assigned.end(),
+                  [&](u64 a, u64 b) { return duty_positions[a] < duty_positions[b]; });
+        assigned.erase(std::unique(assigned.begin(), assigned.end()), assigned.end());
+        auto rows = Json::array();
+        const auto first = slot - slot % spec.slots_per_epoch;
+        for (auto id : assigned) {
+            const auto offset = duty_positions[id] - 1;
+            auto end = std::upper_bound(committee_starts.begin(), committee_starts.end(), offset);
+            auto group = usize(end - committee_starts.begin() - 1);
+            auto begin = committee_starts[group];
+            rows.push_back({{"pubkey", public_key(validators[id])},
+                            {"validator_index", to_string(id)},
+                            {"committee_index", to_string(group % committees_per_slot)},
+                            {"committee_length", to_string(*end - begin)},
+                            {"committees_at_slot", to_string(committees_per_slot)},
+                            {"validator_committee_index", to_string(offset - begin)},
+                            {"slot", to_string(first + group / committees_per_slot)}});
+        }
+        return duties(attester_anchor, rows);
     }
     void load_block(BeaconState &state, const fs::path &block_path) {
         ensure(header.slot == slot && slot != 0,
@@ -286,6 +388,12 @@ struct Snapshot {
         }
         if (!req.accepts("application/json"))
             return Response::error(406, "Request application/json");
+        for (auto route : {proposer_route, proposer_v2_route}) {
+            if (path.starts_with(route)) {
+                check_epoch(req, route);
+                return duties(route == proposer_route ? proposer_anchor : attester_anchor, proposers);
+            }
+        }
         if (path == "/eth/v1/node/version")
             return Response::json({{"data", {{"version", "eth-cl-cpp/0.1.0 (checkpoint)"}}}});
         if (path == "/eth/v1/node/syncing") {
@@ -418,6 +526,10 @@ string_view reason(unsigned status) {
         return "Not Acceptable";
     case 408:
         return "Request Timeout";
+    case 413:
+        return "Content Too Large";
+    case 415:
+        return "Unsupported Media Type";
     case 431:
         return "Request Header Fields Too Large";
     case 500:
@@ -438,7 +550,7 @@ void reply(int fd, const Response &r, bool head) {
     if (r.status != 204 && r.status != 304)
         headers += "Content-Length: " + to_string(body.size()) + "\r\n";
     if (r.status == 405)
-        headers += "Allow: GET, HEAD\r\n";
+        headers += r.post_only ? "Allow: POST\r\n" : "Allow: GET, HEAD\r\n";
     if (r.ssz)
         headers +=
             "Content-Type: application/octet-stream\r\nEth-Consensus-Version: " + r.version + "\r\n";
@@ -449,11 +561,11 @@ void reply(int fd, const Response &r, bool head) {
         send_all(fd, body);
 }
 Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
-    // Read one bounded, bodyless request. There is no keepalive or pipelining.
+    // Read one bounded request. There is no keepalive or pipelining.
     std::array<char, 16384> input{};
     string_view raw;
     auto end = Clock::now() + std::chrono::seconds(5);
-    while (!raw.ends_with("\r\n\r\n")) {
+    while (raw.find("\r\n\r\n") == raw.npos) {
         if (raw.size() == input.size())
             return Response::error(431, "Headers too large");
         if (Clock::now() >= end)
@@ -465,11 +577,12 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
             return Response::error(408, "No complete request");
         raw = string_view(input.data(), raw.size() + usize(n));
     }
+    auto end_headers = raw.find("\r\n\r\n") + 4;
+    auto initial = raw.substr(end_headers);
+    raw = raw.substr(0, end_headers);
     auto first = split(raw, "\r\n");
     auto method = split(first, " ");
     head = method == "HEAD";
-    if (method != "GET" && !head)
-        return Response::error(405, "Read-only service");
     auto target = split(first, " ");
     ensure((first == "HTTP/1.1" || first == "HTTP/1.0") && target.starts_with("/") &&
                target.find_first_of("\r\n\t#") == target.npos,
@@ -478,7 +591,15 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
     req.path = split(target, "?");
     req.query = target;
     ensure(req.path.find("//") == req.path.npos, "empty path component");
-    bool host = false, length = false;
+    const bool attesters = req.path.starts_with(attester_route);
+    if (attesters ? method != "POST" : method != "GET" && !head) {
+        auto error = Response::error(405, "Method not allowed");
+        error.post_only = attesters;
+        return error;
+    }
+    std::optional<u64> length;
+    string_view content_type;
+    bool host = false;
     while (raw != "\r\n") {
         auto line = split(raw, "\r\n");
         auto field = split(line, ":");
@@ -498,13 +619,38 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
                 req.accept += ",";
             req.accept += lower(value);
         } else if (name == "content-length") {
-            ensure(!length && value == "0", "unexpected body");
-            length = true;
+            ensure(!length, "duplicate content length");
+            length = decimal(value);
+        } else if (name == "content-type") {
+            ensure(content_type.empty() && !value.empty(), "invalid content type");
+            content_type = value;
         } else if (name == "transfer-encoding")
             throw Invalid("unexpected body framing");
     }
     ensure(host || first == "HTTP/1.0", "missing host");
-    return snapshot.get(req);
+    if (!attesters) {
+        ensure(!length.value_or(0) && initial.empty(), "unexpected body");
+        return snapshot.get(req);
+    }
+    ensure(length && *length && initial.size() <= *length, "invalid body length");
+    if (*length > 65536)
+        return Response::error(413, "Index list too large");
+    string body(initial);
+    body.resize(*length);
+    auto received = initial.size();
+    while (received < body.size()) {
+        if (Clock::now() >= end)
+            return Response::error(408, "Timeout");
+        auto n = recv(fd, body.data() + received, body.size() - received, 0);
+        if (n < 0 && errno == EINTR)
+            continue;
+        if (n <= 0)
+            return Response::error(408, "Incomplete body");
+        received += usize(n);
+    }
+    if (lower(trim(split(content_type, ";"))) != "application/json")
+        return Response::error(415, "Expected application/json");
+    return snapshot.attesters(req, body);
 }
 
 void worker(int server, const Snapshot &snapshot, u16 port) {

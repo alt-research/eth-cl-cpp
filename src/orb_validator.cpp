@@ -236,6 +236,74 @@ void audit(const Beacon &node, Spec s) {
     (void)compare_duties(node, step, ids, step.current_epoch());
     compare_epoch(node, step);
 }
+// A seat can repeat within a slot. The state API exposes the ordered seats,
+// while the validator API returns one duty per participating validator.
+void audit_ptc(const Beacon &node, Spec s) {
+    node.network(s);
+    auto state = node.head(s);
+    Shared cache;
+    Step step(s, state, cache);
+    auto epoch = step.current_epoch(), start = step.start_of(epoch);
+    auto count = s.slots_per_epoch;
+    ensure(s.ptc_seats() == 32 && s.min_seed_lookahead == 1, "expected Orb PTC parameters");
+
+    // The next epoch's PTC was selected using the current effective balances.
+    // Earlier windows may have been selected before an intervening update.
+    auto next = step.find_ptcs(epoch + 1);
+    ensure(next.size() == count, "bad PTC window length");
+    for (usize i = 0; i < next.size(); ++i)
+        ensure(next[i] == step.ptc(start + count + i), "next PTC window mismatch");
+
+    const auto &cs = step.committees(epoch);
+    std::map<u64, u64> assignments;
+    for (u64 slot = start; slot < start + count; ++slot) {
+        auto &ptc = step.ptc(slot);
+        auto eligible = step.slot_committee(slot);
+        ensure(ptc.size() == s.ptc_seats(), "wrong PTC size");
+        for (u64 id : ptc) {
+            ensure(id < state.validators.size() && std::ranges::find(eligible, id) != eligible.end(),
+                   "ineligible PTC member");
+            auto [entry, inserted] = assignments.emplace(id, slot);
+            ensure(inserted || entry->second == slot, "conflicting PTC slots");
+        }
+    }
+    auto slot = to_string(state.slot);
+    auto seats = node.json("ptc.json", "v1/beacon/states/" + slot + "/ptc?slot=" + slot);
+    auto &row = seats.at("data");
+    auto &ids = row.at("validators");
+    auto &ptc = step.ptc(state.slot);
+    ensure(seats.at("execution_optimistic") == false && number(row.at("slot")) == state.slot &&
+               ids.is_array() && ids.size() == ptc.size(),
+           "unexpected slot PTC");
+    for (usize i = 0; i < ptc.size(); ++i)
+        ensure(number(ids.at(i)) == ptc.at(i), "wrong PTC seat");
+
+    auto candidates = cs.members;
+    std::sort(candidates.begin(), candidates.end());
+    ensure(std::adjacent_find(candidates.begin(), candidates.end()) == candidates.end(),
+           "repeated PTC candidate");
+    J request = J::array();
+    for (auto id : candidates)
+        request.push_back(to_string(id));
+    auto res =
+        node.json("ptc-duties.json", "v1/validator/duties/ptc/" + to_string(epoch), request.dump());
+    auto &rows = res.at("data");
+    ensure(res.at("execution_optimistic") == false && root(res.at("dependent_root")) == cs.decision &&
+               rows.is_array() && rows.size() == assignments.size(),
+           "unexpected PTC duties");
+    for (const auto &d : rows) {
+        auto id = number(d.at("validator_index"));
+        auto match = assignments.find(id);
+        ensure(match != assignments.end() && match->second == number(d.at("slot")) &&
+                   d.at("pubkey") == hex(state.validators.at(id).pq().pq_pubkey),
+               "PTC duty mismatch");
+        assignments.erase(match);
+    }
+    ensure(assignments.empty(), "missing PTC duty");
+    std::cout << "verified PTC epoch " << epoch << " candidates " << candidates.size() << " duties "
+              << rows.size() << " next_epoch_seats " << next.size() * s.ptc_seats() << " slot " << slot
+              << " members " << ids.dump() << std::endl;
+}
 Address address_from(const fs::path &dir) {
     auto value = text(dir / "address");
     if (value.ends_with('\n'))
@@ -446,13 +514,15 @@ void validator(Spec s, const fs::path &home, bool run) {
 } // namespace
 int main(int argc, char **argv) {
     try {
-        ensure(argc >= 3, "expected audit CONFIG [--fixture DIR]");
+        ensure(argc >= 3, "expected audit, ptc or probe CONFIG [--fixture DIR]");
         auto s = read_network(text(argv[2]));
         set_threads(4);
-        if (string(argv[1]) == "audit" || string(argv[1]) == "probe") {
+        const string mode = argv[1];
+        if (mode == "audit" || mode == "probe" || mode == "ptc") {
             ensure(argc == 3 || (argc == 5 && string(argv[3]) == "--fixture"),
                    "invalid audit arguments");
-            auto inspect = string(argv[1]) == "audit" ? audit : probe;
+            auto inspect = mode == "audit" ? audit : mode == "ptc" ? audit_ptc : probe;
+            ensure(argc == 3 || *argv[4], "empty fixture path");
             inspect(Beacon{argc == 5 ? argv[4] : ""}, s);
             return 0;
         }

@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise the local checkpoint server using tests/network.py's Fulu/Gloas capture."""
+import argparse
 import concurrent.futures
 import contextlib
 import hashlib
@@ -9,11 +10,16 @@ import pathlib
 import selectors
 import socket
 import subprocess
-import sys
 import tempfile
 import urllib.parse
 
-build, capture = map(pathlib.Path, sys.argv[1:])
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("build", type=pathlib.Path)
+parser.add_argument("capture", type=pathlib.Path)
+parser.add_argument("orb", type=pathlib.Path, nargs="?", help="public Orb snapshot")
+parser.add_argument("--refs", type=pathlib.Path, help="reference checkouts with minimal vectors")
+args = parser.parse_args()
+build, capture, orb = args.build, args.capture, args.orb
 server = build / "beacon-rest"
 config = capture / "config.yaml"
 start = capture / "states/start.ssz"
@@ -43,10 +49,10 @@ def serve(*args):
             proc.wait(5)
 
 
-def request(path, code=200, method="GET", **headers):
+def request(path, code=200, method="GET", *, payload=None, **headers):
     conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
-        conn.request(method, "/eth/" + path, headers=headers)
+        conn.request(method, "/eth/" + path, body=payload, headers=headers)
         response = conn.getresponse()
         body = response.read()
         assert response.status == code, (path, response.status, body[:150])
@@ -84,6 +90,76 @@ def header_root(h):
     return hexstr(words[0])
 
 
+def attesters(epoch, ids, code=200, **headers):
+    path = f"v1/validator/duties/attester/{epoch}"
+    return request(path, code, "POST", payload=json.dumps(list(map(str, ids))),
+                   **{"Content-Type": "application/json; charset=UTF-8", **headers})[0]
+
+
+def minimal_duties(epoch, raw):
+    start_slot = epoch * 8
+    registry = int.from_bytes(raw[4360:4364], "little")
+
+    def key(index):
+        offset = registry + 121 * int(index)
+        return hexstr(raw[offset:offset + 48])
+
+    def signed_message(slot):
+        ss = (capture / f"blocks/{slot:08}.ssz").read_bytes()
+        return ss[int.from_bytes(ss[:4], "little"):]
+
+    legacy = request(f"v1/validator/duties/proposer/{epoch}")[0]
+    current = request(f"v2/validator/duties/proposer/{epoch}")[0]
+    assert legacy["data"] == current["data"] and len(legacy["data"]) == 8
+    for i, row in enumerate(legacy["data"], start_slot):
+        assert row["slot"] == str(i) and row["pubkey"] == key(row["validator_index"])
+        if i:
+            assert int(row["validator_index"]) == int.from_bytes(signed_message(i)[8:16], "little")
+
+    votes = attesters(epoch, reversed(range(256)))
+    assert votes["dependent_root"] == current["dependent_root"]
+    if epoch:
+        assert legacy["dependent_root"] == hexstr(signed_message(start_slot)[16:48])
+        assert current["dependent_root"] == hexstr(signed_message(start_slot - 8)[16:48])
+    else:
+        genesis_block = data("beacon/blocks/genesis/root")["root"]
+        assert current["dependent_root"] == legacy["dependent_root"] == genesis_block
+    assert len(votes["data"]) == 256
+    assert {int(row["validator_index"]) for row in votes["data"]} == set(range(256))
+    for offset, row in enumerate(votes["data"]):
+        assert row["pubkey"] == key(row["validator_index"])
+        assert int(row["slot"]) == start_slot + offset // 32
+        assert int(row["committee_index"]) == (offset // 8) % 4
+        assert int(row["validator_committee_index"]) == offset % 8
+        assert row["committee_length"] == "8" and row["committees_at_slot"] == "4"
+    assert attesters(epoch, [0, 0, 1])["data"] == [
+        r for r in votes["data"] if r["validator_index"] in ("0", "1")]
+
+
+def duty_rejections():
+    path = "v1/validator/duties/attester/4"
+    for method in ("GET", "HEAD", "PUT"):
+        assert request(path, 405, method)[1]["Allow"] == "POST"
+    for epoch in ("3", "5", "4?query=y", "-1", "18446744073709551616"):
+        request(f"v1/validator/duties/proposer/{epoch}", 400)
+        attesters(epoch, [0], 400)
+    attesters(4, [0], 406, Accept="application/octet-stream")
+    attesters(4, [0], 415, **{"Content-Type": "text/plain"})
+    for ids in ([], [256], ["00"], ["-1"], ["x"], [2**64], [0] * 2049):
+        attesters(4, ids, 400)
+    for body in ("", "[0]", "{}", '["0",', '[["0"]]', "[true]", '[null]', '["0"][]'):
+        request(path, 400, "POST", payload=body, **{"Content-Type": "application/json"})
+    for headers, status in (("Content-Length: 65537", 413), ("Content-Length: 5\r\nContent-Length: 5", 400),
+                            ("Transfer-Encoding: chunked", 400), ("Content-Length: 5", 200)):
+        with socket.create_connection(("127.0.0.1", port), timeout=5) as sock:
+            raw = (f"POST /eth/{path} HTTP/1.1\r\nHost: localhost:{port}\r\n"
+                   f"Content-Type: application/json\r\n{headers}\r\n\r\n")
+            sock.sendall(raw.encode())
+            if status == 200:
+                sock.sendall(b'["0"]')
+            assert sock.recv(512).startswith(f"HTTP/1.1 {status} ".encode())
+
+
 assert b"trusted state root" in reject("--state-root", zero, before)
 assert b"does not match" in reject("--state-root", state_root, "--block",
                                   capture / "blocks/00000038.ssz", before)
@@ -95,6 +171,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert b"signature" in reject("--state-root", state_root, "--block", block, before)
 
 with serve("--state-root", genesis_root, start) as port:
+    minimal_duties(0, start.read_bytes())
     for name in ["head", "genesis", "0", "finalized", "justified", genesis_root]:
         obj, _ = request("v1/beacon/states/" + name + "/root")
         assert obj["finalized"] and obj["data"]["root"] == genesis_root
@@ -105,6 +182,8 @@ with serve("--state-root", genesis_root, start) as port:
 
 with serve("--state-root", state_root, "--block", signed, before) as port:
     state = before.read_bytes()
+    minimal_duties(4, state)
+    duty_rejections()
     block = signed.read_bytes()
     assert data("node/version")["version"].startswith("eth-cl-cpp/")
     sync = data("node/syncing")
@@ -180,3 +259,70 @@ with serve("--state-root", state_root, "--block", signed, before) as port:
             result = list(clients.map(data, ["beacon/headers/head"] * 12))
             assert all(x == item for x in result)
 print("Beacon REST Fulu and Gloas checkpoint tests passed")
+
+if orb:
+    def fixture(name):
+        return json.loads((orb / f"{name}.json").read_text())
+
+    message = fixture("head")["data"]["header"]["message"]
+    epoch = int(message["slot"]) // 32
+    base = [server, "--port", "0", "--config", orb / "config.yaml"]
+    with serve("--state-root", message["state_root"], orb / "state.ssz") as port:
+        proposers = request(f"v1/validator/duties/proposer/{epoch}")[0]
+        votes = attesters(epoch, range(128))
+        for response, name in ((proposers, "proposers"), (votes, "duties")):
+            reference = fixture(name)
+            # The static server has no execution client even on a verified public capture.
+            assert response["execution_optimistic"] is True
+            assert response["dependent_root"] == reference["dependent_root"]
+            assert sorted(response["data"], key=lambda r: (r["slot"], r["validator_index"])) == sorted(
+                reference["data"], key=lambda r: (r["slot"], r["validator_index"]))
+        committees = fixture("committees")["data"]
+        expected = [(v, row["slot"], row["index"], str(i), str(len(row["validators"])))
+                    for row in committees for i, v in enumerate(row["validators"])]
+        for start_index in range(0, len(expected), 2048):
+            batch = expected[start_index:start_index + 2048]
+            rows = attesters(epoch, [r[0] for r in batch])["data"]
+            assert sorted((r["validator_index"], r["slot"], r["committee_index"],
+                           r["validator_committee_index"], r["committee_length"]) for r in rows) == sorted(batch)
+            assert all(len(r["pubkey"]) == 82 and int(r["committees_at_slot"]) * 32 == len(committees)
+                       for r in rows)
+        assert len(expected) > 0
+        print("Orb REST matched", len(proposers["data"]), "proposers and", len(expected), "positions")
+
+if args.refs:
+    # Minimal slots_1 pre-state commitments, in fork order. Exercise the
+    # genesis fallback using the selected schema through every upgrade.
+    commitments = {
+        "phase0": "0x6dac111f479fe13b83e27465432a697bb7110f9023ecc3cbddff144045138766",
+        "altair": "0xfc9b7ed1e03e48aedb91aa1372a0969bd408fcaa15003937f59fe54f81b83b3c",
+        "bellatrix": "0x1f8b116ee025b53fba6a643de4ba27ca91303489a3623fe00db0688c7da5f955",
+        "capella": "0x23438d897d2ef707b0854b5b35dfe9441ff2c2371ec5d9219cf1ffe3de68ff20",
+        "deneb": "0xa1ea6175d7dec76dd07f0f5bdc85c8df19288c889416c4c310d3f13b6b8e0b9b",
+        "electra": "0xd5da424c03bdafcae37ed9f6506b3024709f626e8dc4414c6c4e861b6936af75",
+        "fulu": "0x3b0408f6e87fe0b77962776a90450adaab24e4ed51f4f42d7348dc7833d76b1c",
+        "gloas": "0xaffb886e31c3c5ce8717233707041b56a708214a9250bd29c988bd5a018f4d5e",
+        "heze": "0xbae56f1f2bf34a5cdedd39b97a31bce61d93bc8726aba5dc375f6a754278f7d5",
+        "izar": "0x2ac1279561c663f07fc853c8638919902e637e11673d7558cc76008c0a18fe76",
+    }
+    with tempfile.TemporaryDirectory() as tmp:
+        schedule = (args.refs / "consensus-specs/configs/minimal.yaml").read_text()
+        preset = pathlib.Path(tmp) / "schedule.yaml"
+        base = [server, "--port", "0", "--config", preset]
+        for fork, trusted in commitments.items():
+            if fork != "phase0":
+                name = fork.upper() + "_FORK_EPOCH: "
+                schedule = schedule.replace(name + str(2**64 - 1), name + "0")
+            preset.write_text(schedule)
+            state_path = (args.refs / "vectors/tests/minimal" / fork /
+                          "sanity/slots/pyspec_tests/slots_1/pre.ssz_snappy")
+            with serve("--state-root", trusted, state_path) as port:
+                root = data("beacon/blocks/genesis/root")["root"]
+                proposals = request("v1/validator/duties/proposer/0")[0]
+                votes = attesters(0, range(64))
+                assert votes["dependent_root"] == proposals["dependent_root"] == root
+                assert [int(d["slot"]) for d in proposals["data"]] == list(range(8))
+                assert sorted(int(d["validator_index"]) for d in votes["data"]) == list(range(64))
+                assert all(len(d["pubkey"]) == (82 if fork == "izar" else 98)
+                           for d in proposals["data"] + votes["data"])
+    print("REST duties passed on 10 minimal preset checkpoints from Phase 0 through Izar")

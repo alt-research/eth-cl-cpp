@@ -303,9 +303,7 @@ void follow(Chain &chain, const Options &opts) {
     while (!url.empty() && url.back() == '/')
         url.pop_back();
     chain.fetch = [http, url](u64, const Root &root) {
-        auto b = http->request(url + "/eth/v1/beacon/execution_payload_envelopes/" + hex(root), true);
-        ensure(!b.empty(), "finalized payload unavailable");
-        return b;
+        return http->request(url + "/eth/v1/beacon/execution_payload_envelopes/" + hex(root), true);
     };
     std::optional<u64> saved;
     do {

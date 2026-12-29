@@ -114,6 +114,12 @@ Chain::Chain(const Spec &s, BeaconState &st, const Options &o) : opts(o), step(s
     root = step.state_root();
     head = latest_root(s, st, root);
     remember_checkpoint();
+    // A post-block SSZ checkpoint records the bid, not whether this process
+    // already checked its envelope. The synthetic upgrade bid and genesis
+    // have no outstanding payload.
+    if (!opts.source.empty() && s.has(Fork::Gloas) && st.latest_block_header.slot &&
+        st.latest_execution_payload_bid.block_hash != st.latest_block_hash)
+        envelope = Envelope::Deferred;
     if (!opts.envelopes.empty())
         fetch = [&o](u64 slot, const Root &) {
             return read_file(o.envelopes / (std::to_string(slot) + ".ssz"));
@@ -162,22 +168,30 @@ void Chain::validate_execution(const NewPayloadRequest &req) {
                   << p.transactions.size() << " " << p.gas_used << "\n";
 }
 void Chain::check_parent_payload(const BeaconBlock *next) {
-    if (!needs_envelope)
+    if (envelope == Envelope::None || (!next && envelope == Envelope::Deferred))
         return;
     const auto &bid = step.state.latest_execution_payload_bid;
     if (next && next->body.signed_execution_payload_bid.message.parent_block_hash != bid.block_hash) {
-        needs_envelope = false;
+        envelope = Envelope::None;
         return;
     }
-    ensure(bool(fetch) || !execute, "missing Gloas payload source");
+    ensure(bool(fetch) || (!execute && opts.source.empty()), "missing Gloas payload source");
     if (fetch) {
         auto data = fetch(step.state.slot, head);
+        // Only HTTP 404 at a terminal block may leave a bid undecided.
+        // An included parent needs its signed envelope before we advance.
+        if (data.empty() && !next && !opts.source.empty()) {
+            envelope = Envelope::Deferred;
+            std::cout << "pending_envelope " << step.state.slot << " " << hex(head) << std::endl;
+            return;
+        }
+        ensure(!data.empty(), "required payload envelope unavailable");
         auto payload = decode<SignedExecutionPayloadEnvelope>(step.s, data);
         auto req = verify_envelope(step, payload, head);
         validate_execution(req);
         ++verified_envelopes;
     }
-    needs_envelope = false;
+    envelope = Envelope::None;
 }
 void Chain::apply(View data, std::optional<u64> expected_slot) {
     ensure(usable, "discard failed replay session");
@@ -194,12 +208,6 @@ void Chain::apply(View data, std::optional<u64> expected_slot) {
     ensure(block.message.parent_root == head, "block does not extend checkpoint");
     ensure(spec.permits_attester_slashings(slot) || block.message.body.attester_slashings.empty(),
            "block contains disabled attester slashing");
-    // On restart the prior HEAD may be known to the EL only as a side block.
-    // Recheck the anchor's envelope if the first child includes that bid.
-    if (!blocks && opts.update_forkchoice && !opts.source.empty() && step.s.has(Fork::Gloas) &&
-        step.state.slot && step.state.latest_block_header.slot == step.state.slot &&
-        step.state.latest_execution_payload_bid.block_hash != Root{})
-        needs_envelope = true;
     check_parent_payload(&block.message);
     step.payload_request.reset();
     step.apply(block);
@@ -214,7 +222,7 @@ void Chain::apply(View data, std::optional<u64> expected_slot) {
     }
     if (step.payload_request)
         validate_execution(*step.payload_request);
-    needs_envelope = step.s.has(Fork::Gloas);
+    envelope = step.s.has(Fork::Gloas) ? Envelope::Pending : Envelope::None;
     root = block.message.state_root;
     head = latest_root(step.s, step.state, root);
     remember_checkpoint();
@@ -230,7 +238,7 @@ void Chain::finish() {
     usable = true;
 }
 void Chain::persist() {
-    ensure(usable && !needs_envelope, "unverified checkpoint");
+    ensure(usable && envelope != Envelope::Pending, "unverified checkpoint");
     if (opts.update_forkchoice && pending_update) {
         ensure(bool(notify) && execution_head != Root{}, "missing verified execution head");
         // Single-branch replay cannot infer fast confirmation from gossip.

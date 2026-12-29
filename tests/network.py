@@ -61,6 +61,17 @@ class Server(BaseHTTPRequestHandler):
             self.answer(b)
         elif self.path.startswith("/eth/v1/beacon/execution_payload_envelopes/") and key in envelopes:
             b = bytearray(envelopes[key])
+            if key == head:
+                if self.fault == "terminal-404":
+                    return self.send_error(404)
+                if self.fault == "terminal-503":
+                    return self.send_error(503)
+                if self.fault == "terminal-empty":
+                    return self.answer(b"")
+                if self.fault == "terminal-corrupt":
+                    b[5] ^= 1
+            if self.fault == "included-404" and key != head:
+                return self.send_error(404)
             if self.fault == "envelope":
                 b[5] ^= 1
             self.answer(b)
@@ -97,11 +108,12 @@ class Server(BaseHTTPRequestHandler):
             state, attributes, custody = req["params"]
             assert attributes is None and custody is None
             # The terminal envelope is valid but its inclusion needs a child.
-            assert len(self.heads) == 39 and state["headBlockHash"] == self.heads[-2]
+            expected_count = 38 if self.fault == "terminal-404" else 39
+            assert len(self.heads) == expected_count and state["headBlockHash"] == self.heads[37]
             assert state["safeBlockHash"] == state["finalizedBlockHash"]
             assert state["safeBlockHash"] in self.heads + ["0x" + "00" * 32]
             status = dict(status="INVALID" if self.fault == "fcu-invalid" else "VALID",
-                          latestValidHash=self.heads[-1 if self.fault == "fcu-hash" else -2])
+                          latestValidHash=self.heads[-1 if self.fault == "fcu-hash" else 37])
             result = dict(payloadStatus=status, payloadId="0x1234" if self.fault == "fcu-id" else None)
             self.answer(json.dumps(dict(jsonrpc="2.0", id=req["id"], result=result)).encode())
             return
@@ -152,4 +164,33 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Server) 
         assert result.returncode == int(bool(fault)), (fault, result.stderr)
         assert out.read_bytes() == (b"last-good" if fault else expected), fault
         print("forkchoice", fault or "valid", result.stderr.decode().strip())
+    for fault in ("terminal-404", "terminal-503", "terminal-empty", "terminal-corrupt", "included-404"):
+        Server.fault = fault
+        Server.methods.clear()
+        Server.heads.clear()
+        out.write_bytes(b"last-good")
+        result = subprocess.run(update, capture_output=True, timeout=30)
+        pending = fault == "terminal-404"
+        assert Server.methods.count("engine_forkchoiceUpdatedV4") == int(pending)
+        assert result.returncode == int(not pending), (fault, result.stderr)
+        assert out.read_bytes() == (expected if pending else b"last-good")
+        assert (f"pending_envelope 39 {head}\n".encode() in result.stdout) == pending
+    print("Gloas terminal 404 deferred, included 404 and invalid terminal responses rejected")
     server.shutdown()
+
+    # A local blocks import explicitly requests the terminal envelope.
+    files = pathlib.Path(tmp) / "payloads"
+    files.mkdir()
+    for path in (data / "envelopes").glob("*.ssz"):
+        if path.name != "39.ssz":
+            (files / path.name).write_bytes(path.read_bytes())
+    local = [binary, "blocks", "--config", data / "config.yaml", "--payload-dir", files,
+             "--state-root", trusted, "--out", out, "--quiet", data / "states/start.ssz",
+             *sorted((data / "blocks").glob("*.ssz"))]
+    out.write_bytes(b"last-good")
+    result = subprocess.run(local, capture_output=True, timeout=30)
+    assert result.returncode == 1 and b"39.ssz" in result.stderr and out.read_bytes() == b"last-good"
+    (files / "39.ssz").write_bytes((data / "envelopes/39.ssz").read_bytes())
+    result = subprocess.run(local, capture_output=True, timeout=30)
+    assert result.returncode == 0 and out.read_bytes() == expected
+    print("Local blocks still requires the terminal envelope")

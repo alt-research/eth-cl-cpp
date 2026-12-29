@@ -21,6 +21,21 @@ The audit verifies chain ID 708091751, fork versions, genesis time, genesis vali
 
 The vote probe downloads the parent state before the slot, then requests a canonical child header. It fetches the signed block and attestation data concurrently. The C++ state transition checks ancestry, the scheduled proposer, signatures and the post-state root. The vote must agree with this block, its justified source, epoch target and a locally derived committee. The probe uses a member of committee zero. It cannot sign or publish.
 
+## Read-only payload timeliness committee checks
+
+Use the public snapshot above to capture the two PTC responses in a new directory. The first two commands require the public beacon service. The last two run offline.
+
+```sh
+build/orb-validator ptc "$p/config.yaml"
+python3 -B tests/orb_ptc.py build/orb-validator "$p" --capture build/public-ptc
+build/orb-validator ptc build/public-ptc/config.yaml --fixture build/public-ptc
+python3 -B tests/orb_ptc.py build/orb-validator build/public-ptc
+```
+
+The audit reads the current epoch's PTC window from the checked state. It compares all ordered seats for the head slot with the [state API](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/ptc.yaml). It requests [PTC duties](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/validator/duties/ptc.yaml) for all current attesters and checks the dependent root, validator indices, public keys and assigned slots. Repeated seats in one slot count as one validator duty. It independently recomputes the next epoch's ordered seats with the [Izar selection rule](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/izar/beacon-chain.md#modified-compute_ptc). The current epoch's seats were selected earlier and can reflect different effective balances.
+
+A successful result prints the head slot's validator indices in seat order and the epoch totals. This command checks assignments only. It makes no payload-availability decision and never signs or publishes a PTC vote.
+
 ## Test-only signing
 
 `build/orb-validator check CONFIG HOME` decrypts the provisioned test keystore, verifies deposit calldata and requires exclusive access to the matching [journals](JOURNAL.md). It reports registration, activation or a scheduled duty and exits. The C++ process reads these files under a private directory outside the checkout.
@@ -42,6 +57,7 @@ Routine missed slots skip the duty. Repeated failures fetching epoch data eventu
 ## Results on December 29, 2026
 
 - At slot 7,730 the C++ audit matched all 64 committees, 8,192 positions, 32 proposers and the sampled assignment. The following signed block and vote at slot 7,731 passed the offline probe.
+- At slots 7,730 and 7,814, the public service matched all 32 ordered PTC seats for each head and 1,024 distinct validator duties among 8,192 candidates per epoch. The C++ selection matched all 1,024 next-epoch seats in each state. The saved slot-7,730 test rejected 19 altered inputs.
 - The Linux x86-64 VM and macOS ARM64 rejected 47 altered duty inputs and 54 altered vote inputs on public captures. The same tests ran with AddressSanitizer and UndefinedBehaviorSanitizer on macOS.
 - [Three live unsigned probes](results/orb-live.txt) at slots 7,706, 7,708 and 7,710 finished 2.782, 2.974 and 4.898 seconds into their slots. An earlier attempt skipped a missing or changed head. The elapsed figures exclude prefetch and any signing or publication.
 - `make test` uses synthetic signing material, checks restart and duplicate-vote handling, and tests each of the 420 calldata byte positions. A loopback server also checks the signed SSZ body, fork header, empty success response, rejected submissions and redirects. It never needs a live key.

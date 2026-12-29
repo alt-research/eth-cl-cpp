@@ -43,7 +43,7 @@ build/beacon follow --config config.yaml --source http://127.0.0.1:5052 \
 
 The checkpoint and network config are trusted local inputs. The operator chooses the chain source. The source supplies the canonical branch and the assertion that its target is finalized. A correct state transition alone cannot establish either of those facts. A checkpoint can have a finalized epoch behind the source target.
 
-Use `--payload-dir envelopes` with `blocks` to check signed envelopes from Gloas onward named by unpadded decimal slot, such as `envelopes/16.ssz`. The follower requests envelopes by block root. It requires one for a full parent payload and the terminal block from Gloas onward. A terminal empty payload can therefore stall following.
+Use `--payload-dir envelopes` with `blocks` to check signed envelopes from Gloas onward named by unpadded decimal slot, such as `envelopes/16.ssz`. The follower requests envelopes by block root. From Gloas onward, the follower records a missing terminal envelope as pending. The next verified block determines whether its parent bid was included. A missing included envelope stops the replay and preserves the previous checkpoint. The same checks apply after a restart.
 
 The node independently derives the execution block hash for included payloads and checked envelopes. This covers the transactions and withdrawals tries, EIP-7685 requests and the fork-specific RLP header. Execution validity and state changes still require an execution client.
 
@@ -59,7 +59,7 @@ The fork-choice store, gossip validator, KZG checks, light-client data collector
 build/beacon-rest --config config.yaml --state-root "$TRUSTED_STATE_ROOT" --port 5052 start.ssz
 ```
 
-The [read-only Beacon API](docs/REST.md) serves one immutable checkpoint on IPv4 loopback. Pass `--block signed-block.ssz` for the matching signed header and block. Other local users can read the snapshot. Restart the server to load a new state.
+The [read-only Beacon API](docs/REST.md) serves one immutable checkpoint on IPv4 loopback, including attester and proposer duties for that epoch. Pass `--block signed-block.ssz` for the matching signed header and block. Other local users can read the snapshot. Restart the server to load a new state.
 
 ## Replay Orbit with eth-cpp
 

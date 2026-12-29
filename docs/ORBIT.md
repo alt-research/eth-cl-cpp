@@ -24,11 +24,16 @@ After caching the inputs above, run these tests without external connections.
 ```sh
 python3 -B tests/bogota_engine.py build/beacon --cache build/orb-devnet-1
 python3 -B tests/orbit_follow.py build/beacon ../eth-c++/build/eth-cpp --jobs 6
+python3 -B tests/orbit_pending.py build/beacon ../eth-c++/build/eth-cpp --jobs 6
 ```
 
 The first command runs 62 checks with a loopback Engine, including activation at a payload timestamp, unsupported methods, malformed JSON-RPC replies, inclusion results, hash encoding and checkpoint preservation. The second serves the actual signed blocks and envelopes over a loopback Beacon API. It uses the real authenticated execution server, restarts both clients at slot 96 and restarts the execution client again at 192. Both client pairs passed.
 
-In `follow`, a signed envelope may be available before the chain selects its payload. At slot 96 the EL head was 87, with 88 awaiting the child. The restarted follower rechecked the anchor envelope once its child arrived. At slot 192 the head was 175, with 176 pending and safe and finalized at 117. The final SSZ bytes matched the direct `blocks` replay, which explicitly selected the terminal envelope. A missing terminal envelope can still stall this follower.
+In `follow`, a signed envelope may be available before the chain selects its payload. At slot 96 the EL head was 87, with 88 awaiting the child. The restarted follower rechecked the anchor envelope once its child arrived. At slot 192 the head was 175, with 176 pending and safe and finalized at 117. The final SSZ bytes matched the direct `blocks` replay, which explicitly selected the terminal envelope.
+
+If the public Beacon API returns HTTP 404 for the final envelope, `follow` prints `pending_envelope SLOT ROOT`. The verified beacon state still commits to the bid and can be saved. The execution head remains at the last payload confirmed by a verified child. When a child arrives, the follower checks the referenced envelope if the child selected that bid. The same requirement applies after restarting `follow` from the saved SSZ, including when no Engine is configured. Missing required envelopes, invalid signatures, malformed responses and server errors stop the run and preserve the prior checkpoint. Resume `follow` from that checkpoint after the source recovers. Direct `blocks --payload-dir` imports still require the terminal envelope.
+
+The third command exercises Orb slots 133–135 using a loopback source and an isolated execution database. A corrupted child cannot resolve the pending slot-133 bid. The valid slot-134 child skips it. The test then hides the included slot-134 envelope and checks that three restart modes refuse to advance until it is restored. These modes are consensus only, Engine validation and Engine validation with canonical head updates.
 
 ### Public network checks
 
