@@ -67,6 +67,8 @@ The [Beacon API light client checks](LIGHT-JSON.md#test-coverage) replay seven p
 
 The [validator shuffle adapter](UPSTREAM-EXTRA.md) adds 214 expected permutations from Caplin, Prysm and Lodestar, 30 empty-list checks and 60 list-versus-index comparisons from Lighthouse. These checks are separate from the SSZ inventory and official release totals.
 
+The [duty adapter](UPSTREAM-DUTIES.md) adds 85 checks from Lodestar, Prysm, Grandine and Lighthouse, including proposer and sync committee selection, PTC positions and lookahead.
+
 Two of the grouped checks use Ream's [Beacon API serialization examples](https://github.com/ReamLabs/ream/blob/56ce00936406169e19ab2da0772e12608a2ed404/testing/beacon-api/tests/serialization.rs). The [C++ adapter](../tests/ream_api.inc) checks the JSON digests, the complete SSZ round trip, hash tree roots and proofs. The Electra signed block encodes to 4,420 bytes and the Fulu state to 2,738,380 bytes. These synthetic examples exercise serialization. The Sepolia test separately checks signed transitions. The two JSON inputs are required companion files and do not change the SSZ inventory count.
 
 ### Reproduce the audit
@@ -80,6 +82,7 @@ python3 tools/check-clients.py build ../refs --save-inventory build/fixtures.jso
 python3 -B tests/ream_vectors.py ../refs
 build/reqresp ../refs
 make test-upstream-extra UPSTREAM_EXTRA_REFS=../refs
+make test-upstream-duties UPSTREAM_DUTIES_REFS=../refs
 ```
 
 The [Python reference encoder](../tests/ream_vectors.py) regenerates the expected SSZ digests and roots independently of C++ from Ream's `testing/beacon-api/tests/assets/block.json` and `state.json`.
