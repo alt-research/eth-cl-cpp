@@ -49,6 +49,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v2/beacon/blocks/{block_id}/attestations` | All included attestations in block order, as versioned JSON or the SSZ list. |
 | `v1/beacon/execution_payload_envelopes/{block_id}` | Archived signed envelope in JSON or SSZ from Gloas onward. |
 | `v1/beacon/blinded_blocks/{block_id}` | Deprecated companion route through Fulu. Returns 404 from Gloas. |
+| `v1/beacon/light_client/bootstrap/{block_root}` | JSON or SSZ for the checkpoint's exact block root from Altair through Heze. |
 | `v2/debug/beacon/states/{state_id}` | Binary SSZ with `Eth-Consensus-Version`. Requests requiring JSON receive 406. |
 
 Identifiers accept `head`, the exact slot or the matching 32-byte root. The aliases `genesis`, `finalized` and state-only `justified` resolve only when the snapshot establishes the requested identity. Unavailable objects return 404. Invalid identifiers return 400. The server reports execution optimism when Bellatrix has transitioned to execution payloads and for every Capella or later state. A trusted state root alone does not establish local execution validity or data availability. Izar SSZ and its `pq_signature` header field extend the pinned API, which specifies forks through Heze.
@@ -67,6 +68,25 @@ curl -fsS http://127.0.0.1:5052/eth/v2/beacon/blocks/head/attestations
 curl -fsS -H 'Accept: application/octet-stream' \
     http://127.0.0.1:5052/eth/v2/beacon/blocks/head/attestations -o attestations.ssz
 ```
+
+## Light client bootstrap
+
+The [bootstrap endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/light_client/bootstrap.yaml) accepts the exact 32-byte beacon block root. A slot or an alias such as `head` returns 400. The server requires the block's immediate post-state. It returns 404 for any other root, a state advanced past the block by empty slots, Phase 0 or Izar. The archive supplies signed blocks and leaves historical post-states unavailable.
+
+Altair and Bellatrix need only the trusted post-state. From Capella through Heze, supply the signed block with `--block` or select an archive that ends at the checkpoint. Genesis is a special case. The server reconstructs the unsigned genesis body and checks its root against the trusted header before deriving the execution proof. From Capella through Fulu the bootstrap proves the execution payload header. Gloas and Heze prove the parent execution block hash committed by the bid.
+
+The server builds the current sync committee branch, checks the encoded result with `LightStore` and caches both JSON and SSZ before listening. JSON includes `version` and `data`. Both encodings include `Eth-Consensus-Version`. To check the SSZ with the standalone client, use an independently trusted block root and the network's genesis validators root.
+
+```sh
+make -j6 build/light
+curl -fsS -H 'Accept: application/octet-stream' \
+    "http://127.0.0.1:5052/eth/v1/beacon/light_client/bootstrap/$TRUSTED_BLOCK_ROOT" \
+    -o bootstrap.ssz
+build/light config.yaml "$GENESIS_VALIDATORS_ROOT" "$TRUSTED_BLOCK_ROOT" "$CURRENT_SLOT" \
+    "$FORK:bootstrap.ssz"
+```
+
+Set `FORK` to the block's fork name in lowercase. The bootstrap initializes the light client at the caller's trusted root. It cannot establish that the root is finalized, verify execution or provide later light client updates.
 
 ## Verified block history
 
@@ -213,6 +233,8 @@ curl -fsS -H 'Content-Type: application/json' --data '["10","27"]' \
 ## Tests
 
 Run `python3 -B tests/rest.py build CAPTURE` with the same Fulu-to-Gloas fixture as `tests/network.py`. The test verifies independently computed block-header roots, signed data, exact SSZ, validator fields, bulk filters, streamed JSON and SSZ balances and identities, RANDAO, startup rejection of wrong roots or signatures and parallel requests.
+
+Add `--light build/light` to pass each returned bootstrap to the standalone light client and ensure it rejects a corrupted copy. With `--refs DIR`, the tests independently verify the committee and execution Merkle branches, compare seven genesis SSZ digests against the consensus-specs `light_client/data_collection` fixtures and check signed blocks from Altair through Heze.
 
 Append an optional public [Orb snapshot](ORB-VALIDATOR.md) directory to check both duty roots, all proposers, every ordered committee, sampled duties and every attester's position against the public captures. Add `--refs DIR` to test the ten minimal `slots_1` genesis checkpoints from Phase 0 through Izar plus ten signed blocks, seven attestation fixtures spanning skipped slots, epoch boundaries and the Bellatrix execution transition, five nonempty pending queues, ten Gloas and Izar builder fixtures including nonempty payments and withdrawals, and an Altair checkpoint with distinct current and next sync committees. Sync committee reward tests compare all validator balances before and after signed Altair blocks with empty, half and full participation, separating the proposer bonus. With mainnet vectors installed, the same command checks the 512-seat half-participation reward fixture and duplicate positions on the 512-seat Altair `random_high_participation_with_duplicates` fixture. This directory must contain the pinned `consensus-specs` checkout and the extracted `vectors/tests` tree.
 

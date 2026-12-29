@@ -24,6 +24,7 @@ parser.add_argument("--orb-ptc", type=pathlib.Path, help="public Orb snapshot wi
 parser.add_argument("--orb-next", type=pathlib.Path, help="public Orb snapshot with next-epoch committees and duties")
 parser.add_argument("--replay-fork", action="store_true", help="use BUILD/beacon to replay to the Gloas fork")
 parser.add_argument("--archive-orb", type=pathlib.Path, help="Orb genesis, blocks and payloads through slot 135")
+parser.add_argument("--light", type=pathlib.Path, help="validate returned SSZ with the light client CLI")
 args = parser.parse_args()
 if args.pending_7816 and not args.orb:
     parser.error("--pending-7816 requires the Orb snapshot directory for config.yaml")
@@ -613,7 +614,97 @@ def attestation_ssz(row, fork, mainnet):
     return uint32(4 + len(fixed)) + fixed + bits
 
 
+bootstrap_path = "v1/beacon/light_client/bootstrap/"
+
+
+def merkleize(leaves):
+    leaves = leaves + [bytes(32)] * ((1 << (len(leaves) - 1).bit_length()) - len(leaves))
+    while len(leaves) > 1:
+        leaves = [hashlib.sha256(a + b).digest() for a, b in zip(leaves[::2], leaves[1::2])]
+    return leaves[0]
+
+
+def verify_branch(leaf, index, branch, root):
+    assert len(branch) == index.bit_length() - 1
+    for sibling in branch:
+        node = raw_hex(sibling, 32)
+        leaf = hashlib.sha256(node + leaf if index & 1 else leaf + node).digest()
+        index >>= 1
+    assert index == 1 and hexstr(leaf) == root
+
+
+def execution_header_root(payload):
+    bloom = raw_hex(payload["logs_bloom"], 256)
+    extra = bytes.fromhex(payload["extra_data"][2:])
+    fields = [raw_hex(payload["parent_hash"], 32), raw_hex(payload["fee_recipient"], 20) + bytes(12),
+              raw_hex(payload["state_root"], 32), raw_hex(payload["receipts_root"], 32),
+              merkleize([bloom[i:i+32] for i in range(0, 256, 32)]), raw_hex(payload["prev_randao"], 32)]
+    fields += [int(payload[k]).to_bytes(32, "little") for k in ("block_number", "gas_limit", "gas_used", "timestamp")]
+    fields += [hashlib.sha256(extra.ljust(32, b"\0") + len(extra).to_bytes(32, "little")).digest(),
+               int(payload["base_fee_per_gas"]).to_bytes(32, "little")]
+    fields += [raw_hex(payload[k], 32) for k in ("block_hash", "transactions_root", "withdrawals_root")]
+    if "blob_gas_used" in payload:
+        fields += [int(payload[k]).to_bytes(32, "little") for k in ("blob_gas_used", "excess_blob_gas")]
+    return merkleize(fields)
+
+
+def bootstrap(fork, digest=None):
+    root = data("beacon/blocks/head/root")["root"]
+    route = bootstrap_path + root
+    if fork in ("phase0", "izar"):
+        request(route, 404)
+        return
+    obj, headers = request(route)
+    assert set(obj) == {"version", "data"}
+    assert headers["Eth-Consensus-Version"] == obj["version"] == fork
+    value = obj["data"]
+    hdr = value["header"]
+    beacon = hdr["beacon"]
+    assert header_root(beacon) == root and beacon["state_root"] == data("beacon/states/head/root")["root"]
+    committee = value["current_sync_committee"]
+
+    def key_root(key):
+        return hashlib.sha256(raw_hex(key, 48) + bytes(16)).digest()
+
+    committee_root = hashlib.sha256(merkleize([key_root(k) for k in committee["pubkeys"]]) +
+                                    key_root(committee["aggregate_pubkey"])).digest()
+    index = 2945 if fork in ("gloas", "heze") else 86 if fork in ("electra", "fulu") else 54
+    verify_branch(committee_root, index, value["current_sync_committee_branch"], beacon["state_root"])
+    if fork in ("altair", "bellatrix"):
+        assert set(hdr) == {"beacon"}
+    elif fork in ("gloas", "heze"):
+        verify_branch(raw_hex(hdr["execution_block_hash"], 32), 2856, hdr["execution_branch"], beacon["body_root"])
+    else:
+        verify_branch(execution_header_root(hdr["execution"]), 25, hdr["execution_branch"], beacon["body_root"])
+    raw, headers = request(route, Accept=binary_type)
+    assert headers.get_content_type() == binary_type and headers["Eth-Consensus-Version"] == fork
+    assert int(request(route, method="HEAD", Accept=binary_type)[1]["Content-Length"]) == len(raw)
+    assert request(route, Accept="application/json;q=0.1,application/octet-stream")[0] == raw
+    if digest:
+        assert hashlib.sha256(raw).hexdigest() == digest
+    if args.light:
+        with tempfile.TemporaryDirectory() as tmp:
+            filename = pathlib.Path(tmp) / "bootstrap.ssz"
+            filename.write_bytes(raw)
+            genesis = data("beacon/genesis")["genesis_validators_root"]
+            cmd = [args.light, base[-1], genesis, root, beacon["slot"], f"{fork}:{filename}"]
+            result = subprocess.run(cmd, capture_output=True, text=True, check=True, timeout=10)
+            for label in ("finalized", "optimistic"):
+                assert f"{label} slot {beacon['slot']} block_root {root} state_root {beacon['state_root']}" in result.stdout
+            filename.write_bytes(raw[:-1] + bytes([raw[-1] ^ 1]))
+            result = subprocess.run(cmd, capture_output=True, timeout=10)
+            assert result.returncode == 1 and not result.stdout
+    for invalid in ("head", "genesis", "0", "0x1234", "0x" + "gg" * 32):
+        request(bootstrap_path + invalid, 400)
+    request(bootstrap_path + zero, 404)
+    request(bootstrap_path + beacon["state_root"], 404)
+    request(route + "?slot=0", 400)
+    request(route, 405, method="POST")
+    request(route, 406, Accept="text/plain")
+
+
 def block_checks(fork, expected_block=None, mainnet=False):
+    bootstrap(fork)
     full_path = "v2/beacon/blocks/head"
     route = full_path + "/attestations"
     header = data("beacon/headers/head")
@@ -873,9 +964,15 @@ with serve("--state-root", genesis_root, start) as port:
     request("v2/beacon/blocks/head", 404)
     request("v2/beacon/blocks/head/attestations", 404)
     request("v2/beacon/blocks/head/attestations", 404, Accept=binary_type)
+    request(bootstrap_path + head, 404)
     request("v1/beacon/blinded_blocks/head", 404)
     raw, headers = request("v2/debug/beacon/states/head", Accept="application/octet-stream")
     assert raw == start.read_bytes() and headers["Eth-Consensus-Version"] == "fulu"
+
+with serve("--state-root", state_root, before) as port:
+    # Post-Capella execution proofs require the body, even for the correct root.
+    assert data("beacon/blocks/head/root")["root"] == head
+    request(bootstrap_path + head, 404)
 
 with serve("--state-root", state_root, "--block", signed, before) as port:
     state = before.read_bytes()
@@ -1100,6 +1197,7 @@ if args.replay_fork:
         cached = first / "blocks" / f"{15:020}.ssz"
         with serve(*prefix, *ranges, before) as port:
             block_checks("gloas", signed.read_bytes())
+            request(bootstrap_path + finalized, 404)
             sync_rewards("38")
             post(sync_rewards_path + "31", [], 404)
             damaged = second / "blocks" / f"{38:020}.ssz"
@@ -1359,6 +1457,16 @@ if args.refs:
         "heze": "0xbae56f1f2bf34a5cdedd39b97a31bce61d93bc8726aba5dc375f6a754278f7d5",
         "izar": "0x2ac1279561c663f07fc853c8638919902e637e11673d7558cc76008c0a18fe76",
     }
+    # SHA-256 of official light_client/data_collection bootstrap_0 SSZ after Snappy decoding.
+    bootstrap_digests = {
+        "altair": "85ccbadc664da4959b3326f058f09e9bad12cc16871eb42fbe5c8dcf9fe000c5",
+        "bellatrix": "4c1972110137eaa07059de5481e36a16d00ffc8129afcd231984aceb135899a8",
+        "capella": "e45c0875a492a6ce481de361fca08163928ab31c37303bb804334013d3f0c434",
+        "deneb": "9c946b14f4a9d06c8f8570733eced6cc574b198fe1dd785c2d60834d92b8ffd3",
+        "electra": "c705145bd39d1443244327df6eaf56965448703dad2e6bb764925746fad90c92",
+        "fulu": "48b54044e11e15c1aa9641b29d71780462e0534306885c17bcaa20c9312bcc1f",
+        "gloas": "26c304bee1b45b217bea07cc76676d3eaba54ec057949742eb618d4e93216930",
+    }
     block_roots = {
         "phase0": "0xf0fd92060ad19804218a57e22533034da64f3cdb8760cf4f4d1a5caab451bc3e",
         "altair": "0x6dd9159d45e341ec72737b77d6458529598f0b47f4285715da76191dc466088a",
@@ -1409,6 +1517,7 @@ if args.refs:
             state_path = (args.refs / "vectors/tests/minimal" / fork /
                           "sanity/slots/pyspec_tests/slots_1/pre.ssz_snappy")
             with serve("--state-root", trusted, state_path) as port:
+                bootstrap(fork, bootstrap_digests.get(fork))
                 if fork in ("phase0", "altair", "bellatrix", "capella", "deneb"):
                     request("v1/beacon/states/head/pending_deposits", 400)
                     request(partial_route, 400)
@@ -1487,6 +1596,7 @@ if args.refs:
                     raw = request("v2/debug/beacon/states/head", Accept=binary_type)[0]
                     sync_committees(15, raw, distinct=True)
                     attestation_data(127, raw)
+                    request(bootstrap_path + data("beacon/blocks/head/root")["root"], 404)
             if fork in builder_roots:
                 statuses = {"success": "active", "already_exited": "exited", "inactive_deposit_epoch": "pending"}
                 for case, root in builder_roots[fork].items():
@@ -1528,6 +1638,8 @@ if args.refs:
         with serve("--state-root", post_root, "--block", case / "blocks_0.ssz_snappy",
                    case / "post.ssz_snappy") as port:
             assert sync_rewards(before=original, mainnet=preset_name == "mainnet") == count
+            if preset_name == "mainnet":
+                bootstrap("altair")
     print("REST matched sync committee rewards to", len(reward_cases), "signed pre/post balance fixtures")
     # Actual slots and blocks include a skipped head, a new epoch, and the
     # Bellatrix distinction between an empty payload and execution enabled.
@@ -1553,6 +1665,9 @@ if args.refs:
         with serve("--state-root", root, path / "post.ssz_snappy") as port:
             raw = request("v2/debug/beacon/states/head", Accept=binary_type)[0]
             attestation_data(slot, None if optimistic else raw)
+            if fork in ("altair", "bellatrix"):
+                bootstrap(fork)
+    print("REST verified 7 upstream bootstrap digests and 8 forks of signed light client headers")
     print("REST passed on 10 minimal forks, 10 signed blocks, 7 attestation, 5 queue, 10 builder and 1 sync rotation fixtures")
     mainnet = (args.refs / "vectors/tests/mainnet/altair/operations/sync_aggregate/pyspec_tests" /
                "random_high_participation_with_duplicates")

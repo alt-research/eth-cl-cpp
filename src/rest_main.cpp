@@ -2,6 +2,7 @@
 // Immutable, root-pinned checkpoint view. No remote access to the filesystem.
 #include "cl/archive_req.hpp"
 #include "cl/builder.hpp"
+#include "cl/light.hpp"
 #include "cl/node.hpp"
 #include <json.hpp>
 #include <arpa/inet.h>
@@ -57,6 +58,7 @@ string lower(string_view s) {
     return t;
 }
 
+constexpr string_view bootstrap_route = "/eth/v1/beacon/light_client/bootstrap/";
 constexpr string_view envelope_route = "/eth/v1/beacon/execution_payload_envelopes/";
 constexpr string_view states_route = "/eth/v1/beacon/states/";
 constexpr string_view attester_route = "/eth/v1/validator/duties/attester/";
@@ -316,6 +318,12 @@ struct RegistryFilters {
 
 enum class BlockPart { Full, Blinded, Attestations, Root, Header, Headers };
 
+struct ArchiveInput {
+    fs::path state;
+    Root trusted, terminal;
+    std::span<const fs::path> ranges;
+};
+
 struct Snapshot {
     std::optional<ArchiveResponder> archive;
     std::optional<u64> finalized_slot;
@@ -329,8 +337,8 @@ struct Snapshot {
     std::optional<SyncAggregate> head_aggregate;
     u64 sync_reward = 0;
     Buffer lookahead_bytes, builder_payment_bytes, builder_withdrawal_bytes;
-    Buffer attestation_bytes, blinded_bytes;
-    string block_json, attestations_json, blinded_json;
+    Buffer attestation_bytes, blinded_bytes, bootstrap_bytes;
+    string block_json, attestations_json, blinded_json, bootstrap_json;
     decltype(BeaconState::randao_mixes) mixes;
     Buffer state_bytes, block_bytes, deposit_bytes, partial_withdrawal_bytes, consolidation_bytes;
     Root state_root, block_root, genesis_validators_root;
@@ -356,7 +364,8 @@ struct Snapshot {
     std::vector<PayloadEpoch> payload_epochs;
     Root attester_anchor, proposer_anchor;
     Json proposers = Json::array();
-    Snapshot(Spec s, const fs::path &path, const Root &expected, const fs::path &block_path)
+    Snapshot(Spec s, const fs::path &path, const Root &expected, const fs::path &block_path,
+             const std::optional<ArchiveInput> &history)
         : spec(s), state_bytes(read_file(path)) {
         auto state = load_state(spec, state_bytes);
         state_root = hash_tree_root(spec, state);
@@ -383,8 +392,28 @@ struct Snapshot {
 
         // A state alone contains the unsigned header. Never invent the signature.
         index_duties(state);
+        if (history)
+            open_archive(history->state, history->trusted, history->terminal, history->ranges);
         if (!block_path.empty())
             load_block(state, block_path);
+        else if (can_bootstrap()) {
+            if (!spec.has(Fork::Capella))
+                build_bootstrap(state, nullptr);
+            else if (!slot) {
+                // The genesis block is unsigned. Only use the canonical genesis
+                // body if the trusted state commits to every one of its fields.
+                auto body = zero<BeaconBlockBody>(spec);
+                if (spec.has(Fork::Gloas))
+                    body.signed_execution_payload_bid.message = state.latest_execution_payload_bid;
+                if (hash_tree_root(spec, body) == header.body_root)
+                    build_bootstrap(state, &body);
+            } else if (archive) {
+                if (auto bytes = archive->block_at(slot)) {
+                    auto block = decode<SignedBeaconBlock>(spec, *bytes);
+                    build_bootstrap(state, &block.message.body);
+                }
+            }
+        }
         validators = std::move(state.validators);
         balances = std::move(state.balances);
         if (spec.has(Fork::Electra)) {
@@ -715,6 +744,31 @@ struct Snapshot {
         ensure(hash_tree_root(network, blinded.message) == root, "blinded block root mismatch");
         return blinded;
     }
+    bool can_bootstrap() const {
+        return spec.has(Fork::Altair) && !spec.has(Fork::Izar) && slot == header.slot &&
+               header.state_root == state_root;
+    }
+    void build_bootstrap(const BeaconState &state, const BeaconBlockBody *body) {
+        LightClientBootstrap value;
+        value.header.beacon = header;
+        value.current_sync_committee = state.current_sync_committee;
+        value.current_sync_committee_branch = state_proof(spec, state, 22).branch;
+        if (spec.has(Fork::Capella)) {
+            ensure(body, "missing execution proof source");
+            auto proof = execution_proof(spec, *body);
+            if (spec.has(Fork::Gloas))
+                value.header.execution_block_hash = proof.leaf;
+            else
+                value.header.execution = execution_header(spec, body->execution_payload);
+            value.header.execution_branch = std::move(proof.branch);
+        }
+        // Verify the exact wire object with the independent light-client indices.
+        bootstrap_bytes = encode(spec, value);
+        LightStore checked(spec, genesis_validators_root, block_root,
+                           decode<LightClientBootstrap>(spec, bootstrap_bytes));
+        bootstrap_json =
+            Json{{"version", names[usize(spec.fork)]}, {"data", BlockJson(spec).field(value)}}.dump();
+    }
     void load_block(BeaconState &state, const fs::path &block_path) {
         ensure(header.slot == slot && slot != 0,
                "--block requires the checkpoint at its nonzero block slot");
@@ -744,6 +798,8 @@ struct Snapshot {
             head_aggregate = aggregate;
         }
         step.settle();
+        if (can_bootstrap())
+            build_bootstrap(state, &block.message.body);
         header_data = signed_header(spec, header, block, block_root);
         const auto &votes = block.message.body.attestations;
         attestation_bytes = encode(spec, votes);
@@ -1217,8 +1273,8 @@ struct Snapshot {
     Response block_view(const Request &req, const Buffer &ssz, const string &json,
                         bool default_ssz = false) const {
         ensure(req.query.empty(), "unexpected block query");
-        if (block_bytes.empty() || json.empty())
-            return Response::error(404, "Signed block unavailable");
+        if (json.empty())
+            return Response::error(404, "Block data unavailable");
         Response result;
         result.version = names[usize(spec.fork)];
         const auto weight = req.quality("application/json");
@@ -1403,6 +1459,12 @@ struct Snapshot {
             if (matches(path, true))
                 return binary(req, state_bytes);
             return Response::error(404, "State unavailable");
+        }
+        if (path.starts_with(bootstrap_route)) {
+            ensure(req.query.empty(), "unexpected bootstrap query");
+            if (parse_root(path.substr(bootstrap_route.size())) != block_root || bootstrap_bytes.empty())
+                return Response::error(404, "Light client bootstrap unavailable");
+            return block_view(req, bootstrap_bytes, bootstrap_json);
         }
         if (path.starts_with(sync_rewards_route))
             return sync_committee_rewards(req, body.value_or(""));
@@ -1848,9 +1910,11 @@ int main(int argc, char *argv[]) {
         const bool history = !archive_state.empty() || archive_root || terminal || !ranges.empty();
         ensure(!history || (!archive_state.empty() && archive_root && terminal && !ranges.empty()),
                "archive requires initial state, state root, head root and at least one range");
-        Snapshot snapshot(config.empty() ? Spec{} : read_network(text(config)), path, *expected, block);
+        std::optional<ArchiveInput> source;
         if (history)
-            snapshot.open_archive(archive_state, *archive_root, *terminal, ranges);
+            source.emplace(ArchiveInput{archive_state, *archive_root, *terminal, ranges});
+        const Snapshot snapshot(config.empty() ? Spec{} : read_network(text(config)), path, *expected,
+                                block, source);
         listen_local(snapshot, u16(port));
     } catch (const std::exception &e) {
         std::cerr << "beacon-rest " << e.what() << '\n';
