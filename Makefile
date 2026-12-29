@@ -96,7 +96,7 @@ $(BUILD)/src/kzg.o $(BUILD)/tests/crypto.o: | .deps/kzg.ready
 
 $(BUILD)/src/config.o: CPPFLAGS += -I.deps/yaml/include
 $(BUILD)/src/config.o: | .deps/yaml.ready
-$(BUILD)/yaml/%.o: .deps/yaml.ready
+$(YAML): $(BUILD)/yaml/%.o: .deps/yaml.ready
 	@mkdir -p $(@D)
 	$(COMPILER_CACHE) $(CC) -O3 -std=c11 -MMD -MP -D_POSIX_C_SOURCE=200809L -I.deps/yaml/include -DYAML_VERSION_MAJOR=0 -DYAML_VERSION_MINOR=2 -DYAML_VERSION_PATCH=5 -DYAML_VERSION_STRING='"0.2.5"' -c .deps/yaml/src/$*.c -o $@
 $(BUILD)/clients: $(BUILD)/src/fork_choice.o $(BUILD)/src/confirmation.o $(BUILD)/src/topics.o $(BUILD)/src/wire.o $(BUILD)/tests/wire.o
@@ -155,3 +155,5 @@ $(eval $(call register_test,keystore,keystore-test))
 $(eval $(call register_test,xmss,xmss-test))
 $(eval $(call register_test,deposit,orb-deposit-test))
 $(eval $(call register_test,attestation,attestation-test,tests/attestation.py))
+
+include tools/ptc_sign.mk

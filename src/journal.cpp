@@ -8,6 +8,7 @@
 #include <unistd.h>
 #include <cerrno>
 #include <mutex>
+#include <optional>
 #include <string>
 
 namespace cl {
@@ -20,6 +21,8 @@ constexpr auto signed_file = "signed.journal";
 constexpr auto leaves_file = "leaves.journal";
 constexpr string_view leaf_magic = "xmss leaves 1\n";
 constexpr string_view receipt_magic = "eth-cl-cpp votes 1\n";
+constexpr string_view mixed_magic = "eth-cl-cpp votes 2\n";
+static_assert(mixed_magic.size() == receipt_magic.size());
 constexpr u64 max_leaves = 1ULL << 20;
 constexpr int safe_open = O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK;
 
@@ -121,6 +124,8 @@ struct Record {
     Root network;
     PqPubkey key;
     u64 capacity = 0, used = 0, source = 0, target = 0;
+    u64 ptc_count = 0, last_ptc_slot = 0;
+    bool has_votes() const { return used > ptc_count; }
     Buffer leaves() const {
         Buffer body(key.begin(), key.end());
         word(body, capacity);
@@ -132,7 +137,7 @@ struct Record {
         // duplicate target on handoff. Rattle pads its PQ key on the left.
         string json = R"({"metadata":{"interchange_format_version":"5","genesis_validators_root":")" +
                       hex(network) + R"("},"data":[)";
-        if (used) {
+        if (has_votes()) {
             Bytes<48> name{};
             std::copy(key.begin(), key.end(), name.begin() + 8);
             json += R"({"pubkey":")" + hex(name) +
@@ -145,9 +150,16 @@ struct Record {
                      {reinterpret_cast<const u8 *>(json.data()), json.size()});
     }
     Buffer receipt() const {
-        Buffer bytes(receipt_magic.begin(), receipt_magic.end());
+        // Keep attester-only files byte-identical. Older binaries reject v2
+        // due to their exact canonical receipt comparison.
+        const auto magic = ptc_count ? mixed_magic : receipt_magic;
+        Buffer bytes(magic.begin(), magic.end());
         word(bytes, source);
         word(bytes, target);
+        if (ptc_count) {
+            word(bytes, ptc_count);
+            word(bytes, last_ptc_slot);
+        }
         append(bytes, sha256(votes()));
         append(bytes, sha256(leaves()));
         append(bytes, sha256(bytes));
@@ -196,26 +208,46 @@ struct LeafJournal::Impl {
             auto receipt = read_record(dir.fd, receipt_file);
             last.source = number(receipt, receipt_magic.size());
             last.target = number(receipt, receipt_magic.size() + 8);
-            ensure(last.source <= last.target && last.used - 1 <= last.target, "invalid vote history");
+            if (string_view(reinterpret_cast<const char *>(receipt.data()), receipt.size())
+                    .starts_with(mixed_magic)) {
+                last.ptc_count = number(receipt, mixed_magic.size() + 16);
+                last.last_ptc_slot = number(receipt, mixed_magic.size() + 24);
+                ensure(last.ptc_count && last.ptc_count <= last.used &&
+                           last.ptc_count - 1 <= last.last_ptc_slot,
+                       "invalid PTC history");
+            }
+            ensure(last.has_votes()
+                       ? last.source <= last.target && last.used - last.ptc_count - 1 <= last.target
+                       : !last.source && !last.target,
+                   "invalid vote history");
         }
         verify();
     }
-    u64 reserve(u64 source, u64 target) {
+    u64 reserve(u64 source, u64 target, std::optional<u64> ptc_slot = {}) {
         ensure(getpid() == owner, "inherited signer lock");
         std::lock_guard guard(mutex);
         ensure(healthy, "previous journal error");
-        ensure(source <= target && (!last.used || (source >= last.source && target > last.target)),
-               "unsafe attestation");
+        if (ptc_slot)
+            ensure(!last.ptc_count || *ptc_slot > last.last_ptc_slot, "unsafe PTC vote");
+        else
+            ensure(source <= target &&
+                       (!last.has_votes() || (source >= last.source && target > last.target)),
+                   "unsafe attestation");
         ensure(last.used < std::min(last.capacity, max_leaves), "leaf budget exhausted");
         healthy = false;
         verify();
         const u64 leaf = last.used;
         ++last.used;
-        last.source = source;
-        last.target = target;
         // An interrupted commit either advanced protection without signing,
         // or left inconsistent records. Never return an uncertain reservation.
-        replace(dir.fd, signed_file, last.votes());
+        if (ptc_slot) {
+            ++last.ptc_count;
+            last.last_ptc_slot = *ptc_slot;
+        } else {
+            last.source = source;
+            last.target = target;
+            replace(dir.fd, signed_file, last.votes());
+        }
         replace(dir.fd, leaves_file, last.leaves());
         replace(dir.fd, receipt_file, last.receipt());
         verify();
@@ -231,5 +263,8 @@ bool LeafJournal::matches(const Root &genesis, const PqPubkey &pubkey) const {
 }
 u64 LeafJournal::reserve(u64 source, u64 target) {
     return impl->reserve(source, target);
+}
+u64 LeafJournal::reserve_ptc(u64 slot) {
+    return impl->reserve(0, 0, slot);
 }
 } // namespace cl

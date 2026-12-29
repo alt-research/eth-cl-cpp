@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SMOKE = ("minimal/izar/operations/block_header", "minimal/izar/operations/attestation",
          "minimal/izar/networking/gossip_beacon_block")
 GROUPS = {"unit", "journal", "attestation", "xmss", "keystore", "deposit", "reqresp",
-          "changed", "signing"}
+          "changed", "signing", "ptc-sign"}
 BRANCH = {"fork_choice", "fork_choice_compliance", "fast_confirmation", "sync"}
 
 

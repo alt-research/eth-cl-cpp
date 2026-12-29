@@ -17,7 +17,7 @@ curl -fsS -H 'Accept: application/octet-stream' \
     http://127.0.0.1:5052/eth/v2/debug/beacon/states/head -o snapshot.ssz
 ```
 
-The supported operations follow the [pinned Beacon APIs](https://github.com/ethereum/beacon-APIs/tree/21bc2c853978ec286b85a98e0eaf07546048d4d5). Requests use one HTTP/1.1 connection per response. The server supports four concurrent requests with a 16 KiB request-header limit. Routes support GET and HEAD except for attester duties and validator identities, which require POST. Validator and balance collections also support POST. It does not enable CORS.
+The supported operations follow the [pinned Beacon APIs](https://github.com/ethereum/beacon-APIs/tree/21bc2c853978ec286b85a98e0eaf07546048d4d5). Requests use one HTTP/1.1 connection per response. The server supports four concurrent requests with a 16 KiB request-header limit. Routes support GET and HEAD except for attester duties, validator identities and builders, which require POST. Validator and balance collections also support POST. It does not enable CORS.
 
 | Path under `/eth/` | Behavior |
 | --- | --- |
@@ -30,6 +30,9 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/states/{state_id}/validator_balances` | Validator indices and balances in JSON or SSZ, optionally filtered by ID. |
 | `v1/beacon/states/{state_id}/validator_identities` | POST for validator indices, public keys and activation epochs in JSON or SSZ. |
 | `v1/beacon/states/{state_id}/pending_deposits`, `.../pending_partial_withdrawals`, `.../pending_consolidations` | Complete queues in state order as versioned JSON or SSZ. Before Electra the server returns 400. |
+| `v1/beacon/states/{state_id}/builders` | POST for Gloas and later builder records with optional ID and status filters. |
+| `v1/beacon/states/{state_id}/proposer_lookahead` | Full Fulu or later proposer schedule in versioned JSON or SSZ. |
+| `v1/beacon/states/{state_id}/sync_committees` | Current or next sync committee and four subnet assignments, from Altair through Heze. |
 | `v1/beacon/states/{state_id}/committees` | Checkpoint epoch committees in slot and index order. Each `validators` array preserves committee position. |
 | `v1/beacon/states/{state_id}/randao` | State's RANDAO mix, optionally for a retained `epoch`. |
 | `v1/validator/duties/proposer/{epoch}`, `v2/validator/duties/proposer/{epoch}` | All proposers for the checkpoint epoch. V1 uses the last block before this epoch. V2 uses the attester duty anchor. |
@@ -62,6 +65,15 @@ curl -fsS -H 'Content-Type: application/json' --data '["10","27"]' "$state/valid
 
 An Izar validator record follows the [pinned Rattle schema](https://github.com/jiayaoqijia/eth-cl-rattle/blob/32df904beb911d11afec18de716c78ba67abca05/crates/beacon_api/src/containers.rs). It returns the unpadded `pubkey`, numeric `version` as a decimal string, `vrf_root`, `execution_address` and `max_effective_balance` alongside the shared balance, slashing and lifecycle fields. The Izar validator record omits legacy `withdrawal_credentials`.
 
+## Builders
+
+From Gloas, POST to [builders](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/builders.yaml) with optional `ids` and `statuses` arrays. An omitted body selects all builders. IDs use builder indices or public keys with the same limits and key widths as validator records. Results are streamed as JSON. A builder with a scheduled withdrawal epoch is `exited`. Otherwise a deposit epoch strictly before the finalized checkpoint epoch marks the builder `active`. All other builders are `pending`.
+
+```sh
+curl -fsS -H 'Content-Type: application/json' --data '{"statuses":["active"]}' \
+    http://127.0.0.1:5052/eth/v1/beacon/states/head/builders
+```
+
 ## Pending queues
 
 The three queues are available from Electra. JSON responses stream in state order and include `version`, `execution_optimistic`, `finalized` and `data`. Use `Accept: application/octet-stream` for each SSZ list. An empty list has a zero-byte SSZ encoding. Both formats include `Eth-Consensus-Version`.
@@ -74,10 +86,15 @@ The three queues are available from Electra. JSON responses stream in state orde
 
 The [committees endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/committee.yaml) defaults to the entire checkpoint epoch. Combine the optional decimal `epoch`, `slot` and `index` filters in any order. An index alone selects that committee at every slot. The server returns 400 for duplicate or unknown filters, an epoch or slot outside the checkpoint epoch, or an index outside the per-slot committee count.
 
+The [sync committees endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/sync_committees.yaml) defaults to the current sync period. Pass `epoch` to select any epoch in the current or following period. The `validators` list preserves repeated positions, and `validator_aggregates` contains four consecutive subcommittees. The endpoint returns 400 for other periods and for Phase 0 or Izar, which lack these committees.
+
+The [proposer lookahead](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/proposer_lookahead.yaml) contains the complete state vector starting at the checkpoint epoch's first slot. With the standard one-epoch lookahead the vector covers the current and following epochs. The response includes `Eth-Consensus-Version` with either decimal strings under JSON `data` or little-endian uint64 indices for `Accept: application/octet-stream`. Earlier forks than Fulu return 400.
+
 The server computes the epoch's assignments once when it loads the checkpoint. It indexes each validator's position in the shuffled committees. Proposer and attester responses use the state's execution optimism flag. Keys are 48-byte BLS public keys through Heze and 40-byte post-quantum keys on Izar. The attester dependent root comes from the last block before the previous epoch. Both anchor calculations use the genesis block root on underflow.
 
 ```sh
 # Examples for a checkpoint in epoch 241 with 32 slots per epoch
+curl -fsS http://127.0.0.1:5052/eth/v1/beacon/states/head/proposer_lookahead
 curl -fsS 'http://127.0.0.1:5052/eth/v1/beacon/states/head/committees?epoch=241&slot=7712&index=0'
 curl -fsS http://127.0.0.1:5052/eth/v1/validator/duties/proposer/241
 curl -fsS -H 'Content-Type: application/json' --data '["10","27"]' \
@@ -90,7 +107,7 @@ The POST requires `Content-Length` and `application/json`. It accepts 1–2,048 
 
 Run `python3 -B tests/rest.py build CAPTURE` with the same Fulu-to-Gloas fixture as `tests/network.py`. The test verifies independently computed block-header roots, signed data, exact SSZ, validator fields, bulk filters, streamed JSON and SSZ balances and identities, RANDAO, startup rejection of wrong roots or signatures and parallel requests.
 
-Append an optional public [Orb snapshot](ORB-VALIDATOR.md) directory to check both duty roots, all proposers, every ordered committee, sampled duties and every attester's position against the public captures. Add `--refs DIR` to test the ten minimal `slots_1` genesis checkpoints from Phase 0 through Izar and five nonempty partial withdrawal and consolidation fixtures from Electra, Gloas and Izar. This directory must contain the pinned `consensus-specs` checkout and the extracted `vectors/tests` tree.
+Append an optional public [Orb snapshot](ORB-VALIDATOR.md) directory to check both duty roots, all proposers, every ordered committee, sampled duties and every attester's position against the public captures. Add `--refs DIR` to test the ten minimal `slots_1` genesis checkpoints from Phase 0 through Izar plus five nonempty pending queues, six Gloas and Izar builder registries, and an Altair checkpoint with distinct current and next sync committees. This directory must contain the pinned `consensus-specs` checkout and the extracted `vectors/tests` tree.
 
 ```sh
 python3 -B tests/rest.py build CAPTURE build/public-orb --refs ../eth-cl-refs

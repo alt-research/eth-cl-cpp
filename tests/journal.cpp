@@ -17,7 +17,10 @@ int main(int argc, char **argv) {
         key.fill(0x92);
         LeafJournal journal(argv[1], network, key);
         if (argc == 4) {
-            std::cout << journal.reserve(std::stoull(argv[2]), std::stoull(argv[3])) << "\n";
+            const auto n = std::stoull(argv[3]);
+            auto leaf = std::string_view(argv[2]) == "ptc" ? journal.reserve_ptc(n)
+                                                           : journal.reserve(std::stoull(argv[2]), n);
+            std::cout << leaf << "\n";
             return 0;
         }
         std::string_view mode = argv[2];
@@ -45,20 +48,23 @@ int main(int argc, char **argv) {
                    "inherited journal usable");
             return 0;
         }
-        if (mode == "concurrent") {
-            std::atomic<unsigned> won{};
+        if (mode == "concurrent" || mode == "mixed") {
+            std::atomic<unsigned> won{}, leaves{};
             std::vector<std::thread> threads;
             for (int i = 0; i < 8; ++i)
-                threads.emplace_back([&] {
+                threads.emplace_back([&, i] {
                     try {
-                        journal.reserve(1, 2);
+                        auto leaf =
+                            mode == "mixed" && i % 2 ? journal.reserve_ptc(57) : journal.reserve(1, 2);
+                        leaves |= 1u << unsigned(leaf % 32);
                         ++won;
                     } catch (const Invalid &) {
                     }
                 });
             for (auto &t : threads)
                 t.join();
-            ensure(won == 1, "duplicate reservation");
+            ensure(mode == "mixed" ? won == 2 && leaves == 3 : won == 1 && leaves == 1,
+                   "duplicate reservation");
             return 0;
         }
         if (mode == "interactive") {

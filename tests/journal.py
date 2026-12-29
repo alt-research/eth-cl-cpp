@@ -29,11 +29,11 @@ def frame(magic, tag, net, data):
     return magic + net + mark + struct.pack("<I", len(data)) + data + checksum
 
 
-def records(used=0, source=0, target=0, total=cap, net=network, pub=key):
+def records(used=0, source=0, target=0, total=cap, net=network, pub=key, ptc=0, slot=0):
     leaves = frame(b"xmss leaves 1\n", b"leaves", net, pub + word(total) + word(used))
     history = {"metadata": {"interchange_format_version": "5",
                             "genesis_validators_root": "0x" + net.hex()}, "data": []}
-    if used:
+    if used > ptc:
         history["data"].append({
             "pubkey": "0x" + (bytes(8) + pub).hex(), "signed_blocks": [],
             "signed_attestations": [{"source_epoch": str(source), "target_epoch": str(target)}],
@@ -42,7 +42,11 @@ def records(used=0, source=0, target=0, total=cap, net=network, pub=key):
     signed = frame(b"validator journal 1\n", b"mark", net, body)
     files = {"leaves.journal": leaves, "signed.journal": signed}
     if used:
-        data = b"eth-cl-cpp votes 1\n" + word(source) + word(target) + digest(signed) + digest(leaves)
+        version = b"2" if ptc else b"1"
+        data = b"eth-cl-cpp votes " + version + b"\n" + word(source) + word(target)
+        if ptc:
+            data += word(ptc) + word(slot)
+        data += digest(signed) + digest(leaves)
         files[receipt_name] = data + digest(data)
     return files
 
@@ -101,6 +105,42 @@ with tempfile.TemporaryDirectory() as tmp:
                     {"used": 1, "source": 2, "target": 1}):
         seed(**options)
         run(3, 4, fail=True)
+
+    # The PTC and attester share one allocation stream but independent watermarks.
+    seed()
+    run("mixed")
+    verify(records(2, 1, 2, ptc=1, slot=57))
+    run("ptc", 57, fail=True)
+    run("ptc", 56, fail=True)
+    run(1, 2, fail=True)
+    run(0, 3, fail=True)
+    assert run("ptc", 58) == "2"
+    assert run(2, 3) == "3"
+    verify(records(4, 2, 3, ptc=2, slot=58))
+    seed(total=3)
+    assert run("ptc", 0) == "0"
+    run("ptc", 0, fail=True)
+    assert run("ptc", 1) == "1"
+    verify(records(2, total=3, ptc=2, slot=1))
+    assert run(0, 0) == "2"
+    run("ptc", 2, fail=True)
+    run(0, 1, fail=True)
+    verify(records(3, total=3, ptc=2, slot=1))
+    for opts in (dict(used=1, ptc=2, slot=1), dict(used=2, ptc=2, slot=0),
+                 dict(used=1, ptc=1, target=1), dict(used=3, ptc=1, target=0)):
+        seed(**opts)
+        run("ptc", 5, fail=True)
+        run(2, 4, fail=True)
+    # Each interrupted v1 -> v2 transition fails closed on restart.
+    old = records(1, 1, 2)
+    for name in ["leaves.journal", receipt_name]:
+        seed(used=2, source=1, target=2, ptc=1, slot=80)
+        path = root / name
+        current = path.read_bytes()
+        for broken in (old[name], current[:-1], current + b"x", bytes(len(current))):
+            path.write_bytes(broken)
+            run("ptc", 81, fail=True)
+            run(2, 4, fail=True)
 
     # Every single-file rollback, incomplete write or unexpected tail fails closed.
     old = records(1, 1, 2)

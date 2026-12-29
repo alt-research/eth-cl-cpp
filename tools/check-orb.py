@@ -18,7 +18,8 @@ CPUS = os.cpu_count() or 1
 def suites(args):
     beacon = args.build / "beacon"
     validator = args.build / "orb-validator"
-    for exe in (beacon, validator, args.build / "beacon-rest", args.build / "inclusion", args.execution):
+    for exe in (beacon, validator, args.build / "beacon-rest", args.build / "inclusion",
+                args.build / "ptc-prepare", args.execution):
         if not exe.is_file() or not os.access(exe, os.X_OK):
             raise ValueError(f"missing executable {exe}")
     for folder in (args.cache, args.devnet, args.snapshot, args.ptc, args.next):
@@ -44,6 +45,7 @@ def suites(args):
         ("bogota_engine", [beacon, *cache]),
         ("rest", [args.build, args.devnet, args.snapshot]),
         ("inclusion", [args.build / "inclusion", "--cache", args.cache]),
+        ("ptc_prepare", [args.build / "ptc-prepare", "--cache", args.cache]),
     ])
 
 
@@ -121,13 +123,13 @@ def main():
     parser.add_argument("--next", type=Path, required=True, help="saved next-epoch responses and state")
     parser.add_argument("--devnet", type=Path, required=True, help="Fulu to Gloas 39-slot capture")
     parser.add_argument("-j", "--jobs", type=int, default=min(4, max(1, CPUS // 3)),
-                        help="maximum simultaneous suites (1–12)")
+                        help="maximum simultaneous suites (1–13)")
     parser.add_argument("--threads", type=int, help="nested replay and fixture jobs (1–32)")
     parser.add_argument("--timeout", type=int, default=900, help="seconds per suite (default 900)")
     parser.add_argument("--logs", type=Path, help="log parent directory (default BUILD/orb-tests)")
     args = parser.parse_args()
-    if not 1 <= args.jobs <= 12 or args.timeout < 1:
-        parser.error("use 1–12 jobs and a positive timeout")
+    if not 1 <= args.jobs <= 13 or args.timeout < 1:
+        parser.error("use 1–13 jobs and a positive timeout")
     if args.threads is None:
         args.threads = min(6, max(1, CPUS // args.jobs))
     if not 1 <= args.threads <= 32:

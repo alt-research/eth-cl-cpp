@@ -174,9 +174,16 @@ struct ChunkWriter {
 
 enum class ValidatorQuery { Records, Balances, Identities };
 
-struct ValidatorFilters {
+struct RegistryFilters {
+    bool builders = false;
     std::set<string, std::less<>> ids, statuses;
     void add_status(string_view value) {
+        if (builders) {
+            ensure((value == "active" || value == "exited" || value == "pending") &&
+                       statuses.emplace(value).second,
+                   "invalid or duplicate builder status");
+            return;
+        }
         static constexpr string_view allowed[] = {
             "pending_initialized", "pending_queued",   "active_ongoing", "active_exiting",
             "active_slashed",      "exited_unslashed", "exited_slashed", "withdrawal_possible",
@@ -203,7 +210,7 @@ struct ValidatorFilters {
         }
     }
     void post(string_view input, bool ids_only) {
-        if (ids_only && input.empty())
+        if ((ids_only || builders) && input.empty())
             return;
         // Reject nested values and duplicate fields before constructing a DOM.
         bool seen_ids = false, seen_statuses = false;
@@ -232,7 +239,7 @@ struct ValidatorFilters {
         } else {
             ensure(fields.is_object(), "expected validator filters");
             for (auto &[key, list] : fields.items())
-                if (!list.is_null())
+                if (builders || !list.is_null())
                     values(list, key == "statuses");
         }
     }
@@ -248,6 +255,9 @@ struct Snapshot {
     mutable Shared key_index;
     mutable std::mutex key_mutex;
     decltype(BeaconState::balances) balances;
+    decltype(BeaconState::builders) builders;
+    SyncCommittee current_sync, next_sync;
+    Buffer lookahead_bytes;
     decltype(BeaconState::randao_mixes) mixes;
     Buffer state_bytes, block_bytes, deposit_bytes, partial_withdrawal_bytes, consolidation_bytes;
     Root state_root, block_root;
@@ -298,6 +308,13 @@ struct Snapshot {
             partial_withdrawal_bytes = encode(spec, state.pending_partial_withdrawals);
             consolidation_bytes = encode(spec, state.pending_consolidations);
         }
+        if (spec.has(Fork::Fulu))
+            lookahead_bytes = encode(spec, state.proposer_lookahead);
+        if (spec.has(Fork::Altair) && !spec.has(Fork::Izar)) {
+            current_sync = std::move(state.current_sync_committee);
+            next_sync = std::move(state.next_sync_committee);
+        }
+        builders = std::move(state.builders);
         mixes = std::move(state.randao_mixes);
     }
     string public_key(const Validator &v) const {
@@ -454,6 +471,38 @@ struct Snapshot {
         prefix += R"(,"data":[)";
         return prefix;
     }
+    Response sync_committees(string_view query) const {
+        const auto epoch = slot / spec.slots_per_epoch;
+        auto selected = epoch;
+        if (!query.empty()) {
+            ensure(split(query, "=") == "epoch", "invalid sync committee filter");
+            selected = decimal(query);
+        }
+        if (!spec.has(Fork::Altair) || spec.has(Fork::Izar) || selected < spec.start_of(Fork::Altair) ||
+            selected >= spec.start_of(Fork::Izar))
+            return Response::error(400, "Sync committees exist from Altair through Heze");
+        const auto period = divide(epoch, spec.epochs_per_sync_committee_period);
+        const auto requested = divide(selected, spec.epochs_per_sync_committee_period);
+        ensure(requested == period || requested == period + 1, "unknown sync committee period");
+        const auto &committee = requested == period ? current_sync : next_sync;
+        std::vector<usize> members;
+        {
+            std::lock_guard lock(key_mutex);
+            members = key_index.places(validators, committee.pubkeys.items());
+        }
+        // Membership can repeat. Every position must stay in its original subnet.
+        ensure(!members.empty() && members.size() % 4 == 0, "invalid sync committee size");
+        auto indices = Json::array(), aggregates = Json::array();
+        const auto width = members.size() / 4;
+        for (usize i = 0; i < members.size(); ++i) {
+            if (i % width == 0)
+                aggregates.push_back(Json::array());
+            auto id = to_string(members[i]);
+            indices.push_back(id);
+            aggregates.back().push_back(id);
+        }
+        return view({{"validators", indices}, {"validator_aggregates", aggregates}}, true);
+    }
     Response committees(string_view query) const {
         std::optional<u64> epoch, selected_slot, index;
         ensure(!query.ends_with("&"), "empty committee filter");
@@ -504,6 +553,15 @@ struct Snapshot {
         body += "]}";
         return response;
     }
+    Pubkey parse_key(string_view id) const {
+        const bool izar = spec.has(Fork::Izar);
+        ensure(id.size() == 98 || (izar && id.size() == 82), "invalid public key length");
+        auto bytes = unhex(id);
+        Pubkey key{};
+        std::copy(bytes.begin(), bytes.end(), key.end() - bytes.size());
+        ensure(!izar || is_pq_key(key), "invalid Izar public key padding");
+        return key;
+    }
     std::optional<usize> validator_index(string_view id) const {
         if (!id.starts_with("0x")) {
             auto index = decimal(id);
@@ -511,15 +569,10 @@ struct Snapshot {
                 return usize(index);
             return {};
         }
-        const bool izar = spec.has(Fork::Izar);
-        ensure(id.size() == 98 || (izar && id.size() == 82), "invalid public key length");
-        auto bytes = unhex(id);
-        Pubkey key{};
-        std::copy(bytes.begin(), bytes.end(), key.end() - bytes.size());
-        ensure(!izar || is_pq_key(key), "invalid Izar public key padding");
+        auto key = parse_key(id);
         // Shared::place builds its compact index lazily on first key lookup.
         std::lock_guard lock(key_mutex);
-        return key_index.place(validators, key, izar);
+        return key_index.place(validators, key, spec.has(Fork::Izar));
     }
     Json validator_row(usize i, string_view status) const {
         const bool izar = spec.has(Fork::Izar);
@@ -557,7 +610,7 @@ struct Snapshot {
         const bool binary = ids_only && req.quality("application/octet-stream") > json;
         if (!binary && !json)
             return Response::error(406, "Unsupported response format");
-        ValidatorFilters filters;
+        RegistryFilters filters;
         if (body) {
             ensure(req.query.empty(), "unexpected POST query");
             filters.post(*body, ids_only);
@@ -631,26 +684,86 @@ struct Snapshot {
         };
         return result;
     }
-    static Json pending_row(const PendingDeposit &item) {
+    Response builder_list(const Request &req, string_view body) const {
+        if (!spec.has(Fork::Gloas))
+            return Response::error(400, "Builders require Gloas");
+        if (!req.accepts("application/json"))
+            return Response::error(406, "Request application/json");
+        ensure(req.query.empty(), "unexpected builder query");
+        RegistryFilters filters;
+        filters.builders = true;
+        filters.post(body, false);
+        if (filters.ids.size() > 2048)
+            return Response::error(413, "At most 2048 IDs per POST");
+        const bool all = filters.ids.empty();
+        std::set<u64> indices;
+        std::set<Pubkey> keys;
+        for (const auto &id : filters.ids) {
+            if (id.starts_with("0x"))
+                keys.insert(parse_key(id));
+            else
+                indices.insert(decimal(id));
+        }
+        Response result;
+        result.stream = [this, all, indices = std::move(indices), keys = std::move(keys),
+                         statuses = std::move(filters.statuses)](int fd) {
+            ChunkWriter out(fd);
+            out.data = start_list();
+            bool first = true;
+            const bool izar = spec.has(Fork::Izar);
+            for (usize i = 0; i < builders.size(); ++i) {
+                const auto &b = builders[i];
+                if (!all && !indices.contains(i) &&
+                    (keys.empty() || !keys.contains(izar ? as_pubkey(b.pq_pubkey) : b.pubkey)))
+                    continue;
+                const string_view status = b.withdrawable_epoch != FAR_FUTURE  ? "exited"
+                                           : b.deposit_epoch < finalized.epoch ? "active"
+                                                                               : "pending";
+                if (!statuses.empty() && !statuses.contains(status))
+                    continue;
+                if (!first)
+                    out.data += ',';
+                first = false;
+                Json row = {{"index", to_string(i)},
+                            {"status", status},
+                            {"builder",
+                             {{"pubkey", izar ? hex(b.pq_pubkey) : hex(b.pubkey)},
+                              {"version", to_string(b.version)},
+                              {"execution_address", hex(b.execution_address)},
+                              {"balance", to_string(b.balance)},
+                              {"deposit_epoch", to_string(b.deposit_epoch)},
+                              {"withdrawable_epoch", to_string(b.withdrawable_epoch)}}}};
+                out.data += row.dump();
+                if (out.data.size() >= 65536 && !out.flush())
+                    return;
+            }
+            out.data += "]}";
+            out.finish();
+        };
+        return result;
+    }
+    static Json list_item(const PendingDeposit &item) {
         return {{"pubkey", hex(item.pubkey)},
                 {"withdrawal_credentials", hex(item.withdrawal_credentials)},
                 {"amount", to_string(item.amount)},
                 {"signature", hex(item.signature)},
                 {"slot", to_string(item.slot)}};
     }
-    static Json pending_row(const PendingPartialWithdrawal &item) {
+    static Json list_item(const PendingPartialWithdrawal &item) {
         return {{"validator_index", to_string(item.validator_index)},
                 {"amount", to_string(item.amount)},
                 {"withdrawable_epoch", to_string(item.withdrawable_epoch)}};
     }
-    static Json pending_row(const PendingConsolidation &item) {
+    static Json list_item(const PendingConsolidation &item) {
         return {{"source_index", to_string(item.source_index)},
                 {"target_index", to_string(item.target_index)}};
     }
-    template <typename T> Response pending(const Request &req, const Buffer &queue) const {
-        if (!spec.has(Fork::Electra))
-            return Response::error(400, "Pending queues require Electra");
-        ensure(req.query.empty(), "unexpected queue query");
+    static Json list_item(u64 index) { return to_string(index); }
+    template <typename T>
+    Response versioned_list(const Request &req, const Buffer &queue, Fork first) const {
+        if (!spec.has(first))
+            return Response::error(400, "State field unavailable before " + string(names[usize(first)]));
+        ensure(req.query.empty(), "unexpected state list query");
         Response result;
         result.version = names[usize(spec.fork)];
         const auto json = req.quality("application/json");
@@ -662,14 +775,14 @@ struct Snapshot {
         if (!json)
             return Response::error(406, "Request application/json or application/octet-stream");
         const auto width = Codec<T>::fixed(spec);
-        ensure(width && width != dynamic && queue.size() % width == 0, "invalid pending queue");
+        ensure(width && width != dynamic && queue.size() % width == 0, "invalid state list");
         result.stream = [this, bytes = View(queue), width](int fd) {
             ChunkWriter out(fd);
             out.data = start_list(true);
             for (usize offset = 0; offset < bytes.size(); offset += width) {
                 if (offset)
                     out.data += ',';
-                out.data += pending_row(decode<T>(spec, bytes.subspan(offset, width))).dump();
+                out.data += list_item(decode<T>(spec, bytes.subspan(offset, width))).dump();
                 if (out.data.size() >= 65536 && !out.flush())
                     return;
             }
@@ -717,6 +830,8 @@ struct Snapshot {
             path.remove_prefix(states_route.size());
             if (!matches(split(path, "/"), true))
                 return Response::error(404, "State unavailable");
+            if (path == "builders")
+                return builder_list(req, body.value_or(string_view{}));
             if (path == "validators")
                 return collection(req, body, ValidatorQuery::Records);
             if (path == "validator_balances")
@@ -724,13 +839,18 @@ struct Snapshot {
             if (path == "validator_identities")
                 return collection(req, body, ValidatorQuery::Identities);
             if (path == "pending_deposits")
-                return pending<PendingDeposit>(req, deposit_bytes);
+                return versioned_list<PendingDeposit>(req, deposit_bytes, Fork::Electra);
             if (path == "pending_partial_withdrawals")
-                return pending<PendingPartialWithdrawal>(req, partial_withdrawal_bytes);
+                return versioned_list<PendingPartialWithdrawal>(req, partial_withdrawal_bytes,
+                                                                Fork::Electra);
             if (path == "pending_consolidations")
-                return pending<PendingConsolidation>(req, consolidation_bytes);
+                return versioned_list<PendingConsolidation>(req, consolidation_bytes, Fork::Electra);
+            if (path == "proposer_lookahead")
+                return versioned_list<u64>(req, lookahead_bytes, Fork::Fulu);
             if (!req.accepts("application/json"))
                 return Response::error(406, "Request application/json");
+            if (path == "sync_committees")
+                return sync_committees(query);
             if (path == "committees")
                 return committees(query);
             if (path.starts_with("validators/"))
@@ -956,8 +1076,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
         split(route, "/");
     }
     const bool ids_only = route == "validator_balances" || route == "validator_identities";
-    const bool collection = route == "validators" || ids_only;
-    const bool post_only = attesters || route == "validator_identities";
+    const bool collection = route == "validators" || ids_only || route == "builders";
+    const bool post_only = attesters || route == "validator_identities" || route == "builders";
     const bool post = method == "POST";
     if (post_only ? !post : method != "GET" && !head && !(collection && post)) {
         auto error = Response::error(405, "Method not allowed");
@@ -999,7 +1119,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
         ensure(!length.value_or(0) && initial.empty(), "unexpected body");
         return snapshot.get(req);
     }
-    if (ids_only && !length.value_or(0)) {
+    if ((ids_only || route == "builders") && !length.value_or(0)) {
         ensure(initial.empty(), "unexpected body");
         return snapshot.get(req, string_view{});
     }
