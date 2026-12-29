@@ -1,6 +1,6 @@
 # Offline Orb integration checks
 
-Run the twenty-five core suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Each execution test launches a disposable local `eth-cpp` with its own database and temporary Engine authentication file.
+Run the 26 core suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Each execution test launches a disposable local `eth-cpp` with its own database and temporary Engine authentication file.
 
 ```sh
 make -j6 orb-tests
@@ -30,6 +30,7 @@ Use only public fixture directories. Paths are relative to the directory where y
 - `orbit_engine`, `orbit_follow` and `orbit_pending` check authenticated imports, persisted execution labels, restarts and missing envelopes.
 - `network`, `bogota_engine` and `rest` cover HTTP behavior, malformed inputs, checkpoint preservation, Engine version boundaries and read-only Beacon responses.
 - `orb_attester`, `orb_probe`, `orb_schedule`, `orb_next` and `orb_ptc` verify duties, unsigned vote preparation and altered public fixtures.
+- `orb_missed_anchor` checks `--post-block-state` recovery through missed slots using a [saved post-block state](MISSED-ANCHOR.md).
 - `archive_store` checks publication, recovery, missed slots and delayed envelopes in the [verified archive](ARCHIVE.md).
 - `ptc_prepare` checks payload timeliness votes using verified blocks, envelopes and test observations.
 - `range_engine` and `head_engine` check forward range and backward ancestry sync over local Unix streams between separate C++ processes with authenticated payload validation and an eth-cpp restart. `resume_engine` starts from slot 130, crosses two skipped slots and checks the selected parent envelope. Pass `--libp2p build/libp2p-peer` for the [independent loopback transport check](RANGE-CLI.md#independent-libp2p-transport-check).
@@ -41,12 +42,12 @@ Use only public fixture directories. Paths are relative to the directory where y
 - `izar_envelope` [assembles execution payload envelopes](IZAR-ENVELOPE.md) from checked blocks and execution requests and verifies the archived signatures.
 - `inclusion` checks signed Izar votes, participant bits and branch anchors.
 
-The full run has 37 suites. Add the following options to the command above to enable the other twelve.
+The full run has 39 suites. Add the following options to the command above to enable the other 13.
 
 | Option | Additional checks |
 | --- | --- |
 | `--bogota` | `build_payload` checks V6 payload construction with a Bogota-capable eth-cpp. |
-| `--blob-fixture ../eth-c++/tests/blob.json` | `build_blob` checks the [complete bundle](BUILD-PAYLOAD.md#blob-fixture) for a pinned transaction on disposable chain 31337. `get_blobs` checks [Engine retrieval](GET-BLOBS.md). |
+| `--blob-fixture ../eth-c++/tests/blob.json` | `build_blob` checks the [complete bundle](BUILD-PAYLOAD.md#blob-fixture) for a pinned transaction on disposable chain 31337. `get_blobs` checks [Engine retrieval](GET-BLOBS.md). `availability_engine` checks [availability recovery](AVAILABILITY-ENGINE.md) against two disposable execution clients. |
 | `--vectors ../eth-cl-refs/vectors/tests` | `build_columns`, `recover_columns` and `column_responder` cover [production](BUILD-COLUMNS.md), [recovery](RECOVER-COLUMNS.md) and [serving](COLUMN-RESPONDER.md). `light_req` and `range_light` check the four [light client protocols](LIGHT-REQ.md) and stream negotiation. `availability` combines [Engine cells and peer columns](AVAILABILITY.md). This also enables signed proposer and PTC vectors. |
 | `--columns build/columns-7814` | `column_sync` uses the [public sidecars and parent state](COLUMN-SYNC.md#public-orb-check) to reconstruct Orb blobs. |
 | `--deposit build/columns-7814` | `deposit_check` verifies [pending deposit inclusion](DEPOSIT-CHECK.md) against the same public capture and the signed child at slot 7815. |
@@ -62,6 +63,45 @@ tools/check-orb.py --only archive_req range_sync --cache build/orb-devnet-1 --de
 ```
 
 All selected suites run even if one fails. Each gets a private temporary workspace. The driver prints elapsed time per suite and total wall time. It preserves combined output and errors in a unique run directory under `BUILD/orb-tests/`. Use `--logs DIR` to change the parent. A failure line identifies the relevant log.
+
+## Development runs with unchanged inputs
+
+Add `--changed` to a local development command to reuse successful suites whose inputs match. Leave it off for CI and release verification. Ordinary runs always execute every selected suite, even if a previous development run passed.
+
+```sh
+tools/check-orb.py --changed --build build --only archive_req light_req \
+  --cache build/orb-devnet-1 --devnet ../eth-cl-refs/devnet --vectors ../eth-cl-refs/vectors/tests
+```
+
+The first run executes both suites. Repeat the command for a warm check. Editing or rebuilding `archive-req-test` reruns `archive_req`. The summary separates executed suites, cached results and failures. Cached suites produce no new test log.
+
+The driver hashes the effective command, resolved paths, job counts, timeout, Python interpreter, Python drivers and helpers under `tools` and `tests`, the actual executables and the public fixtures for each suite. Relevant inputs include the execution client, Go peer, KZG setup, blob fixture and network configurations. It checks file bytes and metadata before and after each successful run. Shared inputs are read once per scan. The vector checks cover the specific column, light client, proposer and PTC cases consumed by those suites. The Orb prefix scan uses the capture's configuration, genesis and public block and envelope directories. Keep fixture directories separate from generated logs and build output.
+
+Pass records live under `--logs` in `.orb-passes-v1.json`. A full or interrupted run invalidates previous records for its selection. Failures, timeouts and input changes during testing prevent publication of any selected passes. Use a separate logs directory for independent concurrent development runs. The cache covers the listed local inputs. Changes to the operating system, installed libraries or external services warrant a full run.
+
+Run `python3 -B tests/orb_cache.py` to exercise cache invalidation and failure handling with temporary inputs.
+
+### Measured development runs
+
+One local run used an 11-core Apple M3 Pro, 18 GiB RAM, macOS 27.2.1 arm64, Python 3.9.6 and prebuilt release binaries. The command below uses environment variables for the local `eth-cpp` executable and the public duty snapshot. Run it twice with the same initially empty log directory. The first pass starts with no saved test results. The OS file cache was left alone.
+
+```sh
+tools/check-orb.py --build build-duties --logs build-duties/cache-all \
+  --cache ../eth-cl-refs/orb-devnet-1 --devnet ../eth-cl-refs/devnet \
+  --vectors ../eth-cl-refs/vectors/tests --execution "$ETH_CPP" \
+  --libp2p build-duties/libp2p-peer --snapshot "$ORB_SNAPSHOT" \
+  --ptc build-ptc/recaptured --next build-ptc/fresh-next --bogota \
+  --blob-fixture ../eth-c++/tests/blob.json --columns build/public-columns-orb \
+  --deposit build/public-columns-orb --siblings build/peer-siblings \
+  --changed -j4 --threads 2
+```
+
+| Development check | Executed | Passed in this run | Cached | Failed | Driver time | Wall time including startup |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Empty pass cache | 39 | 39 | 0 | 0 | 64.85 s | 64.93 s |
+| Immediately repeated | 0 | 0 | 39 | 0 | 0.59 s | 0.636 s |
+
+The warm run re-executed **zero suites**. These numbers measure development feedback only. They do not measure client throughput or replace full verification. In a separate `--only light_req archive_req` run with two concurrent jobs and two threads, both suites passed in 6.54 s. An unchanged repeat reused both in 0.53 s. Touching just `archive-req-test` reran and passed `archive_req`, reused `light_req` and took 4.60 s.
 
 ## Resource limits
 

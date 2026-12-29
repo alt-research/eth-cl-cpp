@@ -1,0 +1,198 @@
+# SPDX-License-Identifier: GPL-3.0-only
+"""Development-only pass records for check-orb.py. No build directory scans."""
+import fcntl
+from hashlib import sha256
+import json
+import os
+from pathlib import Path
+import stat
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+STORE = ".orb-passes-v1.json"
+
+
+def vectors(base, name):
+    # Only the groups actually consumed by the pinned drivers. The surrounding
+    # checkout includes many GB of unrelated state transition vectors.
+    if name in ("light_req", "range_light"):
+        forks = ("altair", "bellatrix", "capella", "deneb", "electra", "fulu")
+        for fork in (forks if name == "light_req" else ("fulu",)):
+            yield base / "minimal" / fork / "light_client/data_collection/pyspec_tests/light_client_data_collection"
+        return
+    for preset in ("minimal", "mainnet"):
+        root = base / preset
+        if name == "izar_proposal":
+            yield root / "izar/sanity/blocks/pyspec_tests"
+        elif name == "ptc_pool":
+            yield root / "izar/networking/gossip_payload_attestation_message/pyspec_tests"
+            for group in ("on_payload_attestation_message", "payload_boost", "payload_timeliness",
+                          "payload_data_availability"):
+                yield root / "izar/fork_choice" / group / "pyspec_tests"
+        elif name in ("availability", "build_columns", "column_responder", "recover_columns"):
+            if name == "availability" and preset == "mainnet":
+                continue
+            for fork in ("gloas", "izar"):
+                folder = root / fork / "networking/gossip_data_column_sidecar/pyspec_tests"
+                for suffix in ("valid", "valid_slot_within_clock_disparity"):
+                    yield folder / ("gossip_data_column_sidecar__" + suffix)
+        else:
+            raise ValueError(f"no vector dependency list for {name}")
+
+
+def inputs(args, name, cmd, binaries):
+    yield from binaries
+    for path in cmd:
+        if not isinstance(path, Path):
+            continue
+        if path == args.cache:
+            # The Orb capture can share its parent with unrelated outputs.
+            yield path / "cl/config.yaml"
+            if name != "column_sync":
+                yield path / "cl/genesis.ssz"
+                yield path / "blocks"
+                if name not in ("ptc_pool", "izar_pool"):
+                    yield path / "envelopes"
+            if args.execution in cmd:
+                yield path / "execution/genesis-spec.json"
+            if name == "rest" and (path / "payload1.json").exists():
+                yield path / "payload1.json"
+        elif args.vectors and path in (args.vectors, args.vectors / "minimal"):
+            yield from vectors(args.vectors, name)
+        elif path == args.build:
+            # These drivers take a directory argument and invoke the
+            # explicit binaries validated by suites(), already included above.
+            if name not in ("rest", "range_light", "orb_missed_anchor"):
+                raise ValueError("build directory cannot be a fixture")
+        elif path == args.siblings:
+            for part in ("config.yaml", "check-8096.ssz", "headers", "blocks", "envelopes"):
+                yield path / part
+        elif path in (args.deposit, args.columns):
+            stems = ("parent", "block", "envelope", "child") if name == "deposit_check" else (
+                "parent", "block", "envelope", "first", "second", "blobs", "columns")
+            for stem in stems:
+                yield path / (stem + ".ssz")
+        else:
+            yield path
+
+
+def encode(value):
+    return json.dumps(value, separators=(",", ":"), sort_keys=True).encode()
+
+
+def identity(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+
+
+def fingerprints(args, tasks):
+    # inputs() dispatches on resolved path. Reject ambiguous
+    # aliases before a full fixture could be mistaken for a narrower capture.
+    roots = {}
+    groups = ((args.build, args.logs), (args.devnet, args.snapshot, args.next, args.ptc),
+              (args.cache,), (args.columns, args.deposit), (args.siblings,),
+              (args.vectors, args.vectors and args.vectors / "minimal"))
+    for role, paths in enumerate(groups):
+        for path in paths:
+            if path is not None and roots.setdefault(path, role) != role:
+                raise ValueError(f"ambiguous fixture or output directory: {path}")
+
+    # Re-read bytes on every pass, deduplicating shared files and subtrees
+    # only within this scan. Restored mtimes cannot conceal an edit.
+    seen = {}
+
+    def digest(path):
+        if path in seen:
+            return seen[path]
+        before = path.lstat()
+        h = sha256(encode(identity(before)))
+        if stat.S_ISDIR(before.st_mode):
+            if args.logs.is_relative_to(path) or args.build.is_relative_to(path):
+                raise ValueError(f"fixture overlaps build or logs: {path}")
+            for entry in sorted(path.iterdir()):
+                h.update(encode(entry.name))
+                h.update(digest(entry))
+        elif stat.S_ISREG(before.st_mode):
+            with path.open("rb") as source:
+                while data := source.read(1024 * 1024):
+                    h.update(data)
+        else:
+            raise ValueError(f"expected regular input or directory: {path}")
+        if identity(before) != identity(path.lstat()):
+            raise ValueError(f"input changed while reading {path}")
+        seen[path] = h.digest()
+        return seen[path]
+
+    def bundle(paths):
+        h = sha256()
+        for path in sorted(set(paths)):
+            h.update(encode(str(path)))
+            h.update(digest(path))
+        return h.hexdigest()
+
+    helpers = [p for directory in ("tests", "tools") for p in (ROOT / directory).glob("*.py")]
+    helpers.append(Path(sys.executable).resolve())
+    settings = (bundle(helpers), sys.version, args.jobs, args.threads, args.timeout,
+                {k: os.environ.get(k) for k in ("PATH", "LD_LIBRARY_PATH", "DYLD_LIBRARY_PATH",
+                                                "ASAN_OPTIONS", "UBSAN_OPTIONS", "TSAN_OPTIONS")})
+    result = {}
+    for name, cmd, binaries in tasks:
+        files = bundle(inputs(args, name, cmd, binaries))
+        result[name] = sha256(encode([name, list(map(str, cmd)), settings, files])).hexdigest()
+    return result
+
+
+def load(path):
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode) or path.stat().st_size > 65536:
+            return {}
+        data = json.loads(path.read_bytes())
+        if isinstance(data, dict) and all(isinstance(v, str) and len(v) == 64 for v in data.values()):
+            return data
+    except (FileNotFoundError, ValueError, RecursionError):
+        pass
+    return {}
+
+
+def save(path, data):
+    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
+        tmp.write(encode(data))
+    try:
+        os.replace(tmp.name, path)
+    finally:
+        Path(tmp.name).unlink(missing_ok=True)
+
+
+def selected(args, tasks, execute):
+    """Return executed, cached, failed. Only a complete stable pass publishes records."""
+    path = args.logs / STORE
+    if not args.changed and not path.exists():
+        return len(tasks), 0, execute(tasks)
+    lock = os.open(args.logs, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        # Avoid overlapping developers publishing stale passes to the same log root.
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        records = load(path)
+        previous = {name: records.pop(name, None) for name, _, _ in tasks}
+        if any(previous.values()):
+            save(path, records)
+        if not args.changed:
+            return len(tasks), 0, execute(tasks)
+        before = fingerprints(args, tasks)
+        pending = []
+        for task in tasks:
+            name = task[0]
+            if previous[name] == before[name]:
+                print(f"{name:16}           CACHED", flush=True)
+            else:
+                pending.append(task)
+        failures = execute(pending) if pending else 0
+        if not failures:
+            after = fingerprints(args, tasks)
+            if before != after:
+                changed = ", ".join(k for k in before if before[k] != after[k])
+                raise ValueError(f"inputs changed during the run ({changed}), rerun before reusing passes")
+            save(path, {**records, **before})
+        return len(pending), len(tasks) - len(pending), failures
+    finally:
+        os.close(lock)

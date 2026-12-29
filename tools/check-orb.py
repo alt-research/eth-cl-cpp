@@ -11,8 +11,11 @@ import sys
 import tempfile
 import time
 
+from orb_cache import selected as run_selected
+
 TESTS = Path(__file__).resolve().parents[1] / "tests"
 CPUS = os.cpu_count() or 1
+BLOB_SUITES = ("build_blob", "get_blobs", "availability_engine")
 NATIVE = {"archive_req": "archive-req-test", "range_sync": "range-sync-test",
           "light_req": "light-req-test"}
 
@@ -34,6 +37,7 @@ def suites(args):
         ("resume_engine", [beacon, args.build / "range-sync", args.execution, *cache, *transport,
                            "--resume-130"]),
         ("orbit_follow", engine),
+        ("orb_missed_anchor", [args.build, "--cache", args.cache]),
         ("izar_proposal", [args.build / "izar-proposal-test", "--cache", args.cache]),
         ("orbit_engine", [*engine, "--offline"]),
         ("network", [beacon, args.devnet]),
@@ -88,7 +92,7 @@ def suites(args):
     if args.bogota or "build_payload" in selected:
         tasks.append(("build_payload", [beacon, args.build / "build-payload",
                                         args.execution, *cache, "--proposal", args.build / "izar-proposal"]))
-    for name in ("build_blob", "get_blobs"):
+    for name in BLOB_SUITES:
         if args.blob_fixture or name in selected:
             binary = args.build / (name.replace("_", "-") + "-test")
             tasks.append((name, [binary, args.execution, "--fixture", args.blob_fixture,
@@ -98,6 +102,7 @@ def suites(args):
         if missing:
             raise ValueError("unknown suites " + ", ".join(sorted(missing)))
         tasks = [(name, argv) for name, argv in tasks if name in args.only]
+    prepared = []
     for name, argv in tasks:
         if None in argv:
             raise ValueError(f"{name} is missing a required fixture or executable argument")
@@ -115,7 +120,7 @@ def suites(args):
                                      ("parent", "block", "envelope", "child"))):
                 if not path.is_file():
                     raise ValueError(f"deposit_check needs file {path}")
-        elif name == "range_light":
+        elif name in ("range_light", "orb_missed_anchor"):
             bins = [beacon, args.build / "range-sync"]
         elif name in ("proposal_cli", "izar_envelope"):
             bins = argv[:2]
@@ -125,7 +130,7 @@ def suites(args):
             bins = [argv[0]]
             if not args.setup.is_file():
                 raise ValueError(f"{name} needs file {args.setup}")
-        elif name in ("build_blob", "get_blobs"):
+        elif name in BLOB_SUITES:
             bins = [argv[0]]
             for path in (args.blob_fixture, args.setup):
                 if not path.is_file():
@@ -143,7 +148,14 @@ def suites(args):
         for exe in bins:
             if not exe.is_file() or not os.access(exe, os.X_OK):
                 raise ValueError(f"{name} needs executable {exe}")
-    return deque(tasks)
+        # Keep asserts enabled even when the caller exports PYTHONOPTIMIZE.
+        if name in NATIVE:
+            cmd = [args.build / NATIVE[name], *argv]
+        else:
+            driver = "range_engine" if name in ("head_engine", "resume_engine") else name
+            cmd = [sys.executable, "-E", "-B", "-u", TESTS / (driver + ".py"), *argv]
+        prepared.append((name, cmd, bins))
+    return prepared
 
 
 def stop(process):
@@ -156,30 +168,34 @@ def stop(process):
 
 
 def run(args):
-    queue = suites(args)
-    total = len(queue)
-    args.logs.mkdir(parents=True, exist_ok=True)
-    logs = Path(tempfile.mkdtemp(prefix="run-", dir=args.logs))
-    print(f"{total} offline suites, {args.jobs} concurrent, {args.threads} jobs per replay")
-    print(f"Logs  {logs}", flush=True)
     start = time.monotonic()
+    tasks = suites(args)
+    args.logs.mkdir(parents=True, exist_ok=True)
+    print(f"{len(tasks)} offline suites, {args.jobs} concurrent, {args.threads} jobs per replay")
+    if args.changed:
+        print("Development only. Reusing unchanged results.", flush=True)
+    executed, cached, failures = run_selected(args, tasks, lambda pending: execute(args, pending))
+    summary = "Development results" if args.changed else f"{executed - failures}/{executed} passed"
+    print(f"{summary} in {time.monotonic() - start:.2f}s"
+          f"  executed {executed}  cached {cached}  failed {failures}")
+    return int(failures > 0)
+
+
+def execute(args, tasks):
+    queue = deque(tasks)
+    logs = Path(tempfile.mkdtemp(prefix="run-", dir=args.logs))
+    print(f"Logs  {logs}", flush=True)
     failures = 0
     active = {}
     with tempfile.TemporaryDirectory(prefix="orb-tests-") as tmp:
         try:
             while queue or active:
                 while queue and len(active) < args.jobs:
-                    name, argv = queue.popleft()
+                    name, cmd, _ = queue.popleft()
                     work = Path(tmp) / name
                     work.mkdir()
                     env = dict(os.environ, TMPDIR=str(work), ORB_TEST_JOBS=str(args.threads),
                                NO_PROXY="127.0.0.1,localhost", no_proxy="127.0.0.1,localhost")
-                    # Keep asserts enabled even when the caller exports PYTHONOPTIMIZE.
-                    if name in NATIVE:
-                        cmd = [args.build / NATIVE[name], *argv]
-                    else:
-                        driver = "range_engine" if name in ("head_engine", "resume_engine") else name
-                        cmd = [sys.executable, "-E", "-B", "-u", TESTS / (driver + ".py"), *argv]
                     with (logs / (name + ".log")).open("wb") as log:
                         proc = subprocess.Popen(cmd, cwd=work, env=env, stdin=subprocess.DEVNULL,
                                                 stdout=log, stderr=subprocess.STDOUT,
@@ -210,8 +226,7 @@ def run(args):
             for proc, _ in active.values():
                 if proc.poll() is None:
                     stop(proc)
-    print(f"{total - failures}/{total} passed in {time.monotonic() - start:.2f}s")
-    return int(failures > 0)
+    return failures
 
 
 def main():
@@ -225,13 +240,14 @@ def main():
     parser.add_argument("--siblings", type=Path, help="public Orb 8096–8128 sibling branch capture")
     parser.add_argument("--libp2p", type=Path, help="interpose the independent Go test transport")
     parser.add_argument("--bogota", action="store_true", help="add the V6 payload construction suite")
-    parser.add_argument("--blob-fixture", type=Path, help="add build and retrieval suites using this pinned JSON")
+    parser.add_argument("--blob-fixture", type=Path, help="add build, retrieval and availability suites using this pinned JSON")
     parser.add_argument("--setup", type=Path, default=Path(".deps/c-kzg/src/trusted_setup.txt"),
                         help="KZG setup for the V6 blob suite")
     parser.add_argument("--snapshot", type=Path, help="public orb_snapshot.py directory")
     parser.add_argument("--ptc", type=Path, help="saved PTC responses and state")
     parser.add_argument("--next", type=Path, help="saved next-epoch responses and state")
     parser.add_argument("--devnet", type=Path, help="Fulu to Gloas 39-slot capture")
+    parser.add_argument("--changed", action="store_true", help="development only, reuse unchanged passing suites")
     parser.add_argument("--only", nargs="+", metavar="SUITE", help="run only named suites")
     parser.add_argument("-j", "--jobs", type=int, default=min(4, max(1, CPUS // 3)),
                         help="maximum simultaneous suites (1–32)")
