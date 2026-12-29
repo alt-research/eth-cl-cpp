@@ -6,23 +6,42 @@ Measurements taken on December 29, 2026. The work measured here is state transit
 
 Each pair starts two new processes in alternating order. Both clients use the same thread count, config, starting state and ordered signed blocks. The timer includes input, initial cache construction, signature and state-root checks, serialization and writing a post-state. It excludes hashing that output for comparison. The harness rejects any post-state digest mismatch. Relative throughput is reference time divided by C++ time for the same number of blocks.
 
-| Network and blocks | Machine | Threads | Pairs | C++ median | eth-cl-rattle median | Relative throughput |
-| --- | --- | ---: | ---: | ---: | ---: | ---: |
-| [Mainnet, 33](results/mainnet-arm.jsonl) | M3 Pro | 6 | 3 | 6.537 s | 5.234 s | 0.80× |
-| [Hegota devnet 0, 972](results/hegota-arm.jsonl) | M3 Pro | 6 | 5 | 3.600 s | 5.487 s | 1.52× |
-| [Orbit devnet 1, 177](results/orbit-arm.jsonl) | M3 Pro | 6 | 5 | 0.748 s | 1.390 s | 1.86× |
-| [Hoodi, 403](results/release-hoodi.jsonl) | Xeon VM | 24 | 3 | 53.387 s | 45.182 s | 0.85× |
-| [Sepolia, 423](results/release-sepolia.jsonl) | Xeon VM | 24 | 3 | 8.505 s | 9.688 s | 1.14× |
-| [Hoodi, first 48](results/short-hoodi.jsonl) | Xeon VM | 12 | 3 | 26.191 s | 26.397 s | 1.01× |
-| [Sepolia, first 48](results/short-sepolia.jsonl) | Xeon VM | 12 | 3 | 1.248 s | 1.047 s | 0.84× |
+### Signed mainnet replay after the cache change
 
-The Mac used Apple Silicon and macOS ARM64. The reference was a Cargo release build of [eth-cl-rattle 32df904](https://github.com/jiayaoqijia/eth-cl-rattle/tree/32df904beb911d11afec18de716c78ba67abca05) with the upstream revision unchanged for mainnet. The Hegota build applied its two upstream devnet patches. The Hegota run checks signed envelopes and execution hashes. All ten output files matched the independently saved checkpoint digest. The profile is specific to that devnet.
+On an M3 Pro with six threads, the C++ client processed 33 mainnet blocks in a median **6.073 seconds**. Rattle took **5.317 seconds** in the same three pairs. Relative throughput was **0.88×**. All post-states matched the saved reference. The third pair took 9.020 seconds and 7.508 seconds respectively while the machine was busy. All three samples are included in the [C++ and Rattle log](results/mainnet-cache-rattle.jsonl).
 
-On the 33-block mainnet run, sampling showed most CPU time in first-use public key decoding and subgroup checks. This implementation checks each key individually through blst. The reference also has a batch path in `crates/bls/src/signatures.rs`. An experiment distributing small groups of keys dynamically saved about 0.2 seconds in two local runs. The release keeps the simpler partitioning and individual key checks. The mainnet and Hegota timings use C++ commit `700d56e`. The later [Orbit run](ORBIT.md) includes Izar signature checks and 176 envelopes. The timing excludes the separate execution replay.
+A separate comparison used the same inputs and alternated two C++ builds. Each build starts from the same trusted checkpoint. The following labels are the first ten hexadecimal digits of the executable SHA-256 digests.
+
+| C++ build | Median elapsed time, three pairs | Peak resident memory, one separate run |
+| --- | ---: | ---: |
+| Before, `69c8707998` | 6.379 s | 1,793,736,704 bytes |
+| After, `73f57e8ad6` | 6.040 s | 1,505,460,224 bytes |
+
+The [paired C++ runs](results/mainnet-cache-paired.jsonl) measured **5.6% higher throughput**. The comparison harness called the earlier C++ binary as its second program. Its entries are labeled `baseline` in this log. The [memory observations](results/mainnet-cache-rss.jsonl) from macOS `time -lp` show a **16.1% reduction** in peak resident memory, about 275 MiB. The two memory runs used different background loads. They supply no wall-time comparison.
+
+Sampling showed most CPU time in first-use public key decoding and subgroup checks. The updated executable packs verified points by first use, checks cached keys against the registry, distributes small groups of cold keys dynamically among workers and sizes the checkpoint buffer before writing. Individual blst subgroup checks remain enabled. Rattle also has a batch path in `crates/bls/src/signatures.rs`.
+
+### Earlier comparisons against eth-cl-rattle
+
+These samples predate the cache change. Each row is a separate paired experiment. The table identifies the C++ executable by the same digest prefix convention.
+
+| Network and blocks | C++ build | Machine | Threads | Pairs | C++ median | eth-cl-rattle median | Relative throughput |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| [Mainnet, 33](results/mainnet-latest.jsonl) | `69c8707998` | M3 Pro | 6 | 3 | 6.242 s | 5.217 s | 0.84× |
+| [Orbit devnet 1, 177](results/orbit-latest.jsonl) | `69c8707998` | M3 Pro | 6 | 5 | 0.790 s | 1.403 s | 1.78× |
+| [Mainnet, 33](results/mainnet-arm.jsonl) | `ed03973c0e` | M3 Pro | 6 | 3 | 6.537 s | 5.234 s | 0.80× |
+| [Hegota devnet 0, 972](results/hegota-arm.jsonl) | `ed03973c0e` | M3 Pro | 6 | 5 | 3.600 s | 5.487 s | 1.52× |
+| [Orbit devnet 1, 177](results/orbit-arm.jsonl) | `ee9bbf44c3` | M3 Pro | 6 | 5 | 0.748 s | 1.390 s | 1.86× |
+| [Hoodi, 403](results/release-hoodi.jsonl) | `08d47de7c9` | Xeon VM | 24 | 3 | 53.387 s | 45.182 s | 0.85× |
+| [Sepolia, 423](results/release-sepolia.jsonl) | `08d47de7c9` | Xeon VM | 24 | 3 | 8.505 s | 9.688 s | 1.14× |
+| [Hoodi, first 48](results/short-hoodi.jsonl) | `08d47de7c9` | Xeon VM | 12 | 3 | 26.191 s | 26.397 s | 1.01× |
+| [Sepolia, first 48](results/short-sepolia.jsonl) | `08d47de7c9` | Xeon VM | 12 | 3 | 1.248 s | 1.047 s | 0.84× |
+
+The Mac used Apple Silicon and macOS ARM64. The mainnet reference was a Cargo release build of [eth-cl-rattle 32df904](https://github.com/jiayaoqijia/eth-cl-rattle/tree/32df904beb911d11afec18de716c78ba67abca05) with the upstream revision unchanged. The Hegota build applied its two upstream devnet patches. The Hegota run checks signed envelopes and execution hashes. All ten output files matched the independently saved checkpoint digest. The profile is specific to that devnet. C++ executable `ed03973c0e` used commit `700d56e`. The [Orbit replays](ORBIT.md) include Izar signature checks and 176 envelopes. The timing excludes the separate execution replay.
 
 The shared Linux machine reported 32 vCPUs, Intel Xeon at 2.20 GHz and GCC 13.3. The Linux reference binary identified itself as eth-cl-rattle v0.5.3. The Linux measurements used the transition build from the initial port before the envelope hash verifier landed. Both programs processed Gloas blocks without separate envelopes. Other workloads were active. C++ Hoodi runs ranged from 41.7 to 73.1 seconds. That spread precludes a reliable ranking from this sample. The Mac and VM workloads are different and should be compared only within a row.
 
-The JSON Lines files record the machine platform, binary digests, input anchor digest, block range, timing of every process and output digest. No other client has been timed under this protocol.
+The timing logs record the machine platform, binary digests, input anchor digest, block range, timing of every process and output digest. No other client has been timed under this protocol.
 
 ### Repeat a comparison
 
@@ -74,6 +93,29 @@ build/differential fulu state_before.ssz block_partial.ssz \
   lh_post_partial.ssz teku_post_partial.ssz nimbus_post_partial.ssz
 ```
 
+### Fresh client commands on the Xeon VM
+
+[Raw measurements and input digests](results/fulu-commands.txt) cover 24 sequential invocations on the same Linux host with CPUs 0 through 31 available. The runner rotates the starting client on each repetition. Each entry is the median elapsed time of three new processes on one Fulu block. Both inputs start from the same state at slot 13,168,020. The second input omits one in a hundred signers.
+
+| Command | Full participation | Partial participation | Correctness check |
+| --- | ---: | ---: | --- |
+| C++ differential | 3.624 s | 3.585 s | Encode the entire post-state and compare to the Lighthouse reference in process |
+| Lighthouse lcli v8.3.3 | 14.744 s | 14.907 s | Write SSZ and compare its SHA-256 to the reference |
+| Prysm pcli | 28.015 s | 27.957 s | Supply the expected state and compare the reported state root to C++ |
+| Teku 26.12.0 | 36.105 s | 35.922 s | Write SSZ and compare its SHA-256 to the reference |
+
+C++ completed these standalone commands fastest. The timer includes process startup, initial caches and file I/O. Lighthouse and Teku also include Docker startup with local images and networking disabled. The hash checks on their output files run outside the timer. C++ uses up to 16 workers by default. Other clients choose their own thread counts. Input files may be in the OS page cache. Each tool handles validation, caching and output differently. These numbers cannot rank sustained block processing, live sync or end-to-end client performance.
+
+Nimbus ncli also produced matching state files for both blocks. It reported that BLS validation was disabled, so it is excluded from the timing table. The local Prysm source checkout was at `6272efe84ef5af291952f648574fc6efa2abe73c`. The exact pcli binary SHA-256 was `0a7dc0f1286d8fa34fadfcfc150607f65ea3b90c82d18ff1b63b022b7acb2c3c` and the C++ comparison binary was `6c233f30ac860f2f3f1d9ddddddd181fed1c419761305752b46e8d53ef89e51e`.
+
+To repeat the comparison on Linux, supply the input folder with `state_before.ssz`, both block files and both expected Lighthouse post-states as named in the log. Install the two container images locally and pass the path to pcli. Adjust `--cpus` for a smaller machine.
+
+```sh
+make build/differential
+python3 tools/compare-clients.py "$CASES" "$PCLI" --runs 3
+python3 tools/compare-clients.py "$CASES" "$PCLI" --runs 3 --partial
+```
+
 ## Official cases
 
-[Consensus and client fixtures](CONFORMANCE.md) lists the 96,365 release cases, client-specific checks, known differences and reproduction commands. The earlier timing runs in this document used smaller test selections. Instrumented builds cover the C++ translation units. The separately built C dependencies are outside that instrumentation.
+[Consensus and client fixtures](CONFORMANCE.md) lists the 96,365 release cases, 1,587 supplemental cases, client-specific checks, known differences and reproduction commands. The earlier timing runs in this document used smaller test selections. Instrumented builds cover the C++ translation units. The separately built C dependencies are outside that instrumentation.

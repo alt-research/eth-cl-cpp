@@ -42,8 +42,15 @@ class Server(BaseHTTPRequestHandler):
     def do_GET(self):
         key = self.path.rsplit("/", 1)[-1]
         if self.path == "/eth/v1/beacon/headers/finalized":
-            obj = dict(canonical=True, root=("0x" + "00" * 32 if self.fault == "target" else head), header={"message": {"slot": "39"}})
-            self.answer(json.dumps(dict(data=obj)).encode())
+            state_root = "0xbc4306906789f6a09a9aec5e16214bcf85af54896e6c4c9249a16af95c4c99ed"
+            message = dict(slot="39", state_root=head if self.fault == "state" else state_root)
+            obj = dict(canonical=self.fault != "fork", root=state_root if self.fault == "target" else head,
+                       header=dict(message=message))
+            response = dict(data=obj, finalized=self.fault != "unfinalized",
+                            execution_optimistic=self.fault == "optimistic")
+            if self.fault == "missing-flags":
+                del response["finalized"]
+            self.answer(json.dumps(response).encode())
         elif self.path.startswith("/eth/v2/beacon/blocks/"):
             if self.fault == "missing" and key == "3":
                 self.send_error(404)
@@ -68,14 +75,16 @@ class Server(BaseHTTPRequestHandler):
             return self.send_error(401)
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if req["method"] == "engine_exchangeCapabilities":
-            methods = [f"engine_newPayloadV{i}" for i in range(1, 6)]
+            methods = [f"engine_newPayloadV{i}" for i in range(1, 7)]
             if self.update:
-                methods += [f"engine_forkchoiceUpdatedV{i}" for i in range(1, 5)]
+                methods += [f"engine_forkchoiceUpdatedV{i}" for i in range(1, 6)]
             assert req["params"] == [methods]
             if self.fault == "no-fcu":
                 methods.pop()
+                methods.pop()
             self.methods.append(req["method"])
             if self.fault == "no-v5":
+                methods.pop()
                 methods.pop()
             if self.fault == "bad-method":
                 methods.append(None)
@@ -131,14 +140,14 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Server) 
     update = cmd[:2] + ["--update-forkchoice"] + cmd[2:]
     assert subprocess.run(update, capture_output=True, timeout=30).returncode != 0
     update[2:2] = ["--state-root", trusted]
-    for fault in ("", "no-fcu", "fcu-invalid", "fcu-hash", "fcu-id", "target", "signature"):
+    for fault in ("", "no-fcu", "fcu-invalid", "fcu-hash", "fcu-id", "target", "signature", "state", "fork", "unfinalized", "optimistic", "missing-flags"):
         Server.fault = fault
         Server.methods.clear()
         Server.heads.clear()
         out.write_bytes(b"last-good")
         result = subprocess.run(update, capture_output=True, timeout=30)
         sent = Server.methods.count("engine_forkchoiceUpdatedV4")
-        assert sent == int(fault not in {"no-fcu", "target", "signature"}), (fault, result.stderr)
+        assert sent == int(fault not in {"no-fcu", "target", "signature", "state", "fork", "unfinalized", "optimistic", "missing-flags"}), (fault, result.stderr)
         assert result.returncode == int(bool(fault)), (fault, result.stderr)
         assert out.read_bytes() == (b"last-good" if fault else expected), fault
         print("forkchoice", fault or "valid", result.stderr.decode().strip())

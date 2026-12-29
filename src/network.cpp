@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/node.hpp"
+#include "cl/beacon_http.hpp"
 #include "cl/execution.hpp"
 #include <curl/curl.h>
 #include <openssl/evp.h>
@@ -35,7 +36,7 @@ class Http {
 
   public:
     Buffer request(const std::string &url, bool binary = false, const std::string &body = {},
-                   const std::string &auth = {}) {
+                   const std::string &auth = {}, bool attestation = false) {
         ensure(url.starts_with("http://") || url.starts_with("https://"), "expected HTTP(S) endpoint");
         auto h = handle.get();
         ensure(h, "curl initialization failed");
@@ -53,7 +54,10 @@ class Http {
         add_header(binary ? "Accept: application/octet-stream" : "Accept: application/json");
         if (!auth.empty())
             add_header(auth.c_str());
-        if (!body.empty())
+        if (attestation) {
+            add_header("Content-Type: application/octet-stream");
+            add_header("Eth-Consensus-Version: izar");
+        } else if (!body.empty())
             add_header("Content-Type: application/json");
         std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(raw, curl_slist_free_all);
         auto set = [&](CURLoption opt, auto value) {
@@ -79,7 +83,7 @@ class Http {
             return {};
         if (code != 200)
             throw std::runtime_error("HTTP " + std::to_string(code));
-        ensure(!result.bytes.empty(), "empty response");
+        ensure(attestation || !result.bytes.empty(), "empty response");
         return std::move(result.bytes);
     }
 };
@@ -170,15 +174,25 @@ struct Engine {
     Buffer secret;
     u64 id = 0;
     std::vector<std::string> methods;
+    bool supports(const std::string &method) const {
+        return std::find(methods.begin(), methods.end(), method) != methods.end();
+    }
     Json call(const std::string &method, Json params) {
         ++id;
         auto body =
             Json{{"id", id}, {"jsonrpc", "2.0"}, {"method", method}, {"params", std::move(params)}}
                 .dump();
         auto reply = Json::parse(http.request(url, false, body, authorization(secret)));
-        ensure(!reply.contains("error") && reply.at("jsonrpc") == "2.0" &&
-                   reply.at("id").is_number_unsigned() && reply.at("id") == id,
+        ensure(reply.at("jsonrpc") == "2.0" && reply.at("id").is_number_unsigned() &&
+                   reply.at("id") == id,
                "unexpected Engine API response");
+        if (reply.contains("error")) {
+            const auto &error = reply.at("error");
+            ensure(!reply.contains("result") && error.at("code").is_number_integer(),
+                   "malformed Engine API error");
+            throw std::runtime_error(method + " failed with RPC code " +
+                                     std::to_string(error.at("code").get<int>()));
+        }
         return std::move(reply.at("result"));
     }
     explicit Engine(const Options &opts) : url(opts.engine) {
@@ -188,10 +202,10 @@ struct Engine {
         secret = unhex(input);
         ensure(secret.size() == 32, "expected 32-byte Engine API secret");
         Json ours = Json::array();
-        for (int version = 1; version <= 5; ++version)
+        for (int version = 1; version <= 6; ++version)
             ours.push_back("engine_newPayloadV" + std::to_string(version));
         if (opts.update_forkchoice)
-            for (int version = 1; version <= 4; ++version)
+            for (int version = 1; version <= 5; ++version)
                 ours.push_back("engine_forkchoiceUpdatedV" + std::to_string(version));
         const auto their = call("engine_exchangeCapabilities", Json::array({ours}));
         ensure(their.is_array(), "expected Engine API capabilities array");
@@ -202,6 +216,15 @@ struct Engine {
     }
 };
 } // namespace
+Buffer beacon_query(const std::string &url, bool binary, const std::string &body) {
+    thread_local Http client;
+    return client.request(url, binary, body);
+}
+void submit_izar_attestation(const std::string &url, View bytes) {
+    ensure(!bytes.empty(), "empty attestation");
+    Http client;
+    client.request(url, false, std::string(bytes.begin(), bytes.end()), {}, true);
+}
 Execution engine_client(const Options &opts, bool report, NotifyForkchoice *notify) {
     auto client = std::make_shared<Engine>(opts);
     if (report)
@@ -209,7 +232,11 @@ Execution engine_client(const Options &opts, bool report, NotifyForkchoice *noti
             std::cout << method << "\n";
     if (notify)
         *notify = [client](const Spec &s, const ForkchoiceUpdate &choice) {
-            int version = s.has(Fork::Gloas) ? 4 : s.has(Fork::Deneb) ? 3 : s.has(Fork::Capella) ? 2 : 1;
+            int version = s.has(Fork::Heze) && client->supports("engine_newPayloadV6") ? 5
+                          : s.has(Fork::Gloas)                                         ? 4
+                          : s.has(Fork::Deneb)                                         ? 3
+                          : s.has(Fork::Capella)                                       ? 2
+                                                                                       : 1;
             auto method = "engine_forkchoiceUpdatedV" + std::to_string(version);
             ensure(std::find(client->methods.begin(), client->methods.end(), method) !=
                        client->methods.end(),
@@ -218,26 +245,36 @@ Execution engine_client(const Options &opts, bool report, NotifyForkchoice *noti
                           {"safeBlockHash", hex(choice.safe)},
                           {"finalizedBlockHash", hex(choice.finalized)}};
             auto params = Json::array({std::move(state), nullptr});
-            if (version == 4)
+            if (version >= 4)
                 params.push_back(nullptr);
             const auto reply = client->call(method, std::move(params));
             const auto &status = reply.at("payloadStatus");
             ensure(reply.at("payloadId").is_null() && status.at("status") == "VALID",
                    "execution engine rejected fork choice");
             ensure(status.at("latestValidHash") == hex(choice.head), "fork choice hash mismatch");
+            if (version == 5)
+                ensure(status.at("inclusionListSatisfied") == true,
+                       "fork choice inclusion list not satisfied");
         };
     return [client](const Spec &s, const NewPayloadRequest &req) {
-        int v = s.has(Fork::Gloas)     ? 5
-                : s.has(Fork::Electra) ? 4
-                : s.has(Fork::Deneb)   ? 3
-                : s.has(Fork::Capella) ? 2
-                                       : 1;
+        int v = s.has(Fork::Heze) && client->supports("engine_newPayloadV6") ? 6
+                : s.has(Fork::Gloas)                                         ? 5
+                : s.has(Fork::Electra)                                       ? 4
+                : s.has(Fork::Deneb)                                         ? 3
+                : s.has(Fork::Capella)                                       ? 2
+                                                                             : 1;
         auto method = "engine_newPayloadV" + std::to_string(v);
         ensure(std::find(client->methods.begin(), client->methods.end(), method) !=
                    client->methods.end(),
                "execution client did not advertise required payload version");
-        auto status = client->call(method, request_params(s, req));
+        auto params = request_params(s, req);
+        // Historical imports have no locally collected proposer inclusion list.
+        if (v == 6)
+            params.push_back(Json::array());
+        auto status = client->call(method, std::move(params));
         ensure(status.at("status") == "VALID", "execution engine did not return VALID");
+        if (v == 6)
+            ensure(status.at("inclusionListSatisfied") == true, "payload inclusion list not satisfied");
         ensure(status.at("latestValidHash") == hex(req.execution_payload.block_hash),
                "engine hash mismatch");
     };
@@ -255,6 +292,8 @@ void follow(Chain &chain, const Options &opts) {
     std::optional<u64> saved;
     do {
         const auto response = Json::parse(http->request(url + "/eth/v1/beacon/headers/finalized"));
+        ensure(response.at("finalized").get<bool>(), "source target is not finalized");
+        ensure(!response.at("execution_optimistic").get<bool>(), "source target is optimistic");
         const auto &target = response.at("data");
         ensure(target.at("canonical").get<bool>(), "noncanonical target");
         auto slot = target.at("header").at("message").at("slot").get<std::string>();
@@ -277,6 +316,9 @@ void follow(Chain &chain, const Options &opts) {
             }
             ensure(state.slot == end && target.at("root").get<std::string>() == hex(chain.head),
                    "finalized target mismatch");
+            ensure(target.at("header").at("message").at("state_root").get<std::string>() ==
+                       hex(chain.root),
+                   "finalized state root mismatch");
             chain.finish();
             if (saved != end) {
                 chain.persist();

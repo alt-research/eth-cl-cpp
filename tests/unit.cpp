@@ -14,6 +14,53 @@ template <class F> void rejects(F f) {
     throw Invalid("bad input was accepted");
 }
 
+void check_signer_cache() {
+    Pubkey key;
+    blst_p1_affine_compress(key.data(), blst_p1_affine_generator());
+    Validator validator;
+    validator.pubkey = key;
+    for (unsigned threads : {1, 4}) {
+        set_threads(threads);
+        Validators vals(std::vector<Validator>(2048, validator));
+        std::vector<u64> indices;
+        for (u64 i = 1; i < vals.size(); i += 3)
+            indices.push_back(i);
+        Shared cache;
+        auto aggregate = [&] {
+            auto point = cache.sum_indices(vals, indices);
+            Pubkey result;
+            blst_p1_affine_compress(result.data(), &point);
+            return result;
+        };
+        auto expected = [&] {
+            std::vector<Pubkey> keys;
+            for (auto i : indices)
+                keys.push_back(vals[i].pubkey);
+            return Shared{}.aggregate_key(keys);
+        };
+        // A late failure must leave no unverified point visible on retry.
+        auto last = indices.back();
+        vals.edit(last).pubkey = {};
+        rejects(aggregate);
+        rejects(aggregate);
+        vals.edit(last).pubkey = key;
+        auto answer = expected();
+        ensure(aggregate() == answer && aggregate() == answer, "cold or warm signer cache");
+        vals.edit(last).pubkey = {};
+        rejects(aggregate);
+        vals.edit(last).pubkey = key;
+        ensure(aggregate() == answer, "failed cache refresh");
+        for (usize i = 0; i < 128; ++i) {
+            indices.push_back(vals.size());
+            vals.push_back(validator);
+        }
+        ensure(aggregate() == expected(), "mixed cached and appended signers");
+        indices.push_back(indices.back());
+        rejects(aggregate);
+        indices.back() = vals.size();
+        rejects(aggregate);
+    }
+}
 void check_pages() {
     for (auto fork : {Fork::Phase0, Fork::Gloas, Fork::Heze, Fork::Izar}) {
         Spec s(false, fork);
@@ -260,6 +307,7 @@ int main() {
         check_izar();
         check_workers();
         check_pages();
+        check_signer_cache();
         std::cout << "Execution headers, SSZ, hashing, workers, shuffle and rejection checks passed\n";
     } catch (const std::exception &ex) {
         std::cerr << ex.what() << "\n";

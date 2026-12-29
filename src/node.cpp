@@ -21,8 +21,34 @@ BeaconState load_state(Spec &s, View data) {
     check_state(s, state);
     return state;
 }
+namespace {
+// Beacon states are dominated by lists of fixed-width records. Measure these
+// without walking the registry, so appending balances after the validators
+// does not relocate a several-hundred-megabyte output buffer.
+struct StateSize : Gaps {
+    const Spec &s;
+    usize size = 0;
+    template <class T> void operator()(const T &value, const char *) {
+        const auto width = Codec<T>::fixed(s);
+        size += width == dynamic ? 4 + encode(s, value).size() : width;
+    }
+    template <class T, Shape S, bool Track>
+    void operator()(const Sequence<T, S, Track> &list, const char *) {
+        const auto width = Codec<T>::fixed(s);
+        if (width == dynamic)
+            size += 4 + encode(s, list).size();
+        else
+            size += (bounds(S, s).fixed ? 0 : 4) + width * list.size();
+    }
+};
+} // namespace
 void save_state(const fs::path &path, const Spec &s, const BeaconState &state) {
-    auto bytes = encode(s, state);
+    StateSize shape{{}, s};
+    BeaconState::visit(s, state, shape);
+    ensure(shape.size <= UINT32_MAX, "checkpoint too large");
+    Buffer bytes;
+    bytes.reserve(shape.size);
+    Codec<BeaconState>::write(s, bytes, state);
     auto tmp = path.string() + ".tmp.XXXXXX";
     int fd = mkstemp(tmp.data());
     if (fd < 0)

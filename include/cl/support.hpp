@@ -188,7 +188,8 @@ class Shared {
     // Open-addressed validator indices. Resolve collisions against the registry.
     std::vector<u32> registry;
     std::vector<blst_p1_affine> points;
-    std::vector<u8> available;
+    // Zero means unseen. Only keys which passed unpack have a one-based slot.
+    std::vector<u32> point_slots;
     usize scanned = 0;
     bool pq_registry = false;
     blst_p1_affine sum(std::span<const Pubkey>);

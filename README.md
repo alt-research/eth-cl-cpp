@@ -6,13 +6,13 @@ The implementation covers Phase 0 through Izar for the [consensus-specs v1.7.3](
 
 ## Build
 
-Use a 64-bit little-endian machine, GCC 13 or Apple Clang with C++20, GNU Make, Git, curl, shasum, libcurl headers and OpenSSL 3. The first build fetches pinned versions of blst, hashtree, ethash, c-kzg-4844, libyaml and the nlohmann JSON header into `.deps`.
+Use a 64-bit little-endian machine, GCC 13 or Apple Clang with C++20, GNU Make, Git, curl, shasum, libcurl headers, OpenSSL 3 and zlib development headers. The fixture checks also use Python 3.9 or later, unzip and zstd. The first build fetches pinned versions of blst, hashtree, ethash, c-kzg-4844, libyaml and the nlohmann JSON header into `.deps`.
 
 ```sh
 # Ubuntu
-sudo apt-get install build-essential git curl libcurl4-openssl-dev libssl-dev libdigest-sha-perl
+sudo apt-get install build-essential git curl libcurl4-openssl-dev libssl-dev libdigest-sha-perl zlib1g-dev python3 unzip zstd
 # macOS with Xcode Command Line Tools
-brew install openssl@3
+brew install openssl@3 python zstd
 ```
 
 ```sh
@@ -23,7 +23,7 @@ build/beacon --help
 
 ## Run
 
-Start with a trusted SSZ state and a network config from an independent source. The default preset and fork schedule are for mainnet. Use a matching flat Ethereum `config.yaml` on other networks. Inputs ending in `.ssz_snappy` use raw Snappy. Saved states are uncompressed SSZ.
+Start with a trusted SSZ state and a network config from an independent source. The default preset and fork schedule are for mainnet. Use a matching Ethereum `config.yaml` on other networks. The loader reads fork epochs, versions and blob and gas limit schedules. A custom network file needs to declare each active fork. Inputs ending in `.ssz_snappy` use raw Snappy. Saved states are uncompressed SSZ.
 
 ```sh
 build/beacon state --config config.yaml start.ssz
@@ -51,7 +51,15 @@ Add `--execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret /path/to/
 
 With a trusted `--state-root` and an execution endpoint, `--update-forkchoice` opts into sending one Engine fork-choice update after checking the complete range or new source target. This changes the execution client's canonical head. Use an isolated execution database. Safe follows locally established finality. If the checkpoint is outside the retained history, the last known finalized execution hash is retained, initially zero. A failed Engine response prevents checkpoint publication. An execution update and a local file rename are separate operations.
 
-The fork-choice store, gossip validation, KZG checks and light-client data collector are available as C++ components and in the test runners. The replay and follow commands still consume a single source and do not run a peer network or establish data availability. Peer discovery, live gossip transport, independent branch sync and validator duties are outstanding.
+The fork-choice store, gossip validator, KZG checks, light-client data collector and [request and response codec](docs/REQRESP.md) are available as C++ components. The codec checks 23 protocol IDs, fork contexts and the association between requests and response chunks. The replay and follow commands consume a single source. They do not provide peer discovery, live gossip transport, independent branch sync, data availability or production validator duties.
+
+### Serve a verified checkpoint
+
+```sh
+build/beacon-rest --config config.yaml --state-root "$TRUSTED_STATE_ROOT" --port 5052 start.ssz
+```
+
+The [read-only Beacon API](docs/REST.md) serves one immutable checkpoint on IPv4 loopback. Pass `--block signed-block.ssz` for the matching signed header and block. Other local users can read the snapshot. Restart the server to load a new state.
 
 ## Replay Orbit with eth-cpp
 
@@ -89,12 +97,23 @@ Set `START` and `END` to the zero-padded slot and block root used as the file st
 
 ```sh
 tools/vectors.sh ../vectors
-JOBS=8 tools/check-release.sh build ../vectors/tests build/results
+tools/extra-vectors.sh ../extra
+JOBS=8 tools/check-all.sh build ../vectors/tests ../extra build/results
 build/conformance ../vectors/tests minimal/gloas/operations
 ```
 
 Choose a new results directory per run. Each invocation reports successes and failures. The runner rejects zero matching tests. It recognizes fixture-specific signature overrides and mock execution results. The beacon executable always requires the signatures specified by the active fork.
 
-See [consensus and cross-client results](docs/CONFORMANCE.md) for all 96,365 cases in the pinned release, client-specific fixture commands, signature settings and legacy compatibility limits. Use `make -j4 sanitize` to build the C++ runners with AddressSanitizer and UndefinedBehaviorSanitizer and run the standalone tests.
+The combined run passed **97,952 cases** on both Mac ARM64 and Linux x86-64, including 96,365 release cases and 1,587 supplemental cases. Use `make -j4 sanitize` to build the C++ runners with AddressSanitizer and UndefinedBehaviorSanitizer and run the standalone tests.
+
+To reproduce the separate client audit, fetch the 28 pinned reference checkouts and run these commands from the repository root.
+
+```sh
+tools/references.sh ../refs
+python3 tools/check-clients.py build ../refs
+build/reqresp ../refs
+```
+
+The [client audit](docs/CONFORMANCE.md#client-repositories) passed **74 grouped checks** and **32 Teku fork-choice scenarios**. It verified coverage of 665 selected SSZ files across 11 client repositories and all 19 paired JSON and SSZ examples from the pinned builder specification. The counts include expected rejections and test-only compatibility checks. They describe the imported fixtures and leave much of each upstream client's native test suite outside this run.
 
 See [design and references](docs/DESIGN.md) for the implementation and test strategy. [NOTICE](NOTICE) describes the port from eth-cl-rattle. The source is licensed under [GPL-3.0-only](LICENSE).

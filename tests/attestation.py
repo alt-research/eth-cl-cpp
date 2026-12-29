@@ -1,0 +1,72 @@
+#!/usr/bin/env python3
+"""Independent wire and signing-root checks using a disposable height-11 fixture."""
+import hashlib
+import json
+from pathlib import Path
+import struct
+import subprocess
+import sys
+import tempfile
+
+
+def sha(data):
+    return hashlib.sha256(data).digest()
+
+
+def word(n):
+    return struct.pack("<Q", n)
+
+
+def chunk(n):
+    return n.to_bytes(32, "little")
+
+
+genesis = bytes.fromhex("11" * 32)
+key = bytes.fromhex("e9ce0b754b44ade66dac62d07cdb877a4d1bb2141beefa186f3213a79701e119ac017ec2d4e67982")
+fork_root = sha(bytes.fromhex("ab012345") + bytes(28) + genesis)
+domain = bytes.fromhex("01000000") + fork_root[:28]
+head, source, target = (bytes([n]) * 32 for n in (0x22, 0x33, 0x44))
+
+
+def signing_root(epoch):
+    # Hash the five fields of AttestationData as an eight-leaf SSZ tree.
+    slot = epoch * 32 + 5
+    left = sha(sha(chunk(slot) + chunk(0)) + sha(head + sha(chunk(epoch - 1) + source)))
+    right = sha(sha(sha(chunk(epoch) + target) + chunk(0)) + sha(bytes(64)))
+    return sha(sha(left + right) + domain)
+
+
+def frame(magic, tag, data):
+    mark = sha(tag + genesis + word(0))[:8]
+    end = sha(mark + word(len(data)) + data)[:8]
+    return magic + genesis + mark + struct.pack("<I", len(data)) + data + end
+
+
+def leaves(count):
+    return frame(b"xmss leaves 1\n", b"leaves", key + word(2048) + word(count))
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    data = Path(tmp)
+    (data / "lock").touch()
+    (data / "leaves.journal").write_bytes(leaves(0))
+    history = {"metadata": {"interchange_format_version": "5",
+                            "genesis_validators_root": "0x" + genesis.hex()}, "data": []}
+    payload = json.dumps(history, separators=(",", ":")).encode()
+    (data / "signed.journal").write_bytes(frame(b"validator journal 1\n", b"mark", payload))
+
+    output = subprocess.check_output([Path(sys.argv[1]).resolve(), tmp, domain.hex(),
+                                      signing_root(3).hex(), signing_root(5).hex()],
+                                     text=True, timeout=60)
+    rows = output.splitlines()
+    assert len(rows) == 2
+    for row, epoch, leaf in zip(rows, [3, 5], [0, 2]):
+        wire = bytes.fromhex(row.removeprefix("0x"))
+        expected = (word(1) + word(14) + word(epoch * 32 + 5) + word(0) + head +
+                    word(epoch - 1) + source + word(epoch) + target)
+        assert wire[:144] == expected and len(wire) == 144 + 2264
+        # The XMSS signature contains a big-endian index, unlike SSZ integers.
+        assert int.from_bytes(wire[144:148], "big") == leaf
+    assert (data / "leaves.journal").read_bytes() == leaves(3)
+    assert (data / "attester.receipt").is_file()
+print("Offline Izar attestation, domain, wire, restart and double-vote checks passed")

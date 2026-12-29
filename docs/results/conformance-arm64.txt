@@ -1,0 +1,229 @@
+general/altair 21 passed, 0 failed
+minimal/phase0 3946 passed, 0 failed
+minimal/fulu 8164 passed, 0 failed
+minimal/altair 5111 passed, 0 failed
+minimal/electra 7577 passed, 0 failed
+minimal/bellatrix 5640 passed, 0 failed
+minimal/capella 6092 passed, 0 failed
+minimal/deneb 6369 passed, 0 failed
+minimal/izar 7397 passed, 0 failed
+minimal/gloas 9983 passed, 0 failed
+minimal/heze 10186 passed, 0 failed
+mainnet/phase0 740 passed, 0 failed
+mainnet/bellatrix 650 passed, 0 failed
+mainnet/altair 596 passed, 0 failed
+mainnet/capella 747 passed, 0 failed
+mainnet/deneb 785 passed, 0 failed
+mainnet/electra 1009 passed, 0 failed
+mainnet/fulu 1005 passed, 0 failed
+mainnet/gloas 1279 passed, 0 failed
+mainnet/heze 1364 passed, 0 failed
+mainnet/izar 1077 passed, 0 failed
+79738 passed, 0 failed
+minimal/altair/fork_choice_compliance/block_cover_test 192 passed, 0 failed
+minimal/altair/fork_choice_compliance/attester_slashing_test 128 passed, 0 failed
+minimal/altair/fork_choice_compliance/invalid_message_test 128 passed, 0 failed
+minimal/bellatrix/fork_choice_compliance/attester_slashing_test 128 passed, 0 failed
+minimal/bellatrix/fork_choice_compliance/block_cover_test 192 passed, 0 failed
+minimal/altair/fork_choice_compliance/block_weight_test 256 passed, 0 failed
+minimal/altair/fork_choice_compliance/shuffling_test 256 passed, 0 failed
+minimal/bellatrix/fork_choice_compliance/invalid_message_test 128 passed, 0 failed
+minimal/capella/fork_choice_compliance/attester_slashing_test 128 passed, 0 failed
+minimal/bellatrix/fork_choice_compliance/block_weight_test 256 passed, 0 failed
+minimal/capella/fork_choice_compliance/block_cover_test 192 passed, 0 failed
+minimal/bellatrix/fork_choice_compliance/shuffling_test 256 passed, 0 failed
+minimal/altair/fork_choice_compliance/block_tree_test 512 passed, 0 failed
+minimal/bellatrix/fork_choice_compliance/block_tree_test 512 passed, 0 failed
+minimal/capella/fork_choice_compliance/invalid_message_test 128 passed, 0 failed
+minimal/deneb/fork_choice_compliance/block_cover_test 192 passed, 0 failed
+minimal/deneb/fork_choice_compliance/attester_slashing_test 128 passed, 0 failed
+minimal/capella/fork_choice_compliance/block_weight_test 256 passed, 0 failed
+minimal/capella/fork_choice_compliance/shuffling_test 256 passed, 0 failed
+minimal/deneb/fork_choice_compliance/invalid_message_test 128 passed, 0 failed
+minimal/capella/fork_choice_compliance/block_tree_test 512 passed, 0 failed
+minimal/electra/fork_choice_compliance/block_cover_test 192 passed, 0 failed
+minimal/deneb/fork_choice_compliance/block_weight_test 256 passed, 0 failed
+minimal/electra/fork_choice_compliance/attester_slashing_test 128 passed, 0 failed
+minimal/deneb/fork_choice_compliance/shuffling_test 256 passed, 0 failed
+minimal/electra/fork_choice_compliance/invalid_message_test 128 passed, 0 failed
+minimal/deneb/fork_choice_compliance/block_tree_test 512 passed, 0 failed
+minimal/fulu/fork_choice_compliance/block_cover_test 192 passed, 0 failed
+minimal/electra/fork_choice_compliance/block_weight_test 256 passed, 0 failed
+minimal/fulu/fork_choice_compliance/attester_slashing_test 128 passed, 0 failed
+minimal/electra/fork_choice_compliance/shuffling_test 256 passed, 0 failed
+minimal/fulu/fork_choice_compliance/invalid_message_test 128 passed, 0 failed
+minimal/electra/fork_choice_compliance/block_tree_test 512 passed, 0 failed
+minimal/gloas/fork_choice_compliance/block_cover_test 192 passed, 0 failed
+minimal/gloas/fork_choice_compliance/attester_slashing_test 128 passed, 0 failed
+minimal/fulu/fork_choice_compliance/block_weight_test 256 passed, 0 failed
+minimal/fulu/fork_choice_compliance/shuffling_test 256 passed, 0 failed
+minimal/altair/fast_confirmation 178 passed, 0 failed
+minimal/fulu/fork_choice_compliance/block_tree_test 512 passed, 0 failed
+minimal/gloas/fork_choice_compliance/invalid_message_test 128 passed, 0 failed
+mainnet/altair/fork_choice 22 passed, 0 failed
+minimal/bellatrix/sync 1 passed, 0 failed
+minimal/bellatrix/fast_confirmation 178 passed, 0 failed
+mainnet/bellatrix/sync 1 passed, 0 failed
+mainnet/bellatrix/fork_choice 26 passed, 0 failed
+minimal/gloas/fork_choice_compliance/block_weight_test 256 passed, 0 failed
+minimal/capella/sync 1 passed, 0 failed
+minimal/capella/fast_confirmation 178 passed, 0 failed
+mainnet/capella/sync 1 passed, 0 failed
+minimal/gloas/fork_choice_compliance/shuffling_test 256 passed, 0 failed
+mainnet/capella/fork_choice 22 passed, 0 failed
+minimal/deneb/sync 1 passed, 0 failed
+minimal/deneb/fast_confirmation 178 passed, 0 failed
+mainnet/deneb/sync 1 passed, 0 failed
+minimal/altair/fork_choice 51 passed, 0 failed
+minimal/electra/fast_confirmation 193 passed, 0 failed
+minimal/electra/sync 1 passed, 0 failed
+minimal/bellatrix/fork_choice 55 passed, 0 failed
+mainnet/electra/sync 1 passed, 0 failed
+minimal/gloas/fork_choice_compliance/block_tree_test 512 passed, 0 failed
+mainnet/deneb/fork_choice 27 passed, 0 failed
+minimal/fulu/sync 1 passed, 0 failed
+minimal/fulu/fast_confirmation 193 passed, 0 failed
+mainnet/fulu/sync 1 passed, 0 failed
+minimal/capella/fork_choice 51 passed, 0 failed
+mainnet/electra/fork_choice 27 passed, 0 failed
+mainnet/gloas/fork_choice 59 passed, 0 failed
+minimal/gloas/fast_confirmation 196 passed, 0 failed
+mainnet/fulu/fork_choice 42 passed, 0 failed
+minimal/electra/fork_choice 57 passed, 0 failed
+minimal/heze/fast_confirmation 196 passed, 0 failed
+mainnet/heze/fork_choice 59 passed, 0 failed
+minimal/deneb/fork_choice 56 passed, 0 failed
+minimal/izar/fork_choice 96 passed, 0 failed
+mainnet/izar/fork_choice 66 passed, 0 failed
+minimal/fulu/fork_choice 72 passed, 0 failed
+minimal/gloas/fork_choice 96 passed, 0 failed
+minimal/izar/fast_confirmation 196 passed, 0 failed
+minimal/heze/fork_choice 96 passed, 0 failed
+12980 passed, 0 failed
+minimal/phase0/networking 84 passed, 0 failed
+minimal/altair/networking 108 passed, 0 failed
+minimal/bellatrix/networking 116 passed, 0 failed
+minimal/capella/networking 120 passed, 0 failed
+mainnet/phase0/networking 85 passed, 0 failed
+mainnet/altair/networking 108 passed, 0 failed
+mainnet/bellatrix/networking 116 passed, 0 failed
+mainnet/capella/networking 120 passed, 0 failed
+minimal/deneb/networking 158 passed, 0 failed
+minimal/electra/networking 163 passed, 0 failed
+minimal/fulu/networking 197 passed, 0 failed
+mainnet/deneb/networking 158 passed, 0 failed
+mainnet/electra/networking 162 passed, 0 failed
+mainnet/fulu/networking 196 passed, 0 failed
+minimal/gloas/networking 312 passed, 0 failed
+minimal/izar/networking 244 passed, 0 failed
+minimal/heze/networking 314 passed, 0 failed
+mainnet/izar/networking 244 passed, 0 failed
+mainnet/gloas/networking 311 passed, 0 failed
+mainnet/heze/networking 313 passed, 0 failed
+3629 passed, 0 failed
+18 passed, 0 failed
+96365 passed, 0 failed
+Slashing interchange 38 of 38
+Deposit snapshots 512 of 512
+bls 98 of 98
+crypto/tests/bls 20 of 20
+crypto/tests/kzg 344 of 344
+SSZ 575 of 575
+1587 passed, 0 failed
+97952 passed, 0 failed
+Pinned inventory SHA256 6b0a7db527c83db5890270c29a5f9510dd87c39f5fd00f6a3db9da9cab9dadad
+8 compressed genesis states checked across 5 networks
+PASS Builder specs bellatrix
+PASS Builder specs capella
+PASS Builder specs deneb
+PASS Builder specs electra
+PASS Builder specs fulu
+PASS Builder specs gloas
+PASS Ethlambda builder example parity
+PASS Teku 3368 benchmark block encodings and parent links
+PASS Teku truncated benchmark rejected
+PASS Teku CLI blocks 8 through 10
+PASS Teku network genesis states
+PASS Prysm genesis states
+PASS Caplin 11 Bellatrix epoch steps
+PASS Caplin state roots and core encodings
+PASS Caplin snapshots and Gnosis Deneb
+PASS Caplin Capella transition and unexpected withdrawal
+PASS Caplin Phase0 fork graph
+PASS Caplin Altair fork choice, vote and late sibling
+PASS Lambda proposer SSZ
+PASS Nimbus optimistic signature slot
+mainnet preset fields 87
+minimal preset fields 87
+PASS Consensus specification configs and presets
+PASS Ethlambda SSZ seeds and light rules
+PASS Lodestar BLS corpus
+Lodestar SSZ corpus 178
+PASS Lodestar SSZ seeds and signed blocks
+PASS mainnet/metadata/genesis.ssz
+PASS grandine/predefined_chains/assets/mainnet_genesis_state.ssz
+PASS ethlambda/bin/ethlambda/tests/fixtures/networks/mainnet/genesis.ssz
+PASS prysm/beacon-chain/db/kv/testdata/mainnet.genesis.ssz
+PASS teku/ethereum/networks/src/main/resources/tech/pegasys/teku/networks/mainnet-genesis.ssz
+PASS Prysm beaconfuzz 78
+PASS Prysm beaconfuzz 91
+PASS Prysm invalid offset
+PASS Prysm 16384 validators and 128 attestations
+PASS Teku minimal fuzzer operations and blocks
+PASS Teku issue 2345
+PASS Teku fork choice SSZ cache
+PASS Teku Sepolia 11411808
+PASS Lodestar Sepolia 11451369
+PASS Ream Sepolia 9552074 to 9552076
+PASS Caplin Deneb blob service
+PASS Nethermind Gloas fixtures
+PASS Nethermind light client and proofs
+PASS Nethermind Gnosis committee rollover
+PASS Nethermind message IDs
+PASS Nethermind and Rattle topics and rotations
+PASS Teku and Lighthouse framing controls
+PASS Lodestar Snappy corpus and recorded messages
+PASS Ethlambda gossip and request/response seeds
+PASS Lighthouse number encodings
+PASS Grandine Glamsterdam devnet 8 envelope
+PASS Lodestar cell generation
+PASS Teku cell generation
+PASS Lighthouse cell generation
+PASS Teku Fulu cell proofs
+PASS Ethlambda EthLib custody and sampling
+PASS Teku and Lodestar blob schedule digests
+PASS Teku, Lodestar and Prysm validator custody
+PASS Ream inclusion and KZG
+PASS Lambda storage SSZ and invalid network index
+Nimbus range updates 21
+PASS Nimbus light client
+PASS Lighthouse Fulu
+PASS Lighthouse Gloas
+PASS Caplin Gloas attestation
+PASS Caplin Gloas missed_slot_payload_availability
+PASS Caplin phase0
+PASS Caplin bellatrix
+PASS Caplin capella
+PASS Caplin electra
+PASS Caplin gloas/builder_payment_after_missed_epochs
+PASS Caplin gloas/empty_epoch_transition
+PASS Caplin gloas/finality_no_updates_at_genesis
+PASS Caplin gloas/normal_transition
+PASS Caplin gloas/transition_missing_first_post_block
+PASS Caplin gloas/transition_only_blocks_post_fork
+74 passed, 0 failed
+lighthouse 8 SSZ files
+prysm 12 SSZ files
+nimbus-eth2 6 SSZ files
+teku 161 SSZ files
+lodestar 2 SSZ files
+grandine 1 SSZ files
+erigon 439 SSZ files
+ream 7 SSZ files
+lambda_ethereum_consensus 3 SSZ files
+nethermind 21 SSZ files
+ethlambda 5 SSZ files
+builder-specs 19 SSZ files
+665 verified client SSZ files
+19 verified builder SSZ examples
+32 passed, 0 failed

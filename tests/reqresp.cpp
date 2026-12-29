@@ -1,0 +1,287 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "cl/reqresp.hpp"
+#include "cl/light.hpp"
+#include <iostream>
+#include <cctype>
+
+using namespace cl;
+using namespace cl::rpc;
+using enum Protocol;
+namespace {
+usize rejected = 0, successes = 0;
+template <class F> void reject(F fn) {
+    try {
+        fn();
+    } catch (const Invalid &) {
+        ++rejected;
+        return;
+    }
+    throw Invalid("expected invalid Req/Resp message");
+}
+Spec schedule() {
+    Spec s(true, Fork::Izar);
+    for (auto f : FORKS)
+        s.epochs[usize(f)] = usize(f) * 2;
+    s.blob_schedule = {{13, 12}};
+    return s;
+}
+void exchange(const Spec &s, Request q, std::initializer_list<Chunk> chunks) {
+    auto data = q.write(s);
+    auto parsed = Request::read(s, q.method, data);
+    ensure(parsed.write(s) == data && parsed.limit(s) == q.limit(s), "request round trip");
+    Response out(s, {}, parsed), in(s, {}, q);
+    Buffer stream;
+    for (auto &c : chunks)
+        append(stream, out.write(c));
+    out.finish();
+    View cursor = stream;
+    Response repeat(s, {}, parsed);
+    for (auto &expected : chunks) {
+        const auto before = cursor;
+        auto got = in.read(cursor);
+        ensure(got.index() == expected.index() &&
+                   std::ranges::equal(repeat.write(got), before.first(before.size() - cursor.size())),
+               "chunk round trip");
+    }
+    ensure(cursor.empty(), "trailing response bytes");
+    in.finish();
+    ++successes;
+}
+void requests(const Spec &s) {
+    wire::Status status{};
+    status.fork_digest = fork_digest(s, 13, {});
+    status.finalized_epoch = 5;
+    status.head_slot = 90;
+    check_peer(s, {}, 13, status, Root{});
+    reject([&] { check_peer(s, {}, 12, status); });
+    reject([&] { check_peer(s, {}, 13, status, Root{1}); });
+    wire::Metadata m{};
+    m.attnets[0] = 1;
+    m.custody_group_count = s.custody_requirement;
+    for (auto method : {StatusV1, StatusV2}) {
+        if (method == StatusV2)
+            status.earliest_available_slot = 0;
+        exchange(s, {method, status}, {status});
+    }
+    reject([&] { Request{StatusV1, status}.write(s); });
+    for (auto method : {MetadataV1, MetadataV2, MetadataV3, MetadataV4}) {
+        exchange(s, {method}, {m});
+        reject([&] { Request::read(s, method, Bytes<1>{0}); });
+    }
+    exchange(s, {Goodbye, u64(3)}, {u64(1)});
+    exchange(s, {Ping, u64(1)}, {u64(2)});
+    Request ping{Ping, u64(1)};
+    reject([&] { Response(s, {}, ping).finish(); });
+    reject([&] { Response(s, {}, ping).write(Error{3, {}}); });
+    reject([&] { Response(s, {}, ping).write(Error{2, Buffer(257)}); });
+    auto ping_data = ping.write(s);
+    ping_data.push_back(0);
+    reject([&] { Request::read(s, Ping, ping_data); });
+    reject([&] { Request{BlocksByRange, wire::BlocksByRange{0, 129, 1}}.write(s); });
+    reject([&] { Request{BlocksByRange, wire::BlocksByRange{0, 1, 2}}.write(s); });
+    reject([&] { Request{BlocksByHead, Head{{}, 0}}.write(s); });
+    reject([&] { Request{BlocksByRoot, Roots(129)}.write(s); });
+    reject([&] { Request{BlobsByRoot, Blobs{{{}, s.max_blobs_per_block_electra}}}.write(s); });
+    reject([&] { Request{ColumnsByRange, ColumnRange{{0, 1}, {s.number_of_columns}}}.write(s); });
+    reject([&] { Request{PayloadsByRange, Range{UINT64_MAX, 2}}.write(s); });
+    reject([&] { Request{PayloadsByRoot, Roots(129)}.write(s); });
+    ensure(Request{LightUpdates, Range{0, 256}}.limit(s) == 128, "light update cap");
+    for (unsigned i = 0; i <= unsigned(LightOptimistic); ++i)
+        ensure(protocol(id(Protocol(i))) == Protocol(i), "protocol ID");
+    reject([] { protocol("/eth2/beacon_chain/req/status/2/ssz"); });
+    reject([] { protocol("/eth2/beacon_chain/req/ping/1/ssz_snappy/"); });
+}
+SignedBeaconBlock block(const Spec &s, u64 slot, Root parent = {}) {
+    auto b = zero<SignedBeaconBlock>(s.at(s.fork_at(slot / s.slots_per_epoch)));
+    b.message.slot = slot;
+    b.message.parent_root = parent;
+    return b;
+}
+Root root(const Spec &s, const SignedBeaconBlock &b) {
+    return hash_tree_root(s.at(s.fork_at(b.message.slot / s.slots_per_epoch)), b.message);
+}
+void range_tests(const Spec &s) {
+    auto b = block(s, 3);
+    auto a = block(s, 16, root(s, b));
+    auto f = block(s, 100, root(s, a));
+    Request query{BlocksByRange, wire::BlocksByRange{3, 98, 1}};
+    exchange(s, query, {b, a, f});
+    exchange(s, query, {});
+    exchange(s, query, {b, Error{3, {}}});
+    exchange(s, {BlocksByRoot, Roots{root(s, b), root(s, f)}}, {f, b});
+    exchange(s, {BlocksByHead, Head{root(s, f), 3}}, {f, a, b});
+    exchange(s, {BlocksByRangeV1, wire::BlocksByRange{0, 4, 1}}, {b});
+    exchange(s, {BlocksByRootV1, Roots{root(s, b)}}, {b});
+    exchange(s, {BlocksByRoot, Roots{}}, {});
+    reject([&] { exchange(s, query, {a, b}); });
+    reject([&] { exchange(s, query, {b, f}); });
+    reject([&] { exchange(s, query, {block(s, 101)}); });
+    reject([&] { exchange(s, {BlocksByHead, Head{root(s, f), 3}}, {f, b}); });
+    reject([&] { exchange(s, {BlocksByRoot, Roots{root(s, a)}}, {b}); });
+    reject([&] { exchange(s, {BlocksByRoot, Roots{root(s, b), root(s, a)}}, {b, b}); });
+    reject([&] { exchange(s, {BlocksByRangeV1, wire::BlocksByRange{16, 1, 1}}, {a}); });
+    auto raw = Response(s, {}, query).write(f);
+    auto other = fork_digest(s, 13, {});
+    std::copy(other.begin(), other.end(), raw.begin() + 1);
+    View v = raw;
+    Response in(s, {}, query);
+    reject([&] { in.read(v); });
+    ensure(v.size() == raw.size(), "failed chunk consumed input");
+    auto err = Response(s, {}, query).write(Error{128, {}});
+    append(err, raw);
+    v = err;
+    reject([&] { in.read(v); });
+    for (auto fork : FORKS) {
+        auto x = block(s, s.start_of(fork) * s.slots_per_epoch);
+        exchange(s, {BlocksByRoot, Roots{root(s, x)}}, {x});
+        if (fork >= Fork::Gloas) {
+            auto e = zero<SignedExecutionPayloadEnvelope>(s.at(fork));
+            e.message.payload.slot_number = x.message.slot;
+            e.message.beacon_block_root = root(s, x);
+            exchange(s, {PayloadsByRange, Range{x.message.slot, 1}}, {e});
+            exchange(s, {PayloadsByRoot, Roots{root(s, x)}}, {e});
+            reject([&] { exchange(s, {PayloadsByRoot, Roots{Root{9}}}, {e}); });
+        }
+    }
+}
+void data_tests(const Spec &s) {
+    auto d = s.at(Fork::Deneb);
+    auto b = zero<BeaconBlockBody>(d);
+    b.blob_kzg_commitments.push_back(Pubkey{1});
+    b.blob_kzg_commitments.push_back(Pubkey{2});
+    auto blob = [&](usize index) {
+        auto x = zero<BlobSidecar>(d);
+        x.index = index;
+        x.kzg_commitment = b.blob_kzg_commitments.at(index);
+        x.signed_block_header.message.slot = 64;
+        x.signed_block_header.message.body_root = hash_tree_root(d, b);
+        x.kzg_commitment_inclusion_proof.replace(commitments_proof(d, b, index).branch);
+        return x;
+    };
+    auto first = blob(0), next = blob(1);
+    auto h = hash_tree_root(d, first.signed_block_header.message);
+    exchange(s, {BlobsByRange, Range{64, 2}}, {first, next});
+    exchange(s, {BlobsByRoot, Blobs{{h, 1}, {h, 0}}}, {next, first});
+    reject([&] { exchange(s, {BlobsByRange, Range{64, 1}}, {next}); });
+    next.kzg_commitment[0] ^= 1;
+    reject([&] { exchange(s, {BlobsByRoot, Blobs{{h, 1}}}, {next}); });
+    auto c = zero<DataColumnSidecar>(s.at(Fork::Gloas));
+    c.slot = 112;
+    c.index = 3;
+    c.beacon_block_root = Root{1};
+    c.column.push_back(zero<Cell>(s));
+    c.kzg_proofs.push_back(Pubkey{2});
+    auto second = c;
+    second.index = 7;
+    Request range{ColumnsByRange, ColumnRange{{110, 4}, {7, 3}}};
+    exchange(s, range, {c, second});
+    reject([&] { exchange(s, range, {second, c}); });
+    DataColumnsByRootIdentifier row{};
+    row.block_root = Root{1};
+    row.columns.replace({3, 7});
+    auto other = row;
+    other.block_root = Root{2};
+    Request ids{ColumnsByRoot, Columns{row, other}};
+    exchange(s, ids, {second, c});
+    auto data = wire::request(ids.write(s), 0, 1024);
+    offset_to(data, 4, 7);
+    reject([&] { Request::read(s, ColumnsByRoot, wire::message(data, 1024)); });
+    c.index = 8;
+    reject([&] { exchange(s, ids, {c}); });
+}
+void light_tests(const Spec &s) {
+    auto l = s.at(Fork::Altair);
+    auto b = zero<LightClientBootstrap>(l);
+    b.header.beacon.slot = 16;
+    exchange(s, {LightBootstrap, hash_tree_root(l, b.header.beacon)}, {b});
+    reject([&] { exchange(s, {LightBootstrap, Root{}}, {b}); });
+    auto finality = zero<LightClientFinalityUpdate>(l);
+    finality.attested_header.beacon.slot = 20;
+    finality.signature_slot = 21;
+    exchange(s, {LightFinality}, {finality});
+    auto opt = zero<LightClientOptimisticUpdate>(l);
+    opt.attested_header.beacon.slot = 31;
+    opt.signature_slot = 32;
+    exchange(s, {LightOptimistic}, {opt});
+    auto u = zero<LightClientUpdate>(s.at(Fork::Bellatrix));
+    u.attested_header.beacon.slot = 32;
+    u.signature_slot = 33;
+    auto v = zero<LightClientUpdate>(s.at(Fork::Deneb));
+    v.attested_header.beacon.slot = 64;
+    v.signature_slot = 65;
+    Request periods{LightUpdates, Range{0, 4}};
+    exchange(s, periods, {u, v});
+    reject([&] { exchange(s, periods, {v, u}); });
+    reject([&] { exchange(s, periods, {u, u}); });
+}
+void external(const fs::path &dir) {
+    // Decode actual captured peer messages from eth-cl-rattle's compatibility tests.
+    auto file = text(dir / "rattle/crates/reqresp/tests/messages.rs");
+    auto extract = [&](std::string_view section, std::string_view prefix) {
+        auto pos = file.find(section);
+        ensure(pos != file.npos, "missing fixture test");
+        pos = file.find(prefix, pos);
+        ensure(pos != file.npos, "missing hex fixture");
+        auto start = file.find('"', pos), end = file.find('"', start + 1);
+        ensure(start != file.npos && end != file.npos, "invalid hex fixture");
+        auto str = file.substr(start + 1, end - start - 1);
+        std::erase_if(str, [](unsigned char ch) { return std::isspace(ch); });
+        return unhex(str);
+    };
+    Spec s;
+    auto raw = extract("fn lighthouse_status()", "let bytes =");
+    Response status(s, {}, Request{StatusV1, wire::Status{}});
+    View bytes = raw;
+    auto peer = std::get<wire::Status>(status.read(bytes));
+    ensure(bytes.empty() && hex(peer.fork_digest) == "0x9925efd6" && !peer.finalized_epoch,
+           "Lighthouse status");
+    status.finish();
+    auto example = [&](std::string_view name) { return extract("fn lodestar_messages()", name); };
+    auto ping = example("let ping =");
+    ensure(Request::read(s, Ping, ping).write(s) == ping, "Lodestar ping");
+    auto metadata = example("let metadata =");
+    bytes = metadata;
+    Response m(s, {}, {MetadataV2});
+    ensure(std::get<wire::Metadata>(m.read(bytes)).seq_number == 8 && bytes.empty(),
+           "Lodestar metadata");
+    auto err = example("let error =");
+    bytes = err;
+    Response e(s, {}, {BlocksByRoot, Roots{{}}});
+    ensure(std::get<Error>(e.read(bytes)).code == 2 && bytes.empty(), "Lodestar error");
+    for (auto [kind, slot] : {std::pair{"let phase0 =", 9u}, {"let altair =", 90009u}}) {
+        auto digest = fork_digest(s, slot / s.slots_per_epoch, {});
+        Buffer b{0};
+        append(b, digest);
+        append(b, example(kind));
+        bytes = b;
+        Response r(s, {}, {BlocksByRange, wire::BlocksByRange{slot, 1, 1}});
+        // Lodestar's Altair test uses an earlier fork epoch than mainnet.
+        if (slot == 90009) {
+            s.epochs[usize(Fork::Altair)] = 1;
+            auto d = fork_digest(s, 1, {});
+            std::copy(d.begin(), d.end(), b.begin() + 1);
+            r = Response(s, {}, {BlocksByRange, wire::BlocksByRange{slot, 1, 1}});
+        }
+        ensure(std::get<SignedBeaconBlock>(r.read(bytes)).message.proposer_index == 9 && bytes.empty(),
+               "Lodestar block");
+    }
+    std::cout << "Lighthouse and Lodestar peer messages passed\n";
+}
+} // namespace
+int main(int argc, char **argv) {
+    try {
+        auto s = schedule();
+        requests(s);
+        range_tests(s);
+        data_tests(s);
+        light_tests(s);
+        if (argc == 2)
+            external(argv[1]);
+        std::cout << "Req/Resp " << successes << " exchanges, " << rejected
+                  << " rejections, 23 protocols\n";
+    } catch (const std::exception &e) {
+        std::cerr << "Req/Resp " << successes << " exchanges, " << rejected << " rejections, failed "
+                  << e.what() << "\n";
+        return 1;
+    }
+}

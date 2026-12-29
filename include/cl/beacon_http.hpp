@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include "io.hpp"
+namespace cl {
+Buffer beacon_query(const std::string &url, bool binary = false, const std::string &body = {});
+void submit_izar_attestation(const std::string &url, View bytes);
+} // namespace cl

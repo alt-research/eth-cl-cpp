@@ -69,3 +69,9 @@ The fixed-fork store tracks state snapshots for competing branches, realized and
 The gossip validator checks typed messages against this store and a separate arrival clock. It distinguishes rejection from temporary or duplicate-message suppression. Signature and proof checks complete before recording a successful vote. A caller supplies KZG settings for blob and column checks. The light collector derives branch-specific updates from verified post-states and prunes abandoned entries at finalization. Neither component is automatically invoked by the single-chain HTTP follower.
 
 The Engine test also checks failed capability negotiation, INVALID, mismatched latest-valid hash, a non-null payload ID and a tampered source target. The last case must send no fork-choice update. The authenticated Orbit test checks persisted execution history across a server restart.
+
+## Peer message encoding and stored history
+
+The framing helpers in `src/wire.cpp` validate SSZ-snappy lengths before allocating the output, cap compressed bytes at the consensus limit, and check each frame's masked CRC32C. Requests require EOF. A payload reader consumes one frame sequence and leaves subsequent responses in the input span. The writer uses legal uncompressed chunks. Raw gossip messages use block Snappy, with fork-specific topic handling for message IDs. These helpers operate on buffered messages. Network transport, peer limits, stream timeouts and gossip publication remain separate work.
+
+The KZG adapter generates the 128 extended cells of a blob with optional proofs and verifies received sidecars using c-kzg. Callers remain responsible for acquiring the required columns. The deposit frontier stores one subtree per set bit in the deposit count. The EIP-3076 component merges imports into a temporary history, then replaces the in-memory map only after the complete file passes. A validator would also need atomic durable storage and coordination between signing processes.

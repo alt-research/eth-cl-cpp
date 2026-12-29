@@ -1,0 +1,42 @@
+process wall time, cpus 0-31 sigp/lcli:v8.3.3 consensys/teku:26.12.0
+state_before.ssz ed46490edade0a89b0d41cac9a0dca33e492f8bb7b06d8e5a35db86f25a43dfd
+block.ssz 5a67505800ab0972294e4d7d33ef4ca1f9f74377f2993ea2f10987b365078c98
+lh_post.ssz 01ffa08e9dfd175f39489da3d7865fb544da0aeab3b2cd444db41fbab3409b87
+block.ssz 1 cpp 3.613 s verified
+block.ssz 1 lighthouse 15.455 s verified
+block.ssz 1 prysm 29.330 s verified
+block.ssz 1 teku 35.851 s verified
+block.ssz 2 lighthouse 14.744 s verified
+block.ssz 2 prysm 28.015 s verified
+block.ssz 2 teku 36.937 s verified
+block.ssz 2 cpp 3.627 s verified
+block.ssz 3 prysm 27.969 s verified
+block.ssz 3 teku 36.105 s verified
+block.ssz 3 cpp 3.624 s verified
+block.ssz 3 lighthouse 14.503 s verified
+post-state root 0x4fcfc5335761b82f40acc3cdf99fc4dac690e754948ed796e971e1466cf740aa
+block.ssz median cpp 3.624 s
+block.ssz median lighthouse 14.744 s
+block.ssz median prysm 28.015 s
+block.ssz median teku 36.105 s
+process wall time, cpus 0-31 sigp/lcli:v8.3.3 consensys/teku:26.12.0
+state_before.ssz ed46490edade0a89b0d41cac9a0dca33e492f8bb7b06d8e5a35db86f25a43dfd
+block_partial.ssz b9541383e93c3ecfab367fe2b2e6d382c6905b457b5c7f3e50eaba7fd6e5ce52
+lh_post_partial.ssz 288c6d36863386ca0e19af45d892af23a10ffa0b522db26e3d00923aacfe9a54
+block_partial.ssz 1 cpp 3.585 s verified
+block_partial.ssz 1 lighthouse 17.131 s verified
+block_partial.ssz 1 prysm 27.965 s verified
+block_partial.ssz 1 teku 35.829 s verified
+block_partial.ssz 2 lighthouse 14.743 s verified
+block_partial.ssz 2 prysm 27.957 s verified
+block_partial.ssz 2 teku 37.558 s verified
+block_partial.ssz 2 cpp 3.608 s verified
+block_partial.ssz 3 prysm 27.416 s verified
+block_partial.ssz 3 teku 35.922 s verified
+block_partial.ssz 3 cpp 3.508 s verified
+block_partial.ssz 3 lighthouse 14.907 s verified
+post-state root 0x9752105b701bc0e21f03cd2a948d551bf0efbe52d70c0eca72e111336813ac71
+block_partial.ssz median cpp 3.585 s
+block_partial.ssz median lighthouse 14.907 s
+block_partial.ssz median prysm 27.957 s
+block_partial.ssz median teku 35.922 s

@@ -53,3 +53,9 @@ The preset checks and network topic dispatcher follow the pinned
 consensus-specs configs, presets and p2p-interface documents. Additional
 topic and configuration examples come from the pinned Ethlambda,
 Nethermind and eth-cl-rattle sources listed in tools/references.tsv.
+
+The Orb devnet attester, keystore reader, leanXMSS signing implementation
+and journal formats draw on eth-cl-rattle 32df904 crates/keystore,
+crates/xmss, crates/validator_core and bin/validator. The C++ journal adds
+a reservation receipt. Validator signing tests use synthetic identities.
+The builder fixture checks reference ethereum/builder-specs and Ethlambda.

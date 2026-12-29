@@ -5,13 +5,20 @@
 #include "cl/light.hpp"
 #include "cl/kzg.hpp"
 #include <iostream>
+#include <set>
 #include <sstream>
 #include <map>
 using std::string;
 
 namespace cl {
-void check_state_case(Spec, const fs::path &, const std::string &, const std::string &);
+static bool trace_files = false;
+static std::set<fs::path> inputs;
+void record_fixture(const fs::path &p) {
+    if (trace_files)
+        inputs.insert(p);
 }
+void check_state_case(Spec, const fs::path &, const std::string &, const std::string &);
+} // namespace cl
 using namespace cl;
 namespace {
 template <class T> T load(const Spec &s, const fs::path &path) {
@@ -221,8 +228,9 @@ void corpus_ethlambda(const fs::path &);
 void corpus_lodestar(const fs::path &);
 void corpus_lodestar_bls(const fs::path &);
 int main(int argc, char **argv) {
-    if (argc != 2) {
-        std::cerr << "usage: clients REFERENCE_DIR\n";
+    trace_files = argc == 3 && std::string_view(argv[2]) == "--trace";
+    if (argc != 2 && !trace_files) {
+        std::cerr << "usage: clients REFERENCE_DIR [--trace]\n";
         return 2;
     }
     const fs::path dir = argv[1];
@@ -282,7 +290,7 @@ int main(int argc, char **argv) {
     const auto genesis =
         chunk(unhex("4b363db94e286120d76eb905340fdd4e54bfe9f06bf33ff6cf5ad27f511bfe95"));
     for (auto path :
-         {"grandine/predefined_chains/assets/mainnet_genesis_state.ssz",
+         {"mainnet/metadata/genesis.ssz", "grandine/predefined_chains/assets/mainnet_genesis_state.ssz",
           "ethlambda/bin/ethlambda/tests/fixtures/networks/mainnet/genesis.ssz",
           "prysm/beacon-chain/db/kv/testdata/mainnet.genesis.ssz",
           "teku/ethereum/networks/src/main/resources/tech/pegasys/teku/networks/mainnet-genesis.ssz"})
@@ -517,6 +525,18 @@ int main(int argc, char **argv) {
     test("Lighthouse Gloas",
          [&] { lighthouse(lh / "test_data_column_sidecars_gloas.ssz", Fork::Gloas, kzg, bundles); });
     const auto erigon = dir / "erigon/cl/antiquary/tests/test_data";
+    for (string name : {"attestation", "missed_slot_payload_availability"})
+        test("Caplin Gloas " + name, [&] {
+            auto p = erigon / "gloas" / name;
+            Spec s(false, Fork::Gloas);
+            for (auto f : FORKS)
+                s.epochs[usize(f)] = f <= Fork::Gloas ? 0 : FAR_FUTURE;
+            auto state = load<BeaconState>(s, p / "pre.ssz_snappy");
+            Shared cache;
+            Step step(s, state, cache);
+            for (auto file : {"blocks_0.ssz_snappy", "blocks_1.ssz_snappy"})
+                step.apply(load<SignedBeaconBlock>(s, p / file));
+        });
     for (auto path :
          {"phase0", "bellatrix", "capella", "electra", "gloas/builder_payment_after_missed_epochs",
           "gloas/empty_epoch_transition", "gloas/finality_no_updates_at_genesis",
@@ -531,6 +551,9 @@ int main(int argc, char **argv) {
             else
                 check_state_case(Spec(false, fork), p, "sanity", "blocks");
         });
+    if (trace_files)
+        for (const auto &file : inputs)
+            std::cout << "READ " << file.lexically_relative(dir).generic_string() << "\n";
     std::cout << ok << " passed, " << failed << " failed\n";
     return failed != 0;
 }

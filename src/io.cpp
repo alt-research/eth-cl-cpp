@@ -89,6 +89,10 @@ Buffer read_file(const fs::path &path) {
     in.seekg(0);
     if (!in.read(reinterpret_cast<char *>(b.data()), size))
         throw std::runtime_error("read failed");
+#ifdef CL_FIXTURE_AUDIT
+    extern void record_fixture(const fs::path &);
+    record_fixture(path);
+#endif
     if (path.extension() == ".ssz_snappy")
         return unsnappy(b);
     return b;

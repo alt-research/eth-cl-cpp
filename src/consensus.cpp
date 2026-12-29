@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/transition.hpp"
+#include <atomic>
 namespace cl {
 Shuffle::Shuffle(const Root &key, u64 n, u64 rounds) : seed(key), count(n) {
     ensure(n > 0 && n < (1ull << 40) && rounds <= 256, "invalid shuffle parameters");
@@ -156,40 +157,74 @@ static blst_p1_affine unpack(const Pubkey &encoded) {
 // validators and keeps their public keys immutable through Heze.
 blst_p1_affine Shared::sum_indices(const Validators &vals, std::span<const u64> indices) {
     ensure(!indices.empty(), "no signers");
-    if (points.size() < vals.size()) {
-        points.resize(vals.size());
-        available.resize(vals.size());
-    }
+    ensure(vals.size() < UINT32_MAX, "validator index capacity");
+    if (point_slots.size() < vals.size())
+        point_slots.resize(vals.size());
+    // A registry may have many retired validators. Store their index only,
+    // and pack verified points densely in order of first use. Keep new slots
+    // private until all of this call's key checks have succeeded.
+    const auto cached = points.size();
     usize missing = 0;
+    std::vector<u32> slots;
+    slots.reserve(indices.size());
     u64 previous = UINT64_MAX;
     for (auto i : indices) {
         ensure(i < vals.size() && (previous == UINT64_MAX || i > previous), "invalid signer indices");
-        if (!available[i])
-            ++missing;
+        const auto pos = point_slots[i];
+        slots.push_back(pos ? pos - 1 : u32(cached + missing++));
         previous = i;
     }
-    // Sorted indices are unique, so each shard owns its cache entries.
-    // Each shard reduces its subset before one final addition per shard.
+    // All indices are unique. Keep disjoint chunks small for cold keys,
+    // whose validation dominates cache hits and varies across CPU cores.
     const usize count = indices.size();
-    const usize parts = std::min<usize>(256, ceil_div(count, 64));
+    const bool cold = missing >= 64;
+    const usize chunk = cold ? 16 : 256;
+    const usize parts = ceil_div(count, chunk);
     std::vector<blst_p1> sums(parts);
-    auto load = [&](usize lo, usize hi) {
-        for (usize j = lo; j < hi; ++j) {
-            auto &acc = sums[j];
-            for (usize k = count * j / parts; k < count * (j + 1) / parts; ++k) {
+    std::atomic<usize> next{0};
+    auto load = [&](usize, usize) {
+        for (;;) {
+            const auto j = next.fetch_add(1, std::memory_order_relaxed);
+            if (j >= parts)
+                return;
+            blst_p1 acc{};
+            const usize end = std::min(count, (j + 1) * chunk);
+            for (usize k = j * chunk; k < end; ++k) {
                 auto i = indices[k];
-                if (!available[i]) {
-                    points[i] = unpack(vals[i].pubkey);
-                    available[i] = 1;
+                auto &point = points[slots[k]];
+                const auto &encoded = vals[i].pubkey;
+                if (slots[k] >= cached) {
+                    point = unpack(encoded);
+                } else {
+                    // A reused cache must never substitute a different key
+                    // at this index after a registry change.
+                    Pubkey prior;
+                    blst_p1_affine_compress(prior.data(), &point);
+                    if (prior != encoded)
+                        point = unpack(encoded);
                 }
-                blst_p1_add_or_double_affine(&acc, &acc, &points[i]);
+                blst_p1_add_or_double_affine(&acc, &acc, &point);
             }
+            sums[j] = acc;
         }
     };
-    if ((missing >= 64 || count >= 512) && parts > 1)
-        parallel_for(parts, load);
-    else
-        load(0, parts);
+    if (!points.capacity())
+        points.reserve(vals.size());
+    points.resize(cached + missing);
+    try {
+        if ((cold || count >= 512) && parts > 1)
+            parallel_for(parts, load);
+        else
+            load(0, parts);
+    } catch (...) {
+        points.resize(cached);
+        throw;
+    }
+    if (missing)
+        for (usize k = 0; k < count; ++k)
+            if (slots[k] >= cached)
+                point_slots[indices[k]] = slots[k] + 1;
+
     auto acc = sums.front();
     for (usize i = 1; i < parts; ++i)
         blst_p1_add_or_double(&acc, &acc, &sums[i]);

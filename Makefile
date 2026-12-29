@@ -27,7 +27,10 @@ $(BUILD)/differential: $(BASE) $(BUILD)/tests/differential.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 ZLIB_LIBS ?= -lz
 $(BUILD)/tests/archive.o: CPPFLAGS += $(NET_INCLUDES)
-$(BUILD)/clients: $(BUILD)/src/kzg.o $(BUILD)/src/ckzg.o $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,light.o proof.o node.o) $(addprefix $(BUILD)/tests/,clients.o corpus.o builder.o archive.o other_fixtures.o states.o) $(LIBS)
+$(BUILD)/tests/fixture_io.o: src/io.cpp | .deps/blst.ready
+	@mkdir -p $(@D)
+	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -DCL_FIXTURE_AUDIT -std=c++20 -pthread -MMD -MP -c $< -o $@
+$(BUILD)/clients: $(BUILD)/src/kzg.o $(BUILD)/src/ckzg.o $(filter-out $(BUILD)/src/io.o,$(BASE)) $(BUILD)/tests/fixture_io.o $(EXECUTION) $(addprefix $(BUILD)/src/,light.o proof.o node.o) $(addprefix $(BUILD)/tests/,clients.o corpus.o builder.o archive.o other_fixtures.o states.o) $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) $(ZLIB_LIBS) -o $@
 $(BUILD)/unit: $(BASE) $(EXECUTION) $(BUILD)/src/node.o $(BUILD)/tests/unit.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
@@ -110,3 +113,33 @@ $(BUILD)/src/validator.o $(BUILD)/tests/extra.o $(BUILD)/tests/schema.o $(BUILD)
 $(BUILD)/src/validator.o $(BUILD)/tests/extra.o $(BUILD)/tests/schema.o $(BUILD)/tests/crypto.o: .deps/json.hpp | .deps/yaml.ready
 $(BUILD)/extra: $(BASE) $(BUILD)/src/validator.o $(BUILD)/tests/extra.o $(BUILD)/tests/schema.o $(BUILD)/tests/crypto.o $(BUILD)/src/ckzg.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
+
+include tools/rest.mk
+include tools/reqresp.mk
+include tools/journal.mk
+
+$(BUILD)/src/keystore.o: CPPFLAGS += -I.deps $(NET_INCLUDES)
+$(BUILD)/src/keystore.o: .deps/json.hpp
+$(BUILD)/src/xmss_sign.o: CPPFLAGS += -I.deps/ethash/include $(NET_INCLUDES)
+$(BUILD)/src/xmss_sign.o: | .deps/ethash.ready
+$(BUILD)/keystore-test: $(BUILD)/tests/keystore.o $(BUILD)/src/keystore.o $(BUILD)/src/io.o
+	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
+$(BUILD)/xmss-test: $(BASE) $(BUILD)/src/xmss_sign.o $(BUILD)/tests/xmss_sign.o $(LIBS)
+	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
+.PHONY: test-signing
+test-signing: $(BUILD)/keystore-test $(BUILD)/xmss-test test-journal
+	$(BUILD)/keystore-test
+	$(BUILD)/xmss-test
+test: test-signing
+$(BUILD)/src/orb_validator.o: CPPFLAGS += -I.deps
+$(BUILD)/src/orb_validator.o: .deps/json.hpp
+$(BUILD)/orb-validator: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o network.o keystore.o journal.o xmss_sign.o orb_validator.o) $(LIBS)
+	$(CXX) $(LDFLAGS) -pthread $^ $(NET_LIBS) -o $@
+all: $(BUILD)/orb-validator
+$(BUILD)/orb-deposit-test: $(BUILD)/tests/orb_deposit.o $(BUILD)/src/io.o $(BUILD)/src/hash.o $(LIBS)
+	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
+.PHONY: test-deposit
+test-deposit: $(BUILD)/orb-deposit-test
+	$(BUILD)/orb-deposit-test
+test: test-deposit
+include tools/attestation.mk

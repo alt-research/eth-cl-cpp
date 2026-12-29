@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Offline signing test with tests/xmss_sign.cpp's synthetic height-11 key.
+// Leaf 2047 belongs to the published fixture. These checks use leaves 0 to 2.
+#include "cl/attester.hpp"
+#include <iostream>
+
+using namespace cl;
+namespace {
+template <class F> void reject(F fn) {
+    try {
+        fn();
+    } catch (const Invalid &) {
+        return;
+    }
+    throw Invalid("unexpectedly accepted an invalid attestation");
+}
+template <usize N> Bytes<N> fixed(std::string_view x) {
+    auto raw = unhex(x);
+    ensure(raw.size() == N, "wrong fixture length");
+    Bytes<N> result;
+    std::copy_n(raw.begin(), N, result.begin());
+    return result;
+}
+Root repeated(u8 byte) {
+    Root result;
+    result.fill(byte);
+    return result;
+}
+void verify(const Spec &s, const PqPubkey &pk, const Root &genesis, const SingleAttestation &vote,
+            Root expected, const Root &domain) {
+    ensure(compute_domain(s, DOMAIN_BEACON_ATTESTER, s.version(Fork::Izar), genesis) == domain,
+           "wrong attester domain");
+    ensure(signing_root(s, vote.data, domain) == expected, "wrong signing root");
+    auto wire = encode(s, vote);
+    using Batch = Seq<SingleAttestation, Shape::One>;
+    auto received = decode<Batch>(s, wire);
+    ensure(received.size() == 1 && received.at(0) == vote && encode(s, received) == wire,
+           "SSZ attestation batch");
+    auto sig = received.at(0).pq_signature;
+    ensure(PqCheck{pk, expected, sig}.valid(), "wire signature invalid");
+    auto data = vote.data;
+    data.beacon_block_root[0] ^= 1;
+    ensure(!PqCheck{pk, signing_root(s, data, domain), sig}.valid(), "changed vote accepted");
+    auto other = domain;
+    other[0] = DOMAIN_BEACON_PROPOSER[0];
+    ensure(!PqCheck{pk, signing_root(s, vote.data, other), sig}.valid(), "proposer domain accepted");
+    sig.back() ^= 1;
+    ensure(!PqCheck{pk, expected, sig}.valid(), "altered XMSS signature accepted");
+    reject([&] { (void)decode<Batch>(s, View(wire).first(wire.size() - 1)); });
+    reject([&] { (void)decode<Batch>(s.at(Fork::Heze), wire); });
+    std::cout << hex(wire) << '\n';
+}
+void run(const fs::path &dir, const Root &domain, const Root &first, const Root &last) {
+    Spec s(false, Fork::Izar);
+    s.epochs.fill(0);
+    s.versions[usize(Fork::Izar)] = {0xab, 0x01, 0x23, 0x45};
+    const Root genesis = repeated(0x11);
+    ValidatorKey key;
+    key.key_seed[0] = 11;
+    key.key_seed[15] = 123;
+    key.public_key =
+        fixed<40>("e9ce0b754b44ade66dac62d07cdb877a4d1bb2141beefa186f3213a79701e119ac017ec2d4e67982");
+    const auto cache = unhex("00000000ff0700001cc6d63cae945c87eb4477c193ec1fd6b0c29ae179e2538efbad6b4181"
+                             "5474fc0b1283242d24a430");
+    SingleAttestation vote{.committee_index = 1,
+                           .attester_index = 14,
+                           .data = {.slot = 101,
+                                    .index = 0,
+                                    .beacon_block_root = repeated(0x22),
+                                    .source = {2, repeated(0x33)},
+                                    .target = {3, repeated(0x44)}}};
+    {
+        LeafJournal journal(dir, genesis, key.public_key);
+        auto sign = [&](const SingleAttestation &v) {
+            return sign_izar_attestation(s, genesis, v, key, journal, cache);
+        };
+        ensure(journal.matches(genesis, key.public_key), "journal identity");
+        reject([&] { sign_izar_attestation(s, repeated(0x12), vote, key, journal, cache); });
+        ValidatorKey wrong;
+        reject([&] { sign_izar_attestation(s, genesis, vote, wrong, journal, cache); });
+        reject([&] { sign_izar_attestation(s.at(Fork::Heze), genesis, vote, key, journal, cache); });
+        auto bad = vote;
+        bad.data.index = 1;
+        reject([&] { sign(bad); });
+        bad = vote;
+        bad.data.source.epoch = 3;
+        reject([&] { sign(bad); });
+        bad = vote;
+        bad.data.slot = 128;
+        reject([&] { sign(bad); });
+        bad = vote;
+        bad.pq_signature[4] = 1;
+        reject([&] { sign(bad); });
+        verify(s, key.public_key, genesis, sign(vote), first, domain);
+        reject([&] { sign(vote); });
+    }
+    {
+        LeafJournal journal(dir, genesis, key.public_key);
+        auto sign = [&] { return sign_izar_attestation(s, genesis, vote, key, journal, cache); };
+        vote.data.beacon_block_root[0] ^= 1;
+        reject(sign); // Conflicting target after restart.
+        vote.data.beacon_block_root[0] ^= 1;
+        vote.data.slot = 133;
+        vote.data.target.epoch = 4;
+        vote.data.source.epoch = 1;
+        reject(sign); // Surround vote.
+        vote.data.source.epoch = 3;
+        reject([&] { sign_izar_attestation(s, genesis, vote, key, journal, {}); });
+    }
+    {
+        LeafJournal journal(dir, genesis, key.public_key);
+        auto sign = [&] { return sign_izar_attestation(s, genesis, vote, key, journal, cache); };
+        reject(sign); // Signing failure still consumed target 4 and leaf 1.
+        vote.data.slot = 165;
+        vote.data.source.epoch = 4;
+        vote.data.target.epoch = 5;
+        verify(s, key.public_key, genesis, sign(), last, domain);
+    }
+}
+} // namespace
+int main(int argc, char **argv) {
+    try {
+        ensure(argc == 5, "fixture directory, domain and two expected signing roots required");
+        set_threads(4);
+        run(argv[1], fixed<32>(argv[2]), fixed<32>(argv[3]), fixed<32>(argv[4]));
+    } catch (const std::exception &e) {
+        std::cerr << e.what() << "\n";
+        return 1;
+    }
+}
