@@ -9,6 +9,6 @@ Buffer unsnappy(View, usize limit = 1ull << 30);
 std::string text(const fs::path &);
 std::string hex(View);
 Buffer unhex(std::string_view);
-bool minimal_preset(const fs::path &);
+Spec read_network(std::string_view yaml);
 void configure(Spec &, const fs::path &);
 } // namespace cl

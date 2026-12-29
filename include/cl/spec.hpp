@@ -48,7 +48,23 @@ struct Spec {
     std::array<u64, FORKS.size()> epochs{0,      74240,  144896, 194048,     269568,
                                          364032, 411392, 505600, FAR_FUTURE, FAR_FUTURE};
     std::vector<std::pair<u64, u64>> blob_schedule{{412672, 15}, {419072, 21}};
-    u64 attester_slashings_disabled_epoch = FAR_FUTURE;
+    std::vector<std::pair<u64, u64>> gas_limit_schedule{{505600, 200000000}};
+    Address deposit_contract_address{0x00, 0x00, 0x00, 0x00, 0x21, 0x9a, 0xb5, 0x40, 0x35, 0x6c,
+                                     0xbb, 0x83, 0x9c, 0xbe, 0x05, 0x30, 0x3d, 0x77, 0x05, 0xfa};
+    Bytes<4> message_domain_valid_snappy{1, 0, 0, 0}, message_domain_invalid_snappy{};
+    u64 confirmation_byzantine_threshold = 25;
+    u64 attester_slashings_disabled_epoch = 501248;
+    bool operator==(const Spec &) const = default;
+    std::optional<u64> scheduled_gas_limit(u64 epoch) const {
+        std::optional<u64> result;
+        u64 start = 0;
+        for (auto [since, limit] : gas_limit_schedule)
+            if (since <= epoch && since >= start) {
+                start = since;
+                result = limit;
+            }
+        return result;
+    }
     u64 unsupported_epoch = FAR_FUTURE;
     bool checks_signatures = true;
     bool hegota_devnet_0 = false;
@@ -227,6 +243,10 @@ struct Spec {
             epochs.fill(FAR_FUTURE);
             epochs[0] = 0;
             blob_schedule.clear();
+            gas_limit_schedule.clear();
+            deposit_contract_address = {0x12, 0x34, 0x56, 0x78, 0x90, 0x12, 0x34, 0x56, 0x78, 0x90,
+                                        0x12, 0x34, 0x56, 0x78, 0x90, 0x12, 0x34, 0x56, 0x78, 0x90};
+            attester_slashings_disabled_epoch = FAR_FUTURE;
             max_committees_per_slot = 4ULL;
             target_committee_size = 4ULL;
             shuffle_round_count = 10ULL;
@@ -301,6 +321,14 @@ struct Spec {
         return blob_parameters(epoch).second;
     }
     bool set(std::string_view name, u64 value) {
+        if (name == "attester_slashings_disabled_epoch") {
+            attester_slashings_disabled_epoch = value;
+            return true;
+        }
+        if (name == "confirmation_byzantine_threshold") {
+            confirmation_byzantine_threshold = value;
+            return true;
+        }
         if (name == "ptc_size_izar") {
             ptc_size_izar = value;
             return true;

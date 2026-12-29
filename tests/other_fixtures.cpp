@@ -256,3 +256,43 @@ void nethermind_gnosis(const fs::path &base) {
                    fixed(expected.at("attested_execution_state_root")),
            "Gnosis rollover");
 }
+// Compare the built-in settings to the ten scheduled fork presets and the
+// two network files. Standalone experimental EIP presets are separate.
+void preset_defaults(const fs::path &dir) {
+    for (string name : {"mainnet", "minimal"}) {
+        Spec expected(name == "minimal");
+        auto config = dir / "configs" / (name + ".yaml");
+        auto loaded = read_network(text(config));
+        if (loaded != expected) {
+            auto mapping = yaml(config);
+            for (auto &[key, v] : mapping.items()) {
+                auto k = key;
+                for (auto &c : k)
+                    c = char(std::tolower(static_cast<unsigned char>(c)));
+                auto check = expected;
+                if (check.set(k, 0) && check.set(k, num(v)) && check != expected)
+                    throw std::runtime_error(name + " mismatched " + key);
+            }
+            throw std::runtime_error(name + " network settings mismatch");
+        }
+        auto s = expected;
+        usize total = 0;
+        for (auto f : FORKS) {
+            auto file = dir / "presets" / name / (string(names[usize(f)]) + ".yaml");
+            auto fields = yaml(file);
+            for (auto &[key, v] : fields.items()) {
+                auto k = key;
+                for (auto &c : k)
+                    c = char(std::tolower(static_cast<unsigned char>(c)));
+                auto check = expected;
+                if (!check.set(k, num(v)) || check != expected)
+                    throw std::runtime_error(name + " mismatched preset " + key);
+                ++total;
+            }
+            configure(s, file);
+            ensure(s == expected, "preset changes defaults");
+        }
+        std::cout << name << " preset fields " << total << "\n";
+        ensure(total == 87, "missing preset settings");
+    }
+}

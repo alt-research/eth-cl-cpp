@@ -9,12 +9,14 @@ struct BalanceView {
 };
 struct Weight {
     u64 total = 0, known = 0;
-    u64 dishonest() const { return saturating_sub(total / 100 * 25, known); }
+    u64 dishonest(u64 percent) const { return saturating_sub(total / 100 * percent, known); }
 };
 } // namespace
 // The caller invokes this at the observation point of each slot. This keeps
 // candidate confirmation separate from the consensus finality checkpoint.
 const Confirmation &ForkChoice::confirm_slot() {
+    const auto percent = spec.confirmation_byzantine_threshold;
+    ensure(percent <= 100, "invalid confirmation threshold");
     auto c = confirmation_;
     auto h = best();
     const auto current = slot(), e = epoch(current), slots = spec.slots_per_epoch;
@@ -147,10 +149,10 @@ const Confirmation &ForkChoice::confirm_slot() {
                     (!split() || m.slot <= entries[p].slot || usize(m.full) == block.kind))
                     discount += b.voting[id];
             });
-            discount = saturating_sub(discount, weigh(b, start, last).dishonest());
+            discount = saturating_sub(discount, weigh(b, start, last).dishonest(percent));
         }
         auto since = when(i) > when(p) ? first(when(i)) : block.slot;
-        auto dishonest = weigh(b, since, end).dishonest();
+        auto dishonest = weigh(b, since, end).dishonest(percent);
         auto boost = b.per_slot * spec.proposer_score_boost / 100;
         auto threshold = (add(add(subtract(possible, discount), boost), multiply(dishonest, 2))) / 2;
         return b.scores[i] > threshold;
@@ -168,8 +170,8 @@ const Confirmation &ForkChoice::confirm_slot() {
                     (target == none || ancestor(m.place, first(e)) == target))
                     votes += b.voting[i];
             }
-            auto left = saturating_sub(b.total, weight.total) / 100 * 75;
-            cached = {{add(saturating_sub(votes, weight.dishonest()), left), b.total}};
+            auto left = saturating_sub(b.total, weight.total) / 100 * (100 - percent);
+            cached = {{add(saturating_sub(votes, weight.dishonest(percent)), left), b.total}};
         }
         return *cached;
     };

@@ -2,6 +2,7 @@
 // Client test cases from the pinned repositories, using the fixture
 // conventions from eth-cl-rattle/tests/others_chain/tests/wire.rs.
 #include "cl/wire.hpp"
+#include "cl/topics.hpp"
 #include "cl/light.hpp"
 #include <sstream>
 using namespace cl;
@@ -211,6 +212,9 @@ void wire_ethlambda(const fs::path &base) {
     answers("blocks-response-two-forks", true);
     answers("sidecars-response-two-forks", false);
     reject([&] { answers("blocks-response-max-varint", true); });
+    auto unknown = read_file(base / "p2p_gossip_decode/unknown-topic");
+    ensure(!unknown.empty() && unknown.front() == 7, "unexpected topic selector");
+    reject([] { Topic::parse("/eth2/01020304/not_a_topic/ssz_snappy"); });
     for (string name :
          {"phase0-block-topic", "electra-block-snappy", "voluntary-exit-snappy", "snappy-length-bomb"}) {
         auto bytes = read_file(base / "p2p_gossip_decode" / name);
@@ -223,10 +227,17 @@ void wire_ethlambda(const fs::path &base) {
         auto plain =
             (bytes[1] & 128) ? unsnappy(view, s.max_payload_size) : Buffer(view.begin(), view.end());
         if (name == "voluntary-exit-snappy") {
-            ensure(encode(s, decode<SignedVoluntaryExit>(s, plain)) == plain, "wrong exit");
+            s.fork = Fork::Phase0;
+            auto topic = Topic{fork_digest(s, 0, {}), Kind::Exit};
+            auto packet = receive(s, {}, 0, topic.name(), view);
+            ensure(encode(s, std::get<SignedVoluntaryExit>(packet.object)) == plain, "wrong exit");
         } else {
             s.fork = name == "phase0-block-topic" ? Fork::Phase0 : Fork::Electra;
-            auto b = decode<SignedBeaconBlock>(s, plain);
+            auto e = s.start_of(s.fork);
+            auto topic = Topic{fork_digest(s, e, {}), Kind::Block};
+            auto packet = (bytes[1] & 128) ? receive(s, {}, e, topic.name(), view)
+                                           : Packet{topic, decode_gossip(s, Kind::Block, plain)};
+            const auto &b = std::get<SignedBeaconBlock>(packet.object);
             ensure(s.fork_at(b.message.slot / s.slots_per_epoch) == s.fork && encode(s, b) == plain,
                    "wrong gossip block");
         }
@@ -245,4 +256,62 @@ void nethermind_gossip() {
     ensure(gossip_id(s, "A", data) != gossip_id(s, "B", data), "missing topic");
     s.fork = Fork::Phase0;
     ensure(gossip_id(s, "A", data) == gossip_id(s, "B", data), "unexpected topic");
+}
+
+void wire_topics() {
+    auto genesis = chunk(unhex("4b363db94e286120d76eb905340fdd4e54bfe9f06bf33ff6cf5ad27f511bfe95"));
+    Spec s(false, Fork::Fulu);
+    ensure(rotations(s, 0) == std::vector<u64>{0, 74240, 144896, 194048, 269568, 364032, 411392, 412672,
+                                               419072, 505600},
+           "rotation schedule");
+    ensure(rotations(s, 412672) == std::vector<u64>{412672, 419072, 505600} &&
+               rotations(s, 505601).empty(),
+           "future rotations");
+    auto digest = fork_digest(s, 419072, genesis);
+    ensure(hex(digest) == "0x8c9f62fe" && hex(fork_digest(s, 505600, genesis)) == "0xce2153ed",
+           "rotation digest");
+    for (auto name :
+         {"beacon_block", "beacon_aggregate_and_proof", "voluntary_exit", "proposer_slashing",
+          "attester_slashing", "execution_payload", "payload_attestation_message",
+          "data_column_sidecar_0", "data_column_sidecar_127"}) {
+        auto expected = string("/eth2/8c9f62fe/") + name + "/ssz_snappy";
+        auto topic = Topic::parse(expected);
+        ensure(topic.digest == digest && topic.name() == expected, "wrong topic");
+    }
+    for (usize k = 0; k <= usize(Kind::SyncMessage); ++k) {
+        for (usize subnet : {0, 9, 10, 127}) {
+            if (k < usize(Kind::Blob) && subnet)
+                continue;
+            Topic t{digest, Kind(k), subnet};
+            ensure(Topic::parse(t.name()) == t, "topic roundtrip");
+        }
+    }
+    for (auto name :
+         {"", "/eth2/", "/eth2/ssz_snappy", "/eth2/6A95a109/beacon_block/ssz_snappy",
+          "/eth2/6a95a10/beacon_block/ssz_snappy", "/eth2/6a95a109/beacon_block/ssz",
+          "/eth2/6a95a109/beacon_blocks/ssz_snappy", "/eth2/6a95a109/data_column_sidecar_/ssz_snappy",
+          "/eth2/6a95a109/data_column_sidecar_01/ssz_snappy",
+          "/eth2/6a95a109/data_column_sidecar_-1/ssz_snappy",
+          "/eth2/6a95a109/data_column_sidecar_99999/ssz_snappy"})
+        reject([&] { Topic::parse(name); });
+    Topic column{digest, Kind::Column, 127};
+    column.validate(s, 419072, genesis);
+    reject([&] { column.validate(s, 412672, genesis); });
+    ++column.subnet;
+    reject([&] { column.validate(s, 419072, genesis); });
+    s.epochs[usize(Fork::Izar)] = 505610;
+    s.epochs[usize(Fork::Heze)] = 505605;
+    s.fork = Fork::Izar;
+    digest = fork_digest(s, 505610, genesis);
+    for (auto kind : {Kind::SyncMessage, Kind::LightOptimistic, Kind::LightFinality, Kind::Exit,
+                      Kind::Aggregate, Kind::Contribution, Kind::Change})
+        reject([&] { Topic{digest, kind}.validate(s, 505610, genesis); });
+    Topic{digest, Kind::Vote, 0}.validate(s, 505610, genesis);
+    reject([&] { Topic{digest, Kind::Vote, 1}.validate(s, 505610, genesis); });
+    Metadata m{11, {1}, 0, 12};
+    auto raw = m.encode(4);
+    ensure(raw.size() == 24 && Metadata::read(raw, 4).custody_group_count == 12, "metadata v4");
+    raw[8] = 3;
+    reject([&] { Metadata::read(raw, 4); });
+    reject([&] { Metadata::read(m.encode(3), 4); });
 }

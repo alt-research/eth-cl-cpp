@@ -3,6 +3,30 @@
 #include "cl/gossip.hpp"
 #include "cl/execution.hpp"
 namespace cl {
+wire::Packet Gossip::receive(u64 e, std::string_view name, View raw, const Kzg *setup) {
+    auto packet = wire::receive(s, fc.entries.front().state.genesis_validators_root, e, name, raw);
+    check(packet.object, packet.topic.subnet, setup);
+    return packet;
+}
+void Gossip::check(const wire::GossipObject &obj, u64 subnet, const Kzg *setup) {
+    std::visit(
+        [&]<class T>(const T &message) {
+            if constexpr (std::is_same_v<T, LightClientFinalityUpdate> ||
+                          std::is_same_v<T, LightClientOptimisticUpdate>)
+                throw Ignore("light-client message requires a light store");
+            else if constexpr (std::is_same_v<T, DataColumnSidecar> || std::is_same_v<T, BlobSidecar>) {
+                if (!setup)
+                    throw Ignore("KZG setup unavailable");
+                check(message, subnet, *setup);
+            } else if constexpr (std::is_same_v<T, Attestation> ||
+                                 std::is_same_v<T, SingleAttestation> ||
+                                 std::is_same_v<T, SyncCommitteeMessage>)
+                check(message, subnet);
+            else
+                check(message);
+        },
+        obj);
+}
 namespace {
 void require(bool ok, const char *why) {
     if (!ok)

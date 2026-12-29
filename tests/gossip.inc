@@ -85,44 +85,37 @@ void gossip_case(const Spec &planned, const fs::path &dir, const J &meta) {
                 why = e.what();
             }
         };
-        if (kind == "block")
-            apply(load<SignedBeaconBlock>(s, dir, name));
-        else if (kind == "attestation")
-            apply(load<Attestation>(s, dir, name), subnet);
-        else if (kind == "single_attestation")
-            apply(load<SingleAttestation>(s, dir, name), subnet);
-        else if (kind == "aggregate")
-            apply(load<SignedAggregateAndProof>(s, dir, name));
-        else if (kind == "voluntary_exit")
-            apply(load<SignedVoluntaryExit>(s, dir, name));
-        else if (kind == "proposer_slashing")
-            apply(load<ProposerSlashing>(s, dir, name));
-        else if (kind == "attester_slashing")
-            apply(load<AttesterSlashing>(s, dir, name));
-        else if (kind == "bls_to_execution_change")
-            apply(load<SignedBlsToExecutionChange>(s, dir, name));
-        else if (kind == "sync_committee_message")
-            apply(load<SyncCommitteeMessage>(s, dir, name), subnet);
-        else if (kind == "contribution")
-            apply(load<SignedContributionAndProof>(s, dir, name));
-        else if (kind == "blob_sidecar")
-            apply(load<BlobSidecar>(s, dir, name), subnet, kzg());
-        else if (kind == "data_column_sidecar")
-            apply(load<DataColumnSidecar>(s, dir, name), subnet, kzg());
-        else if (kind == "partial_data_column_sidecar")
+        if (kind == "partial_data_column_sidecar") {
+            // Partial reconstruction has a separate group ID supplied by the peer.
             apply(load<PartialDataColumnSidecar>(s, dir, name),
                   load<PartialDataColumnGroupId>(s, dir, item.at("group_id")),
                   num(item.at("column_index")), kzg());
-        else if (kind == "execution_payload_envelope")
-            apply(load<SignedExecutionPayloadEnvelope>(s, dir, name));
-        else if (kind == "execution_payload_bid")
-            apply(load<SignedExecutionPayloadBid>(s, dir, name));
-        else if (kind == "proposer_preferences")
-            apply(load<SignedProposerPreferences>(s, dir, name));
-        else if (kind == "payload_attestation_message")
-            apply(load<PayloadAttestationMessage>(s, dir, name));
-        else
-            throw std::runtime_error("unsupported gossip type " + kind);
+        } else {
+            using K = wire::Kind;
+            static const std::map<string, K> types{{"block", K::Block},
+                                                   {"attestation", K::Vote},
+                                                   {"single_attestation", K::Vote},
+                                                   {"aggregate", K::Aggregate},
+                                                   {"voluntary_exit", K::Exit},
+                                                   {"proposer_slashing", K::ProposerSlashing},
+                                                   {"attester_slashing", K::AttesterSlashing},
+                                                   {"bls_to_execution_change", K::Change},
+                                                   {"sync_committee_message", K::SyncMessage},
+                                                   {"contribution", K::Contribution},
+                                                   {"blob_sidecar", K::Blob},
+                                                   {"data_column_sidecar", K::Column},
+                                                   {"execution_payload_envelope", K::Payload},
+                                                   {"execution_payload_bid", K::Bid},
+                                                   {"proposer_preferences", K::Preferences},
+                                                   {"payload_attestation_message", K::PayloadVote}};
+            auto type = types.at(kind);
+            ensure(fs::path(name).filename() == name, "invalid message filename");
+            auto obj = wire::decode_gossip(s, type, read_file(dir / (name + ".ssz_snappy")));
+            if (type == K::Vote)
+                ensure(std::holds_alternative<SingleAttestation>(obj) == (kind == "single_attestation"),
+                       "wrong vote schema");
+            apply(obj, subnet, (type == K::Blob || type == K::Column) ? &kzg() : nullptr);
+        }
         if (outcome != item.at("expected").get<string>())
             throw std::runtime_error("message " + std::to_string(i) + " got " + outcome + " (" + why +
                                      "), expected " + item.at("expected").get<string>() + " " +

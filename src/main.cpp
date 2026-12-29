@@ -119,10 +119,7 @@ int main(int argc, char *argv[]) {
                "execution options require blocks or follow");
         ensure(opts.envelopes.empty() || mode == "blocks", "follow uses the remote envelope endpoint");
         ensure(opts.output.extension() != ".ssz_snappy", "output is uncompressed SSZ");
-        bool small = !config.empty() && minimal_preset(config);
-        Spec s(small);
-        if (!config.empty())
-            configure(s, config);
+        Spec s = config.empty() ? Spec{} : read_network(text(config));
         if (hegota) {
             ensure(s.version(Fork::Heze) == Bytes<4>{0x90, 0x38, 0x95, 0x25} &&
                        s.start_of(Fork::Heze) == 20,

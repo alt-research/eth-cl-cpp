@@ -3,6 +3,7 @@
 #pragma once
 #include "fork_choice.hpp"
 #include "kzg.hpp"
+#include "topics.hpp"
 namespace cl {
 // Each check either returns normally (accept), throws Ignore (insufficient
 // information, early, stale or duplicate), or throws Invalid (reject).
@@ -99,6 +100,11 @@ class Gossip {
     void partial_header(const Root &root, const PartialDataColumnHeader &h) {
         partial_headers.insert_or_assign(root, h);
     }
+    // Validate the topic and decode the message before changing seen sets.
+    // Light-client topics go to the light store separately.
+    wire::Packet receive(u64 subscription_epoch, std::string_view topic, View compressed,
+                         const Kzg * = nullptr);
+    void check(const wire::GossipObject &, u64 subnet, const Kzg *);
     void check(const SignedBeaconBlock &);
     void check(const SignedVoluntaryExit &);
     void check(const SignedBlsToExecutionChange &);

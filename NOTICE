@@ -48,3 +48,8 @@ The additional archives are identified by URL and digest in
 tools/extra-vectors.sh. The Nethermind fixture expectations come from
 Nethermind.BeaconChain.Test and Nethermind.LightClient.Test. The Gnosis
 capture uses the settings in Nethermind.BeaconChain/Spec.
+
+The preset checks and network topic dispatcher follow the pinned
+consensus-specs configs, presets and p2p-interface documents. Additional
+topic and configuration examples come from the pinned Ethlambda,
+Nethermind and eth-cl-rattle sources listed in tools/references.tsv.

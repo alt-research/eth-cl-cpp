@@ -23,8 +23,7 @@ int main(int argc, char *argv[]) {
         return argc == 2 && std::string_view(argv[1]) == "--help" ? 0 : 2;
     }
     try {
-        Spec s(minimal_preset(argv[1]));
-        configure(s, argv[1]);
+        Spec s = read_network(text(argv[1]));
         auto genesis = root_arg(argv[2]), trusted = root_arg(argv[3]);
         u64 now = 0;
         std::string_view slot = argv[4];

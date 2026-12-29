@@ -186,6 +186,7 @@ void ream(const fs::path &dir, const fs::path &config) {
     chain.finish();
 }
 } // namespace
+void preset_defaults(const fs::path &);
 void nethermind_gloas(const fs::path &);
 void nethermind_light(const fs::path &);
 void nethermind_gnosis(const fs::path &);
@@ -193,6 +194,7 @@ void nethermind_gossip();
 void wire_lodestar(const fs::path &);
 void wire_ethlambda(const fs::path &);
 void wire_framing();
+void wire_topics();
 void lighthouse_numbers(const fs::path &);
 void grandine_envelope(const fs::path &);
 void cell_cases(const fs::path &, const Kzg &, const string &);
@@ -217,6 +219,8 @@ int main(int argc, char **argv) {
             ++failed;
         }
     };
+    test("Consensus specification configs and presets",
+         [&] { preset_defaults(dir / "consensus-specs"); });
     test("Ethlambda SSZ seeds and light rules", [&] { corpus_ethlambda(dir / "ethlambda"); });
     test("Lodestar BLS corpus", [&] { corpus_lodestar_bls(dir / "lodestar/test/fuzz/corpus"); });
     test("Lodestar SSZ seeds and signed blocks",
@@ -328,6 +332,7 @@ int main(int argc, char **argv) {
     test("Nethermind light client and proofs", [&] { nethermind_light(nethermind); });
     test("Nethermind Gnosis committee rollover", [&] { nethermind_gnosis(nethermind); });
     test("Nethermind message IDs", nethermind_gossip);
+    test("Nethermind and Rattle topics and rotations", wire_topics);
     test("Teku and Lighthouse framing controls", wire_framing);
     test("Lodestar Snappy corpus and recorded messages",
          [&] { wire_lodestar(dir / "lodestar/packages/reqresp/test"); });

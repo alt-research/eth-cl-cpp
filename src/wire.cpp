@@ -38,18 +38,20 @@ Bytes<20> gossip_id(const Spec &s, std::string_view topic, View raw) {
     ensure(s.max_payload_size <= UINT32_MAX &&
                raw.size() <= 32 + s.max_payload_size + s.max_payload_size / 6,
            "oversized gossip message");
-    Buffer seed(4), plain;
+    Buffer seed, plain;
+    bool valid = false;
     try {
         plain = unsnappy(raw, s.max_payload_size);
-        seed[0] = 1;
+        valid = true;
     } catch (const Invalid &) {
         // Invalid streams use a separate domain and the original bytes.
     }
+    append(seed, valid ? s.message_domain_valid_snappy : s.message_domain_invalid_snappy);
     if (s.has(Fork::Altair)) {
         put(seed, topic.size());
         append(seed, {reinterpret_cast<const u8 *>(topic.data()), topic.size()});
     }
-    append(seed, seed[0] ? View(plain) : raw);
+    append(seed, valid ? View(plain) : raw);
     Bytes<20> id;
     std::copy_n(sha256(seed).begin(), id.size(), id.begin());
     return id;
@@ -165,28 +167,30 @@ Buffer Status::encode() const {
     return b;
 }
 Metadata Metadata::read(View data, unsigned version) {
-    ensure(version >= 1 && version <= 3, "bad metadata version");
+    ensure(version >= 1 && version <= 4, "bad metadata version");
     Metadata m;
     m.seq_number = take<u64>(data);
     m.attnets = take<Bytes<8>>(data);
-    if (version >= 2) {
+    if (version == 2 || version == 3) {
         m.syncnets = take<u8>(data);
         ensure(m.syncnets < 16, "noncanonical syncnets");
     }
-    if (version == 3)
+    if (version >= 3)
         m.custody_group_count = take<u64>(data);
+    ensure(version != 4 || m.attnets == Bytes<8>{1}, "invalid Izar attnets");
     ensure(data.empty(), "trailing metadata bytes");
     return m;
 }
 Buffer Metadata::encode(unsigned version) const {
-    ensure(version >= 1 && version <= 3 && (version == 1 || syncnets < 16), "invalid metadata");
+    ensure(version >= 1 && version <= 4 && (version == 1 || syncnets < 16), "invalid metadata");
     Buffer out;
+    ensure(version != 4 || (attnets == Bytes<8>{1} && syncnets == 0), "invalid Izar metadata");
     out.reserve(25);
     put(out, seq_number);
     append(out, attnets);
-    if (version >= 2)
+    if (version == 2 || version == 3)
         out.push_back(syncnets);
-    if (version == 3)
+    if (version >= 3)
         put(out, custody_group_count);
     return out;
 }

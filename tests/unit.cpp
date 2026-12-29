@@ -174,6 +174,55 @@ void check_izar() {
     ensure(offset_at(encode(s.at(Fork::Heze), zero<SignedBeaconBlock>(s.at(Fork::Heze))), 0) == 100,
            "wrong Heze offset");
 }
+// Adapted from the configuration tests in eth-cl-rattle.
+void check_network() {
+    const std::string base = "PRESET_BASE: 'mainnet'\n";
+    const std::string pre = base + "ALTAIR_FORK_EPOCH: 0\nBELLATRIX_FORK_EPOCH: 0\nCAPELLA_FORK_EPOCH: "
+                                   "0\nDENEB_FORK_EPOCH: 0\nELECTRA_FORK_EPOCH: 0\n";
+    auto isolated = read_network(pre);
+    ensure(isolated.fork_at(FAR_FUTURE - 1) == Fork::Electra && isolated.gas_limit_schedule.empty() &&
+               isolated.blob_schedule.empty(),
+           "inherited mainnet schedule");
+    auto plan = read_network(
+        pre + "FULU_FORK_EPOCH: 3\nGLOAS_FORK_EPOCH: 5\n"
+              "GAS_LIMIT_SCHEDULE: [{EPOCH: 6, GAS_LIMIT: 200}, {GAS_LIMIT: 100, EPOCH: 5}]\n"
+              "BLOB_SCHEDULE:\n  - EPOCH: 5\n    MAX_BLOBS_PER_BLOCK: 6\n  - EPOCH: 3\n    "
+              "MAX_BLOBS_PER_BLOCK: 4\n"
+              "CONFIRMATION_BYZANTINE_THRESHOLD: 18\n");
+    ensure(plan.max_blobs(2) == 9 && plan.max_blobs(3) == 4 && plan.max_blobs(22) == 6 &&
+               !plan.scheduled_gas_limit(4) && plan.scheduled_gas_limit(5) == 100 &&
+               plan.scheduled_gas_limit(6) == 200 && plan.confirmation_byzantine_threshold == 18,
+           "schedule boundaries");
+    ensure(read_network(base + "SECONDS_PER_SLOT: 6").slot_duration_ms == 6000 &&
+               read_network(base + "SLOT_DURATION_MS: 4000\nSECONDS_PER_SLOT: 6").slot_duration_ms ==
+                   4000,
+           "slot override");
+    for (auto bad : {"{}", "PRESET_BASE: other", "ALTAIR_FORK_EPOCH: 5\nBELLATRIX_FORK_EPOCH: 4",
+                     "FULU_FORK_EPOCH: 5", "SLOT_DURATION_MS: 0", "EPOCHS_PER_SYNC_COMMITTEE_PERIOD: 0",
+                     "SHARD_COMMITTEE_PERIOD: -1", "SHARD_COMMITTEE_PERIOD: 12#3",
+                     "SHARD_COMMITTEE_PERIOD: 0x10", "SHARD_COMMITTEE_PERIOD: 18446744073709551616",
+                     "CONFIRMATION_BYZANTINE_THRESHOLD: 101", "SLOTS_PER_EPOCH: 8\nslots_per_epoch: 8",
+                     "---\nSLOTS_PER_EPOCH: 2", "BLOB_SCHEDULE: [{EPOCH: 3, MAX_BLOBS_PER_BLOCK: 4097}]",
+                     "GAS_LIMIT_SCHEDULE: [{EPOCH: 3, GAS_LIMIT: 22}, {EPOCH: 3, GAS_LIMIT: 33}]",
+                     "BLOB_SCHEDULE: [{EPOCH: 3}]"})
+        rejects([&] { read_network(base + bad); });
+    ensure(read_network(base + "GENESIS_FORK_VERSION: 0x10000910\nDEPOSIT_CHAIN_ID: 560048")
+                   .attester_slashings_disabled_epoch == 148672,
+           "Hoodi fallback");
+    ensure(read_network(base + "GENESIS_FORK_VERSION: 0x90000069\nDEPOSIT_CHAIN_ID: 11155111")
+                   .attester_slashings_disabled_epoch == 373880,
+           "Sepolia fallback");
+    ensure(
+        read_network(base + "ATTESTER_SLASHINGS_DISABLED_EPOCH: 7").attester_slashings_disabled_epoch ==
+            7,
+        "explicit override");
+    auto max = base + "TERMINAL_TOTAL_DIFFICULTY: "
+                      "115792089237316195423570985008687907853269984665640564039457584007913129639935";
+    Root all;
+    all.fill(255);
+    ensure(read_network(max).terminal_total_difficulty == all, "maximum difficulty");
+    rejects([&] { read_network(max + "0"); });
+}
 void check_wire() {
     Spec s(true, Fork::Deneb);
     ensure(hex(sha256({})) == "0xe3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -206,6 +255,7 @@ void check_wire() {
 int main() {
     try {
         check_execution();
+        check_network();
         check_wire();
         check_izar();
         check_workers();

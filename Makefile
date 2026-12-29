@@ -5,7 +5,8 @@ TREE := .deps/hashtree
 CPPFLAGS += -Iinclude -I$(BLST)/bindings
 CXXFLAGS ?= -O3 -g0
 CXXFLAGS += -Wall -Wextra
-BASE := $(addprefix $(BUILD)/src/,hash.o io.o transition.o consensus.o genesis.o sidecars.o izar.o keccak.o)
+YAML := $(addprefix $(BUILD)/yaml/,api.o loader.o parser.o reader.o scanner.o)
+BASE := $(addprefix $(BUILD)/src/,hash.o io.o config.o transition.o consensus.o genesis.o sidecars.o izar.o keccak.o) $(YAML)
 EXECUTION := $(BUILD)/src/execution.o
 LIBS := $(BLST)/libblst.a $(TREE)/build/lib/libhashtree.a
 
@@ -90,19 +91,20 @@ $(BUILD)/src/kzg.o $(BUILD)/tests/crypto.o: | .deps/kzg.ready
 .deps/yaml.ready: tools/dependency.sh Makefile
 	$< .deps/yaml https://github.com/yaml/libyaml.git 2c891fc7a770e8ba2fec34fc6b545c672beb37e6
 	touch $@
-YAML := $(addprefix $(BUILD)/yaml/,api.o loader.o parser.o reader.o scanner.o)
+$(BUILD)/src/config.o: CPPFLAGS += -I.deps/yaml/include
+$(BUILD)/src/config.o: | .deps/yaml.ready
 $(BUILD)/yaml/%.o: .deps/yaml.ready
 	@mkdir -p $(@D)
 	$(CC) -O3 -std=c11 -D_POSIX_C_SOURCE=200809L -I.deps/yaml/include -DYAML_VERSION_MAJOR=0 -DYAML_VERSION_MINOR=2 -DYAML_VERSION_PATCH=5 -DYAML_VERSION_STRING='"0.2.5"' -c .deps/yaml/src/$*.c -o $@
-$(BUILD)/clients: $(BUILD)/src/wire.o $(BUILD)/tests/wire.o $(YAML)
+$(BUILD)/clients: $(BUILD)/src/topics.o $(BUILD)/src/wire.o $(BUILD)/tests/wire.o
 $(BUILD)/tests/other_fixtures.o: CPPFLAGS += -I.deps -I.deps/yaml/include
 $(BUILD)/tests/other_fixtures.o: .deps/json.hpp | .deps/yaml.ready
 $(BUILD)/tests/branches.o: CPPFLAGS += -I.deps -I.deps/yaml/include
 $(BUILD)/tests/branches.o: .deps/json.hpp | .deps/yaml.ready
-$(BUILD)/branches: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o fork_choice.o confirmation.o gossip.o light.o proof.o collection.o kzg.o ckzg.o) $(BUILD)/tests/branches.o $(YAML) $(LIBS)
+$(BUILD)/branches: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o fork_choice.o confirmation.o gossip.o topics.o light.o proof.o collection.o kzg.o ckzg.o) $(BUILD)/tests/branches.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 
 $(BUILD)/src/validator.o $(BUILD)/tests/extra.o $(BUILD)/tests/schema.o $(BUILD)/tests/crypto.o: CPPFLAGS += -I.deps -I.deps/yaml/include
 $(BUILD)/src/validator.o $(BUILD)/tests/extra.o $(BUILD)/tests/schema.o $(BUILD)/tests/crypto.o: .deps/json.hpp | .deps/yaml.ready
-$(BUILD)/extra: $(BASE) $(BUILD)/src/validator.o $(BUILD)/tests/extra.o $(BUILD)/tests/schema.o $(BUILD)/tests/crypto.o $(BUILD)/src/ckzg.o $(YAML) $(LIBS)
+$(BUILD)/extra: $(BASE) $(BUILD)/src/validator.o $(BUILD)/tests/extra.o $(BUILD)/tests/schema.o $(BUILD)/tests/crypto.o $(BUILD)/src/ckzg.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
