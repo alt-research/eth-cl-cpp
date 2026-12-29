@@ -46,6 +46,16 @@ u64 number(const std::string &s) {
     ensure(result.ec == std::errc{} && std::to_string(n) == s, "invalid archive slot");
     return n;
 }
+u64 min_block_epochs(const Spec &s) {
+    // compute_min_epochs_for_block_requests, including EIP-8061 from Gloas.
+    auto quotient = s.churn_limit_quotient;
+    if (s.has(Fork::Gloas)) {
+        auto exits = multiply(3, s.churn_limit_quotient_gloas);
+        auto consolidations = s.consolidation_churn_limit_quotient;
+        quotient = scale(exits, consolidations, add(exits, multiply(2, consolidations)));
+    }
+    return add(s.min_validator_withdrawability_delay, quotient / 2);
+}
 } // namespace
 Buffer ArchiveResponder::File::load(u64 limit) const {
     auto data = bounded_read(path, limit);
@@ -189,7 +199,8 @@ void ArchiveResponder::respond(rpc::Protocol method, View request,
     }
     const bool payload = method == PayloadsByRange || method == PayloadsByRoot;
     const bool legacy = method == BlocksByRangeV1 || method == BlocksByRootV1;
-    ensure(payload || legacy || method == BlocksByRange || method == BlocksByRoot,
+    ensure(payload || legacy || method == BlocksByRange || method == BlocksByRoot ||
+               method == BlocksByHead,
            "unsupported archive protocol");
     auto query = rpc::Request::read(network, method, request);
     rpc::Response response(network, genesis, query);
@@ -206,7 +217,20 @@ void ArchiveResponder::respond(rpc::Protocol method, View request,
         else
             send(response.write(decode<SignedBeaconBlock>(spec, bytes)));
     };
-    if (auto ids = std::get_if<rpc::Roots>(&query.params)) {
+    if (auto head = std::get_if<rpc::Head>(&query.params)) {
+        if (auto slot = block_slot(head->root)) {
+            auto epoch = advertised.head_slot / network.slots_per_epoch;
+            auto oldest = saturating_sub(epoch, min_block_epochs(network));
+            // Replay linked each entry to its immediate predecessor. Count
+            // actual blocks across missed slots and stop before the unsigned anchor.
+            auto it = slots.find(*slot);
+            for (auto left = head->count; left && it != slots.begin(); --left, --it) {
+                if (it->first / network.slots_per_epoch < oldest)
+                    break;
+                emit(it->first, it->second, false);
+            }
+        }
+    } else if (auto ids = std::get_if<rpc::Roots>(&query.params)) {
         std::set<Root> seen;
         for (const auto &id : *ids) {
             auto it = roots.find(id);

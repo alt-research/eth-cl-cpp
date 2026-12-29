@@ -105,11 +105,11 @@ void exercise(const fs::path &data, bool orb) {
     });
     client.finish();
     ensure(unavailable, "missing history was reported as a skipped slot");
-    auto query = [&](rpc::Request q, const Slots &expected) {
+    auto query = [&](rpc::Request q, const Slots &expected, const ArchiveResponder *branch = nullptr) {
         rpc::Response remote(spec, genesis, q);
         Slots received;
         auto wire = q.write(spec);
-        reader.respond(q.method, wire, [&](View chunk) {
+        (branch ? *branch : reader).respond(q.method, wire, [&](View chunk) {
             auto result = remote.read(chunk);
             ensure(chunk.empty(), "trailing bytes in response");
             auto check = [&](u64 slot, const auto &value, const fs::path &file) {
@@ -130,14 +130,32 @@ void exercise(const fs::path &data, bool orb) {
         ensure(received == expected, "wrong response slots");
     };
 
+    query({BlocksByHead, rpc::Head{head, 1}}, {end});
+    query({BlocksByHead, rpc::Head{{}, 3}}, {});
+    query({BlocksByHead, rpc::Head{ids.at(2), spec.max_request_blocks_deneb}}, {2, 1});
+    query({BlocksByHead, rpc::Head{ids.at(split), 3}}, {}, &partial);
+    query({BlocksByHead, rpc::Head{ids.at(split + 1), 3}}, {split + 1}, &partial);
     if (orb) {
+        query({BlocksByHead, rpc::Head{head, 5}}, {135, 134, 133, 130, 129});
         query({BlocksByRange, wire::BlocksByRange{130, 6, 1}}, {130, 133, 134, 135});
         query({PayloadsByRange, rpc::Range{130, 6}}, {130, 134});
         query({PayloadsByRoot, rpc::Roots{head, ids.at(133), ids.at(134)}}, {135, 134});
         query({BlocksByRange, wire::BlocksByRange{131, 2, 1}}, {});
-        std::cout << "Orb responder passed missed slots, skipped bid and recovered anchor\n";
+        std::cout
+            << "Orb responder passed head ancestry, missed slots, skipped bid and recovered anchor\n";
         return;
     }
+    query({BlocksByHead, rpc::Head{ids.at(18), 5}}, {18, 17, 16, 15, 14});
+    // Force the Gloas retention boundary to epoch 2 for this short archive.
+    // The selected tip is in epoch 4 and the request starts in epoch 2.
+    auto short_window = spec;
+    short_window.min_validator_withdrawability_delay = 1;
+    short_window.churn_limit_quotient_gloas = 3;
+    short_window.consolidation_churn_limit_quotient = 6;
+    auto start = load_state(short_window, initial);
+    ArchiveResponder recent(short_window, std::move(start), anchor, head, ranges);
+    query({BlocksByHead, rpc::Head{ids.at(18), 5}}, {18, 17, 16}, &recent);
+    query({BlocksByHead, rpc::Head{ids.at(15), 1}}, {}, &recent);
     query({BlocksByRange, wire::BlocksByRange{14, 6, 1}}, {14, 15, 16, 17, 18, 19});
     query({BlocksByRoot, rpc::Roots{head, {}, ids.at(3), head}}, {39, 3});
     query({PayloadsByRange, rpc::Range{14, 6}}, {16, 17, 18, 19});
@@ -177,6 +195,15 @@ void exercise(const fs::path &data, bool orb) {
         reject_peer();
     }
     rejects([&] { reader.respond(BlocksByRoot, Buffer{1, 2}, never); });
+    for (auto count : {u64(0), spec.max_request_blocks_deneb + 1}) {
+        Buffer raw;
+        append(raw, head);
+        append(raw, little(count));
+        rejects([&] { reader.respond(BlocksByHead, wire::message(raw, 64), never); });
+    }
+    auto trailing = rpc::Request{BlocksByHead, rpc::Head{head, 1}}.write(spec);
+    trailing.push_back(0);
+    rejects([&] { reader.respond(BlocksByHead, trailing, never); });
     rejects([&] { reader.respond(Ping, {}, never); });
     auto range = wire::BlocksByRange{UINT64_MAX, 1, 1}.encode();
     range[8] = 2;
@@ -206,6 +233,8 @@ void exercise(const fs::path &data, bool orb) {
     corrupt(file);
     rpc::Request bad_block{BlocksByRoot, rpc::Roots{ids.at(1)}};
     rejects([&] { reader.respond(bad_block.method, bad_block.write(spec), never); });
+    rpc::Request bad_head{BlocksByHead, rpc::Head{ids.at(1), 1}};
+    rejects([&] { reader.respond(bad_head.method, bad_head.write(spec), never); });
     rejects([&] { open(); });
     corrupt(file);
     auto manifest = ranges[0] / "manifest.tsv";
@@ -216,7 +245,8 @@ void exercise(const fs::path &data, bool orb) {
     fs::remove(file);
     fs::create_symlink(fs::absolute(block(1)), file);
     rejects([&] { open(); });
-    std::cout << "Gloas responder passed range, root, fork boundary, mutation and rejection checks\n";
+    std::cout
+        << "Gloas responder passed range, root, head, retention, fork boundary and rejection checks\n";
 }
 } // namespace
 int main(int argc, char **argv) {

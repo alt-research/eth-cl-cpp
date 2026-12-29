@@ -36,10 +36,17 @@ The callback must consume or copy each chunk before returning. Abort the stream 
 | Status v1 and v2 | [Checked historical tip](RANGE-CLI.md#historical-status-exchange), finality and simulated fork digest |
 | BeaconBlocksByRange v2 | Ascending blocks on the selected branch, omitting missed slots |
 | BeaconBlocksByRoot v2 | Available blocks in request order, omitting unknown and repeated roots |
+| BeaconBlocksByHead v1 | Requested block followed by its parents in descending slot order |
 | ExecutionPayloadEnvelopesByRange v1 | Only payloads selected by the next verified block, including recovered anchor envelopes |
 | ExecutionPayloadEnvelopesByRoot v1 | Available verified envelopes keyed by beacon block root, including the terminal envelope when present |
 
-The deprecated block v1 methods serve Phase 0 data only. Range requests for history before the checkpoint return `ResourceUnavailable`. A checkpoint supplies no signed block for its own slot. Its recovered envelope can be served if present. The archive records no fork-choice proof of a full head, so range replies exclude the head envelope. Corrupt files, malformed requests, unsupported methods and conflicting range metadata raise errors.
+The deprecated v1 versions of BeaconBlocksByRange and BeaconBlocksByRoot serve Phase 0 data only. Range requests for history before the checkpoint return `ResourceUnavailable`. A checkpoint supplies no signed block for its own slot. Its recovered envelope can be served if present. The archive records no fork-choice proof of a full head, so range replies exclude the head envelope. Corrupt files, malformed requests, unsupported methods and conflicting range metadata raise errors.
+
+## Backfill from a known block
+
+For [BeaconBlocksByHead v1](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/p2p-interface.md#beaconblocksbyhead-v1), select `/eth2/beacon_chain/req/beacon_blocks_by_head/1/ssz_snappy`. Request any block root on the selected branch and a count from 1 through `MAX_REQUEST_BLOCKS_DENEB`. Each block has its own fork context, including [Izar](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/izar/p2p-interface.md#beaconblocksbyhead-v1). Missed slots consume no count. For example, the Orb request for five blocks from slot 135 returns slots 135, 134, 133, 130 and 129.
+
+The selected tip supplies the current epoch for this historical replay. The walk stops before the unsigned checkpoint or the first block older than the required history window. The window uses `compute_min_epochs_for_block_requests` with the [Gloas change](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#modified-compute_min_epochs_for_block_requests) from Gloas onward. Requests starting at the checkpoint, at an unknown root or outside that window return zero chunks.
 
 ## Offline tests
 
