@@ -21,6 +21,9 @@ with (root / "runs").open("a") as trace:
 if name == "orbit_availability":
     assert sys.argv[1:] == [str(root / "bin/beacon"), "--cache", str(root / "capture"),
                            "--columns", str(root / "columns"), "--setup", str(root / "setup")]
+if name == "orb_probe_history":
+    assert sys.argv[1:] == [str(root / "bin/orb-validator"), str(root / "bin/beacon"),
+                           "--config", str(root / "capture/cl/config.yaml"), "--fixture", str(root / "missed")]
 if name == "range_columns":
     assert sys.argv[1:9] == [str(root / "bin/beacon"), str(root / "bin/range-sync"),
                             "--cache", str(root / "capture"), "--columns", str(root / "columns"),
@@ -55,12 +58,13 @@ class OrbCache(unittest.TestCase):
             shutil.copyfile(SOURCE / name, self.root / "tools" / name)
         for name in ("network", "range_engine", "orbit_engine", "orb_missed_anchor", "column_sync",
                      "backfill_cli", "backfill_peer", "branch_missed", "branch_hegota", "branch_payload_gossip",
+                     "branch_aggregate_gossip", "branch_slashing_gossip", "orb_probe_history",
                      "deposit_check", "orbit_availability", "build_columns", "build_blob",
                      "range_light", "range_columns", "range_column_selection", "availability_engine"):
             (self.root / "tests" / (name + ".py")).write_text(DRIVER)
         for name in ("beacon", "range-sync", "light", "backfill", "eth-cpp", "libp2p-peer", "build-blob-test",
                      "availability-engine-test", "column-sync", "deposit-check", "column-subset-test",
-                     "beacon-forks"):
+                     "beacon-forks", "orb-validator"):
             binary = self.build / name
             binary.write_text("test")
             binary.chmod(0o755)
@@ -136,7 +140,7 @@ class OrbCache(unittest.TestCase):
         folder = self.root / "missed"
         folder.mkdir()
         options = ("--missed", "missed")
-        names = ("branch_missed",)
+        names = ("branch_missed", "orb_probe_history")
         self.assertIn("state-8415.ssz", self.invoke(*names, code=2, options=options))
         for kind in ("blocks", "envelopes", "columns"):
             (folder / kind).mkdir()
@@ -149,10 +153,18 @@ class OrbCache(unittest.TestCase):
         self.invoke(*names, options=options, executed=names)
         (folder / "irrelevant").touch()
         self.invoke(*names, options=options, executed=[])
-        for path in (folder / "header-8416.json", folder / "state-8447.ssz", folder / "columns/8417.ssz",
-                     self.build / "beacon", self.build / "beacon-forks", self.root / "setup"):
+        for path in (folder / "header-8416.json", folder / "state-8447.ssz", folder / "envelopes/8417.ssz",
+                     self.build / "beacon", self.root / "capture/cl/config.yaml"):
             path.write_text("new")
             self.invoke(*names, options=options, executed=names)
+        for path in (folder / "columns/8417.ssz", self.build / "beacon-forks", self.root / "setup"):
+            path.write_text("new")
+            self.invoke(*names, options=options, executed=["branch_missed"])
+        (self.build / "orb-validator").write_text("new")
+        self.invoke(*names, options=options, executed=["orb_probe_history"])
+        (folder / "columns/8417.ssz").unlink()
+        (self.root / "setup").unlink()
+        self.invoke("orb_probe_history", options=options, changed=False, executed=["orb_probe_history"])
 
     def test_indirect_binaries_and_paths(self):
         names = ("head_engine", "orbit_engine", "build_blob", "availability_engine")
@@ -384,6 +396,28 @@ class OrbCache(unittest.TestCase):
         for file in (folder / "get_head/pyspec_tests/steps.yaml", self.build / "beacon-forks"):
             file.write_text("updated")
             self.invoke(*names, options=flags, executed=names)
+
+    def test_branch_evidence(self):
+        root = self.root / "vectors/minimal"
+        heads = root / "fulu/fork_choice/get_head/pyspec_tests"
+        aggregate = (root / "fulu/networking/gossip_beacon_aggregate_and_proof/pyspec_tests",
+                     heads / "shorter_chain_but_heavier_weight")
+        slash = (root / "fulu/networking/gossip_attester_slashing/pyspec_tests",
+                 root / "izar/networking/gossip_attester_slashing/pyspec_tests",
+                 heads / "chain_no_attestations", heads / "discard_equivocations_on_attester_slashing",
+                 root / "izar/networking/gossip_execution_payload_envelope/pyspec_tests" /
+                 "gossip_execution_payload_envelope__valid")
+        names = ("branch_aggregate_gossip", "branch_slashing_gossip")
+        for path in (*aggregate, *slash):
+            path.mkdir(parents=True)
+        flags = ["--vectors", "vectors"]
+        self.invoke(*names, options=flags, executed=names)
+        (heads / "unrelated").touch()
+        self.invoke(*names, options=flags, executed=[])
+        for group, name in zip((aggregate, slash), names):
+            for path in group:
+                (path / "packet.ssz_snappy").touch()
+                self.invoke(*names, options=flags, executed=[name])
 
     def test_column_subset(self):
         fixtures = []

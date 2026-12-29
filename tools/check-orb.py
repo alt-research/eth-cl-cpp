@@ -93,8 +93,9 @@ def suites(args):
                 argv.extend(["--vectors", args.vectors])
     selected = set(args.only or ())
     minimal = args.vectors and args.vectors / "minimal"
-    if args.vectors or "branch_payload_gossip" in selected:
-        tasks.append(("branch_payload_gossip", [args.build / "beacon-forks", "--vectors", args.vectors]))
+    for name in ("branch_payload_gossip", "branch_aggregate_gossip", "branch_slashing_gossip"):
+        if args.vectors or name in selected:
+            tasks.append((name, [args.build / "beacon-forks", "--vectors", args.vectors]))
     if args.vectors or "light_req" in selected:
         tasks.append(("light_req", [minimal, args.devnet]))
     if args.vectors or "range_light" in selected:
@@ -133,6 +134,9 @@ def suites(args):
         tasks.append(("branch_missed", [args.build / "beacon-forks", beacon,
                                         "--config", args.cache and args.cache / "cl/config.yaml",
                                         "--fixture", args.missed, "--setup", args.setup]))
+    if args.missed or "orb_probe_history" in selected:
+        tasks.append(("orb_probe_history", [validator, beacon, "--config", args.cache and args.cache / "cl/config.yaml",
+                                            "--fixture", args.missed]))
     if args.hegota or "branch_hegota" in selected:
         tasks.append(("branch_hegota", [args.build / "beacon-forks", beacon, args.hegota]))
     if args.bogota or "build_payload" in selected:
@@ -163,8 +167,11 @@ def suites(args):
             for path in column_inputs(args, name):
                 if not path.is_file():
                     raise ValueError(f"{name} needs file {path}")
-        if name == "branch_missed":
-            for path in (args.cache / "cl/config.yaml", args.setup, *missed_inputs(args.missed)):
+        if name in ("branch_missed", "orb_probe_history"):
+            files = [args.cache / "cl/config.yaml", *missed_inputs(args.missed, name)]
+            if name == "branch_missed":
+                files.append(args.setup)
+            for path in files:
                 if not path.is_file():
                     raise ValueError(f"{name} needs file {path}")
         if name in NATIVE:
@@ -183,7 +190,8 @@ def suites(args):
                 bins.append(args.build / "light")
                 if args.libp2p:
                     bins.append(args.libp2p)
-        elif name in ("proposal_cli", "izar_envelope", "branch_devnet", "branch_missed", "branch_hegota"):
+        elif name in ("proposal_cli", "izar_envelope", "branch_devnet", "branch_missed", "branch_hegota",
+                      "orb_probe_history"):
             bins = argv[:2]
         elif name == "build_payload":
             bins = [*argv[:2], args.build / "izar-proposal"]

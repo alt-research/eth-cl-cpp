@@ -27,7 +27,7 @@ Use only public fixture directories. Paths are relative to the directory where y
 
 ## What runs
 
-The `branch_gossip` suite compares [gossip packet replay](BRANCH-REPLAY.md#replaying-gossip-packets) with direct SSZ import and a real disposable eth-cpp chain. It also checks a synthetic digest rotation, malformed packets, duplicate handling and the delivery time of individual votes. Pass `--vectors` to add `branch_payload_gossip`, which replays signed payload votes from the minimal Izar fork-choice fixtures.
+The `branch_gossip` suite compares [gossip packet replay](BRANCH-REPLAY.md#replaying-gossip-packets) with direct SSZ import and a real disposable eth-cpp chain. It also checks a synthetic digest rotation, malformed packets, duplicate handling and the delivery time of individual votes. Pass `--vectors` to add `branch_payload_gossip`, `branch_aggregate_gossip` and `branch_slashing_gossip`. The latter two also check head changes between signed Fulu siblings.
 
 - `orbit_engine`, `orbit_follow` and `orbit_pending` check authenticated imports, persisted execution labels, restarts and missing envelopes.
 - `watch_retry` tests a transient HTTP 404 for a payload selected by its child. In watch mode the client retries the same root after delays of 250, 750 and 2,000 ms. A missing terminal envelope stays pending. A persistent failure, invalid envelope or HTTP 503 stops the range before checkpoint publication or an Engine fork-choice update.
@@ -61,7 +61,7 @@ The full run has 55 suites. Add the following options to the command above with 
 | `--selection build/columns-8033` | `range_column_selection` checks [by-range and by-root column replies](../tests/range_column_selection.py) for a skipped bid at slot 8032 and a checked or pending envelope at 8033. |
 | `--deposit build/columns-7814` | `deposit_check` verifies [pending deposit inclusion](DEPOSIT-CHECK.md) against the same public capture and the signed child at slot 7815. |
 | `--hegota ../eth-cl-refs/hegota` | `branch_hegota` replays two [Heze checkpoints](BRANCH-REPLAY.md#heze-on-hegota-devnet-0) from the public devnet 0 history through slot 60371. |
-| `--missed build/public-8416` | `branch_missed` checks the [missed Orb boundary](BRANCH-REPLAY.md#public-orb-gap-at-slot-8416) against public state history and verifies 192 sidecars with the KZG setup. |
+| `--missed build/public-8416` | `branch_missed` checks the [missed Orb boundary](BRANCH-REPLAY.md#public-orb-gap-at-slot-8416) against public state history and verifies 192 sidecars with the KZG setup. `orb_probe_history` checks [unsigned historical votes](ORB-VALIDATOR.md#offline-historical-vote-checks) against 276 signed committee positions across this gap. |
 | `--siblings build/peer-siblings` | `orbit_siblings` replays [two signed children of slot 8113](ORB-SIBLINGS.md) and compares with the finalized checkpoint at 8128. With `blocks/8096.ssz`, `branch_siblings` also imports both competing branches into one store in two arrival orders. |
 
 Use the extracted consensus-spec-tests v1.7.3 tree. Blob and column tests default to the KZG setup at `.deps/c-kzg/src/trusted_setup.txt`. Override this with `--setup FILE`. The Beacon API suite verifies returned SSZ using the local `light` executable.

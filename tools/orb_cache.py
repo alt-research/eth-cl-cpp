@@ -38,6 +38,20 @@ def column_inputs(args, name):
 def vectors(base, name):
     # Only the groups actually consumed by the pinned drivers. The surrounding
     # checkout includes many GB of unrelated state transition vectors.
+    fulu = base / "minimal/fulu"
+    heads = fulu / "fork_choice/get_head/pyspec_tests"
+    if name == "branch_aggregate_gossip":
+        yield fulu / "networking/gossip_beacon_aggregate_and_proof/pyspec_tests"
+        yield heads / "shorter_chain_but_heavier_weight"
+        return
+    if name == "branch_slashing_gossip":
+        for fork in ("fulu", "izar"):
+            yield base / "minimal" / fork / "networking/gossip_attester_slashing/pyspec_tests"
+        yield heads / "chain_no_attestations"
+        yield heads / "discard_equivocations_on_attester_slashing"
+        yield (base / "minimal/izar/networking/gossip_execution_payload_envelope/pyspec_tests" /
+               "gossip_execution_payload_envelope__valid")
+        return
     if name == "branch_payload_gossip":
         for group in ("get_head", "payload_boost", "payload_data_availability", "payload_timeliness"):
             yield base / "minimal/izar/fork_choice" / group / "pyspec_tests"
@@ -69,14 +83,16 @@ def vectors(base, name):
             raise ValueError(f"no vector dependency list for {name}")
 
 
-def missed_inputs(directory):
+def missed_inputs(directory, name):
     for slot in (8415, 8447):
         yield directory / f"state-{slot}.ssz"
     for slot in range(8415, 8419):
         yield directory / f"header-{slot}.json"
         if slot != 8416:
-            for kind in ("blocks", "envelopes", "columns"):
+            for kind in ("blocks", "envelopes"):
                 yield directory / kind / f"{slot}.ssz"
+            if name == "branch_missed":
+                yield directory / "columns" / f"{slot}.ssz"
 
 
 def inputs(args, name, cmd, binaries):
@@ -84,8 +100,8 @@ def inputs(args, name, cmd, binaries):
     for path in cmd:
         if not isinstance(path, Path):
             continue
-        if name == "branch_missed" and path == args.missed:
-            yield from missed_inputs(path)
+        if name in ("branch_missed", "orb_probe_history") and path == args.missed:
+            yield from missed_inputs(path, name)
         elif name in COLUMN_FILES and path in (args.columns, args.deposit, args.selection):
             yield from column_inputs(args, name)
         elif path == args.cache:
