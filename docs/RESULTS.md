@@ -15,6 +15,33 @@ Times are medians of seven alternating pairs per host. The new build uses CRC32C
 
 Run `make build/wire-bench && build/wire-bench ../eth-cl-refs/orb-devnet-1` on each build. The baseline used the unchanged framing code from `a411e93` with the same benchmark driver. The program prints counts, fingerprint and elapsed time. Numbers may vary with simultaneous builds and test traffic.
 
+## Checking column proofs
+
+For Orb slot 7,814, each run verified the same 512 cells from eight blobs and columns 0 through 63. Four workers each verified 16 columns. The first method invoked c-kzg once per column and the second invoked it once per worker. Both used the same executable and trusted setup. Timings are medians of seven alternating pairs after one warmup pair.
+
+| Host | One column per call | 16 columns per call | Throughput ratio |
+| --- | ---: | ---: | ---: |
+| [M3 Pro ARM64](results/column-bench-arm64.jsonl) | 54.828 ms | 13.036 ms | 4.21× |
+| [Xeon x86-64 VM](results/column-bench-x86_64.jsonl) | 115.490 ms | 27.594 ms | 4.19× |
+
+The timer covers worker dispatch, dimension checks, scratch allocations, packing and proof verification. It excludes downloads, setup loading, SSZ decoding, signed transitions and Engine calls. The production follower, builder and recovery code use groups of columns, with a scratch buffer for at most 512 cells or a single larger column. Recovery checks duplicate inputs individually by distinct index.
+
+The reference implementations illustrate two useful tradeoffs. [Lighthouse](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/crypto/kzg/src/lib.rs#L232-L301) groups by column index and can identify the failing column. [Rattle](https://github.com/jiayaoqijia/eth-cl-rattle/blob/32df904beb911d11afec18de716c78ba67abca05/crates/sidecars/src/checks.rs#L108-L146) can combine multiple columns in one call. For a single-source response the C++ follower rejects the entire set on any invalid proof. The table compares two grouping strategies in C++ and does not measure either reference client.
+
+To reproduce the measurements, use the [public Orb sidecar capture](COLUMN-SYNC.md#public-orb-check).
+
+```sh
+make -j4 build/column-subset-test
+build/column-subset-test .deps/c-kzg/src/trusted_setup.txt \
+  build/orb-devnet-1/cl/config.yaml build/columns-7814 --bench
+```
+
+### Live Orb column checks
+
+On December 30 Singapore time, two independent runs of [the column-aware follower](COLUMN-SYNC.md#check-columns-during-follow) advanced from slot 8,320 to 8,352 and then to 8,384. They used the public Orb Beacon API, block-root ancestry, three concurrent envelope downloads and four verification threads. The first run checked one column per c-kzg call. The second used the grouped method. Each saved [state](results/orb-columns-8384.jsonl) matched both the public SSZ and the concurrently running C++ consensus and execution pair byte for byte. The column checks ran separately from the Engine pair.
+
+The restart required another check of slot 8,352 and its 14 blobs. Counting that root once gives **62 distinct blob-bearing bids, 446 blob commitments, 3,968 sidecars and 28,544 verified cells**. Each request covered indices 0 through 63. A separate redownload of all 128 sidecars at slots 7,813 and 7,814 returned both sets in a different order. Every sidecar matched the saved bytes at its own index.
+
 ## Fetching signed Orb envelopes
 
 On the M3 Pro, [five alternating pairs](results/envelope-prefetch-arm64.jsonl) following the [signed fork at slot 8115](ORB-SIBLINGS.md) took a median **2.099 s** with serial downloads and **0.649 s** with four envelope requests in flight. The 3.23× ratio describes this loopback setup. Its server adds 50 ms per envelope request and no delay to block or header requests. All ten processes requested the same 31 signed blocks and 32 signed envelopes and wrote the exact public 8128 checkpoint. Each used three verification threads. There was no external Engine in this measurement.

@@ -26,5 +26,8 @@ class Kzg {
     Recovered recover_cells(std::span<const u64> indices, std::span<const View> cells) const;
     bool blob(const BlobSidecar &) const;
     bool column(const Spec &, const DataColumnSidecar &, std::span<const Pubkey>) const;
+    // All supplied columns must use the same ordered commitments. The caller
+    // checks the block association and which indices are required.
+    bool columns(const Spec &, std::span<const DataColumnSidecar>, std::span<const Pubkey>) const;
 };
 } // namespace cl

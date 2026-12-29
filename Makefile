@@ -28,8 +28,15 @@ all: $(BUILD)/beacon $(BUILD)/light $(BUILD)/conformance $(BUILD)/branches $(BUI
 sanitize:
 	$(MAKE) DEV=0 BUILD=build-sanitize CXXFLAGS="-O1 -g0 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer" LDFLAGS="-fsanitize=address,undefined" all test
 
-$(BUILD)/beacon: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o main.o network.o) $(LIBS)
+COLUMN_VERIFICATION := $(addprefix $(BUILD)/src/,kzg.o ckzg.o column_subset.o)
+$(BUILD)/beacon: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o main.o network.o) $(COLUMN_VERIFICATION) $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(NET_LIBS) -o $@
+$(BUILD)/column-subset-test: $(BASE) $(COLUMN_VERIFICATION) $(BUILD)/tests/column_subset.o $(LIBS)
+	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
+.PHONY: test-column-subset
+COLUMN_SUBSET_VECTORS ?= ../eth-cl-refs/vectors/tests
+test-column-subset: $(BUILD)/column-subset-test
+	python3 -B tests/build_columns.py $< --vectors $(COLUMN_SUBSET_VECTORS)
 $(BUILD)/light: $(BASE) $(addprefix $(BUILD)/src/,light_main.o light.o proof.o) $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 $(BUILD)/conformance: $(BASE) $(addprefix $(BUILD)/tests/,states.o static.o runner.o proofs.o bls.o) $(BUILD)/src/light.o $(BUILD)/src/proof.o $(LIBS)
@@ -165,7 +172,7 @@ include tools/range_sync.mk
 orb-tests: $(addprefix $(BUILD)/,beacon beacon-rest light orb-validator inclusion ptc-prepare \
   archive-req-test range-sync-test izar-pool-test range-sync ptc-pool-test izar-proposal-test \
   izar-proposal self-build-test izar-envelope-test izar-envelope build-payload build-blob-test \
-  build-columns-test recover-columns-test light-req-test get-blobs-test \
+  build-columns-test recover-columns-test column-subset-test light-req-test get-blobs-test \
   column-responder-test column-sync deposit-check availability-test availability-engine-test)
 
 include tools/range_cli.mk

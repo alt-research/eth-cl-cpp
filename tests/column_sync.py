@@ -28,7 +28,7 @@ FILES = {
 }
 
 
-def capture(directory, parent):
+def capture(directory, parent, with_parent_columns=False):
     directory.mkdir(parents=True)
 
     def fetch(item):
@@ -40,13 +40,18 @@ def capture(directory, parent):
                         "--retry", "2", "-H", "Accept: application/octet-stream", "-o",
                         directory / (name + ".ssz"), f"{BEACON}/{route}"], check=True)
 
+    files = dict(FILES)
+    if with_parent_columns:
+        root = "0x587acc724356daf33379cfe78d0f991b219472d0acbba2908ba0038ffb10ab9b"
+        files["parent-columns"] = f"v1/debug/beacon/data_column_sidecars/{root}"
+        files["parent-envelope"] = f"v1/beacon/execution_payload_envelopes/{root}"
     with ThreadPoolExecutor(max_workers=3) as pool:
-        list(pool.map(fetch, FILES.items()))
+        list(pool.map(fetch, files.items()))
 
 
 def run(args):
     if args.download:
-        capture(args.columns, args.parent)
+        capture(args.columns, args.parent, args.with_parent_columns)
     config = args.cache / "cl/config.yaml"
     require(sha256(config.read_bytes()).hexdigest() == CONFIG_SHA, "wrong Orb configuration")
     data = {name: args.columns / (name + ".ssz") for name in FILES}
@@ -99,5 +104,10 @@ if __name__ == "__main__":
     parser.add_argument("--setup", type=Path, default=Path(".deps/c-kzg/src/trusted_setup.txt"))
     parser.add_argument("--columns", type=Path, required=True)
     parser.add_argument("--download", action="store_true", help="download once into a new directory")
+    parser.add_argument("--with-parent-columns", action="store_true",
+                        help="include the slot-7813 envelope and columns for follow tests")
     parser.add_argument("--parent", type=Path, help="use preserved slot-7813 SSZ during download")
-    run(parser.parse_args())
+    args = parser.parse_args()
+    if args.with_parent_columns and not args.download:
+        parser.error("--with-parent-columns requires --download")
+    run(args)

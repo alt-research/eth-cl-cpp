@@ -231,6 +231,10 @@ void Chain::check_parent_payload(const BeaconBlock *next) {
         ensure(!data.empty(), "required payload envelope unavailable");
         auto payload = decode<SignedExecutionPayloadEnvelope>(step.s, data);
         auto req = verify_envelope(step, payload, head);
+        // Bind the sidecars to the authenticated parent bid, including when
+        // resuming a deferred envelope from a trusted post-block checkpoint.
+        if (check_columns && !bid.blob_kzg_commitments.empty())
+            check_columns(step.s, head, step.state.slot, bid.blob_kzg_commitments.items());
         validate_execution(req);
         if (archive)
             archive->resolve(step.state.slot, data);

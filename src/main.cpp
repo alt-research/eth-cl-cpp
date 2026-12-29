@@ -1,5 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/node.hpp"
+#ifdef CL_NETWORK
+#include "cl/beacon_http.hpp"
+#include "cl/column_subset.hpp"
+#endif
 #include <chrono>
 #include <iostream>
 #include <charconv>
@@ -20,6 +24,7 @@ beacon engine --execution-endpoint URL --execution-jwt-secret FILE
   --by-root             follow finalized ancestry by block root, then replay forward
   --prefetch-envelopes N  concurrent bid envelope reads with --by-root (1..4)
   --prefetch N          concurrent block downloads in follow (1..8, default 1)
+  --require-columns FILE  check 64 columns per nonempty Gloas bid using KZG setup
   --archive-dir DIR     store checked block and envelope SSZ ranges (blocks, follow)
   --payload-dir DIR     verify signed Gloas envelopes DIR/SLOT.ssz
   --execution-endpoint URL --execution-jwt-secret FILE
@@ -37,6 +42,31 @@ static u64 decimal(std::string_view arg) {
            "invalid numeric argument");
     return n;
 }
+#ifdef CL_NETWORK
+static CheckColumns require_columns(std::string url, const fs::path &setup) {
+    while (!url.empty() && url.back() == '/')
+        url.pop_back();
+    url += "/eth/v1/debug/beacon/data_column_sidecars/";
+    // The systematic half of a 128-column matrix suffices to recover all
+    // blobs locally. This fixed request is independent of peer custody.
+    std::array<u64, 64> indices{};
+    std::string query = "?indices=";
+    for (usize i = 0; i < indices.size(); ++i) {
+        indices[i] = i;
+        if (i)
+            query += ',';
+        query += std::to_string(i);
+    }
+    return [url, query, indices, kzg = std::make_shared<Kzg>(setup)](
+               const Spec &s, const Root &root, u64 slot, std::span<const Pubkey> commitments) {
+        auto data = beacon_query(url + hex(root) + query, true);
+        ensure(!data.empty(), "required data columns unavailable");
+        verify_column_subset(s, root, slot, commitments, indices, data, *kzg);
+        std::cout << "verified_columns " << slot << " " << hex(root) << " count " << indices.size()
+                  << " blobs " << commitments.size() << "\n";
+    };
+}
+#endif
 int main(int argc, char *argv[]) {
     std::string where;
     try {
@@ -55,7 +85,7 @@ int main(int argc, char *argv[]) {
         }
         Options opts;
         bool hegota = false;
-        fs::path config, post_block;
+        fs::path config, post_block, column_setup;
         std::vector<std::string> files;
         std::optional<Root> expected, target_root;
         for (int i = 2; i < argc; ++i) {
@@ -103,6 +133,11 @@ int main(int argc, char *argv[]) {
                 auto n = decimal(value());
                 ensure(n && n <= Options::max_prefetch, "prefetch must be 1..8");
                 opts.prefetch = n;
+            } else if (flag == "--require-columns") {
+                ensure(mode == "follow" && column_setup.empty(),
+                       "expected one --require-columns in follow");
+                column_setup = value();
+                ensure(!column_setup.empty(), "empty KZG setup path");
             } else if (flag == "--out")
                 opts.output = value();
             else if (flag == "--archive-dir") {
@@ -183,6 +218,11 @@ int main(int argc, char *argv[]) {
             ensure(chain.root == *expected, "trusted state root mismatch");
         auto loaded = std::chrono::steady_clock::now();
 #ifdef CL_NETWORK
+        if (!column_setup.empty()) {
+            ensure(s.has(Fork::Gloas) && s.number_of_columns == 128,
+                   "--require-columns needs a Gloas or later checkpoint with 128 columns");
+            chain.check_columns = require_columns(opts.source, column_setup);
+        }
         if (!opts.engine.empty())
             chain.execute = engine_client(opts, false, opts.update_forkchoice ? &chain.notify : nullptr);
         if (mode == "follow")

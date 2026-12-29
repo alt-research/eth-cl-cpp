@@ -21,6 +21,7 @@ struct Options {
     u64 resume_after = 0;
 };
 using FetchEnvelope = std::function<Buffer(u64, const Root &)>;
+using CheckColumns = std::function<void(const Spec &, const Root &, u64, std::span<const Pubkey>)>;
 struct ForkchoiceUpdate {
     Root head, safe, finalized;
     u64 timestamp;
@@ -62,6 +63,7 @@ class Chain {
     Step step;
     Root head, root;
     FetchEnvelope fetch;
+    CheckColumns check_columns;
     Execution execute;
     NotifyForkchoice notify;
     usize blocks = 0, verified_envelopes = 0;

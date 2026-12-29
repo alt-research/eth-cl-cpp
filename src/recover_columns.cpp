@@ -2,7 +2,6 @@
 // Fulu das-core.md recover_matrix, with Gloas-or-later block-bound columns.
 #include "cl/recover_columns.hpp"
 #include "cl/build_columns.hpp"
-#include <atomic>
 
 namespace cl {
 RecoveredColumns recover_columns(const Spec &s, const BeaconBlock &block, const Root &root,
@@ -34,18 +33,17 @@ RecoveredColumns recover_columns(const Spec &s, const BeaconBlock &block, const 
 
     // Authenticate even surplus columns. An invalid extra input cannot be
     // ignored just because an earlier subset was sufficient for recovery.
-    std::atomic<bool> invalid = false;
     parallel_for(indices.size(), [&](usize lo, usize hi) {
-        for (usize i = lo; i < hi; ++i) {
-            if (invalid.load(std::memory_order_relaxed))
-                return;
-            if (!kzg.column(s, *by_index[indices[i]], keys)) {
-                invalid.store(true, std::memory_order_relaxed);
-                return;
-            }
+        if (lo == hi)
+            return;
+        if (supplied.size() == indices.size()) {
+            ensure(kzg.columns(s, supplied.subspan(lo, hi - lo), keys), "invalid supplied column proof");
+        } else {
+            // Repeated identical sidecars need only one proof check per index.
+            for (usize i = lo; i < hi; ++i)
+                ensure(kzg.column(s, *by_index[indices[i]], keys), "invalid supplied column proof");
         }
     });
-    ensure(!invalid.load(), "invalid supplied column proof");
     RecoveredColumns result;
     result.distinct = indices.size();
     result.blobs.resize(keys.size());

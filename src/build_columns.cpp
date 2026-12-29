@@ -3,7 +3,6 @@
 #include "cl/build_columns.hpp"
 #include "cl/build_payload.hpp"
 #include "cl/execution.hpp"
-#include <atomic>
 
 namespace cl {
 void check_column_block(const Spec &s, const BeaconBlock &block, const Root &root, usize n) {
@@ -39,13 +38,9 @@ std::vector<DataColumnSidecar> transpose(const Spec &s, const BeaconBlock &block
             ensure(cell.size() == 32 * s.field_elements_per_cell, "wrong column cell size");
     }
     std::vector<DataColumnSidecar> columns(s.number_of_columns);
-    std::atomic<bool> invalid = false;
     // Each worker owns disjoint columns. The shared trusted setup is read-only.
-    // Stop scheduling further proofs once any column in the batch fails.
     parallel_for(columns.size(), [&](usize lo, usize hi) {
         for (usize j = lo; j < hi; ++j) {
-            if (invalid.load(std::memory_order_relaxed))
-                return;
             auto &out = columns[j];
             out.index = j;
             out.slot = block.slot;
@@ -54,13 +49,11 @@ std::vector<DataColumnSidecar> transpose(const Spec &s, const BeaconBlock &block
                 out.column.push_back(row.cells[j]);
                 out.kzg_proofs.push_back(row.proofs[j]);
             }
-            if (!kzg.column(s, out, keys)) {
-                invalid.store(true, std::memory_order_relaxed);
-                return;
-            }
         }
+        if (lo < hi)
+            ensure(kzg.columns(s, std::span(columns).subspan(lo, hi - lo), keys),
+                   "invalid data column proof");
     });
-    ensure(!invalid.load(), "invalid data column proof");
     return columns;
 }
 } // namespace

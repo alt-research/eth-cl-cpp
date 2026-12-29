@@ -4,6 +4,22 @@
 
 The [recovery code](RECOVER-COLUMNS.md) verifies the commitments and reconstructs all 128 columns. A nonempty bid with fewer than 64 authenticated columns fails. An empty bid requires no requests. The library does not implement peer selection, public gossip or a sampling policy.
 
+## Check columns during follow
+
+Start with a trusted Gloas or later checkpoint and a source that exposes the [debug sidecar endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/debug/data_column_sidecars.yaml).
+
+```sh
+build/beacon follow --config config.yaml --state-root "$TRUSTED_STATE_ROOT" \
+  --source "$BEACON" --by-root --prefetch-envelopes 3 --threads 4 \
+  --require-columns .deps/c-kzg/src/trusted_setup.txt --out checked.ssz start.ssz
+```
+
+When the flag is present, the follower requests indices 0 through 63 by beacon block root for each authenticated envelope with blob commitments. These indices contain the original blob data on a 128-column network. Responses can arrive in any column order. The client requires exactly one sidecar for every requested index, checks the slot and block root, then verifies every cell proof against the ordered commitments from the signed bid. Each worker passes multiple columns to c-kzg. The [benchmark](RESULTS.md#checking-column-proofs) measures the effect on proof verification.
+
+This check runs before `engine_newPayload` for that envelope and applies to a pending parent selected after restart. A skipped bid or empty commitment list needs no column request. A missing terminal envelope follows the [pending envelope rules](ORBIT.md#follow-and-restart). With an envelope present, missing or invalid columns stop the advance. No checkpoint, archive range or fork-choice update is published for the failed advance. Earlier verified payloads may already have reached the Engine.
+
+The flag implements a local retrieval policy for the [Gloas payload availability check](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/fork-choice.md#modified-is_data_available). The source may custody only some indices or prune historical data. A failure to retrieve the requested set does not establish block invalidity. The follower discards the cells after verification. This single-source policy cannot establish availability across the network or provide custody to other peers. Without the flag the follower omits the request and proof checks.
+
 ## Offline command
 
 ```sh
@@ -29,3 +45,5 @@ Use a new output directory for the first capture. Omit both `--download` and `--
 The replay uses the public slot 7,814 block and payload envelope. The two SSZ lists for indices 64–95 and 96–127 came from the same Orb Beacon API. Together they reproduced all eight blobs, SHA-256 `acb6e3b5fa362f11fb5bba3f1bb03ccae2da4e21135fc501d24a23da4e4d5d8c`, and the complete independently fetched 128-column list. The test also rejects replacement of an existing output, repeated insufficient subsets, a changed proof, an incomplete reference list and a duplicate reference index.
 
 `make test-recover-columns` covers eight signed upstream gossip fixtures. Each run also exercises interrupted responses, invalid proofs, duplicate and truncated frames, empty responses, overlapping custody and recovery from two partial responders.
+
+To include the slot-7813 envelope and columns, add `--with-parent-columns` during the initial download. With that capture and the [Orb prefix](ORBIT.md), run the [offline suite](ORB-TESTS.md) named `orbit_availability`. It checks both lookup modes, verifies the seven-blob parent and eight-blob child, accepts reordered sidecars, skips a blob-free block and checks checkpoint preservation on twelve failures. Run `make test-column-subset` for signed minimal Gloas and Izar vectors with one and fifteen blobs.

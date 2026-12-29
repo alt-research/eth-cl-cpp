@@ -1,0 +1,14 @@
+{"pair":0,"columns_per_call":1,"threads":4,"cells":512,"us":54703}
+{"pair":0,"columns_per_call":16,"threads":4,"cells":512,"us":13287}
+{"pair":1,"columns_per_call":16,"threads":4,"cells":512,"us":13075}
+{"pair":1,"columns_per_call":1,"threads":4,"cells":512,"us":54985}
+{"pair":2,"columns_per_call":1,"threads":4,"cells":512,"us":55657}
+{"pair":2,"columns_per_call":16,"threads":4,"cells":512,"us":13036}
+{"pair":3,"columns_per_call":16,"threads":4,"cells":512,"us":13065}
+{"pair":3,"columns_per_call":1,"threads":4,"cells":512,"us":54847}
+{"pair":4,"columns_per_call":1,"threads":4,"cells":512,"us":54484}
+{"pair":4,"columns_per_call":16,"threads":4,"cells":512,"us":12875}
+{"pair":5,"columns_per_call":16,"threads":4,"cells":512,"us":12752}
+{"pair":5,"columns_per_call":1,"threads":4,"cells":512,"us":54828}
+{"pair":6,"columns_per_call":1,"threads":4,"cells":512,"us":54639}
+{"pair":6,"columns_per_call":16,"threads":4,"cells":512,"us":12852}

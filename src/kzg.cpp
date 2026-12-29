@@ -88,22 +88,42 @@ bool Kzg::blob(const BlobSidecar &b) const {
            ok;
 }
 bool Kzg::column(const Spec &s, const DataColumnSidecar &c, std::span<const Pubkey> keys) const {
-    if (!column_dimensions(s, c, keys.size()) ||
-        (!s.has(Fork::Gloas) && !std::ranges::equal(c.kzg_commitments.items(), keys)))
+    return columns(s, {&c, 1}, keys);
+}
+bool Kzg::columns(const Spec &s, std::span<const DataColumnSidecar> input,
+                  std::span<const Pubkey> keys) const {
+    if (input.empty() || input.size() > CELLS_PER_EXT_BLOB || keys.empty() ||
+        keys.size() > s.max_blob_commitments_per_block)
         return false;
-    std::vector<::Cell> cells(keys.size());
-    std::vector<Bytes48> commitments(keys.size()), proofs(keys.size());
-    std::vector<uint64_t> indices(keys.size(), c.index);
-    for (usize i = 0; i < keys.size(); ++i) {
-        if (c.column[i].size() != BYTES_PER_CELL)
+    for (const auto &c : input)
+        if (!column_dimensions(s, c, keys.size()) || c.index >= CELLS_PER_EXT_BLOB ||
+            (!s.has(Fork::Gloas) && !std::ranges::equal(c.kzg_commitments.items(), keys)))
             return false;
-        std::memcpy(cells[i].bytes, c.column[i].items().data(), BYTES_PER_CELL);
-        commitments[i] = std::bit_cast<Bytes48>(keys[i]);
-        proofs[i] = std::bit_cast<Bytes48>(c.kzg_proofs[i]);
+    // Amortize the c-kzg call across the worker's columns. Bound scratch
+    // space to 512 cells (1 MiB of cell data) or one whole column.
+    const auto width = std::min(input.size(), std::max<usize>(1, 512 / keys.size()));
+    std::vector<::Cell> cells(width * keys.size());
+    std::vector<Bytes48> commitments(cells.size()), proofs(cells.size());
+    std::vector<uint64_t> indices(cells.size());
+    while (!input.empty()) {
+        auto part = input.first(std::min(width, input.size()));
+        usize pos = 0;
+        for (const auto &c : part)
+            for (usize i = 0; i < keys.size(); ++i, ++pos) {
+                if (c.column[i].size() != BYTES_PER_CELL)
+                    return false;
+                std::memcpy(cells[pos].bytes, c.column[i].items().data(), BYTES_PER_CELL);
+                commitments[pos] = std::bit_cast<Bytes48>(keys[i]);
+                proofs[pos] = std::bit_cast<Bytes48>(c.kzg_proofs[i]);
+                indices[pos] = c.index;
+            }
+        bool ok = false;
+        if (verify_cell_kzg_proof_batch(&ok, commitments.data(), indices.data(), cells.data(),
+                                        proofs.data(), pos, &data->settings) != C_KZG_OK ||
+            !ok)
+            return false;
+        input = input.subspan(part.size());
     }
-    bool ok = false;
-    return verify_cell_kzg_proof_batch(&ok, commitments.data(), indices.data(), cells.data(),
-                                       proofs.data(), cells.size(), &data->settings) == C_KZG_OK &&
-           ok;
+    return true;
 }
 } // namespace cl
