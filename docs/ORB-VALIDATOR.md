@@ -21,6 +21,19 @@ The audit verifies chain ID 708091751, fork versions, genesis time, genesis vali
 
 The vote probe downloads the parent state before the slot, then requests a canonical child header. It fetches the signed block and attestation data concurrently. The C++ state transition checks ancestry, the scheduled proposer, signatures and the post-state root. The vote must agree with this block, its justified source, epoch target and a locally derived committee. The probe uses a member of committee zero. It cannot sign or publish.
 
+## Next-epoch attester duties
+
+The `next` command checks planning one epoch ahead, using the attester duty comparison shared with the signer. It requests all eligible attesters for the next epoch and compares the validator index, public key, slot, committee, committee size, committees per slot and position. It checks every ordered committee independently and requires the [dependent root](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/validator/duties/attester.yaml) to match the last block root before the **current** epoch. This is a point-in-time audit. A reorganization can change future assignments.
+
+Use a recent public snapshot for capture while the service still serves its state. The last two commands repeat the audit and rejection cases offline. The new directory holds its own copy of the checked head and the next epoch's committee and duty responses.
+
+```sh
+build/orb-validator next "$p/config.yaml"
+python3 -B tests/orb_next.py build/orb-validator "$p" --capture build/public-next
+build/orb-validator next build/public-next/config.yaml --fixture build/public-next
+python3 -B tests/orb_next.py build/orb-validator build/public-next
+```
+
 ## Read-only payload timeliness committee checks
 
 Use the public snapshot above to capture the two PTC responses in a new directory. The first two commands require the public beacon service. The last two run offline.
@@ -57,6 +70,7 @@ Routine missed slots skip the duty. Repeated failures fetching epoch data eventu
 ## Results on December 29, 2026
 
 - At slot 7,730 the C++ audit matched all 64 committees, 8,192 positions, 32 proposers and the sampled assignment. The following signed block and vote at slot 7,731 passed the offline probe.
+- From head slots 7,730, 7,838 and 7,845, the lookahead checks matched all 64 committees and 8,192 attester assignments in epochs 242, 245 and 246 respectively. Release and sanitizer builds rejected 22 altered lookahead inputs on a Mac.
 - At slots 7,730 and 7,814, the public service matched all 32 ordered PTC seats for each head and 1,024 distinct validator duties among 8,192 candidates per epoch. The C++ selection matched all 1,024 next-epoch seats in each state. The saved slot-7,730 test rejected 19 altered inputs.
 - The Linux x86-64 VM and macOS ARM64 rejected 47 altered duty inputs and 54 altered vote inputs on public captures. The same tests ran with AddressSanitizer and UndefinedBehaviorSanitizer on macOS.
 - [Three live unsigned probes](results/orb-live.txt) at slots 7,706, 7,708 and 7,710 finished 2.782, 2.974 and 4.898 seconds into their slots. An earlier attempt skipped a missing or changed head. The elapsed figures exclude prefetch and any signing or publication.

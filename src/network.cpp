@@ -9,6 +9,7 @@
 #include <charconv>
 #include <chrono>
 #include <ctime>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <thread>
@@ -305,6 +306,16 @@ void follow(Chain &chain, const Options &opts) {
     chain.fetch = [http, url](u64, const Root &root) {
         return http->request(url + "/eth/v1/beacon/execution_payload_envelopes/" + hex(root), true);
     };
+    const auto window = opts.prefetch.value_or(1);
+    ensure(window && window <= Options::max_prefetch, "invalid prefetch window");
+    const auto blocks = url + "/eth/v2/beacon/blocks/";
+    // A fixed ring keeps each curl handle exclusive to one request. Its
+    // future joins before handle destruction, including on validation errors.
+    struct Download {
+        Http client;
+        std::future<Buffer> result;
+    };
+    std::vector<Download> pending(window == 1 ? 0 : window);
     std::optional<u64> saved;
     do {
         const auto response = Json::parse(http->request(url + "/eth/v1/beacon/headers/finalized"));
@@ -319,16 +330,27 @@ void follow(Chain &chain, const Options &opts) {
                "invalid finalized slot");
         const auto &state = chain.step.state;
         if (end >= state.slot) {
-            u64 previous = state.slot;
-            // A 404 may be a skipped slot. The next block must still link to
-            // our last verified header. No intermediate state is published.
-            while (previous < end) {
-                ++previous;
-                ensure(previous - state.slot <= opts.max_gap, "gap exceeds limit");
-                auto raw =
-                    http->request(url + "/eth/v2/beacon/blocks/" + std::to_string(previous), true);
+            u64 consumed = state.slot, requested = consumed;
+            while (consumed < end) {
+                ensure(consumed - state.slot < opts.max_gap, "gap exceeds limit");
+                // Workers only download SSZ. Never speculate past this target
+                // or the maximum gap from the last verified block.
+                while (!pending.empty() && requested < end && requested - consumed < window &&
+                       requested - state.slot < opts.max_gap) {
+                    ++requested;
+                    auto &job = pending[requested % window];
+                    auto uri = blocks + std::to_string(requested);
+                    job.result = std::async(std::launch::async, [&client = job.client, uri] {
+                        return client.request(uri, true);
+                    });
+                }
+                ++consumed;
+                auto raw = pending.empty() ? http->request(blocks + std::to_string(consumed), true)
+                                           : pending[consumed % window].result.get();
+                // A 404 may be a skipped slot. The next block must still
+                // link to the last verified header. Apply strictly in order.
                 if (!raw.empty())
-                    chain.apply(raw, previous);
+                    chain.apply(raw, consumed);
             }
             ensure(state.slot == end && target.at("root").get<std::string>() == hex(chain.head),
                    "finalized target mismatch");

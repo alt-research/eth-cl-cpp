@@ -25,7 +25,8 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/node/health` | Degraded HTTP 206 by default. `syncing_status` accepts a final HTTP response code from 200 to 599. |
 | `v1/config/fork_schedule`, `v1/config/deposit_contract`, `v1/beacon/genesis` | Scheduled forks, deposit contract and genesis metadata from the supplied configuration and state. |
 | `v1/beacon/states/{state_id}/root`, `.../fork`, `.../finality_checkpoints` | State metadata. Returned finality checkpoints can refer to historical states outside this snapshot. |
-| `v1/beacon/states/{state_id}/validators/{id}` | Single validator by index or BLS public key through Heze. Izar uses another key schema and returns 501. |
+| `v1/beacon/states/{state_id}/validators/{id}` | Single validator by index or public key. Through Heze this is a 48-byte BLS public key. Izar accepts a 40-byte public key directly or left-padded with eight zero bytes. |
+| `v1/beacon/states/{state_id}/pending_deposits` | Entire pending deposit queue in state order, as versioned JSON or SSZ. Before Electra the server returns 400. |
 | `v1/beacon/states/{state_id}/randao` | State's RANDAO mix, optionally for a retained `epoch`. |
 | `v1/validator/duties/proposer/{epoch}`, `v2/validator/duties/proposer/{epoch}` | All proposers for the checkpoint epoch. V1 uses the last block before this epoch. V2 uses the attester duty anchor. |
 | `v1/validator/duties/attester/{epoch}` | POST a JSON array of decimal validator index strings. Returns assigned duties in slot, committee and position order. |
@@ -34,6 +35,12 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v2/beacon/blocks/{block_id}`, `v2/debug/beacon/states/{state_id}` | Binary SSZ with `Eth-Consensus-Version`. Requests requiring JSON receive 406. |
 
 Identifiers accept `head`, the exact slot or the matching 32-byte root. The aliases `genesis`, `finalized` and state-only `justified` resolve only when the snapshot establishes the requested identity. Unavailable objects return 404. Invalid identifiers return 400. The service treats a known execution payload or Gloas or later chain as optimistic. A trusted state root alone does not establish local execution validity or data availability. Izar SSZ and its `pq_signature` header field extend the pinned API, which specifies forks through Heze.
+
+## Validators and pending deposits
+
+An Izar validator record follows the [pinned Rattle schema](https://github.com/jiayaoqijia/eth-cl-rattle/blob/32df904beb911d11afec18de716c78ba67abca05/crates/beacon_api/src/containers.rs). It returns the unpadded `pubkey`, numeric `version` as a decimal string, `vrf_root`, `execution_address` and `max_effective_balance` alongside the shared balance, slashing and lifecycle fields. The Izar validator record omits legacy `withdrawal_credentials`.
+
+[Pending deposits](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/pending_deposits.yaml) retain the execution request's 48-byte key, withdrawal credentials and 96-byte signature even on Izar. The default JSON response includes `version`, `execution_optimistic`, `finalized` and `data`. Use `Accept: application/octet-stream` for the SSZ list, which is empty when no deposits are pending. Both formats include the `Eth-Consensus-Version` response header. A queued deposit alone does not imply registration or activation.
 
 ## Read-only duties
 
@@ -57,3 +64,5 @@ Append an optional public [Orb snapshot](ORB-VALIDATOR.md) directory to check bo
 ```sh
 python3 -B tests/rest.py build CAPTURE build/public-orb --refs ../eth-cl-refs
 ```
+
+Optionally append `--pending-7816 PATH` with the uncompressed Orb slot 7,816 state and the public Orb snapshot directory above. The test pins its state root, checks both Izar lookup encodings and verifies that the two deposit records encoded from JSON match the SSZ response and the corresponding bytes in the input state. No key files are needed.

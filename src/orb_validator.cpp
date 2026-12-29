@@ -180,8 +180,8 @@ Duties compare_duties(const Beacon &node, Step &step, const std::vector<u64> &id
               << " matched_duties " << duties.size() << std::endl;
     return duties;
 }
-void compare_epoch(const Beacon &node, Step &step) {
-    const auto epoch = step.current_epoch(), start = step.start_of(epoch);
+usize compare_committees(const Beacon &node, Step &step, u64 epoch) {
+    const auto start = step.start_of(epoch);
     const auto &cs = step.committees(epoch);
     const auto count = step.s.slots_per_epoch;
     const auto lists = node.json("committees.json", "v1/beacon/states/" + to_string(step.state.slot) +
@@ -205,6 +205,12 @@ void compare_epoch(const Beacon &node, Step &step) {
             ensure(number(reported.at(j)) == members[j], "wrong committee member");
         checked += members.size();
     }
+    return checked;
+}
+void compare_epoch(const Beacon &node, Step &step) {
+    const auto epoch = step.current_epoch(), start = step.start_of(epoch);
+    const auto count = step.s.slots_per_epoch;
+    const auto checked = compare_committees(node, step, epoch);
     const auto proposers =
         node.json("proposers.json", "v1/validator/duties/proposer/" + to_string(epoch));
     auto &duties = proposers.at("data");
@@ -212,7 +218,7 @@ void compare_epoch(const Beacon &node, Step &step) {
                duties.size() == count &&
                root(proposers.at("dependent_root")) == step.block_root_at(start - 1),
            "unexpected proposer duties");
-    visited.assign(count, false);
+    std::vector<bool> visited(count);
     for (auto &d : duties) {
         auto slot = number(d.at("slot")), index = number(d.at("validator_index"));
         ensure(slot >= start && slot < start + count && !visited.at(slot - start),
@@ -222,8 +228,8 @@ void compare_epoch(const Beacon &node, Step &step) {
                    d.at("pubkey") == hex(step.state.validators.at(index).pq().pq_pubkey),
                "wrong proposer");
     }
-    std::cout << "committees " << rows.size() << " members " << checked << " proposers " << duties.size()
-              << std::endl;
+    std::cout << "committees " << count * step.committees(epoch).per_slot << " members " << checked
+              << " proposers " << duties.size() << std::endl;
 }
 void audit(const Beacon &node, Spec s) {
     node.network(s);
@@ -235,6 +241,29 @@ void audit(const Beacon &node, Spec s) {
         ids.push_back(i);
     (void)compare_duties(node, step, ids, step.current_epoch());
     compare_epoch(node, step);
+}
+// Exercise the validator's lookahead without loading a local identity. The
+// next attester decision must predate the start of the current epoch.
+void audit_next(const Beacon &node, Spec s) {
+    node.network(s);
+    auto state = node.head(s);
+    Shared cache;
+    Step step(s, state, cache);
+    const auto current = step.current_epoch(), epoch = add(current, 1);
+    const auto start = step.start_of(current);
+    ensure(start && s.min_seed_lookahead == 1, "expected Orb duty lookahead");
+    const auto &cs = step.committees(epoch);
+    ensure(cs.decision == step.block_root_at(start - 1), "wrong next-epoch decision root");
+    const auto checked = compare_committees(node, step, epoch);
+    auto ids = cs.members;
+    std::sort(ids.begin(), ids.end());
+    ensure(!ids.empty() && checked == ids.size() &&
+               std::adjacent_find(ids.begin(), ids.end()) == ids.end(),
+           "invalid next-epoch committee membership");
+    auto duties = compare_duties(node, step, ids, epoch);
+    ensure(duties.size() == ids.size(), "incomplete next-epoch assignments");
+    std::cout << "verified next epoch " << epoch << " committees " << cs.per_slot * s.slots_per_epoch
+              << " members " << checked << " dependent_root " << hex(cs.decision) << std::endl;
 }
 // A seat can repeat within a slot. The state API exposes the ordered seats,
 // while the validator API returns one duty per participating validator.
@@ -514,14 +543,17 @@ void validator(Spec s, const fs::path &home, bool run) {
 } // namespace
 int main(int argc, char **argv) {
     try {
-        ensure(argc >= 3, "expected audit, ptc or probe CONFIG [--fixture DIR]");
+        ensure(argc >= 3, "expected audit, next, ptc or probe CONFIG [--fixture DIR]");
         auto s = read_network(text(argv[2]));
         set_threads(4);
         const string mode = argv[1];
-        if (mode == "audit" || mode == "probe" || mode == "ptc") {
+        if (mode == "audit" || mode == "next" || mode == "probe" || mode == "ptc") {
             ensure(argc == 3 || (argc == 5 && string(argv[3]) == "--fixture"),
                    "invalid audit arguments");
-            auto inspect = mode == "audit" ? audit : mode == "ptc" ? audit_ptc : probe;
+            auto inspect = mode == "audit"  ? audit
+                           : mode == "next" ? audit_next
+                           : mode == "ptc"  ? audit_ptc
+                                            : probe;
             ensure(argc == 3 || *argv[4], "empty fixture path");
             inspect(Beacon{argc == 5 ? argv[4] : ""}, s);
             return 0;

@@ -35,6 +35,14 @@ If the public Beacon API returns HTTP 404 for the final envelope, `follow` print
 
 The third command exercises Orb slots 133–135 using a loopback source and an isolated execution database. A corrupted child cannot resolve the pending slot-133 bid. The valid slot-134 child skips it. The test then hides the included slot-134 envelope and checks that three restart modes refuse to advance until it is restored. These modes are consensus only, Engine validation and Engine validation with canonical head updates.
 
+### Concurrent block downloads
+
+`beacon follow` downloads one block at a time by default. Add `--prefetch 4` to overlap up to four block requests. Values from 1 to 8 are supported. The window stops at the source's finalized slot and the configured maximum gap from the last verified block. Each concurrent request has its own HTTP handle and can buffer up to 64 MiB. Choose a smaller window for constrained hosts and shared providers.
+
+Downloads may finish in any order. The follower consumes responses in slot order and rechecks ancestry after any 404. Signatures, state transitions, envelope checks, Engine calls and checkpoint publication retain their serial ordering. Outstanding downloads can take until their HTTP timeout to finish during error cleanup.
+
+`tests/network.py` holds back slot 1 until slot 2 has been served, then compares execution hashes and checkpoint bytes with the serial run. It also checks gaps, a missing block, a bad signature and a server failure. A separate loopback timing experiment injected 20 ms of latency per GET for 39 signed blocks and 24 envelopes with execution disabled. Across three alternating pairs the median fell from 2.204 seconds with one request to 1.124 seconds with four. All six outputs matched the saved checkpoint. Actual gains depend on server latency and throttling.
+
 ### Public network checks
 
 The [live log](results/orb-live.txt) starts at the trusted beacon state for slot 7,488. Three runs of `beacon follow` processed 154 signed blocks and 152 signed payload envelopes over 160 slots. All three output files matched the public debug state API byte for byte at slots 7,520, 7,584 and 7,648. The last SSZ file had SHA-256 `b5e6cd7a9fa5032b19d7348d5f2e078b504354c414e0b289603a3737a2eece67`. This live run checked consensus and the local payload hash. The public source supplied branch selection and finality. No local execution client replayed those later slots.

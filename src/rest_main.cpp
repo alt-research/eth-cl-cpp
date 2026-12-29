@@ -59,11 +59,11 @@ constexpr string_view proposer_v2_route = "/eth/v2/validator/duties/proposer/";
 struct Request {
     string_view path, query;
     string accept;
-    bool accepts(string_view mime) const {
+    unsigned quality(string_view mime) const {
         if (accept.empty())
-            return true;
+            return 1000;
         int best = 0;
-        bool allowed = false;
+        unsigned weight = 0;
         string_view list = accept;
         while (!list.empty()) {
             auto item = split(list, ",");
@@ -72,7 +72,7 @@ struct Request {
             if (rank <= best)
                 continue;
             best = rank;
-            allowed = true;
+            weight = 1000;
             while (!item.empty()) {
                 auto p = trim(split(item, ";"));
                 if (!p.starts_with("q="))
@@ -83,11 +83,17 @@ struct Request {
                             (p[1] == '.' && p.substr(2).find_first_not_of(
                                                 p.front() == '0' ? "0123456789" : "0") == p.npos)),
                        "invalid quality value");
-                allowed = p.find_first_not_of("0.") != p.npos;
+                weight = p.front() == '1' ? 1000 : 0;
+                unsigned scale = 100;
+                for (usize i = 2; i < p.size(); ++i) {
+                    weight += unsigned(p[i] - '0') * scale;
+                    scale /= 10;
+                }
             }
         }
-        return allowed;
+        return weight;
     }
+    bool accepts(string_view mime) const { return quality(mime) > 0; }
 };
 
 struct Response {
@@ -135,7 +141,7 @@ struct Snapshot {
     Validators validators;
     decltype(BeaconState::balances) balances;
     decltype(BeaconState::randao_mixes) mixes;
-    Buffer state_bytes, block_bytes;
+    Buffer state_bytes, block_bytes, deposit_bytes;
     Root state_root, block_root;
     BeaconBlockHeader header;
     u64 slot, genesis_time;
@@ -178,8 +184,9 @@ struct Snapshot {
             load_block(state, block_path);
         index_duties(state);
         validators = std::move(state.validators);
-        if (!spec.has(Fork::Izar))
-            balances = std::move(state.balances);
+        balances = std::move(state.balances);
+        if (spec.has(Fork::Electra))
+            deposit_bytes = encode(spec, state.pending_deposits);
         mixes = std::move(state.randao_mixes);
     }
     string public_key(const Validator &v) const {
@@ -324,32 +331,84 @@ struct Snapshot {
                                {"finalized", at_checkpoint(finalized, state)}});
     }
     Response validator(string_view id) const {
-        if (spec.has(Fork::Izar))
-            return Response::error(501, "Izar validator schema unavailable");
+        const bool izar = spec.has(Fork::Izar);
         u64 i = 0;
         if (id.starts_with("0x")) {
-            ensure(id.size() == 98, "invalid public key length");
-            auto key = unhex(id);
-            while (i < validators.size() && !std::ranges::equal(validators[i].pubkey, key))
-                ++i;
+            ensure(id.size() == 98 || (izar && id.size() == 82), "invalid public key length");
+            auto bytes = unhex(id);
+            View key(bytes);
+            if (izar && key.size() == 48) {
+                ensure(std::ranges::all_of(key.first(8), [](u8 x) { return x == 0; }),
+                       "invalid Izar public key padding");
+                key = key.subspan(8);
+            }
+            for (; i < validators.size(); ++i) {
+                const auto &v = validators[i];
+                if (std::ranges::equal(izar ? View(v.pq().pq_pubkey) : View(v.pubkey), key))
+                    break;
+            }
         } else
             i = decimal(id);
         if (i >= validators.size())
             return Response::error(404, "Unknown validator");
         auto &v = validators[i];
-        Json record = {{"pubkey", hex(v.pubkey)},
-                       {"withdrawal_credentials", hex(v.withdrawal_credentials)},
+        Json record = {{"pubkey", public_key(v)},
                        {"effective_balance", to_string(v.effective_balance)},
                        {"slashed", v.slashed},
                        {"activation_eligibility_epoch", to_string(v.activation_eligibility_epoch)},
                        {"activation_epoch", to_string(v.activation_epoch)},
                        {"exit_epoch", to_string(v.exit_epoch)},
                        {"withdrawable_epoch", to_string(v.withdrawable_epoch)}};
+        if (izar) {
+            auto &pq = v.pq();
+            record["version"] = to_string(pq.version);
+            record["vrf_root"] = hex(pq.vrf_root);
+            record["execution_address"] = hex(pq.execution_address);
+            record["max_effective_balance"] = to_string(pq.max_effective_balance);
+        } else {
+            record["withdrawal_credentials"] = hex(v.withdrawal_credentials);
+        }
         return view({{"index", to_string(i)},
                      {"balance", to_string(balances[i])},
                      {"status", validator_status(v, balances[i], slot / spec.slots_per_epoch)},
                      {"validator", record}},
                     true);
+    }
+    Response pending_deposits(const Request &req) const {
+        if (!spec.has(Fork::Electra))
+            return Response::error(400, "Pending deposits require Electra");
+        ensure(req.query.empty(), "unexpected deposits query");
+        const auto json = req.quality("application/json");
+        if (req.quality("application/octet-stream") > json) {
+            // An empty queue has a valid zero-byte SSZ encoding.
+            Response r;
+            r.ssz = &deposit_bytes;
+            r.version = names[usize(spec.fork)];
+            return r;
+        }
+        if (!json)
+            return Response::error(406, "Request application/json or application/octet-stream");
+        const auto version = names[usize(spec.fork)];
+        auto rows = Json::array();
+        const auto width = Codec<PendingDeposit>::fixed(spec);
+        View bytes = deposit_bytes;
+        ensure(width && width != dynamic && bytes.size() % width == 0, "invalid pending deposit list");
+        while (!bytes.empty()) {
+            auto item = decode<PendingDeposit>(spec, bytes.first(width));
+            bytes = bytes.subspan(width);
+            rows.push_back({{"pubkey", hex(item.pubkey)},
+                            {"withdrawal_credentials", hex(item.withdrawal_credentials)},
+                            {"amount", to_string(item.amount)},
+                            {"signature", hex(item.signature)},
+                            {"slot", to_string(item.slot)}});
+        }
+        Json answer = {{"version", version},
+                       {"execution_optimistic", optimistic},
+                       {"finalized", at_checkpoint(finalized, true)}};
+        answer["data"] = std::move(rows);
+        auto r = Response::json(answer);
+        r.version = version;
+        return r;
     }
     Response binary(const Request &req, const Buffer &bytes) const {
         if (!req.accepts("application/octet-stream"))
@@ -385,6 +444,36 @@ struct Snapshot {
             if (matches(path, false))
                 return binary(req, block_bytes);
             return Response::error(404, "Block unavailable");
+        }
+        constexpr string_view states = "/eth/v1/beacon/states/";
+        if (path.starts_with(states)) {
+            path.remove_prefix(states.size());
+            if (!matches(split(path, "/"), true))
+                return Response::error(404, "State unavailable");
+            if (path == "pending_deposits")
+                return pending_deposits(req);
+            if (!req.accepts("application/json"))
+                return Response::error(406, "Request application/json");
+            if (path.starts_with("validators/"))
+                return validator(path.substr(11));
+            if (path == "randao") {
+                const auto epoch = slot / spec.slots_per_epoch;
+                auto selected = epoch;
+                if (!query.empty()) {
+                    ensure(split(query, "=") == "epoch", "bad epoch query");
+                    selected = decimal(query);
+                }
+                ensure(selected <= epoch && epoch - selected < mixes.size(),
+                       "epoch outside state history");
+                return view({{"randao", hex(mixes[selected % mixes.size()])}}, true);
+            }
+            if (path == "root")
+                return view({{"root", hex(state_root)}}, true);
+            if (path == "fork")
+                return view(fork, true);
+            if (path == "finality_checkpoints")
+                return view(finality, true);
+            return Response::error(404, "Unavailable in checkpoint");
         }
         if (!req.accepts("application/json"))
             return Response::error(406, "Request application/json");
@@ -427,30 +516,6 @@ struct Snapshot {
         }
         if (path == "/eth/v1/beacon/genesis")
             return Response::json({{"data", genesis}});
-        if (path.starts_with("/eth/v1/beacon/states/")) {
-            path.remove_prefix(string_view("/eth/v1/beacon/states/").size());
-            if (!matches(split(path, "/"), true))
-                return Response::error(404, "State unavailable");
-            if (path.starts_with("validators/"))
-                return validator(path.substr(11));
-            if (path == "randao") {
-                const auto epoch = slot / spec.slots_per_epoch;
-                auto selected = epoch;
-                if (!query.empty()) {
-                    ensure(split(query, "=") == "epoch", "bad epoch query");
-                    selected = decimal(query);
-                }
-                ensure(selected <= epoch && epoch - selected < mixes.size(),
-                       "epoch outside state history");
-                return view({{"randao", hex(mixes[selected % mixes.size()])}}, true);
-            }
-            if (path == "root")
-                return view({{"root", hex(state_root)}}, true);
-            if (path == "fork")
-                return view(fork, true);
-            if (path == "finality_checkpoints")
-                return view(finality, true);
-        }
         if (path.starts_with("/eth/v1/beacon/blocks/")) {
             path.remove_prefix(string_view("/eth/v1/beacon/blocks/").size());
             if (matches(split(path, "/"), false) && path == "root")
@@ -551,9 +616,10 @@ void reply(int fd, const Response &r, bool head) {
         headers += "Content-Length: " + to_string(body.size()) + "\r\n";
     if (r.status == 405)
         headers += r.post_only ? "Allow: POST\r\n" : "Allow: GET, HEAD\r\n";
+    if (!r.version.empty())
+        headers += "Eth-Consensus-Version: " + r.version + "\r\n";
     if (r.ssz)
-        headers +=
-            "Content-Type: application/octet-stream\r\nEth-Consensus-Version: " + r.version + "\r\n";
+        headers += "Content-Type: application/octet-stream\r\n";
     else if (!body.empty())
         headers += "Content-Type: application/json\r\n";
     headers += "\r\n";

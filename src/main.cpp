@@ -15,6 +15,7 @@ beacon engine --execution-endpoint URL --execution-jwt-secret FILE
   --state-root HASH     require a specific starting state root
   --threads N           cryptography and state hashing workers
   --max-gap N           maximum slots per advance (default 8192)
+  --prefetch N          concurrent block downloads in follow (1..8, default 1)
   --payload-dir DIR     verify signed Gloas envelopes DIR/SLOT.ssz
   --execution-endpoint URL --execution-jwt-secret FILE
   --bogota-time SEC     require Engine V6 from this execution timestamp
@@ -72,7 +73,12 @@ int main(int argc, char *argv[]) {
                 expected = chunk(b);
             } else if (flag == "--max-gap")
                 opts.max_gap = decimal(value());
-            else if (flag == "--out")
+            else if (flag == "--prefetch") {
+                ensure(mode == "follow" && !opts.prefetch, "expected one --prefetch in follow");
+                auto n = decimal(value());
+                ensure(n && n <= Options::max_prefetch, "prefetch must be 1..8");
+                opts.prefetch = n;
+            } else if (flag == "--out")
                 opts.output = value();
             else if (flag == "--payload-dir")
                 opts.envelopes = value();

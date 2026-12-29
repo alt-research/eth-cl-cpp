@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, HTTPServer, ThreadingHTTPServer
 
 binary, folder = sys.argv[1:]
 data = pathlib.Path(folder)
@@ -126,6 +126,33 @@ class Server(BaseHTTPRequestHandler):
         result = dict(status=self.verdict, latestValidHash=latest)
         self.answer(json.dumps(dict(jsonrpc="2.0", id=req["id"], result=result)).encode())
 
+
+class PrefetchServer(Server):
+    def do_GET(self):
+        if not self.path.startswith("/eth/v2/beacon/blocks/"):
+            return super().do_GET()
+        slot = int(self.path.rsplit("/", 1)[-1])
+        self.server.slots.append(slot)
+        if self.fault == "overlap":
+            # Neither request can finish unless they are concurrent. Send
+            # slot 2 first, regardless of which TCP connection arrived first.
+            if slot == 1:
+                self.server.first.set()
+                if not self.server.second.wait(5):
+                    return self.send_error(503)
+            elif slot == 2:
+                if not self.server.first.wait(5):
+                    return self.send_error(503)
+                super().do_GET()
+                self.server.second.set()
+                return
+        if self.fault == "gap" and slot in (2, 3):
+            return self.send_error(404)
+        if self.fault == "unavailable" and slot == 2:
+            return self.send_error(503)
+        return super().do_GET()
+
+
 with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Server) as server:
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = "http://127.0.0.1:" + str(server.server_port)
@@ -137,6 +164,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Server) 
            "--quiet", data / "states/start.ssz"]
     subprocess.run(cmd, check=True, timeout=30)
     assert out.read_bytes() == expected
+    serial_heads = Server.heads.copy()
     assert Server.methods[0] == "engine_exchangeCapabilities"
     assert Server.methods.count("engine_exchangeCapabilities") == 1
     assert Server.methods.count("engine_newPayloadV4") == 15
@@ -177,6 +205,42 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Server) 
         assert (f"pending_envelope 39 {head}\n".encode() in result.stdout) == pending
     print("Gloas terminal 404 deferred, included 404 and invalid terminal responses rejected")
     server.shutdown()
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), PrefetchServer) as parallel:
+        threading.Thread(target=parallel.serve_forever, args=(0.01,), daemon=True).start()
+        endpoint = f"http://127.0.0.1:{parallel.server_port}"
+        replay = [endpoint if arg == url else arg for arg in update]
+        parallel.first, parallel.second = threading.Event(), threading.Event()
+        try:
+            for fault in ("", "overlap", "gap", "missing", "unavailable", "signature"):
+                Server.fault = fault
+                Server.methods.clear()
+                Server.heads.clear()
+                parallel.slots = []
+                out.write_bytes(b"last-good")
+                flags = ["--prefetch", "2" if fault == "overlap" else "4"]
+                if fault == "gap":
+                    flags += ["--max-gap", "2"]
+                result = subprocess.run([*replay, *flags], capture_output=True, timeout=30)
+                success = fault in ("", "overlap")
+                assert result.returncode == int(not success), (fault, result.stderr)
+                assert out.read_bytes() == (expected if success else b"last-good"), fault
+                assert Server.methods.count("engine_forkchoiceUpdatedV4") == int(success)
+                if success:
+                    assert sorted(parallel.slots) == list(range(1, 40))
+                    assert Server.heads == serial_heads
+                elif fault == "gap":
+                    assert sorted(parallel.slots) == [1, 2, 3] and b"gap exceeds limit" in result.stderr
+                elif fault == "unavailable":
+                    assert b"HTTP 503" in result.stderr
+            assert parallel.first.is_set() and parallel.second.is_set()
+            for flags in (["--prefetch", "0"], ["--prefetch", "9"],
+                          ["--prefetch", "2", "--prefetch", "1"]):
+                result = subprocess.run([*replay, *flags], capture_output=True, timeout=5)
+                assert result.returncode == 1 and b"prefetch" in result.stderr
+            print("Prefetch overlap, slot order, gap limit, failures and checkpoint checks passed")
+        finally:
+            parallel.shutdown()
 
     # A local blocks import explicitly requests the terminal envelope.
     files = pathlib.Path(tmp) / "payloads"

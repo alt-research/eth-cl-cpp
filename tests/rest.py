@@ -18,7 +18,10 @@ parser.add_argument("build", type=pathlib.Path)
 parser.add_argument("capture", type=pathlib.Path)
 parser.add_argument("orb", type=pathlib.Path, nargs="?", help="public Orb snapshot")
 parser.add_argument("--refs", type=pathlib.Path, help="reference checkouts with minimal vectors")
+parser.add_argument("--pending-7816", type=pathlib.Path, help="raw public Orb state at slot 7816")
 args = parser.parse_args()
+if args.pending_7816 and not args.orb:
+    parser.error("--pending-7816 requires the Orb snapshot directory for config.yaml")
 build, capture, orb = args.build, args.capture, args.orb
 server = build / "beacon-rest"
 config = capture / "config.yaml"
@@ -88,6 +91,62 @@ def header_root(h):
     while len(words) > 1:
         words = [hashlib.sha256(l + r).digest() for l, r in zip(words[::2], words[1::2])]
     return hexstr(words[0])
+
+
+def raw_hex(value, size):
+    data = bytes.fromhex(value.removeprefix("0x"))
+    assert len(data) == size and value == hexstr(data)
+    return data
+
+
+def uint64(value):
+    return int(value).to_bytes(8, "little")
+
+
+def izar_lookup(state=None):
+    path = "beacon/states/head/validators/"
+    result = data(path + "0")
+    assert result["index"] == "0" and int(result["balance"]) >= 0
+    v = result["validator"]
+    assert "withdrawal_credentials" not in v
+    assert data(path + v["pubkey"]) == result
+    assert data(path + "0x" + "00" * 8 + v["pubkey"][2:]) == result
+    request("v1/" + path + "0x" + "01" * 8 + v["pubkey"][2:], 400)
+    request("v1/" + path + "0x" + "00" * 39, 400)
+    request("v1/" + path + "0x" + "ff" * 40, 404)
+    row = (bytes([int(v["version"])]) + raw_hex(v["pubkey"], 40) + raw_hex(v["vrf_root"], 40) +
+           raw_hex(v["execution_address"], 20) + uint64(v["max_effective_balance"]) +
+           uint64(v["effective_balance"]) + bytes([v["slashed"]]) +
+           b"".join(uint64(v[key]) for key in ("activation_eligibility_epoch", "activation_epoch",
+                                             "exit_epoch", "withdrawable_epoch")))
+    if state is not None:
+        assert row in state
+
+
+def deposits(fork, state=None, count=None):
+    route = "v1/beacon/states/head/pending_deposits"
+    obj, headers = request(route)
+    assert headers["Eth-Consensus-Version"] == obj["version"] == fork
+    metadata = request("v1/beacon/states/head/root")[0]
+    for key in ("execution_optimistic", "finalized"):
+        assert obj[key] == metadata[key]
+    payload = b"".join(raw_hex(row["pubkey"], 48) + raw_hex(row["withdrawal_credentials"], 32) +
+                       uint64(row["amount"]) + raw_hex(row["signature"], 96) + uint64(row["slot"])
+                       for row in obj["data"])
+    if count is not None:
+        assert len(obj["data"]) == count
+    if state is not None:
+        assert payload in state
+    for accept in ("application/octet-stream", "application/json;q=0.3, application/octet-stream"):
+        raw, headers = request(route, Accept=accept)
+        assert raw == payload and headers["Eth-Consensus-Version"] == fork
+        assert headers.get_content_type() == "application/octet-stream"
+    _, headers = request(route, method="HEAD", Accept="application/octet-stream")
+    assert int(headers["Content-Length"]) == len(payload)
+    assert request(route, Accept="application/octet-stream;q=0,*/*")[0] == obj
+    request(route, 406, Accept="text/plain")
+    request(route + "?index=1", 400)
+    request("v1/beacon/states/" + zero + "/pending_deposits", 404, Accept="application/octet-stream")
 
 
 def attesters(epoch, ids, code=200, **headers):
@@ -172,6 +231,7 @@ with tempfile.TemporaryDirectory() as tmp:
 
 with serve("--state-root", genesis_root, start) as port:
     minimal_duties(0, start.read_bytes())
+    deposits("fulu", start.read_bytes(), count=0)
     for name in ["head", "genesis", "0", "finalized", "justified", genesis_root]:
         obj, _ = request("v1/beacon/states/" + name + "/root")
         assert obj["finalized"] and obj["data"]["root"] == genesis_root
@@ -183,6 +243,7 @@ with serve("--state-root", genesis_root, start) as port:
 with serve("--state-root", state_root, "--block", signed, before) as port:
     state = before.read_bytes()
     minimal_duties(4, state)
+    deposits("gloas", state)
     duty_rejections()
     block = signed.read_bytes()
     assert data("node/version")["version"].startswith("eth-cl-cpp/")
@@ -268,6 +329,8 @@ if orb:
     epoch = int(message["slot"]) // 32
     base = [server, "--port", "0", "--config", orb / "config.yaml"]
     with serve("--state-root", message["state_root"], orb / "state.ssz") as port:
+        izar_lookup((orb / "state.ssz").read_bytes())
+        deposits("izar", (orb / "state.ssz").read_bytes())
         proposers = request(f"v1/validator/duties/proposer/{epoch}")[0]
         votes = attesters(epoch, range(128))
         for response, name in ((proposers, "proposers"), (votes, "duties")):
@@ -289,6 +352,17 @@ if orb:
                        for r in rows)
         assert len(expected) > 0
         print("Orb REST matched", len(proposers["data"]), "proposers and", len(expected), "positions")
+
+    if args.pending_7816:
+        root = "0xfeea30d54f254746ba9e13e2469d73154112d34f335fd0ff253b0638d7a1f7a2"
+        with serve("--state-root", root, args.pending_7816) as port:
+            state = args.pending_7816.read_bytes()
+            izar_lookup(state)
+            deposits("izar", state, count=2)
+            assert data("beacon/states/7816/pending_deposits") == data(
+                f"beacon/states/{root}/pending_deposits")
+            print("Orb checkpoint 7816 matched both Izar key formats and two pending deposits")
+
 
 if args.refs:
     # Minimal slots_1 pre-state commitments, in fork order. Exercise the
@@ -317,6 +391,14 @@ if args.refs:
             state_path = (args.refs / "vectors/tests/minimal" / fork /
                           "sanity/slots/pyspec_tests/slots_1/pre.ssz_snappy")
             with serve("--state-root", trusted, state_path) as port:
+                if fork in ("phase0", "altair", "bellatrix", "capella", "deneb"):
+                    request("v1/beacon/states/head/pending_deposits", 400)
+                else:
+                    deposits(fork)
+                if fork == "izar":
+                    izar_lookup()
+                else:
+                    request("v1/beacon/states/head/validators/0x" + "00" * 40, 400)
                 root = data("beacon/blocks/genesis/root")["root"]
                 proposals = request("v1/validator/duties/proposer/0")[0]
                 votes = attesters(0, range(64))
