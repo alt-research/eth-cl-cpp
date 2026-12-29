@@ -1,6 +1,6 @@
 # Offline Orb integration checks
 
-Run the 34 core suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Each execution test launches a disposable local `eth-cpp` with its own database and temporary Engine authentication file.
+Run the 36 core suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Tests that execute transactions use a disposable local `eth-cpp` with its own database and temporary Engine authentication file. Protocol tests also use mock Engines.
 
 ```sh
 make -j6 orb-tests
@@ -33,6 +33,7 @@ Use only public fixture directories. Paths are relative to the directory where y
 - `orb_attester`, `orb_probe`, `orb_schedule`, `orb_next` and `orb_ptc` verify duties, unsigned vote preparation and altered public fixtures.
 - `attestation_data` exercises [unsigned fork-choice votes](ORB-VALIDATOR.md#unsigned-votes-for-skipped-slots) with scripted execution verdicts. `attestation_engine` repeats the signed prefix with a real Engine and checks all 32 execution hashes after restarting it.
 - `prune` compares [full and compacted stores](PRUNING.md). `branch_replay` compares all 192 [fork-choice observations](BRANCH-REPLAY.md) with the signed Orb history and checks the persisted execution branch on a disposable eth-cpp instance.
+- `branch_devnet` checks Fulu and Gloas separately against the signed 39-block devnet capture and a loopback Engine mock. `rest_rewards` compares [attestation rewards](REST.md#attestation-rewards) to effective balances, participation flags and actual epoch balance changes on that capture and the Orb prefix.
 - `orb_missed_anchor` checks `--post-block-state` recovery through missed slots using a [saved post-block state](MISSED-ANCHOR.md).
 - `archive_store` checks publication, recovery, missed slots and delayed envelopes in the [verified archive](ARCHIVE.md).
 - `ptc_prepare` checks payload timeliness votes using verified blocks, envelopes and test observations.
@@ -46,7 +47,7 @@ Use only public fixture directories. Paths are relative to the directory where y
 - `izar_envelope` [assembles execution payload envelopes](IZAR-ENVELOPE.md) from checked blocks and execution requests and verifies the archived signatures.
 - `inclusion` checks signed Izar votes, participant bits and branch anchors.
 
-The full run has 52 suites. Add the following options to the command above with the extended column capture to enable all 18 optional suites.
+The full run has 54 suites. Add the following options to the command above with the extended column capture to enable all 18 optional suites.
 
 | Option | Additional checks |
 | --- | --- |

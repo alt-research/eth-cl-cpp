@@ -1,0 +1,14 @@
+{"platform": "macOS-27.2.1-arm64-arm-64bit", "threads": 11, "config": "018d5589e77de9732a03aa82f52ad8a62d19032c4cc7e134fc28b2cd604f3ed5", "hegota_devnet_0": false, "envelopes": false, "expected": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46", "binaries": {"cpp": "73323e5915974c1f6cbb08d0f0695d093f6fde5006b081d3bbf1924e68a7ea5c", "previous_cpp": "fe58079fc03ef4d4532f3b69b4e5f76662348c8e0054b81a278b06d17e1dc60a"}, "blocks": 33, "first": "15976033.ssz", "last": "15976065.ssz", "start": "5ca9ae13942e033da3d9ccf780306a8f1c0fa5c2e046738cb3a39ad327ae68b2"}
+{"run": 1, "client": "cpp", "seconds": 8.452593833, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 1, "client": "previous_cpp", "seconds": 9.281523374999999, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 2, "client": "previous_cpp", "seconds": 8.338914208999999, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 2, "client": "cpp", "seconds": 8.137388332999997, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 3, "client": "cpp", "seconds": 6.221008959000002, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 3, "client": "previous_cpp", "seconds": 6.292333249999999, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 4, "client": "previous_cpp", "seconds": 6.193841332999995, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 4, "client": "cpp", "seconds": 5.441246042000003, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 5, "client": "cpp", "seconds": 5.412480958000003, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 5, "client": "previous_cpp", "seconds": 6.633191332999999, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 6, "client": "previous_cpp", "seconds": 7.246842790999992, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 6, "client": "cpp", "seconds": 5.948007040999997, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"median_seconds": {"cpp": 6.084508, "previous_cpp": 6.9400170619999955}, "speedup": 1.140604476483554}

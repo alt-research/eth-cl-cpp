@@ -14,6 +14,62 @@ template <class F> void rejects(F f) {
     throw Invalid("bad input was accepted");
 }
 
+void check_epoch_rewards(Fork fork, usize count) {
+    const Spec s(true, fork);
+    auto st = zero<BeaconState>(s);
+    st.slot = 8 * s.slots_per_epoch;
+    for (usize i = 0; i < count; ++i) {
+        Validator v{};
+        v.effective_balance = (24 + i % 9) * s.effective_balance_increment;
+        v.exit_epoch = i % 11 == 9 ? 4 : FAR_FUTURE;
+        v.withdrawable_epoch = FAR_FUTURE;
+        v.slashed = i % 13 == 8;
+        st.validators.push_back(v);
+        st.balances.push_back(i == 2 ? 1 : v.effective_balance);
+        st.previous_epoch_participation.push_back(u8(i % 8));
+        st.current_epoch_participation.push_back(0);
+        st.inactivity_scores.push_back(i * 3);
+    }
+    if (fork == Fork::Izar)
+        for (u64 epoch : {7, 8})
+            st.attesting_sets.set(
+                epoch % s.attesting_set_epochs,
+                AttestingSet{epoch, std::vector<u64>{0, 1, 3, 5}, std::vector<u64>{2, 7}, 9});
+    const auto old = st.balances;
+    Shared shared;
+    for (bool leak : {false, true}) {
+        st.finalized_checkpoint.epoch = leak ? 0 : 7;
+        // Apply the individual components in spec order, including zero
+        // clamping between a missed source and a successful target.
+        auto expected = old.to_vec();
+        const auto parts = Step(s, st, shared).reward_parts();
+        for (const auto &part : parts)
+            for (usize i = 0; i < count; ++i)
+                expected[i] = saturating_sub(add(expected[i], part.rewards.at(i)), part.penalties.at(i));
+        if (!leak)
+            ensure(expected[2] > 0 && expected[2] == parts.at(1).rewards.at(2),
+                   "reward fixture lacks intermediate clamping");
+        for (unsigned threads : {1, 4}) {
+            set_threads(threads);
+            st.balances = old;
+            Step(s, st, shared).process_rewards_and_penalties();
+            ensure(st.balances.items() == expected, "epoch balances differ from reward components");
+        }
+        st.balances = old;
+    }
+    if (fork == Fork::Fulu) {
+        st.finalized_checkpoint.epoch = 7;
+        const auto last = count - 1;
+        st.validators.edit(last).exit_epoch = FAR_FUTURE;
+        st.validators.edit(last).slashed = false;
+        st.previous_epoch_participation.set(last, 7);
+        st.balances.set(last, UINT64_MAX);
+        const auto before = st.balances;
+        rejects([&] { Step(s, st, shared).process_rewards_and_penalties(); });
+        ensure(st.balances == before, "partial balances published on reward overflow");
+    }
+}
+
 void check_signer_cache() {
     Pubkey key;
     blst_p1_affine_compress(key.data(), blst_p1_affine_generator());
@@ -508,6 +564,10 @@ int main() {
         check_pq_signature_roots();
         check_izar();
         check_workers();
+        for (auto fork : {Fork::Altair, Fork::Gloas, Fork::Izar})
+            check_epoch_rewards(fork, 37);
+        for (usize n : {65535, 65536, 65537})
+            check_epoch_rewards(Fork::Fulu, n);
         check_validator_encoding();
         check_pages();
         check_signer_cache();

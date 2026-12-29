@@ -1,0 +1,11 @@
+{"platform": "Linux-7.0.0-1021-gcp-x86_64-with-glibc2.39", "threads": 10, "start": 4637632, "slot": 4637664, "config": "52389a6a951e8d3ecb6375f6e2c0b2af7d1cd7e359d30e6b64ca52b4de5ca84e", "state": "70221693679168d7461cd0301ed1b35acefea3488b2a4676381b2e363e1e3474", "binaries": {"cpp": "95ece1ff70a65ddc2ed3884e5c5c0e55b1aba01c82bf1fdba8264b041e66dc15", "previous_cpp": "ff6944ac2df7b87ff430d0d7d4325c1a3b0b320bf97f056009f3c80de677a46a"}}
+{"state_root": "0xb89d0898b833fb878219d1223d9f571428b152b0931517946baeff5701d5e17c", "block_root": "0x748e1251b9b37da985f39d72580aea2b5c945dc116c553c2032acec2136f2055"}
+{"pair": 1, "cpp": {"process_s": 0.683899, "wall_s": 1.5663038169732317, "peak_bytes": 546066432}, "previous_cpp": {"process_s": 0.98952, "wall_s": 1.891384843038395, "peak_bytes": 546344960}}
+{"pair": 2, "previous_cpp": {"process_s": 1.00775, "wall_s": 1.964059261023067, "peak_bytes": 546377728}, "cpp": {"process_s": 0.714511, "wall_s": 1.6031152569921687, "peak_bytes": 546287616}}
+{"pair": 3, "cpp": {"process_s": 0.671648, "wall_s": 1.6259597030002624, "peak_bytes": 546230272}, "previous_cpp": {"process_s": 0.976292, "wall_s": 1.8747701699612662, "peak_bytes": 546668544}}
+{"pair": 4, "previous_cpp": {"process_s": 0.978681, "wall_s": 1.873442893032916, "peak_bytes": 546336768}, "cpp": {"process_s": 0.691718, "wall_s": 1.6469779600156471, "peak_bytes": 546373632}}
+{"pair": 5, "cpp": {"process_s": 0.685758, "wall_s": 1.865455904044211, "peak_bytes": 546226176}, "previous_cpp": {"process_s": 1.02334, "wall_s": 2.0961606829660013, "peak_bytes": 546299904}}
+{"pair": 6, "previous_cpp": {"process_s": 0.995711, "wall_s": 2.085733585059643, "peak_bytes": 546394112}, "cpp": {"process_s": 0.686194, "wall_s": 1.8259762629168108, "peak_bytes": 546418688}}
+{"pair": 7, "cpp": {"process_s": 0.682084, "wall_s": 2.005491681979038, "peak_bytes": 546291712}, "previous_cpp": {"process_s": 0.986377, "wall_s": 2.6309517989866436, "peak_bytes": 546238464}}
+{"pair": 8, "previous_cpp": {"process_s": 1.00177, "wall_s": 2.5613977279281244, "peak_bytes": 546320384}, "cpp": {"process_s": 1.11991, "wall_s": 2.7425098409876227, "peak_bytes": 546320384}}
+{"medians": {"cpp": {"process_s": 0.6859759999999999, "wall_s": 1.736477111466229, "peak_bytes": 546289664.0}, "previous_cpp": {"process_s": 0.9926155, "wall_s": 2.024896423041355, "peak_bytes": 546340864.0}}}

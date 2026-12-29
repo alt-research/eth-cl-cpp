@@ -1,0 +1,13 @@
+{"platform": "macOS-27.2.1-arm64-arm-64bit", "threads": 6, "start": 15976032, "slot": 15976064, "config": "018d5589e77de9732a03aa82f52ad8a62d19032c4cc7e134fc28b2cd604f3ed5", "state": "5ca9ae13942e033da3d9ccf780306a8f1c0fa5c2e046738cb3a39ad327ae68b2", "binaries": {"cpp": "73323e5915974c1f6cbb08d0f0695d093f6fde5006b081d3bbf1924e68a7ea5c", "previous_cpp": "fe58079fc03ef4d4532f3b69b4e5f76662348c8e0054b81a278b06d17e1dc60a"}}
+{"state_root": "0xf4d414a6b42892f962b7d24843312d900c167cc63add921280c4cb886e4b518a", "block_root": "0x9367abcfe366cbad83a4add2e694fd60c8896078d1cd43ec051b1558b5777eef"}
+{"pair": 1, "cpp": {"process_s": 0.237478, "wall_s": 0.6872010419999999, "peak_bytes": 847478784}, "previous_cpp": {"process_s": 0.274237, "wall_s": 0.6839048339999998, "peak_bytes": 1137623040}}
+{"pair": 2, "previous_cpp": {"process_s": 0.284406, "wall_s": 0.731864458, "peak_bytes": 1137901568}, "cpp": {"process_s": 0.184672, "wall_s": 0.6446506669999996, "peak_bytes": 845856768}}
+{"pair": 3, "cpp": {"process_s": 0.205821, "wall_s": 0.6086980410000002, "peak_bytes": 845971456}, "previous_cpp": {"process_s": 0.302094, "wall_s": 0.7607365000000001, "peak_bytes": 1139441664}}
+{"pair": 4, "previous_cpp": {"process_s": 0.309706, "wall_s": 0.772850708, "peak_bytes": 1137688576}, "cpp": {"process_s": 0.262273, "wall_s": 0.7240431670000005, "peak_bytes": 845594624}}
+{"pair": 5, "cpp": {"process_s": 0.266812, "wall_s": 0.7087238750000004, "peak_bytes": 845955072}, "previous_cpp": {"process_s": 0.322468, "wall_s": 0.8215823329999985, "peak_bytes": 1138786304}}
+{"pair": 6, "previous_cpp": {"process_s": 0.336551, "wall_s": 0.779886083000001, "peak_bytes": 1139408896}, "cpp": {"process_s": 0.227679, "wall_s": 0.7270475419999993, "peak_bytes": 847577088}}
+{"pair": 7, "cpp": {"process_s": 0.252238, "wall_s": 0.7290912499999997, "peak_bytes": 847626240}, "previous_cpp": {"process_s": 0.318384, "wall_s": 0.7820749169999992, "peak_bytes": 1139310592}}
+{"pair": 8, "previous_cpp": {"process_s": 0.300954, "wall_s": 0.8035315829999998, "peak_bytes": 1137606656}, "cpp": {"process_s": 0.268765, "wall_s": 0.7217631250000007, "peak_bytes": 846102528}}
+{"pair": 9, "cpp": {"process_s": 0.238939, "wall_s": 0.7303175419999999, "peak_bytes": 845971456}, "previous_cpp": {"process_s": 0.317765, "wall_s": 0.7821255419999993, "peak_bytes": 1139277824}}
+{"pair": 10, "previous_cpp": {"process_s": 0.304544, "wall_s": 0.748672375, "peak_bytes": 1137573888}, "cpp": {"process_s": 0.230758, "wall_s": 0.6924101249999985, "peak_bytes": 845905920}}
+{"medians": {"cpp": {"process_s": 0.2382085, "wall_s": 0.7152435000000006, "peak_bytes": 845971456.0}, "previous_cpp": {"process_s": 0.307125, "wall_s": 0.7763683955000005, "peak_bytes": 1138343936.0}}}

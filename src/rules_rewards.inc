@@ -259,6 +259,37 @@ Duty Step::duty(const Brief &brief, u32 flag) {
                 .is_leaking = this->is_leaking()};
 }
 
+namespace {
+// Shared by the per-component API and the epoch transition. The caller
+// checks eligibility and supplies the weighted base reward for this flag.
+std::pair<u64, u64> flag_delta(Step &step, const Brief &brief, usize i, u32 flag, const Duty &duty,
+                               u64 share) {
+    u64 reward = 0, penalty = 0;
+    if (step.has_participated(brief, i, flag, true))
+        reward = duty.reward(share);
+    else if (flag != TIMELY_HEAD)
+        penalty = share / WEIGHT_DENOMINATOR;
+    if ((brief.kinds[i] & IN_ORBIT) != 0) {
+        const auto &set = step.attesting_set(step.previous_epoch());
+        reward = scale(reward, set.orbit_candidate_count, set.orbit.size());
+        penalty = scale(penalty, set.orbit_candidate_count, set.orbit.size());
+    }
+    return {reward, penalty};
+}
+
+u64 inactivity_denominator(const Spec &s) {
+    return multiply(s.inactivity_score_bias, s.has(Fork::Bellatrix)
+                                                 ? s.inactivity_penalty_quotient_bellatrix
+                                                 : s.inactivity_penalty_quotient_altair);
+}
+
+u64 inactivity_penalty(Step &step, const Brief &brief, usize i, u64 denominator) {
+    if (step.has_participated(brief, i, TIMELY_TARGET, true))
+        return 0;
+    return scale(at(brief.effective_balances, i), step.state.inactivity_scores.at(i), denominator);
+}
+} // namespace
+
 Deltas Step::flag_deltas(const Brief &brief, u32 flag) {
     auto count = brief.kinds.size();
     auto deltas = Deltas::make(count);
@@ -272,18 +303,9 @@ Deltas Step::flag_deltas(const Brief &brief, u32 flag) {
                               ? last.value().second
                               : multiply(this->base_reward(balance), duty.weight));
             last = std::pair{balance, share};
-            if (this->has_participated(brief, i, flag, true)) {
-                put(deltas.rewards, i, duty.reward(share));
-            } else if (static_cast<usize>(flag) != TIMELY_HEAD) {
-                put(deltas.penalties, i, share / WEIGHT_DENOMINATOR);
-            }
-            if ((brief.kinds[i] & IN_ORBIT) != 0) {
-                const auto &set = attesting_set(previous_epoch());
-                deltas.rewards[i] =
-                    scale(deltas.rewards[i], set.orbit_candidate_count, set.orbit.size());
-                deltas.penalties[i] =
-                    scale(deltas.penalties[i], set.orbit_candidate_count, set.orbit.size());
-            }
+            const auto [reward, penalty] = flag_delta(*this, brief, i, flag, duty, share);
+            deltas.rewards[i] = reward;
+            deltas.penalties[i] = penalty;
         }
         i += 1;
     }
@@ -293,20 +315,10 @@ Deltas Step::flag_deltas(const Brief &brief, u32 flag) {
 Deltas Step::inactivity_deltas(const Brief &brief) {
     auto count = brief.kinds.size();
     auto deltas = Deltas::make(count);
-    auto quotient = (this->s.has(Fork::Bellatrix) ? this->s.inactivity_penalty_quotient_bellatrix
-                                                  : this->s.inactivity_penalty_quotient_altair);
-    auto denominator = multiply(this->s.inactivity_score_bias, quotient);
-    u64 i = 0;
-    while (i < count) {
-        if (((at(brief.kinds, i) & ELIGIBLE) != 0) &&
-            !this->has_participated(brief, i, static_cast<u32>(TIMELY_TARGET), true)) {
-            auto score = this->state.inactivity_scores.at(i);
-            auto balance = at(brief.effective_balances, i);
-            auto penalty = scale(balance, score, denominator);
-            put(deltas.penalties, i, penalty);
-        }
-        i += 1;
-    }
+    const auto denominator = inactivity_denominator(s);
+    for (usize i = 0; i < count; ++i)
+        if (brief.kinds[i] & ELIGIBLE)
+            deltas.penalties[i] = inactivity_penalty(*this, brief, i, denominator);
     return deltas;
 }
 
@@ -339,29 +351,51 @@ void Step::reward(const Brief &brief) {
     if (this->current_epoch() == GENESIS_EPOCH) {
         return;
     }
-    auto parts = this->reward_parts_of(brief);
-    auto adds_up_first = !this->s.has(Fork::Altair);
     auto count = this->state.validators.size();
     if (this->state.balances.size() != count) {
         throw Invalid("short list");
     }
-    std::vector<u64> balances;
-    balances.reserve(count);
-    u64 i = 0;
-    {
-        for (const auto &old : this->state.balances) {
-            auto balance = old;
+    auto balances = state.balances.to_vec();
+    if (s.has(Fork::Altair)) {
+        // Fuse the four components per validator. Keep each saturating
+        // subtraction in spec order and publish only a completed buffer.
+        ensure(brief.kinds.size() == count, "wrong reward summary length");
+        const std::array duties{duty(brief, 0), duty(brief, 1), duty(brief, 2)};
+        const auto denominator = inactivity_denominator(s);
+        auto apply = [&](usize first, usize last) {
+            std::optional<std::pair<u64, u64>> cached;
+            for (usize i = first; i < last; ++i) {
+                if (!(brief.kinds[i] & ELIGIBLE))
+                    continue;
+                const auto effective = at(brief.effective_balances, i);
+                if (!cached || cached->first != effective)
+                    cached = std::pair{effective, base_reward(effective)};
+                auto balance = balances[i];
+                for (u32 flag = 0; flag < duties.size(); ++flag) {
+                    const auto &d = duties[flag];
+                    const auto share = multiply(cached->second, d.weight);
+                    const auto [reward, penalty] = flag_delta(*this, brief, i, flag, d, share);
+                    balance = saturating_sub(add(balance, reward), penalty);
+                }
+                balances[i] = saturating_sub(balance, inactivity_penalty(*this, brief, i, denominator));
+            }
+        };
+        // base_reward() reads the active-set cache. Never initialize that
+        // cache concurrently (an Izar duty can use the prior set instead).
+        if (count >= 65536 && cached_active)
+            parallel_for(count, apply);
+        else
+            apply(0, count);
+    } else {
+        // Phase 0 applies all penalties together after all rewards.
+        const auto parts = reward_parts_of(brief);
+        for (usize i = 0; i < count; ++i) {
             u64 penalty = 0;
             for (const auto &part : parts) {
-                balance = add(balance, at(part.rewards, i));
-                if (adds_up_first) {
-                    penalty = add(penalty, at(part.penalties, i));
-                } else {
-                    balance = saturating_sub(balance, at(part.penalties, i));
-                }
+                balances[i] = add(balances[i], at(part.rewards, i));
+                penalty = add(penalty, at(part.penalties, i));
             }
-            balances.push_back(saturating_sub(balance, penalty));
-            i = saturating_add(i, 1);
+            balances[i] = saturating_sub(balances[i], penalty);
         }
     }
     this->state.balances.replace(std::move(balances));

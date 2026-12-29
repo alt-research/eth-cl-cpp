@@ -128,7 +128,30 @@ Run `python3 -B tests/envelope_bench.py build/beacon --cache build/peer-siblings
 
 ## Replay timing
 
-Each pair starts two new processes in alternating order. Both clients use the same thread count, config, starting state and ordered signed blocks. The timer includes input, initial cache construction, signature and state-root checks, serialization and writing a post-state. It excludes hashing that output for comparison. The harness rejects any post-state digest mismatch. Relative throughput is reference time divided by C++ time for the same number of blocks.
+For signed block replay, each pair starts two new processes in alternating order. Both clients use the same thread count, config, starting state and ordered signed blocks. The timer includes input, initial cache construction, signature and state-root checks, serialization and writing a post-state. It excludes hashing that output for comparison. The harness rejects any post-state digest mismatch. Relative throughput is reference time divided by C++ time for the same number of blocks.
+
+### Applying epoch rewards
+
+The Altair and later transition now applies the source, target, head and inactivity deltas to a staged balance vector in that order. It avoids storing all eight full-registry reward and penalty vectors during normal replay. The [reward API](REST.md#attestation-rewards) still computes the individual components on demand.
+
+The [empty-slot benchmark](../tools/compare-epoch.py) advances a checkpoint through 32 slots and one epoch transition. It compares both terminal roots on every run. The table uses alternating pairs of fresh processes, excluding one warm-up pair. Each cell shows medians for revision `8673908` followed by the updated client.
+
+| Capture and workers | Processing after load | Wall time including load | Peak RSS in bytes | Pairs with faster processing |
+| --- | ---: | ---: | ---: | ---: |
+| [Mainnet 15,976,032, M3 Pro, 6](results/rewards-epoch-arm64.jsonl) | 307.1 → 238.2 ms | 776.4 → 715.2 ms | 1,138,343,936 → 845,971,456 | 10/10 |
+| [Hoodi 4,637,632, Xeon VM, 10](results/rewards-epoch-x86-64.jsonl) | 992.6 → 686.0 ms | 2,024.9 → 1,736.5 ms | 546,340,864 → 546,289,664 | 7/8 |
+
+Processing throughput rose by 1.29× on the Mac and 1.45× on the VM. Peak RSS fell by 25.7% on the Mac and remained nearly unchanged on the VM. Empty slots exclude signature checks on new blocks and do not model live sync.
+
+The separate signed replay ran 33 mainnet blocks through slot 15,976,065 with 11 workers. All 24 runs wrote matching SSZ. In [six paired runs against the previous C++ build](results/rewards-previous-cpp-arm64.jsonl), median wall time fell from 6.940 s to 6.085 s. In [another six pairs against eth-cl-rattle](results/rewards-rattle-arm64.jsonl), C++ took 8.310 s and Rattle took 7.456 s. Rattle finished first in all six pairs. Wall times varied substantially on this shared Mac. Compare clients within each paired run.
+
+```sh
+python3 -B tools/compare-epoch.py build/beacon "$before" "$config" "$anchor" 15976064 \
+  --threads 6 --pairs 10
+python3 -B tools/compare.py --reference-label previous_cpp --threads 11 --runs 6 \
+  --expected "$latest" build/beacon "$before" "$config" "$anchor" \
+  "$blocks"/1597603[3-9].ssz "$blocks"/159760[45]?.ssz "$blocks"/1597606[0-5].ssz
+```
 
 ### Signed Orb replay with batched SSZ hashing
 

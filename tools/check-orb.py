@@ -65,6 +65,8 @@ def suites(args):
         ("attestation_engine", [args.build / "attestation-data-test", args.execution, *cache]),
         ("prune", [args.cache]),
         ("branch_replay", [args.build / "beacon-forks", "--execution", args.execution, *cache]),
+        ("branch_devnet", [args.build / "beacon-forks", beacon, args.devnet]),
+        ("rest_rewards", [args.build, args.devnet, "--orb", args.cache]),
         ("izar_pool", [args.build / "izar-pool-test", "--cache", args.cache]),
         ("izar_envelope", [args.build / "izar-envelope-test", args.build / "izar-envelope",
                            "--cache", args.cache]),
@@ -167,7 +169,7 @@ def suites(args):
                 bins.append(args.build / "light")
                 if args.libp2p:
                     bins.append(args.libp2p)
-        elif name in ("proposal_cli", "izar_envelope"):
+        elif name in ("proposal_cli", "izar_envelope", "branch_devnet"):
             bins = argv[:2]
         elif name == "build_payload":
             bins = [*argv[:2], args.build / "izar-proposal"]
@@ -180,8 +182,10 @@ def suites(args):
             for path in (args.blob_fixture, args.setup):
                 if not path.is_file():
                     raise ValueError(f"{name} needs file {path}")
-        elif name == "rest":
-            bins = [beacon, args.build / "beacon-rest", args.build / "light"]
+        elif name in ("rest", "rest_rewards"):
+            bins = [beacon, args.build / "beacon-rest"]
+            if name == "rest":
+                bins.append(args.build / "light")
         else:
             bins = [argv[0]]
         if args.execution is not None and args.execution in argv:

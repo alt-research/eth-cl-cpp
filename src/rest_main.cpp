@@ -3,6 +3,7 @@
 #include "cl/builder.hpp"
 #include "cl/light_req.hpp"
 #include "cl/node.hpp"
+#include "api_rewards.hpp"
 #include <json.hpp>
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -62,6 +63,7 @@ constexpr string_view envelope_route = "/eth/v1/beacon/execution_payload_envelop
 constexpr string_view states_route = "/eth/v1/beacon/states/";
 constexpr string_view attester_route = "/eth/v1/validator/duties/attester/";
 constexpr string_view sync_rewards_route = "/eth/v1/beacon/rewards/sync_committee/";
+constexpr string_view attestation_rewards_route = "/eth/v1/beacon/rewards/attestations/";
 constexpr string_view sync_route = "/eth/v1/validator/duties/sync/";
 constexpr string_view ptc_route = "/eth/v1/validator/duties/ptc/";
 constexpr string_view proposer_route = "/eth/v1/validator/duties/proposer/";
@@ -344,6 +346,8 @@ struct Snapshot {
     SyncCommittee current_sync, next_sync;
     std::optional<SyncAggregate> head_aggregate;
     u64 sync_reward = 0;
+    mutable std::once_flag reward_once;
+    mutable AttestationRewards rewards;
     Buffer lookahead_bytes, builder_payment_bytes, builder_withdrawal_bytes;
     Buffer attestation_bytes, blinded_bytes, bootstrap_bytes;
     string block_json, attestations_json, blinded_json, bootstrap_json;
@@ -925,6 +929,84 @@ struct Snapshot {
         return network.has(Fork::Capella) ||
                (network.has(Fork::Bellatrix) &&
                 block.body.execution_payload != zero<ExecutionPayload>(network));
+    }
+    Response attestation_rewards(const Request &req, string_view body) const {
+        ensure(req.query.empty(), "unexpected attestation rewards query");
+        if (!req.accepts("application/json"))
+            return Response::error(406, "Request application/json");
+        const auto selected = decimal(req.path.substr(attestation_rewards_route.size()));
+        const auto current = slot / spec.slots_per_epoch;
+        if (!current || selected != current - 1 ||
+            slot % spec.slots_per_epoch != spec.slots_per_epoch - 1)
+            return Response::error(404, "End of next epoch unavailable");
+        RegistryFilters filters;
+        filters.post(body, true);
+        if (filters.ids.size() > 2048)
+            return Response::error(413, "At most 2048 validator IDs");
+        std::set<usize> wanted;
+        for (const auto &id : filters.ids)
+            if (auto index = validator_index(id))
+                wanted.insert(*index);
+        // Lazy evaluation keeps other routes independent of reward calculation.
+        // Concurrent readers share the same immutable deltas.
+        std::call_once(reward_once, [this] { rewards = epoch_rewards(spec, state_bytes); });
+        Response result;
+        result.stream = [this, all = filters.ids.empty(), wanted = std::move(wanted)](int fd) {
+            ChunkWriter out(fd);
+            auto &s = out.data;
+            s = R"({"execution_optimistic":)";
+            s += optimistic ? "true" : "false";
+            s += R"(,"finalized":)";
+            s += at_checkpoint(finalized, true) ? "true" : "false";
+            s += R"(,"data":{"ideal_rewards":[)";
+            bool first = true;
+            for (const auto &r : rewards.ideal) {
+                if (!first)
+                    s += ',';
+                first = false;
+                s += R"({"effective_balance":")" + to_string(r.effective_balance);
+                s += R"(","source":")" + to_string(r.source);
+                s += R"(","target":")" + to_string(r.target);
+                s += R"(","head":")" + to_string(r.head);
+                if (r.inclusion)
+                    s += R"(","inclusion_delay":")" + to_string(*r.inclusion);
+                s += R"(","inactivity":"0"})";
+                if (s.size() >= 65536 && !out.flush())
+                    return;
+            }
+            s += R"(],"total_rewards":[)";
+            first = true;
+            auto row = [&](usize i) {
+                auto delta = [i](const Deltas &part) {
+                    const auto r = part.rewards[i], p = part.penalties[i];
+                    return r >= p ? to_string(r - p) : "-" + to_string(p - r);
+                };
+                const auto &parts = rewards.parts;
+                if (!first)
+                    s += ',';
+                first = false;
+                s += R"({"validator_index":")" + to_string(i);
+                s += R"(","source":")" + delta(parts[0]);
+                s += R"(","target":")" + delta(parts[1]);
+                s += R"(","head":")" + delta(parts[2]);
+                if (parts.size() == 5)
+                    s += R"(","inclusion_delay":")" + to_string(parts[3].rewards[i]);
+                s += R"(","inactivity":")" + delta(parts.back()) + R"("})";
+                return s.size() < 65536 || out.flush();
+            };
+            if (all) {
+                for (usize i = 0; i < rewards.is_eligible.size(); ++i)
+                    if (rewards.is_eligible[i] && !row(i))
+                        return;
+            } else {
+                for (const auto i : wanted)
+                    if (!row(i))
+                        return;
+            }
+            s += "]}}";
+            out.finish();
+        };
+        return result;
     }
     Response sync_committee_rewards(const Request &req, string_view body) const {
         ensure(req.query.empty(), "unexpected sync rewards query");
@@ -1603,6 +1685,8 @@ struct Snapshot {
         }
         if (path.starts_with(sync_rewards_route))
             return sync_committee_rewards(req, body.value_or(""));
+        if (path.starts_with(attestation_rewards_route))
+            return attestation_rewards(req, body.value_or(""));
         if (path.starts_with(envelope_route))
             return execution_envelope(req, block_slot(path.substr(envelope_route.size())));
         if (path.starts_with("/eth/v2/beacon/blocks/")) {
@@ -1872,7 +1956,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
     const bool attesters = req.path.starts_with(attester_route);
     const bool ptc = req.path.starts_with(ptc_route);
     const bool sync = req.path.starts_with(sync_route);
-    const bool rewards = req.path.starts_with(sync_rewards_route);
+    const bool rewards =
+        req.path.starts_with(sync_rewards_route) || req.path.starts_with(attestation_rewards_route);
     string_view route;
     if (req.path.starts_with(states_route)) {
         route = req.path.substr(states_route.size());
