@@ -60,6 +60,28 @@ def check_header(response, slot, finalized):
     return data["root"], msg["state_root"]
 
 
+def by_root(folder, vote_head, tip, start, end):
+    # The Orb configuration uses Izar from genesis. These fixed fields are
+    # retrieval hints. The C++ verifier authenticates every link and signature.
+    prefix = 4 + 2264
+    expected, ceiling = tip, end + 1
+    slots = []
+    while expected != vote_head:
+        require(len(slots) < end - start, "branch does not reach vote")
+        raw = get(f"v2/beacon/blocks/{expected}", binary=True)
+        require(len(raw) >= prefix + 48 and int.from_bytes(raw[:4], "little") == prefix,
+                "invalid signed Izar block prefix")
+        slot = int.from_bytes(raw[prefix:prefix + 8], "little")
+        require(start < slot < ceiling and (slots or slot == end), "unexpected ancestor slot")
+        parent = "0x" + raw[prefix + 16:prefix + 48].hex()
+        require(parent != expected, "self-linked ancestor")
+        (folder / f"{slot}.ssz").write_bytes(raw)
+        slots.append(slot)
+        expected, ceiling = parent, slot
+    require(slots, "no child block available")
+    return slots[::-1]
+
+
 def capture(args, folder):
     config = args.config.read_bytes()
     require(sha256(config).hexdigest() == CONFIG_SHA, "wrong Orb config")
@@ -74,9 +96,12 @@ def capture(args, folder):
     vote_head, state_root = header(args.slot, "vote.json")
 
     def ssz(route, name, missed=False):
-        if args.from_capture is None:
+        if name == "state.ssz" and args.state_ssz is not None:
+            file = args.state_ssz
+        elif args.from_capture is None:
             return get(route, binary=True, missed=missed)
-        file = args.from_capture / name
+        else:
+            file = args.from_capture / name
         if missed and not file.exists():
             return None
         require(file.is_file() and 0 < file.stat().st_size <= 64 << 20, f"bad saved SSZ {name}")
@@ -90,9 +115,14 @@ def capture(args, folder):
 
     with ThreadPoolExecutor(4) as pool:
         state = pool.submit(ssz, f"v2/debug/beacon/states/{args.slot}", "state.ssz")
-        slots = [s for s in pool.map(block, range(args.slot + 1, args.through + 1)) if s]
-        require(slots, "no child block available")
-        tip, _ = header(slots[-1], "tip.json")
+        if args.by_root and args.from_capture is None:
+            tip, _ = header(args.through, "tip.json")
+            slots = by_root(folder, vote_head, tip, args.slot, args.through)
+        else:
+            slots = [s for s in pool.map(block, range(args.slot + 1, args.through + 1)) if s]
+            require(slots, "no child block available")
+            require(not args.by_root or slots[-1] == args.through, "missing saved branch tip")
+            tip, _ = header(slots[-1], "tip.json")
         (folder / "state.ssz").write_bytes(state.result())
     # If a provider hid an intermediate block, parent linkage fails in C++.
     argv = ["config.yaml", "state.ssz", state_root, str(args.index), str(args.slot),
@@ -115,8 +145,13 @@ def main():
     parser.add_argument("--slot", type=int, required=True, help="slot of the signed vote")
     parser.add_argument("--through", type=int, required=True, help="last child slot to request")
     parser.add_argument("--out", required=True, type=Path, help="new evidence directory")
-    parser.add_argument("--from-capture", type=Path,
-                        help="reuse saved SSZ while fetching both current canonical headers")
+    saved = parser.add_mutually_exclusive_group()
+    saved.add_argument("--from-capture", type=Path,
+                       help="reuse saved SSZ while fetching both current canonical headers")
+    saved.add_argument("--state-ssz", type=Path,
+                       help="use a saved public vote state and fetch fresh headers and child blocks")
+    parser.add_argument("--by-root", action="store_true",
+                        help="require a block at --through and follow its parent roots to the vote")
     parser.add_argument("--finalized", action="store_true", help="require finalized API headers")
     args = parser.parse_args()
     if not 0 <= args.slot < args.through < 2**64 or args.through - args.slot > 64:

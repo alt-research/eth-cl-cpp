@@ -66,7 +66,7 @@ def check_capture(binary, cache, tmp):
     tool.get = fixture
     missing = set()
     args = SimpleNamespace(binary=binary, slot=0, index=4446, through=4, finalized=True,
-                           from_capture=None,
+                           from_capture=None, by_root=False, state_ssz=None,
                            config=cache / "cl/config.yaml",
                            pubkey="0x3c8bbcbae194cd1392919529e43413f90283573ce8b0b3028e47b17817ed826c89000cb01959426a")
     folder = tmp / "evidence"
@@ -86,6 +86,53 @@ def check_capture(binary, cache, tmp):
     missing_dir.mkdir()
     rejected(lambda: tool.capture(args, missing_dir), "block does not extend")
     require(not (missing_dir / "verified.txt").exists(), "published partial result")
+    numeric = tool.get
+    seen = []
+    replacement = {}
+
+    def by_root(route, binary=False, missed=False):
+        if args.state_ssz is not None and route.startswith("v2/debug/beacon/states/"):
+            raise ValueError("refetched preserved state")
+        if not route.startswith("v2/beacon/blocks/"):
+            return numeric(route, binary, missed)
+        digest = route.rsplit("/", 1)[1]
+        require(binary and not missed and digest in (VOTED, INCLUDED, TIP), "used numeric block route")
+        seen.append(digest)
+        slot = {VOTED: 1, INCLUDED: 2, TIP: 3}[digest]
+        return replacement.get(slot, (cache / f"blocks/{slot}.ssz").read_bytes())
+
+    tool.get = by_root
+    args.by_root, args.through = True, 3
+    resolved = tmp / "resolved"
+    resolved.mkdir()
+    require(tool.capture(args, resolved) == out and seen == [TIP, INCLUDED, VOTED],
+            "by-root branch differs despite the missing numeric response")
+    args.from_capture = resolved
+    refresh = tmp / "root-refresh"
+    refresh.mkdir()
+    require(tool.capture(args, refresh) == out and len(seen) == 3, "refetched saved blocks")
+    args.from_capture = None
+    args.state_ssz = folder / "state.ssz"
+    archived = tmp / "state-only"
+    archived.mkdir()
+    require(tool.capture(args, archived) == out and len(seen) == 6, "state-only branch mismatch")
+    args.state_ssz = tmp / "truncated.ssz"
+    args.state_ssz.write_bytes(b"")
+    broken = tmp / "invalid-state"
+    broken.mkdir()
+    rejected(lambda: tool.capture(args, broken), "bad saved SSZ")
+    args.state_ssz = None
+    for label, payload, reason in (
+            ("malformed", b"bad", "block prefix"),
+            ("wrong-slot", (cache / "blocks/3.ssz").read_bytes(), "ancestor slot"),
+            ("signature", bytes(byte ^ int(i == 4) for i, byte in
+                                enumerate((cache / "blocks/2.ssz").read_bytes())), "signature")):
+        replacement[2] = payload
+        bad = tmp / ("root-" + label)
+        bad.mkdir()
+        rejected(lambda: tool.capture(args, bad), reason)
+        require(not (bad / "verified.txt").exists(), "published invalid ancestor")
+    print("By-root capture and refresh passed with missing numeric slot, 3 invalid ancestors rejected")
     for name, value, error in (("execution_optimistic", True, "optimistic"),
                                ("canonical", False, "noncanonical"),
                                ("root", INCLUDED, "header root mismatch"),
