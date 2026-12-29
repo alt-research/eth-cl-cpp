@@ -2,8 +2,10 @@
 """Exercise the keyless Orb vote probe against a saved public parent and child."""
 import json
 from pathlib import Path
+import subprocess
 import struct
 import sys
+from tempfile import TemporaryDirectory
 
 from orb_attester import changed, check_fixtures
 
@@ -83,7 +85,41 @@ def main(binary, config, source):
                        ("body offset", offset + 80), ("body", offset + 84)):
         run("changed block " + label, {"block.ssz": flipped(block, pos)})
     rejected = check_fixtures(binary, config, "probe", originals, cases, expected)
-    print(f"Orb unsigned vote probe passed, {rejected} altered fixtures rejected")
+    # Exercise real retries against the same verified, signed child. Each
+    # later reply must independently match its slot, head, source and target.
+    def reply(**fields):
+        return json.dumps({"data": {**vote, **fields}}).encode()
+
+    good = reply()
+    parent = reply(index="1", beacon_block_root=head["root"])
+    older = reply(slot=str(int(vote["slot"]) - 1))
+    wrong_epoch = reply(target={**vote["target"], "epoch": str(int(vote["target"]["epoch"]) + 1)})
+    bad_target = reply(target={**vote["target"], "root": changed(vote["target"]["root"])})
+    sequences = [
+        ([parent, good], None),
+        ([older, wrong_epoch, good], None),
+        ([reply(beacon_block_root=head["root"]), good], None),
+        ([parent, older, parent, good], "nonzero payload index"),
+        ([parent, bad_target, good], "wrong attestation target root"),
+        ([parent, b'{"data":', good], "malformed attestation JSON"),
+    ]
+    for responses, error in sequences:
+        with TemporaryDirectory() as folder:
+            path = Path(folder)
+            for name, raw in originals.items():
+                (path / name).write_bytes(raw)
+            for i, raw in enumerate(responses, 1):
+                (path / ("attestation.json" if i == 1 else f"attestation-{i}.json")).write_bytes(raw)
+            result = subprocess.run([binary, "probe", config, "--fixture", path], capture_output=True,
+                                    text=True, timeout=30)
+            if error is None:
+                ok = result.returncode == 0 and result.stdout.strip() == expected and not result.stderr
+            else:
+                ok = result.returncode == 1 and not result.stdout and error in result.stderr
+            if not ok or "Sanitizer" in result.stderr or "runtime error:" in result.stderr:
+                raise AssertionError(f"unexpected retry outcome {result}")
+    print(f"Orb unsigned vote probe passed, {rejected} altered fixtures rejected, "
+          f"{len(sequences)} retry sequences checked")
 
 
 if __name__ == "__main__":

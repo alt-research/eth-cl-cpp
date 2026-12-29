@@ -1,12 +1,40 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Compare single-validator public schedules with independent Orb duty captures."""
+"""Compare public schedules with Orb duty captures and raw Izar participation bytes."""
 import argparse
+from functools import lru_cache
 import json
 from pathlib import Path
+from struct import unpack_from
 import subprocess
 
 from orbit import require
+
+
+@lru_cache(maxsize=3)
+def participation(source):
+    state = (source / "state.ssz").read_bytes()
+    # Izar BeaconState, mainnet preset. Progressive-container gaps have
+    # no serialized bytes. The fixed prefix ends with Fork and BeaconBlockHeader.
+    prefix = 8 + 32 + 8 + (4 + 4 + 8) + (8 + 8 + 3 * 32)
+    lists = prefix + 2 * 8192 * 32  # block_roots, state_roots
+    # Three offsets for historical_roots, validators and balances, followed
+    # by the fixed randao_mixes and slashings vectors.
+    flags = lists + 3 * 4 + 65536 * 32 + 8192 * 8
+    # Two participation offsets, four justification bits and three Checkpoints.
+    scores = flags + 2 * 4 + 1 + 3 * (8 + 32)
+    require(len(state) >= scores + 4, "short Izar state")
+    slot, = unpack_from("<Q", state, 8 + 32)
+    balances, = unpack_from("<I", state, lists + 2 * 4)
+    previous, current = unpack_from("<II", state, flags)
+    inactivity, = unpack_from("<I", state, scores)
+    count = current - previous
+    require(scores < balances < previous < current < inactivity <= len(state)
+            and previous - balances == 8 * count and inactivity - current == count,
+            "Izar balances and participation lengths disagree")
+    epoch = slot // 32
+    rows = [(epoch - 1, state[previous:current])] if epoch else []
+    return slot, rows + [(epoch, state[current:inactivity])]
 
 
 def run(args):
@@ -27,6 +55,18 @@ def run(args):
         epoch = int(header["slot"]) // 32
         require(data["head_slot"] == int(header["slot"]) and data["state_root"] == header["state_root"]
                 and data["validator_index"] == int(index), "wrong head or validator")
+        slot, rows = participation(source)
+        require(slot == int(header["slot"]), "SSZ slot differs from captured header")
+        expected = []
+        for at, values in rows:
+            flags = values[int(index)]
+            expected.append(dict(epoch=at, flags=flags, timely_source=bool(flags & 1),
+                                 timely_target=bool(flags & 2), timely_head=bool(flags & 4)))
+        actual = data.get("participation")
+        # JSON booleans and integers can compare equal in Python.
+        require(actual == expected and all(type(row[k]) is type(v) for row, want in zip(actual, expected)
+                                           for k, v in want.items()),
+                f"wrong participation at slot {slot} for validator {index}: {actual} vs {expected}")
         require([x["epoch"] for x in data["epochs"]] == [epoch, epoch + 1], "wrong epochs")
         require(data["activation_time"] == 1798466460 + data["activation_epoch"] * 384,
                 "incorrect activation time")
@@ -58,7 +98,7 @@ def run(args):
     require(member["epochs"][0]["ptc"] == seats, "unexpected PTC positions")
     for bad in ("-1", "00", "1e4", "18446744073709551616", "18446744073709551615"):
         check(args.ptc, bad, reject=True)
-    print("Matched Orb attester, next-epoch, proposer and ordered PTC schedules, 5 rejections")
+    print("Matched Orb schedules, ordered PTC seats and raw SSZ participation, 5 rejections")
 
 
 if __name__ == "__main__":

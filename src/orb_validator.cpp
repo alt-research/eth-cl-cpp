@@ -255,6 +255,21 @@ void schedule(const Beacon &node, Spec s, u64 index) {
         {"slashed", v.slashed},
         {"epochs", J::array()},
     };
+    // These are flags in the checked head state. A missing flag on an
+    // active epoch can still change when more attestations are included.
+    result["participation"] = J::array();
+    auto participation = [&](u64 e, u8 flags) {
+        result["participation"].push_back({
+            {"epoch", e},
+            {"flags", flags},
+            {"timely_source", bool(flags & (1u << TIMELY_SOURCE))},
+            {"timely_target", bool(flags & (1u << TIMELY_TARGET))},
+            {"timely_head", bool(flags & (1u << TIMELY_HEAD))},
+        });
+    };
+    if (epoch)
+        participation(epoch - 1, state.previous_epoch_participation.at(index));
+    participation(epoch, state.current_epoch_participation.at(index));
     if (v.activation_epoch != FAR_FUTURE)
         result["activation_time"] = add(launch, multiply(12, step.start_of(v.activation_epoch)));
     for (auto e : {epoch, add(epoch, 1)}) {
@@ -406,19 +421,31 @@ Address address_from(const fs::path &dir) {
 Checkpoint checkpoint(const J &j) {
     return {number(j.at("epoch")), root(j.at("root"))};
 }
+// A public endpoint can still be voting on the parent while its latest
+// block endpoint already serves the child. Discard such a response before
+// accessing any signing state. Never change the chosen block to match it.
+struct StaleVote : Unavailable {
+    using Unavailable::Unavailable;
+};
 void validate_vote(Step &step, const Duty &duty, const AttestationData &data) {
     auto &state = step.state;
     auto epoch = step.epoch_of(duty.slot);
-    ensure(data.slot == duty.slot && state.slot == data.slot && data.target.epoch == epoch &&
-               data.index == 0,
-           "not a same-slot attestation");
-    ensure(data.source == state.current_justified_checkpoint && data.source.epoch <= epoch,
-           "wrong justified source");
+    ensure(state.slot == duty.slot, "wrong replay slot for duty");
+    if (data.slot != duty.slot)
+        throw StaleVote("attestation response has wrong slot");
+    if (data.target.epoch != epoch)
+        throw StaleVote("attestation response has wrong target epoch");
+    if (data.index != 0)
+        throw StaleVote("nonzero payload index for same-slot attestation");
     auto head = latest_root(step.s, state, step.state_root());
-    ensure(data.beacon_block_root == head, "attestation does not match current head");
+    if (data.beacon_block_root != head)
+        throw StaleVote("attestation does not match current head");
+    if (data.source != state.current_justified_checkpoint || data.source.epoch > epoch)
+        throw Unavailable("wrong justified source");
     auto start = step.start_of(epoch);
     auto target = start == data.slot ? head : step.block_root_at(start);
-    ensure(target == data.target.root, "wrong target root");
+    if (target != data.target.root)
+        throw Unavailable("wrong attestation target root");
     auto &cs = step.committees(epoch);
     auto members = cs.get(step.s, duty.slot, duty.committee);
     ensure(duty.count == cs.per_slot && members.size() == duty.length &&
@@ -461,28 +488,52 @@ SingleAttestation prepare_vote(Beacon node, Spec s, u64 slot, std::optional<Duty
     if (h.slot != slot || h.parent_root != chain.head)
         throw Unavailable("missing same-slot block or changed parent");
     auto child_root = hash_tree_root(s, h);
-    auto vote = std::async(std::launch::async, [&] {
-        return node.json("attestation.json",
-                         "v1/validator/attestation_data?committee_index=0&slot=" + to_string(slot));
-    });
+    const auto route = "v1/validator/attestation_data?committee_index=0&slot=" + to_string(slot);
+    auto request_vote = [&](const string &file) -> AttestationData {
+        try {
+            auto response = node.json(file, route);
+            auto &row = response.at("data");
+            return {number(row.at("slot")), number(row.at("index")), root(row.at("beacon_block_root")),
+                    checkpoint(row.at("source")), checkpoint(row.at("target"))};
+        } catch (const J::exception &) {
+            throw Unavailable("malformed attestation JSON");
+        } catch (const Invalid &) {
+            throw Unavailable("malformed attestation data");
+        }
+    };
+    auto vote = std::async(std::launch::async, request_vote, "attestation.json");
     auto block = node.get("block.ssz", "v2/beacon/blocks/" + hex(child_root), true);
     chain.apply(block, slot);
     ensure(chain.head == child_root && chain.root == h.state_root, "wrong attestation block");
-    auto response = vote.get();
-    auto &row = response.at("data");
-    AttestationData data{number(row.at("slot")), number(row.at("index")),
-                         root(row.at("beacon_block_root")), checkpoint(row.at("source")),
-                         checkpoint(row.at("target"))};
     if (!assigned) {
         const auto &cs = chain.step.committees(chain.step.current_epoch());
         auto members = cs.get(s, slot, 0);
         ensure(!members.empty(), "empty probe committee");
         assigned = Duty{slot, members.front(), 0, cs.per_slot, 0, members.size()};
     }
-    validate_vote(chain.step, *assigned, data);
-    if (live && (clock_slot() != slot || now_ms() >= node.deadline))
-        throw Unavailable("signing window elapsed");
-    return {.committee_index = assigned->committee, .attester_index = assigned->index, .data = data};
+    auto data = vote.get();
+    for (unsigned attempt = 1;; ++attempt) {
+        try {
+            validate_vote(chain.step, *assigned, data);
+        } catch (const StaleVote &) {
+            // Only refetch public, unsigned data, within the original deadline.
+            // A stale response can never advance the signing journal.
+            if (attempt >= 3)
+                throw;
+            auto file = "attestation-" + to_string(attempt + 1) + ".json";
+            if (live) {
+                if (clock_slot() != slot || remaining(node.deadline) <= 200)
+                    throw;
+                std::this_thread::sleep_for(std::chrono::milliseconds(200));
+            } else if (!fs::is_regular_file(node.fixture / file))
+                throw;
+            data = request_vote(file);
+            continue;
+        }
+        if (live && (clock_slot() != slot || now_ms() >= node.deadline))
+            throw Unavailable("signing window elapsed");
+        return {.committee_index = assigned->committee, .attester_index = assigned->index, .data = data};
+    }
 }
 // This path takes no key directory and cannot reserve a leaf, sign or publish.
 void probe(const Beacon &node, Spec s) {

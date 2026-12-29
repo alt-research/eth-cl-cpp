@@ -58,6 +58,8 @@ build/orb-validator schedule build/public-orb/config.yaml 10 --fixture build/pub
 
 Supply a registered validator index in canonical decimal. This command checks the Orb genesis, deposit network, sync status, canonical header and post-state before computing the schedule locally. It reads no keystore or journal. The JSON contains the validator public key, balance in gwei, eligibility and activation epochs, activation time in Unix seconds when known, and current and next epoch assignments. A null epoch is unscheduled. A null attestation means the validator has no assigned attestation that epoch. Each PTC seat is listed, including repeated assignments. These are predictions for a selected branch. A reorganization may change the schedule. No duties are submitted by this command.
 
+The `participation` array reports raw SSZ flags and the timely source, target and head bits for the previous and current epochs. At genesis only the current epoch exists. A zero value can still change while attestations remain eligible for inclusion. Flags alone cannot prove that a particular vote appeared in a specific block.
+
 ## Verify inclusion without a key
 
 An accepted HTTP submission does not prove inclusion. For an attestation voting for the block at its own slot, supply the public validator index, its 40-byte key and the slot. The example uses an unrelated public validator recorded on Orb.
@@ -95,6 +97,8 @@ The test setup used the [pinned offline key generator](https://github.com/jiayao
 
 `build/orb-validator run CONFIG HOME` holds the journal lock and monitors registration. Once eligible, it requests the validator's assignment and checks it locally. The client prepares its next epoch near the boundary. It votes only for a verified same-slot block, using the actual assigned committee and index. Preparation stops at six seconds into the slot. The signer durably reserves one leaf and the vote before signing. The SSZ list of one single attestation goes to the public v2 attestation pool with a deadline at slot end. An ambiguous submission consumes the reservation. It is never signed again.
 
+While preparing an unsigned vote the client can fetch attestation data at most three times if the service returns a different slot, target epoch, payload index or block root. Each retry waits 200 ms within the original six-second deadline. It keeps the verified child fixed and rechecks every field. Invalid source or target roots, malformed attestation data and exhausted retries skip the duty before any reservation. Signing and submission never retry. The [probe tests](../tests/orb_probe.py) use an optional second and third JSON reply to check recovery, rejection and the attempt bound.
+
 Routine missed slots skip the duty. Repeated failures fetching epoch data eventually stop the process, as do inconsistent identity, state or journal records. The process needs a synchronized clock and a reachable, responsive public endpoint. It provides no independent peer sync, proposal, builder, payload-timeliness committee or high-availability service. The public endpoint may refuse submissions. The tests below establish local preparation and rejection behavior. Actual inclusion requires an activated validator and an observed on-chain attestation.
 
 ## Results on December 29, 2026
@@ -105,3 +109,7 @@ Routine missed slots skip the duty. Repeated failures fetching epoch data eventu
 - The Linux x86-64 VM and macOS ARM64 rejected 47 altered duty inputs and 54 altered vote inputs on public captures. The same tests ran with AddressSanitizer and UndefinedBehaviorSanitizer on macOS.
 - [Three live unsigned probes](results/orb-live.txt) at slots 7,706, 7,708 and 7,710 finished 2.782, 2.974 and 4.898 seconds into their slots. An earlier attempt skipped a missing or changed head. The elapsed figures exclude prefetch and any signing or publication.
 - `make test` uses synthetic signing material, checks restart and duplicate-vote handling, and tests each of the 420 calldata byte positions. A loopback server also checks the signed SSZ body, fork header, empty success response, rejected submissions and redirects. It never needs a live key.
+
+## Public probe check on December 30, 2026
+
+An earlier process stopped on a rejected same-slot check before signing. The old diagnostic combined several checks, so it cannot identify the conflicting field. The corrected unsigned probe verified canonical children at slots 8,938, 8,940 and 8,942 in 4.066, 5.421 and 3.877 seconds from slot start. These measurements exclude signing and submission. The saved response sequences test retries deterministically. The public probes do not establish whether a retry occurred.
