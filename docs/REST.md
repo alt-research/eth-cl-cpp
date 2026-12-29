@@ -8,7 +8,7 @@ build/beacon-rest --config config.yaml --state-root "$TRUSTED_ROOT" \
     --block signed-block.ssz --port 5052 state.ssz
 ```
 
-Omit `--config` for mainnet. Pass `--port 0` to have the OS pick an available port. The program prints the listening URL. Stop it with Ctrl+C. The optional `--block` must be the signed block at the checkpoint's nonzero slot. The server checks the block root, state root and proposer signature. A checkpoint without the block can still serve block roots. Its signed header and block are unavailable.
+Omit `--config` for mainnet. Pass `--port 0` to have the OS pick an available port. The program prints the listening URL. Stop it with Ctrl+C. The optional `--block` must be the signed block at the checkpoint's nonzero slot. The server checks the block root, state root and proposer signature. Without a signed block or a verified archive, the checkpoint can still serve its latest block root.
 
 ```sh
 curl -fsS http://127.0.0.1:5052/eth/v1/beacon/states/head/root
@@ -42,7 +42,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/validator/duties/attester/{epoch}` | POST decimal validator index strings for current or next epoch duties in slot, committee and position order. |
 | `v1/validator/duties/sync/{epoch}` | POST decimal validator index strings for all positions assigned to each participating validator in the current or following sync period. |
 | `v1/validator/duties/ptc/{epoch}` | POST unique validator index strings for payload timeliness duties in the previous, current or next epoch. |
-| `v1/beacon/blocks/{block_id}/root` | Root of the latest block in the checkpoint, which can precede the state slot after skipped slots. |
+| `v1/beacon/blocks/{block_id}/root` | Latest block root or a verified historical block root. The latest block can precede the state slot after skipped slots. |
 | `v1/beacon/headers`, `v1/beacon/headers/{block_id}` | Verified signed header. Query the collection by `slot` and `parent_root`. |
 | `v2/beacon/blocks/{block_id}` | Full signed block in JSON or SSZ. With no `Accept` header the server retains its SSZ default. |
 | `v2/beacon/blocks/{block_id}/attestations` | All included attestations in block order, as versioned JSON or the SSZ list. |
@@ -53,11 +53,11 @@ Identifiers accept `head`, the exact slot or the matching 32-byte root. The alia
 
 ## Signed block and included attestations
 
-Supply `--block` for the [full block](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/blocks/block.v2.yaml), included attestations and blinded block routes. Without the signed block they return 404. The JSON envelope includes `version`, `execution_optimistic`, `finalized` and `data`. JSON and SSZ both return the fork in `Eth-Consensus-Version`.
+Supply `--block` or a verified archive for the [full block](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/blocks/block.v2.yaml), included attestations and blinded block routes. Without the signed block they return 404. The JSON envelope includes `version`, `execution_optimistic`, `finalized` and `data`. JSON and SSZ both return the fork in `Eth-Consensus-Version`.
 
 The pinned [block attestations API](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/blocks/attestations.v2.yaml) defines v2 JSON. This server additionally accepts `application/octet-stream` and returns the exact SSZ list contained in the block. An empty list yields zero bytes. Bitlists retain their SSZ delimiters. From Electra each attestation includes `committee_bits`. On Izar the `pq_signatures` array carries the individual signatures.
 
-The deprecated [blinded block route](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/blocks/blinded_block.yaml) returns the original block on Phase 0 and Altair. From Bellatrix through Fulu the server replaces the execution payload with its header and checks the resulting block root against the signed block before listening.
+The deprecated [blinded block route](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/blocks/blinded_block.yaml) returns the original block on Phase 0 and Altair. From Bellatrix through Fulu the server replaces the execution payload with its header and checks the resulting block root against the signed block.
 
 ```sh
 curl -fsS -H 'Accept: application/json' http://127.0.0.1:5052/eth/v2/beacon/blocks/head
@@ -65,6 +65,31 @@ curl -fsS http://127.0.0.1:5052/eth/v2/beacon/blocks/head/attestations
 curl -fsS -H 'Accept: application/octet-stream' \
     http://127.0.0.1:5052/eth/v2/beacon/blocks/head/attestations -o attestations.ssz
 ```
+
+## Verified block history
+
+To serve earlier blocks, select a single branch from a [local archive](ARCHIVE.md). Pass each published range directory under `ranges/` as a separate `--archive-range` in chronological order. Obtain the initial state root, terminal block root and checkpoint state root independently. The terminal block must be the checkpoint's latest block.
+
+```sh
+build/beacon-rest --config config.yaml --port 5052 \
+    --state-root "$CHECKPOINT_STATE_ROOT" \
+    --archive-state initial.ssz --archive-state-root "$INITIAL_STATE_ROOT" \
+    --archive-head-root "$TERMINAL_BLOCK_ROOT" \
+    --archive-range "$FIRST_RANGE" --archive-range "$SECOND_RANGE" checkpoint.ssz
+```
+
+Before listening, the server checks both states' genesis information and replays the branch with the [archive responder](ARCHIVE-REQ.md). It verifies parent links, signatures, state roots, supplied envelopes, execution block hashes and range boundaries. A missing range, conflicting root or invalid object aborts startup. Replay does not establish execution validity, fork choice or data availability. The server keeps the same execution optimism rules even if a manifest records an Engine check.
+
+The block, root, header, attestation and blinded block routes now accept slots and roots from the selected branch. `finalized` resolves when the checkpoint's finalized block is present. A query by `parent_root` finds the next actual child across missed slots. For a missed slot, a single-block request returns 404 and the header collection returns an empty list. The initial state supplies no signed block of its own. State, debug and validator routes continue to use only the current checkpoint.
+
+```sh
+curl -fsS http://127.0.0.1:5052/eth/v1/beacon/headers/finalized
+curl -fsS "http://127.0.0.1:5052/eth/v1/beacon/headers?parent_root=$PARENT_ROOT"
+curl -fsS -H 'Accept: application/octet-stream' \
+    http://127.0.0.1:5052/eth/v2/beacon/blocks/15 -o block-15.ssz
+```
+
+Keep the archive under trusted local control. The server retains a path and digest for each verified file and checks each archived block read against its digest. A removed or changed file returns 503. With `--block`, the independently verified head is served from memory. The head root always comes from the checkpoint.
 
 ## Validator records, balances and identities
 
@@ -171,4 +196,4 @@ python3 -B tests/rest.py build CAPTURE build/public-orb --refs ../eth-cl-refs
 
 Optionally append `--pending-7816 PATH` with the uncompressed Orb slot 7,816 state and the public Orb snapshot directory above. The test pins its state root, checks both Izar lookup encodings and verifies that the two deposit records encoded from JSON match the SSZ response and the corresponding bytes in the input state. If the signed block `7816.ssz` sits beside the state, the test also verifies its proposer signature and compares the included Izar attestations in JSON and SSZ against the raw block. No key files are needed.
 
-Use `--orb-ptc DIR` and `--orb-next DIR` with the public captures from `tests/orb_ptc.py` and `tests/orb_next.py` to compare ordered seats, duties, committee members and dependent roots. These options are independent of the optional primary Orb snapshot. Add `--replay-fork` with `BUILD/beacon` available to replay the first 16 Fulu-to-Gloas blocks and verify the activation epoch's PTC dependent root. With `--refs`, the replay option also reconstructs the intermediate state of every fork’s two-block attestation fixture and checks that its signed child commits to the same block root. All tests use local snapshots and loopback requests.
+Use `--orb-ptc DIR` and `--orb-next DIR` with the public captures from `tests/orb_ptc.py` and `tests/orb_next.py` to compare ordered seats, duties, committee members and dependent roots. These options are independent of the optional primary Orb snapshot. Add `--replay-fork` with `BUILD/beacon` available to verify the activation epoch's PTC dependent root and replay 39 Fulu-to-Gloas blocks in two ranges. This tests cross-fork responses, finality, invalid anchors, corrupt files and changes after startup. Add `--archive-orb DIR` with the public Orb cache containing `cl/config.yaml`, `cl/genesis.ssz`, `blocks/` and `envelopes/` to replay through slot 23 and verify lookups across missed slot 22. With `--refs`, the replay option also reconstructs the intermediate state of every fork’s two-block attestation fixture and checks that its signed child commits to the same block root. All tests use local snapshots and loopback requests.

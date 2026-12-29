@@ -26,6 +26,27 @@ class ArchiveResponder {
   public:
     ArchiveResponder(Spec, BeaconState, const Root &trusted_state, const Root &selected_head,
                      std::span<const fs::path> ranges);
+    // The selected canonical branch can skip slots. A parent lookup asks
+    // for the first actual child, including the child of the unsigned anchor.
+    std::optional<u64> block_slot(const Root &root, bool child = false) const {
+        const auto it = roots.find(root);
+        if (it == roots.end())
+            return {};
+        if (!child)
+            return it->second;
+        const auto next = slots.upper_bound(it->second);
+        if (next == slots.end())
+            return {};
+        return next->first;
+    }
+    // Never expose manifest paths to readers. Authenticate every read against
+    // the digest recorded during replay, including after a file is replaced.
+    std::optional<Buffer> block_at(u64 slot) const {
+        const auto it = slots.find(slot);
+        if (it == slots.end() || it->second.block.path.empty())
+            return {};
+        return it->second.block.load(network.max_payload_size);
+    }
     // A complete negotiated request. The callback consumes one complete
     // response chunk synchronously. Abort the stream on any exception.
     void respond(rpc::Protocol, View, const std::function<void(View)> &send) const;

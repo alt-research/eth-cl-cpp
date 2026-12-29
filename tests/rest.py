@@ -22,6 +22,7 @@ parser.add_argument("--pending-7816", type=pathlib.Path, help="raw public Orb st
 parser.add_argument("--orb-ptc", type=pathlib.Path, help="public Orb snapshot with PTC and duties")
 parser.add_argument("--orb-next", type=pathlib.Path, help="public Orb snapshot with next-epoch committees and duties")
 parser.add_argument("--replay-fork", action="store_true", help="use BUILD/beacon to replay to the Gloas fork")
+parser.add_argument("--archive-orb", type=pathlib.Path, help="Orb genesis and public blocks through slot 23")
 args = parser.parse_args()
 if args.pending_7816 and not args.orb:
     parser.error("--pending-7816 requires the Orb snapshot directory for config.yaml")
@@ -912,6 +913,117 @@ if args.replay_fork:
         with serve("--state-root", root, path) as port:
             ptc_window(path.read_bytes(), 16, 2)
 print("Beacon REST Fulu and Gloas checkpoint tests passed")
+
+def replay_archive(directory, cfg, initial, output, envelopes, blocks):
+    subprocess.run([build / "beacon", "blocks", "--quiet", "--threads", "2", "--config", cfg,
+                    "--archive-dir", directory / "archive", "--payload-dir", envelopes, "--out", output,
+                    initial, *blocks], check=True, stdout=subprocess.PIPE, timeout=30)
+
+
+def archived_block(slot, raw, fork, is_final):
+    item = data(f"beacon/headers/{slot}")
+    h = item["header"]["message"]
+    assert h["slot"] == str(slot) and item["canonical"]
+    root = header_root(h)
+    assert item["root"] == root and data("beacon/headers/" + root) == item
+    signature = "pq_signature" if fork == "izar" else "signature"
+    assert item["header"][signature] == hexstr(raw[4:int.from_bytes(raw[:4], "little")])
+    assert data(f"beacon/headers?slot={slot}&parent_root=" + h["parent_root"]) == [item]
+    assert data("beacon/headers?parent_root=" + h["parent_root"]) == [item]
+    assert data(f"beacon/headers?slot={slot}&parent_root=" + zero) == []
+    assert data("beacon/blocks/" + root + "/root") == {"root": root}
+    route = f"v2/beacon/blocks/{slot}"
+    assert request("v2/beacon/blocks/" + root)[0] == raw
+    assert request(route, Accept=binary_type)[0] == raw
+    assert int(request(route, method="HEAD")[1]["Content-Length"]) == len(raw)
+    full, headers = request(route, Accept="application/json")
+    assert headers["Eth-Consensus-Version"] == full["version"] == fork
+    assert full["execution_optimistic"] is True and full["finalized"] is is_final
+    body = full["data"]["message"]["body"]
+    votes = request(route + "/attestations")[0]
+    assert votes == {**full, "data": body["attestations"]}
+    request(route, 406, Accept="text/plain")
+    return item
+
+
+if args.replay_fork:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        middle, end = root / "middle.ssz", root / "end.ssz"
+        blocks = [capture / f"blocks/{i:08}.ssz" for i in range(1, 40)]
+        replay_archive(root, config, start, middle, capture / "envelopes", blocks[:15])
+        replay_archive(root, config, middle, end, capture / "envelopes", blocks[15:])
+        assert end.read_bytes() == before.read_bytes()
+        first, second = sorted((root / "archive/ranges").iterdir())
+        prefix = ["--state-root", state_root, "--archive-state", start,
+                  "--archive-state-root", genesis_root, "--archive-head-root", head]
+        ranges = ["--archive-range", first, "--archive-range", second]
+        reject(*prefix, before)
+        reject(*prefix[:-1], zero, *ranges, before)
+        reject(*prefix[:5], zero, *prefix[6:], *ranges, before)
+        reject(*prefix, "--archive-range", second, "--archive-range", first, before)
+        reject(*prefix, "--archive-range", first, before)
+        cached = first / "blocks" / f"{15:020}.ssz"
+        with serve(*prefix, *ranges, before) as port:
+            block_checks("gloas", signed.read_bytes())
+            for i in (1, 15, 16, 17, 38, 39):
+                archived_block(i, blocks[i - 1].read_bytes(), "fulu" if i < 16 else "gloas", i <= 16)
+            assert data("beacon/headers/finalized") == data("beacon/headers/16")
+            assert data("beacon/blocks/finalized/root") == {"root": finalized}
+            assert data("beacon/headers?slot=40") == []
+            request("v1/beacon/headers/40", 404)
+            request("v1/beacon/headers/0", 404)
+            request("v1/beacon/states/finalized/root", 404)
+            request("v2/debug/beacon/states/15", 404)
+            masked = data("beacon/blinded_blocks/15")["message"]["body"]
+            assert "execution_payload_header" in masked and "execution_payload" not in masked
+            request("v1/beacon/blinded_blocks/16", 404)
+            with concurrent.futures.ThreadPoolExecutor(6) as clients:
+                results = clients.map(data, ["beacon/headers/16"] * 12)
+                assert all(h["root"] == finalized for h in results)
+            raw = cached.read_bytes()
+            cached.write_bytes(raw[:4] + bytes([raw[4] ^ 1]) + raw[5:])
+            request("v2/beacon/blocks/15", 503)
+            request("v1/beacon/headers/15", 503)
+            request("v1/beacon/blocks/15/root", 503)
+            cached.write_bytes(raw)
+            assert request("v2/beacon/blocks/15")[0] == raw
+        for file in (cached, second / "envelopes/16.ssz", first / "manifest.tsv"):
+            raw = file.read_bytes()
+            file.write_bytes(raw[:4] + bytes([raw[4] ^ 1]) + raw[5:])
+            reject(*prefix, *ranges, before)
+            file.write_bytes(raw)
+        cached.unlink()
+        cached.symlink_to(blocks[14].resolve())
+        reject(*prefix, *ranges, before)
+    print("Beacon REST verified multi-range Fulu and Gloas history tests passed")
+
+if args.archive_orb:
+    source = args.archive_orb
+    cfg = source / "cl/config.yaml"
+    initial = source / "cl/genesis.ssz"
+    base = [server, "--port", "0", "--config", cfg]
+    with tempfile.TemporaryDirectory() as tmp:
+        root = pathlib.Path(tmp)
+        end = root / "end.ssz"
+        blocks = [source / f"blocks/{i}.ssz" for i in (*range(1, 22), 23)]
+        replay_archive(root, cfg, initial, end, source / "envelopes", blocks)
+        (directory,) = (root / "archive/ranges").iterdir()
+        with serve("--state-root", "0x91e992fbbce318cafeafb312d7438702f1729c6fa45bdf5fe76a25d220c7a73c",
+                   "--archive-state", initial,
+                   "--archive-state-root", "0xa038524f38d56a06b648f04de301ab7cecb7ec4f6b678cb6400021dda502e9d8",
+                   "--archive-head-root", "0x3b7a984797e8ddf3960c80335a5e7e9eaafe65b73ace9c0964bf94d02a9e205c",
+                   "--archive-range", directory, end) as port:
+            parent = archived_block(21, blocks[-2].read_bytes(), "izar", False)
+            child = archived_block(23, blocks[-1].read_bytes(), "izar", False)
+            assert child == data("beacon/headers/head")
+            assert data("beacon/headers?parent_root=" + parent["root"]) == [child]
+            assert data("beacon/headers?slot=22") == []
+            assert data("beacon/headers?slot=22&parent_root=" + parent["root"]) == []
+            for route in ("v1/beacon/headers/22", "v1/beacon/blocks/22/root",
+                          "v2/beacon/blocks/22", "v2/beacon/blocks/22/attestations"):
+                request(route, 404)
+    print("Beacon REST verified Orb history and missed-slot tests passed")
 
 if orb:
     def fixture(name):

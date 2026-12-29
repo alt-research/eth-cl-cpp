@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Immutable, root-pinned checkpoint view. No remote access to the filesystem.
+#include "cl/archive_req.hpp"
 #include "cl/builder.hpp"
 #include "cl/node.hpp"
 #include <json.hpp>
@@ -311,7 +312,11 @@ struct RegistryFilters {
     }
 };
 
+enum class BlockPart { Full, Blinded, Attestations, Root, Header, Headers };
+
 struct Snapshot {
+    std::optional<ArchiveResponder> archive;
+    std::optional<u64> finalized_slot;
     Spec spec;
     Validators validators;
     mutable Shared key_index;
@@ -324,7 +329,7 @@ struct Snapshot {
     string block_json, attestations_json, blinded_json;
     decltype(BeaconState::randao_mixes) mixes;
     Buffer state_bytes, block_bytes, deposit_bytes, partial_withdrawal_bytes, consolidation_bytes;
-    Root state_root, block_root;
+    Root state_root, block_root, genesis_validators_root;
     BeaconBlockHeader header;
     u64 slot, genesis_time;
     Checkpoint finalized, justified;
@@ -361,6 +366,7 @@ struct Snapshot {
         }
         block_root = hash_tree_root(spec, header);
         genesis_time = state.genesis_time;
+        genesis_validators_root = state.genesis_validators_root;
         finalized = state.finalized_checkpoint;
         justified = state.current_justified_checkpoint;
         genesis = {{"genesis_time", to_string(genesis_time)},
@@ -394,6 +400,25 @@ struct Snapshot {
             builder_withdrawal_bytes = encode(spec, state.builder_pending_withdrawals);
         }
         mixes = std::move(state.randao_mixes);
+    }
+    void open_archive(const fs::path &path, const Root &trusted, const Root &terminal,
+                      std::span<const fs::path> ranges) {
+        ensure(terminal == block_root, "archive head differs from checkpoint");
+        auto network = spec;
+        auto initial = load_state(network, read_file(path));
+        ensure(initial.genesis_time == genesis_time &&
+                   initial.genesis_validators_root == genesis_validators_root,
+               "archive genesis differs from checkpoint");
+        const auto anchor = initial.slot;
+        archive.emplace(network, std::move(initial), trusted, terminal, ranges);
+        ensure(archive->block_slot(terminal) == header.slot, "archive terminal slot mismatch");
+        // An anchor may be a state advanced past its last block by skipped slots.
+        // It contributes no signed block to the history.
+        if (auto resolved = archive->block_slot(finalized.root); resolved && *resolved > anchor) {
+            ensure(*resolved <= multiply(finalized.epoch, spec.slots_per_epoch),
+                   "archive finality outside checkpoint epoch");
+            finalized_slot = *resolved;
+        }
     }
     string public_key(const Validator &v) const {
         return spec.has(Fork::Izar) ? hex(v.pq().pq_pubkey) : hex(v.pubkey);
@@ -652,12 +677,36 @@ struct Snapshot {
                                  {"source", checkpoint(data.source)},
                                  {"target", checkpoint(data.target)}}}});
     }
-    string block_response(Json data) const {
-        Json answer = {{"version", names[usize(spec.fork)]},
-                       {"execution_optimistic", optimistic},
-                       {"finalized", at_checkpoint(finalized, false)}};
+    static string block_response(const Spec &network, bool execution_optimistic, bool is_final,
+                                 Json data) {
+        Json answer = {{"version", names[usize(network.fork)]},
+                       {"execution_optimistic", execution_optimistic},
+                       {"finalized", is_final}};
         answer["data"] = std::move(data);
         return answer.dump();
+    }
+    static Json signed_header(const Spec &network, const BeaconBlockHeader &message,
+                              const SignedBeaconBlock &block, const Root &root) {
+        SignedBeaconBlockHeader signed_value{message, block.signature, block.pq_signature};
+        return {{"root", hex(root)},
+                {"canonical", true},
+                {"header", BlockJson(network).field(signed_value)}};
+    }
+    static builder::SignedBlindedBeaconBlock blind(const Spec &network, SignedBeaconBlock &&block,
+                                                   const Root &root) {
+        // Only swap the execution payload. The proposer signed the original root.
+        builder::SignedBlindedBeaconBlock blinded;
+        auto &b = block.message;
+        blinded.signature = block.signature;
+        blinded.message = {.slot = b.slot,
+                           .proposer_index = b.proposer_index,
+                           .parent_root = b.parent_root,
+                           .state_root = b.state_root,
+                           .body = {.consensus = std::move(b.body)}};
+        auto &body = blinded.message.body;
+        body.execution_payload_header = execution_header(network, body.consensus.execution_payload);
+        ensure(hash_tree_root(network, blinded.message) == root, "blinded block root mismatch");
+        return blinded;
     }
     void load_block(BeaconState &state, const fs::path &block_path) {
         ensure(header.slot == slot && slot != 0,
@@ -671,39 +720,17 @@ struct Snapshot {
         Step step(spec, state, cache);
         step.expect_block_signature(block);
         step.settle();
-        Json message = {{"slot", to_string(header.slot)},
-                        {"proposer_index", to_string(header.proposer_index)},
-                        {"parent_root", hex(header.parent_root)},
-                        {"state_root", hex(header.state_root)},
-                        {"body_root", hex(header.body_root)}};
-        Json signed_header = {{"message", message}};
-        if (spec.has(Fork::Izar))
-            signed_header["pq_signature"] = hex(block.pq_signature);
-        else
-            signed_header["signature"] = hex(block.signature);
-        header_data = {{"root", hex(block_root)}, {"canonical", true}, {"header", signed_header}};
-
+        header_data = signed_header(spec, header, block, block_root);
         const auto &votes = block.message.body.attestations;
         attestation_bytes = encode(spec, votes);
         BlockJson json(spec);
-        attestations_json = block_response(json.field(votes));
-        block_json = block_response(json.field(block));
+        const auto is_final = at_checkpoint(finalized, false);
+        attestations_json = block_response(spec, optimistic, is_final, json.field(votes));
+        block_json = block_response(spec, optimistic, is_final, json.field(block));
         if (spec.has(Fork::Bellatrix) && !spec.has(Fork::Gloas)) {
-            // Swap only the execution payload for the matching header. Its root
-            // must be identical so the original proposer signature remains valid.
-            builder::SignedBlindedBeaconBlock blinded;
-            auto &b = block.message;
-            blinded.signature = block.signature;
-            blinded.message = {.slot = b.slot,
-                               .proposer_index = b.proposer_index,
-                               .parent_root = b.parent_root,
-                               .state_root = b.state_root,
-                               .body = {.consensus = std::move(b.body)}};
-            auto &body = blinded.message.body;
-            body.execution_payload_header = execution_header(spec, body.consensus.execution_payload);
-            ensure(hash_tree_root(spec, blinded.message) == block_root, "blinded block root mismatch");
+            auto blinded = blind(spec, std::move(block), block_root);
             blinded_bytes = encode(spec, blinded);
-            blinded_json = block_response(json.field(blinded));
+            blinded_json = block_response(spec, optimistic, is_final, json.field(blinded));
         }
     }
 
@@ -1112,6 +1139,122 @@ struct Snapshot {
             return Response::error(406, "Request application/json or application/octet-stream");
         return result;
     }
+    std::optional<u64> block_slot(string_view id) const {
+        if (matches(id, false))
+            return header.slot;
+        if (!archive || id == "genesis")
+            return {};
+        if (id == "finalized")
+            return finalized_slot;
+        if (id.starts_with("0x"))
+            return archive->block_slot(parse_root(id));
+        return decimal(id);
+    }
+    Response block_resource(const Request &req, std::optional<u64> selected, BlockPart part,
+                            std::optional<Root> parent = {}) const {
+        const auto unavailable = [&]() {
+            if (part == BlockPart::Headers)
+                return view(Json::array(), false);
+            return Response::error(404, "Block unavailable");
+        };
+        if (part != BlockPart::Headers)
+            ensure(req.query.empty(), "unexpected block query");
+        if (!selected)
+            return unavailable();
+        if (*selected == header.slot) {
+            if (parent && *parent != header.parent_root)
+                return unavailable();
+            if (part == BlockPart::Root)
+                return view({{"root", hex(block_root)}}, false);
+            if (!block_bytes.empty()) {
+                switch (part) {
+                case BlockPart::Full:
+                    return block_view(req, block_bytes, block_json, true);
+                case BlockPart::Blinded:
+                    if (spec.has(Fork::Gloas))
+                        return unavailable();
+                    if (!spec.has(Fork::Bellatrix))
+                        return block_view(req, block_bytes, block_json);
+                    return block_view(req, blinded_bytes, blinded_json);
+                case BlockPart::Attestations:
+                    return block_view(req, attestation_bytes, attestations_json);
+                case BlockPart::Header:
+                    return view(header_data, false);
+                case BlockPart::Headers:
+                    return view(Json::array({header_data}), false);
+                case BlockPart::Root:
+                    break;
+                }
+            }
+        }
+        if (!archive)
+            return unavailable();
+        std::optional<Buffer> raw;
+        try {
+            raw = archive->block_at(*selected);
+        } catch (const std::exception &) {
+            // A previously verified archive file was removed, replaced or modified.
+            return Response::error(503, "Verified archive block unavailable");
+        }
+        if (!raw)
+            return unavailable();
+        const auto network = spec.at(spec.fork_at(*selected / spec.slots_per_epoch));
+        if (part == BlockPart::Blinded && network.has(Fork::Gloas))
+            return unavailable();
+        Response result;
+        result.version = names[usize(network.fork)];
+        auto as_binary = [&](View data) {
+            result.octet_stream = true;
+            if (!data.empty())
+                result.body.assign(reinterpret_cast<const char *>(data.data()), data.size());
+        };
+        const auto weight = req.quality("application/json");
+        const bool binary = (part == BlockPart::Full && req.accept.empty()) ||
+                            req.quality("application/octet-stream") > weight;
+        if (binary && part == BlockPart::Full) {
+            as_binary(*raw);
+            return result;
+        }
+        auto block = decode<SignedBeaconBlock>(network, *raw);
+        const auto &message = block.message;
+        if (parent && *parent != message.parent_root)
+            return unavailable();
+        // A manifest's Engine marker is not execution validation by this server.
+        const bool execution_optimistic =
+            network.has(Fork::Capella) ||
+            (network.has(Fork::Bellatrix) &&
+             message.body.execution_payload != zero<ExecutionPayload>(network));
+        const bool is_final = finalized_slot && *selected <= *finalized_slot;
+        if (part == BlockPart::Root || part == BlockPart::Header || part == BlockPart::Headers) {
+            const BeaconBlockHeader h{message.slot, message.proposer_index, message.parent_root,
+                                      message.state_root, hash_tree_root(network, message.body)};
+            const auto root = hash_tree_root(network, h);
+            Json data = part == BlockPart::Root ? Json{{"root", hex(root)}}
+                                                : signed_header(network, h, block, root);
+            if (part == BlockPart::Headers)
+                data = Json::array({std::move(data)});
+            return Response::json({{"data", std::move(data)},
+                                   {"execution_optimistic", execution_optimistic},
+                                   {"finalized", is_final}});
+        }
+        if (!binary && !weight)
+            return Response::error(406, "Request application/json or application/octet-stream");
+        auto render = [&](const auto &value) {
+            if (binary)
+                as_binary(encode(network, value));
+            else
+                result.body = block_response(network, execution_optimistic, is_final,
+                                             BlockJson(network).field(value));
+        };
+        if (part == BlockPart::Attestations)
+            render(message.body.attestations);
+        else if (part == BlockPart::Blinded && network.has(Fork::Bellatrix)) {
+            const auto root = hash_tree_root(network, message);
+            render(blind(network, std::move(block), root));
+        } else
+            render(block);
+        return result;
+    }
     Response binary(const Request &req, const Buffer &bytes) const {
         if (!req.accepts("application/octet-stream"))
             return Response::error(406, "Request application/octet-stream");
@@ -1149,19 +1292,12 @@ struct Snapshot {
             const bool votes = path.ends_with(suffix);
             if (votes)
                 path.remove_suffix(suffix.size());
-            if (!matches(path, false))
-                return Response::error(404, "Block unavailable");
-            if (votes)
-                return block_view(req, attestation_bytes, attestations_json);
-            return block_view(req, block_bytes, block_json, true);
+            return block_resource(req, block_slot(path),
+                                  votes ? BlockPart::Attestations : BlockPart::Full);
         }
         if (path.starts_with("/eth/v1/beacon/blinded_blocks/")) {
             path.remove_prefix(string_view("/eth/v1/beacon/blinded_blocks/").size());
-            if (!matches(path, false) || spec.has(Fork::Gloas))
-                return Response::error(404, "Blinded block unavailable");
-            if (!spec.has(Fork::Bellatrix))
-                return block_view(req, block_bytes, block_json);
-            return block_view(req, blinded_bytes, blinded_json);
+            return block_resource(req, block_slot(path), BlockPart::Blinded);
         }
         if (path.starts_with(states_route)) {
             path.remove_prefix(states_route.size());
@@ -1261,32 +1397,32 @@ struct Snapshot {
             return Response::json({{"data", genesis}});
         if (path.starts_with("/eth/v1/beacon/blocks/")) {
             path.remove_prefix(string_view("/eth/v1/beacon/blocks/").size());
-            if (matches(split(path, "/"), false) && path == "root")
-                return view({{"root", hex(block_root)}}, false);
+            auto id = split(path, "/");
+            if (path == "root")
+                return block_resource(req, block_slot(id), BlockPart::Root);
         }
         if (path.starts_with("/eth/v1/beacon/headers/")) {
             path.remove_prefix(string_view("/eth/v1/beacon/headers/").size());
-            if (matches(path, false) && !header_data.is_null())
-                return view(header_data, false);
+            return block_resource(req, block_slot(path), BlockPart::Header);
         }
         if (path == "/eth/v1/beacon/headers") {
-            bool match = !header_data.is_null(), slot_seen = false, parent_seen = false;
+            std::optional<u64> selected;
+            std::optional<Root> parent;
+            ensure(!query.ends_with('&'), "empty headers filter");
             while (!query.empty()) {
                 auto part = split(query, "&");
                 auto key = split(part, "=");
-                if (key == "slot" && !slot_seen) {
-                    slot_seen = true;
-                    match &= decimal(part) == header.slot;
-                } else if (key == "parent_root" && !parent_seen) {
-                    parent_seen = true;
-                    match &= parse_root(part) == header.parent_root;
-                } else
+                if (key == "slot" && !selected)
+                    selected = decimal(part);
+                else if (key == "parent_root" && !parent)
+                    parent = parse_root(part);
+                else
                     throw Invalid("bad headers query");
             }
-            auto data = Json::array();
-            if (match)
-                data.push_back(header_data);
-            return view(data, false);
+            if (!selected)
+                selected = parent && archive ? archive->block_slot(*parent, true)
+                                             : std::optional<u64>(header.slot);
+            return block_resource(req, selected, BlockPart::Headers, parent);
         }
         return Response::error(404, "Unavailable in checkpoint");
     }
@@ -1547,8 +1683,9 @@ void listen_local(const Snapshot &snapshot, u16 port) {
 int main(int argc, char *argv[]) {
     using namespace cl;
     try {
-        fs::path path, config, block;
-        std::optional<Root> expected;
+        fs::path path, config, block, archive_state;
+        std::optional<Root> expected, archive_root, terminal;
+        std::vector<fs::path> ranges;
         u64 port = 5052;
         for (int i = 1; i < argc; ++i) {
             string_view arg = argv[i];
@@ -1558,16 +1695,25 @@ int main(int argc, char *argv[]) {
             };
             if (arg == "--help") {
                 std::cout << "beacon-rest --state-root 0x... [--block SIGNED_BLOCK] [--config FILE] "
-                             "[--port N] STATE\n";
+                             "[--port N] [--archive-state FILE --archive-state-root HASH "
+                             "--archive-head-root HASH --archive-range DIR ...] STATE\n";
                 return 0;
             }
-            if (arg == "--config")
+            if (arg == "--archive-state" && archive_state.empty())
+                archive_state = value();
+            else if (arg == "--archive-state-root" && !archive_root)
+                archive_root = parse_root(value());
+            else if (arg == "--archive-head-root" && !terminal)
+                terminal = parse_root(value());
+            else if (arg == "--archive-range")
+                ranges.emplace_back(value());
+            else if (arg == "--config" && config.empty())
                 config = value();
-            else if (arg == "--block")
+            else if (arg == "--block" && block.empty())
                 block = value();
             else if (arg == "--port")
                 port = decimal(value());
-            else if (arg == "--state-root")
+            else if (arg == "--state-root" && !expected)
                 expected = parse_root(value());
             else {
                 ensure(!arg.starts_with("-") && path.empty(), "unknown argument");
@@ -1576,8 +1722,12 @@ int main(int argc, char *argv[]) {
         }
         ensure(!path.empty() && expected && port <= 65535, "see beacon-rest --help");
         std::signal(SIGPIPE, SIG_IGN);
-        const Snapshot snapshot(config.empty() ? Spec{} : read_network(text(config)), path, *expected,
-                                block);
+        const bool history = !archive_state.empty() || archive_root || terminal || !ranges.empty();
+        ensure(!history || (!archive_state.empty() && archive_root && terminal && !ranges.empty()),
+               "archive requires initial state, state root, head root and at least one range");
+        Snapshot snapshot(config.empty() ? Spec{} : read_network(text(config)), path, *expected, block);
+        if (history)
+            snapshot.open_archive(archive_state, *archive_root, *terminal, ranges);
         listen_local(snapshot, u16(port));
     } catch (const std::exception &e) {
         std::cerr << "beacon-rest " << e.what() << '\n';
