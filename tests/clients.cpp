@@ -179,6 +179,12 @@ void ream(const fs::path &dir, const fs::path &config) {
     Options opts;
     opts.quiet = true;
     Chain chain(s, st, opts);
+    auto grandparent =
+        load<SignedBeaconBlock>(chain.step.s, dir / "blocks/grandparent_9552074.ssz_snappy");
+    auto ancestor = load<SignedBeaconBlock>(chain.step.s, dir / "blocks/ancestor_9551968.ssz_snappy");
+    ensure(grandparent.message.slot == 9552074 && ancestor.message.slot == 9551968 &&
+               hash_tree_root(chain.step.s, grandparent.message) == chain.head,
+           "Ream ancestry");
     chain.apply(read_file(dir / "blocks/parent_9552075.ssz_snappy"), 9552075);
     ensure(encode(chain.step.s, st) == read_file(dir / "states/parent_state_9552075.ssz_snappy"),
            "Sepolia post-state mismatch");
@@ -186,6 +192,17 @@ void ream(const fs::path &dir, const fs::path &config) {
     chain.finish();
 }
 } // namespace
+void teku_benchmarks(const fs::path &);
+void teku_truncated(const fs::path &);
+void teku_transition(const fs::path &);
+void teku_genesis(const fs::path &);
+void prysm_genesis(const fs::path &);
+void caplin_block(const fs::path &);
+void caplin_roots(const fs::path &);
+void caplin_storage(const fs::path &);
+void caplin_fork(const fs::path &, bool);
+void caplin_blob(const fs::path &, const Kzg &);
+void caplin_epoch(const fs::path &);
 void preset_defaults(const fs::path &);
 void nethermind_gloas(const fs::path &);
 void nethermind_light(const fs::path &);
@@ -219,6 +236,35 @@ int main(int argc, char **argv) {
             ++failed;
         }
     };
+    auto archives = dir / "teku/eth-benchmark-tests/src";
+    test("Teku 3368 benchmark block encodings and parent links", [&] { teku_benchmarks(archives); });
+    test("Teku truncated benchmark rejected", [&] { teku_truncated(archives); });
+    test("Teku CLI blocks 8 through 10", [&] {
+        teku_transition(dir /
+                        "teku/teku/src/test/resources/tech/pegasys/teku/cli/subcommand/transition");
+    });
+    test("Teku network genesis states", [&] { teku_genesis(dir / "teku/ethereum"); });
+    test("Prysm genesis states", [&] { prysm_genesis(dir / "prysm"); });
+    test("Caplin 11 Bellatrix epoch steps", [&] { caplin_epoch(dir / "erigon/cl"); });
+    auto cl_dir = dir / "erigon/cl";
+    test("Caplin state roots and core encodings", [&] { caplin_roots(cl_dir); });
+    test("Caplin snapshots and Gnosis Deneb", [&] { caplin_storage(cl_dir); });
+    test("Caplin Capella transition and unexpected withdrawal", [&] { caplin_block(cl_dir); });
+    test("Caplin Phase0 fork graph", [&] { caplin_fork(cl_dir, false); });
+    test("Caplin Altair fork choice, vote and late sibling", [&] { caplin_fork(cl_dir, true); });
+    test("Lambda proposer SSZ", [&] {
+        auto lambda = dir / "lambda_ethereum_consensus/test/fixtures/validator/proposer";
+        Spec s(true, Fork::Electra);
+        load<BeaconState>(s, lambda / "beacon_state.ssz_snappy");
+        load<SignedBeaconBlock>(s, lambda / "empty_signed_beacon_block.ssz_snappy");
+    });
+    test("Nimbus optimistic signature slot", [&] {
+        Spec s(false, Fork::Capella);
+        auto opt = load<LightClientOptimisticUpdate>(
+            s, dir / "nimbus-eth2/beacon_chain/libnimbus_lc/test_files/optimistic_update.ssz");
+        ensure(opt.signature_slot == 6730887 && opt.attested_header.beacon.slot == 6730886,
+               "Nimbus optimistic slots");
+    });
     test("Consensus specification configs and presets",
          [&] { preset_defaults(dir / "consensus-specs"); });
     test("Ethlambda SSZ seeds and light rules", [&] { corpus_ethlambda(dir / "ethlambda"); });
@@ -327,6 +373,7 @@ int main(int argc, char **argv) {
              dir / "lighthouse/common/eth2_network_config/built_in_network_configs/sepolia/config.yaml");
     });
     Kzg kzg(".deps/c-kzg/src/trusted_setup.txt");
+    test("Caplin Deneb blob service", [&] { caplin_blob(cl_dir, kzg); });
     const auto nethermind = dir / "nethermind/src/Nethermind";
     test("Nethermind Gloas fixtures", [&] { nethermind_gloas(nethermind); });
     test("Nethermind light client and proofs", [&] { nethermind_light(nethermind); });
