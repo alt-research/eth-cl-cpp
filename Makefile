@@ -179,3 +179,4 @@ include tools/build_columns.mk
 include tools/recover_columns.mk
 include tools/get_blobs.mk
 include tools/column_responder.mk
+include tools/column_sync.mk

@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "cl/column_sync.hpp"
+#include "cl/build_columns.hpp"
+
+namespace cl {
+ColumnSyncResult sync_columns(const Spec &s, const Root &genesis, const BeaconBlock &block,
+                              const Root &root, std::span<const ColumnPeer> peers, const Kzg &kzg) {
+    using enum rpc::Protocol;
+    const auto &keys = block.body.signed_execution_payload_bid.message.blob_kzg_commitments.items();
+    check_column_block(s, block, root, keys.size());
+    ColumnSyncResult result;
+    if (keys.empty())
+        return result;
+    ensure(peers.size() <= 128 && !peers.empty() && s.max_payload_size &&
+               s.max_payload_size <= (64u << 20),
+           "invalid column sync bounds");
+    const auto needed = s.number_of_columns / 2;
+    std::vector<bool> have(s.number_of_columns);
+    std::vector<DataColumnSidecar> accepted;
+    accepted.reserve(needed);
+    // A Gloas sidecar contains a fixed index and slot, two SSZ offsets, a
+    // block root, and exactly one 2048-byte cell and 48-byte proof per blob.
+    auto bytes = 56 + keys.size() * (2048 + 48);
+    ensure(bytes <= s.max_payload_size, "column exceeds network limit");
+    const auto frame_limit = bytes + bytes / 6 + 64;
+    for (const auto &peer : peers) {
+        if (accepted.size() == needed)
+            break;
+        ensure(peer.exchange && peer.indices.size() <= s.number_of_columns, "invalid column peer");
+        DataColumnsByRootIdentifier id;
+        id.block_root = root;
+        auto requested = have;
+        for (auto index : peer.indices) {
+            ensure(index < s.number_of_columns, "invalid column peer index");
+            if (!requested[index] && id.columns.size() < needed - accepted.size()) {
+                id.columns.push_back(index);
+                requested[index] = true;
+            }
+        }
+        if (id.columns.empty())
+            continue;
+        rpc::Request request{ColumnsByRoot, rpc::Columns{std::move(id)}};
+        auto wire = request.write(s);
+        rpc::Response response(s, genesis, request);
+        std::vector<DataColumnSidecar> pending;
+        ++result.requests;
+        try {
+            peer.exchange(ColumnsByRoot, wire, [&](View packet) {
+                ensure(packet.size() <= frame_limit, "oversize column chunk");
+                result.received_bytes += packet.size();
+                auto chunk = response.read(packet);
+                auto column = std::get_if<DataColumnSidecar>(&chunk);
+                ensure(packet.empty() && column && column->slot == block.slot &&
+                           column->beacon_block_root == root && kzg.column(s, *column, keys),
+                       "invalid column response");
+                pending.push_back(std::move(*column));
+            });
+            response.finish();
+        } catch (const Invalid &) {
+            // A corrupt or interrupted response never supplies a prefix.
+            // The next peer can replace any column offered on this stream.
+            ++result.rejected;
+            continue;
+        }
+        for (auto &column : pending) {
+            have.at(column.index) = true;
+            accepted.push_back(std::move(column));
+        }
+    }
+    ensure(accepted.size() == needed, "not enough authenticated columns");
+    result.recovered = recover_columns(s, block, root, accepted, kzg);
+    return result;
+}
+} // namespace cl

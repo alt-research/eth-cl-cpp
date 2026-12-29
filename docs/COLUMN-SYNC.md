@@ -1,0 +1,31 @@
+# Recover an Orb block's blobs from verified peers
+
+`sync_columns` accepts a checked Gloas or later block, its independently verified message root, the genesis validators root, up to 128 peer exchanges and the Ethereum KZG setup. It asks each peer for missing indices by block root. The caller supplies the peers, their candidate indices and stream deadlines. The client accepts incomplete coverage from a peer, discards an entire response after a protocol error or failed proof, and stops when it has 64 distinct authenticated columns. Repeated offers cannot contribute an index twice.
+
+The [recovery code](RECOVER-COLUMNS.md) verifies the commitments and reconstructs all 128 columns. A nonempty bid with fewer than 64 authenticated columns fails. An empty bid requires no requests. The library does not implement peer selection, public gossip or a sampling policy.
+
+## Offline command
+
+```sh
+make -j4 build/column-sync
+build/column-sync CONFIG STATE STATE_ROOT BLOCK ENVELOPE KZG_SETUP \\
+  SUBSET_A.ssz SUBSET_B.ssz --expect-columns ALL.ssz --expect-blobs BLOBS.ssz \\
+  --out-blobs NEW.ssz
+```
+
+The CLI verifies the trusted starting state, signed child transition, signed envelope, execution block hash and KZG proofs. It attaches an independent [in-memory responder](COLUMN-RESPONDER.md) to each SSZ subset. The responders exchange framed SSZ-snappy requests and responses. The command makes no network calls and does not execute transactions. Each input subset contains a Beacon API SSZ list of data column sidecars. The total size of those files is capped at 64 MiB.
+
+The three trailing options are independent. The optional reference sidecars must include every index exactly once. The program reconstructs the list in the reference order and compares the entire encoding. A reference blob file is a concatenation of 131,072-byte blobs in commitment order. An output file must be new. The tool publishes it only after all requested comparisons pass.
+
+## Public Orb check
+
+```sh
+python3 -B tests/column_sync.py build/column-sync --cache ../eth-cl-refs/orb-devnet-1 \\
+  --columns build/columns-7814 --download --parent STATE_7813.ssz
+```
+
+Use a new output directory for the first capture. Omit both `--download` and `--parent` to replay locally. The public node may restrict access to historical states. With no `--parent`, the download also requests slot 7,813. The test requires its hash tree root to equal `0xb5cfe4004ba15e82d70dfc06a8d1cce6fadc122947d69df63ee9dab680c1fe8d`.
+
+The replay uses the public slot 7,814 block and payload envelope. The two SSZ lists for indices 64–95 and 96–127 came from the same Orb Beacon API. Together they reproduced all eight blobs, SHA-256 `acb6e3b5fa362f11fb5bba3f1bb03ccae2da4e21135fc501d24a23da4e4d5d8c`, and the complete independently fetched 128-column list. The test also rejects replacement of an existing output, repeated insufficient subsets, a changed proof, an incomplete reference list and a duplicate reference index.
+
+`make test-recover-columns` covers eight signed upstream gossip fixtures. Each run also exercises interrupted responses, invalid proofs, duplicate and truncated frames, empty responses, overlapping custody and recovery from two partial responders.

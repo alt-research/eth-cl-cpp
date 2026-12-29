@@ -8,6 +8,8 @@
 #include <numeric>
 
 using namespace cl;
+void exercise_column_sync(const Spec &, const Root &, const BeaconBlock &, const Root &,
+                          std::span<const DataColumnSidecar>, const Kzg &);
 namespace {
 using Columns = std::vector<DataColumnSidecar>;
 using Rows = std::vector<Kzg::Extension>;
@@ -143,6 +145,7 @@ void test(const fs::path &base, bool minimal, Fork fork, const Rows &rows, View 
             column.kzg_proofs.push_back(rows[i].proofs[j]);
         }
     }
+    exercise_column_sync(s, state.genesis_validators_root, block, root, columns, kzg);
     Columns subset;
     const usize supplied = minimal ? 64 : n == 1 ? 127 : 65;
     for (usize j = 0; j < supplied; ++j) {
@@ -193,7 +196,7 @@ int main(int argc, char **argv) {
     try {
         ensure(argc == 5, "recover-columns-test SETUP VECTORS BLOBS THREADS");
         std::string_view arg(argv[4]);
-        unsigned workers;
+        unsigned workers = 0;
         auto [end, ec] = std::from_chars(arg.begin(), arg.end(), workers);
         ensure(ec == std::errc{} && end == arg.end() && workers && workers <= 32, "wrong workers");
         set_threads(workers);
