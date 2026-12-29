@@ -162,7 +162,7 @@ include tools/izar_pool.mk
 include tools/range_sync.mk
 
 .PHONY: orb-tests
-orb-tests: $(addprefix $(BUILD)/,beacon beacon-rest orb-validator inclusion ptc-prepare archive-req-test range-sync-test izar-pool-test range-sync ptc-pool-test izar-proposal-test izar-proposal build-payload build-blob-test)
+orb-tests: $(addprefix $(BUILD)/,beacon beacon-rest orb-validator inclusion ptc-prepare archive-req-test range-sync-test izar-pool-test range-sync ptc-pool-test izar-proposal-test izar-proposal self-build-test build-payload build-blob-test)
 
 include tools/range_cli.mk
 include tools/ptc_pool.mk
@@ -170,3 +170,4 @@ include tools/build_payload.mk
 include tools/izar_proposal.mk
 include tools/build_blob.mk
 include tools/proposal_cli.mk
+include tools/self_build.mk

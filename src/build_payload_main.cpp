@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/build_payload.hpp"
 #include "cl/execution.hpp"
+#include "cl/self_build.hpp"
+#include "cl/publish.hpp"
 #include <charconv>
 #include <fstream>
 #include <iostream>
@@ -25,9 +27,13 @@ void usage() {
     std::cout << R"(build-payload --config FILE --state-root HASH --slot N --fee-recipient ADDRESS
   --target-gas-limit N --bogota-time SEC --execution-endpoint URL --execution-jwt-secret FILE
   [--parent-envelope FILE | --empty-parent] [--parent-number N --parent-gas-limit N]
-  [--safe-hash HASH] [--finalized-hash HASH] [--include TXFILE ...] [--kzg-setup FILE] STATE
+  [--safe-hash HASH] [--finalized-hash HASH] [--include TXFILE ...] [--kzg-setup FILE]
+  [--bid-out FILE [--zero-bid-recipient]] [--request-out FILE] STATE
 Requests a local unsigned build and selects the given execution parent via fork choice.
 Parent height and gas limit are required unless a checked parent envelope supplies them.
+--bid-out creates a new self-build SignedExecutionPayloadBid SSZ file only after VALID.
+--request-out creates the corresponding NewPayloadRequest SSZ file before the bid.
+--zero-bid-recipient clears the unpaid bid's address, leaving the EL recipient unchanged.
 )";
 }
 } // namespace
@@ -40,7 +46,8 @@ int main(int argc, char *argv[]) {
         Options opts;
         PayloadBuild a{};
         std::optional<Root> trusted;
-        fs::path checkpoint, config, envelope, setup;
+        fs::path checkpoint, config, envelope, setup, bid_out, request_out;
+        auto recipient = SelfBuildRecipient::Payload;
         bool empty = false;
         usize remaining = 8192;
         std::set<std::string_view> seen;
@@ -81,6 +88,12 @@ int main(int argc, char *argv[]) {
                 opts.bogota_time = number(value());
             else if (flag == "--kzg-setup")
                 setup = value();
+            else if (flag == "--bid-out")
+                bid_out = value();
+            else if (flag == "--request-out")
+                request_out = value();
+            else if (flag == "--zero-bid-recipient")
+                recipient = SelfBuildRecipient::Zero;
             else if (flag == "--include") {
                 std::ifstream file(value(), std::ios::binary | std::ios::ate);
                 auto size = file.tellg();
@@ -98,6 +111,15 @@ int main(int argc, char *argv[]) {
                    seen.contains("--fee-recipient") && a.target_gas_limit && !opts.engine.empty() &&
                    !opts.secret.empty() && opts.bogota_time,
                "see build-payload --help");
+        ensure(!bid_out.empty() || recipient == SelfBuildRecipient::Payload,
+               "--zero-bid-recipient requires --bid-out");
+        ensure(bid_out.empty() || !fs::exists(fs::symlink_status(bid_out)), "bid output already exists");
+        ensure(request_out.empty() || !fs::exists(fs::symlink_status(request_out)),
+               "request output already exists");
+        ensure(request_out.empty() || bid_out.empty() ||
+                   fs::weakly_canonical(fs::absolute(request_out)) !=
+                       fs::weakly_canonical(fs::absolute(bid_out)),
+               "request and bid outputs must be distinct");
         auto spec = read_network(text(config));
         auto state = load_state(spec, read_file(checkpoint));
         Chain chain(spec, state, opts);
@@ -124,6 +146,9 @@ int main(int argc, char *argv[]) {
             ensure(seen.contains("--parent-number") && a.parent_gas_limit,
                    "supply the execution parent height and gas limit");
         step.process_slots(a.slot);
+        std::optional<BeaconState> proposal;
+        if (!bid_out.empty() || !request_out.empty())
+            proposal.emplace(state);
         if (parent) {
             step.apply_parent_execution_payload(parent->execution_requests);
             step.settle();
@@ -139,6 +164,18 @@ int main(int argc, char *argv[]) {
         if (!setup.empty())
             kzg.emplace(setup);
         auto result = build_payload(opts, step.s, a, kzg ? &*kzg : nullptr);
+        if (proposal) {
+            auto bid = self_build_bid(step.s, std::move(*proposal), chain.head,
+                                      parent ? parent->execution_requests : ExecutionRequests{},
+                                      result.request, result.commitments, recipient);
+            if (!request_out.empty())
+                publish(request_out, encode(step.s, result.request));
+            if (!bid_out.empty()) {
+                auto root = hash_tree_root(step.s, bid);
+                publish(bid_out, encode(step.s, bid));
+                std::cout << "signed_bid_root " << hex(root) << "\n";
+            }
+        }
         auto &p = result.request.execution_payload;
         std::cout << "slot " << p.slot_number << " number " << p.block_number << " gas_limit "
                   << p.gas_limit << "\nparent_hash " << hex(p.parent_hash) << "\nblock_hash "

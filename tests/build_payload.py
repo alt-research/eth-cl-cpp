@@ -73,6 +73,19 @@ def first_transaction(path):
     return tx
 
 
+def check_bid(file, reply, recipient):
+    fields = dict(line.split() for line in reply.splitlines() if len(line.split()) == 2)
+    raw = file.read_bytes()
+    require(raw[:2268] == (2268).to_bytes(4, "little") + bytes(2264), "wrong Izar sentinel")
+    bid = raw[2268:]
+    require(len(bid) == 224 and "0x" + bid[:32].hex() == PARENT and
+            "0x" + bid[64:96].hex() == fields["block_hash"] and
+            "0x" + bid[128:148].hex() == recipient and bid[156:164] == bytes([255]) * 8 and
+            bid[172:188] == bytes(16) and "0x" + bid[192:].hex() == fields["execution_requests_root"],
+            "wrong self-build SSZ")
+    return bid
+
+
 def run(args, tmp):
     config, genesis, blocks = capture(args.cache, True)
     el_genesis = args.cache / "execution/genesis-spec.json"
@@ -99,7 +112,9 @@ def run(args, tmp):
             full = [*build, *local, "--slot", "2", "--state-root", ANCHOR, "--parent-envelope",
                     envelopes / "1.ssz", "--include", tx, account]
             try:
-                reply = subprocess.check_output(full, text=True, timeout=30)
+                bid_path, request_path = tmp / "bid.ssz", tmp / "request.ssz"
+                reply = subprocess.check_output([*full, "--bid-out", bid_path, "--request-out",
+                                                 request_path], text=True, timeout=30)
                 require("slot 2 number 2 gas_limit 200195311" in reply and
                         "transactions 1 withdrawals 0 blobs 0" in reply and "newPayloadV6 VALID" in reply,
                         "unexpected built payload")
@@ -118,6 +133,37 @@ def run(args, tmp):
                                       candidate["executionRequests"], listed],
                         "submission differs from checked candidate")
                 require(read("latest")["hash"] == PARENT, "unsigned candidate became canonical")
+                bid = check_bid(bid_path, reply, FEE)
+                require("0x" + bid[32:64].hex() == BEACON and "0x" + bid[96:128].hex() == attrs["prevRandao"]
+                        and int.from_bytes(bid[148:156], "little") == 200195311 and
+                        int.from_bytes(bid[164:172], "little") == 2, "bid differs from Engine attributes")
+                before = bid_path.read_bytes()
+                # NewPayloadRequest has three offsets and the parent beacon root.
+                # With no blobs, versioned hashes and requests start at the same byte.
+                request = request_path.read_bytes()
+                require(int.from_bytes(request[:4], "little") == 44 and request[4:8] == request[40:44]
+                        and request[8:40] == bid[32:64] and request[44:76] == bid[:32]
+                        and request[516:548] == bid[64:96] and tx.read_bytes() in request[44:],
+                        "wrong execution request SSZ")
+                common = tmp / "same.ssz"
+                for flags in (["--bid-out", bid_path], ["--zero-bid-recipient"],
+                              ["--request-out", request_path],
+                              ["--bid-out", common, "--request-out", common]):
+                    rejected = subprocess.run([*full, *flags], capture_output=True, timeout=30)
+                    require(rejected.returncode == 1 and bid_path.read_bytes() == before and
+                            request_path.read_bytes() == request and not common.exists() and
+                            len(proxy.calls) == 4, "invalid output arguments reached Engine")
+                if args.proposal:
+                    parts, block = tmp / "parts", tmp / "unsigned.ssz"
+                    subprocess.run([args.proposal, "extract", config, account, ANCHOR, blocks[1], parts],
+                                   check=True, stdout=subprocess.DEVNULL, timeout=30)
+                    proposal = subprocess.check_output(
+                        [args.proposal, "build", config, account, ANCHOR, "2", "--bid", bid_path,
+                         "--vrf", parts / "vrf.ssz", "--parent-envelope", envelopes / "1.ssz",
+                         "--out", block], text=True, timeout=30)
+                    require(before in block.read_bytes() and f"parent_root {BEACON} " in proposal,
+                            "unsigned proposal did not include the self-build bid")
+                    print("Unsigned proposal:", proposal.strip(), flush=True)
                 print(reply.strip(), flush=True)
 
                 cases = [(CAPS, lambda r: r.remove(GET)),
@@ -137,9 +183,13 @@ def run(args, tmp):
                 for method, change in cases:
                     proxy.calls.clear()
                     proxy.change = (method, change)
-                    result = subprocess.run(full, text=True, capture_output=True, timeout=30)
+                    failed, other = tmp / "failed.ssz", tmp / "bad-request.ssz"
+                    result = subprocess.run([*full, "--bid-out", failed, "--request-out", other],
+                                            text=True, capture_output=True, timeout=30)
                     require(result.returncode == 1 and proxy.calls[-1][0] == method and
-                            "newPayloadV6 VALID" not in result.stdout, "accepted invalid " + method)
+                            "newPayloadV6 VALID" not in result.stdout and not failed.exists()
+                            and not other.exists(),
+                            "accepted invalid " + method)
                 print("Rejected", len(cases), "bad capability, attribute, commitment and status replies")
             finally:
                 proxy.shutdown()
@@ -147,12 +197,15 @@ def run(args, tmp):
         later = subprocess.check_output([*replay, "--state-root", ANCHOR, "--out", second,
                                          account, blocks[1]], text=True, timeout=60)
         root = next(s.split()[1] for s in later.splitlines() if s.startswith("state_root "))
+        empty_bid = tmp / "empty.ssz"
         skipped = subprocess.check_output([*build, *engine, "--slot", "3", "--state-root", root,
+                                           "--bid-out", empty_bid, "--zero-bid-recipient",
                                            "--empty-parent", "--parent-number", "1", "--parent-gas-limit",
                                            str(int(read("latest")["gasLimit"], 16)), second],
                                           text=True, timeout=30)
         require(f"parent_hash {PARENT}\n" in skipped and "newPayloadV6 VALID" in skipped and
                 read("latest")["hash"] == PARENT, "empty variant selected wrong execution parent")
+        check_bid(empty_bid, skipped, "0x" + "00" * 20)
         print("Verified full and empty parent variants without selecting either unsigned candidate")
 
 
@@ -161,6 +214,7 @@ if __name__ == "__main__":
     parser.add_argument("beacon", type=Path)
     parser.add_argument("builder", type=Path)
     parser.add_argument("execution", type=Path)
+    parser.add_argument("--proposal", type=Path, help="also assemble an unsigned Izar proposal")
     parser.add_argument("--cache", type=Path, default=Path("build/orb-devnet-1"))
     parser.add_argument("--jobs", type=int, default=3, choices=range(1, 65))
     with tempfile.TemporaryDirectory() as folder:
