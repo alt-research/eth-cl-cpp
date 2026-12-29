@@ -30,6 +30,7 @@ class EnvelopeProbe:
         self.lock = Lock()
         self.active = self.peak = 0
         self.requested, self.submitted, self.updates = [], [], []
+        self.methods, self.payload_hashes = [], []
 
     def get(self, handler, file):
         slot = int(file.stem) if file else -1
@@ -72,8 +73,10 @@ class EnvelopeProbe:
         # manufacture Engine results or depend on the CL trace alone.
         body = handler.rfile.read(int(handler.headers["Content-Length"]))
         call = json.loads(body)
+        self.methods.append(call["method"])
         if call["method"].startswith("engine_newPayload"):
             self.submitted.append(int(call["params"][0]["slotNumber"], 16))
+            self.payload_hashes.append(call["params"][0]["blockHash"])
         if call["method"].startswith("engine_forkchoiceUpdated"):
             self.updates.append(call["params"][0]["headBlockHash"])
         conn = upstream or HTTPConnection("127.0.0.1", self.port, timeout=60)

@@ -92,6 +92,8 @@ Use `--bogota-time SECONDS` on the beacon command to require Engine V6 from an e
 
 The runner starts a disposable authenticated Engine, replays the chain, updates fork choice, restarts eth-cpp and checks every canonical execution header. The older `tests/orbit.py` compares independent replays. The separate `tests/engine_peer.py` checks JWT negotiation on the bundled development chain.
 
+The [paired column replay](docs/ORBIT.md#checking-orb-columns-from-slot-8384-through-8415) uses a Bogota-capable eth-cpp and public data from slots 8,384–8,415. Both HTTP follow and a local libp2p replay verified 1,792 sidecars. Withholding the last column list prevented the corresponding payload submission, checkpoint publication and fork-choice update. Restoring the list allowed both clients to reach the same checked state.
+
 Use `--trace-payloads` with `blocks` or `follow` to print one line per locally checked payload. The fields after `payload` are beacon slot, execution height, block hash, parent hash, execution state root, transaction count and gas used. A complete replay also needs a successful exit status.
 
 ## Test Orb duties without a key

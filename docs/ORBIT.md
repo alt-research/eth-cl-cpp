@@ -85,6 +85,60 @@ The original numeric follower stopped at [the competing signed sibling](ORB-SIBL
 
 Both [local peer modes](RANGE-SYNC.md) replayed the same eleven archives without another Engine import. They each checked 347 blocks and 346 envelopes and produced the exact 8288 state. The by-head run used 45 streams and the by-range run used 46. The archives contain 348 envelope files across the individual ranges. A restart checked the 8096 anchor a second time. The envelope at 8032 was valid at the end of one range, but the child at 8033 skipped that bid. The full replay requested neither a duplicate nor that skipped envelope. It included the 7936 anchor and the terminal envelope at 8288.
 
+### Checking Orb columns from slot 8384 through 8415
+
+The [fixture builder](../tests/range_column_capture.py) starts from the saved post-block state at 8384. Its SHA-256 must be `2b9c652c71260bbf00af19350603297cccda2ffe03e05609d25e769ef7f257cc`. The downloader follows parent roots from the pinned 8415 block, then requests signed envelopes and sidecars by root. It uses the public Orb endpoint only when given `--download` and a new fixture directory. The C++ follower then verifies the captured branch through a loopback HTTP server.
+
+```sh
+make -j4 build/beacon build/range-sync build/libp2p-peer
+config=../eth-cl-refs/orb-devnet-1/cl/config.yaml
+state=STATE_8384.ssz
+fixture=build/orb-8415
+python3 -B tests/range_column_capture.py --state "$state" --config "$config" \
+  --fixture "$fixture" --download
+python3 -B tests/range_column_capture.py --state "$state" --config "$config" \
+  --fixture "$fixture"
+```
+
+The Mac downloaded all 87 objects. Offline verification passed on macOS ARM64 and Linux x86-64. Both hosts reproduced the SSZ digest `57f52c957c52640f405295e82a681a70fbd6519af410c22d7d32e569b1fc973b` of the independently checked slot-8415 state.
+
+| Captured data | Count |
+| --- | ---: |
+| Signed child blocks, with missed slots 8397 and 8402 | 29 |
+| Signed envelopes, including the 8384 anchor | 30 |
+| Bids with blob commitments | 28 |
+| Commitments | 217 |
+| Sidecars, indices 0 through 63 | 1,792 |
+| Cells and corresponding proofs | 13,888 |
+| Uncompressed SSZ sidecar list bytes | 29,216,768 |
+
+The [paired replay](../tests/range_column_engine.py) needs the same Bogota-capable eth-cpp build used above, the [Orb execution genesis](https://github.com/ethpandaops/ethereum-devnets/blob/e6e9b85df258ad1d7903bd76199bbf8cf2eba274/networks/orb/devnet-1/config/network-config/genesis.json) and a separate, closed execution database. To recreate that seed, put the public execution blocks through height 7946 in a local eth-cpp block cache. Run the following commands in the same shell as the capture. The test works on a temporary copy of the seed for each transport.
+
+```sh
+el=../eth-c++/build/eth-cpp
+genesis=ORBIT_GENESIS.json
+mkdir -p build/orb-seed
+"$el" sync --genesis "$genesis" --cache ORB_BLOCK_CACHE \
+  --db build/orb-seed/chain.sqlite --jobs 5 --height 7946 \
+  --hash 0x880627d9443fc8ad7d3f9cb63e30505f19571b23ef2d27e7ec0fe4f3fb12b10a
+python3 -B tests/range_column_engine.py --execution "$el" --genesis "$genesis" \
+  --seed build/orb-seed/chain.sqlite --config "$config" --state "$state" --fixture "$fixture"
+```
+
+The two transports are a local Beacon API and a [loopback libp2p bridge](RANGE-CLI.md#independent-libp2p-transport-check). Each run withholds the final column list first and then retries with the complete set. The test checks the execution call order, the saved checkpoint, every archived sidecar and every canonical execution block after restarting eth-cpp. The first run exercises a late failure when earlier payloads may already be stored by the Engine. Neither transport exercises discovery or network-wide sampling.
+
+On the Mac, the isolated eth-cpp seed executed 7,946 blocks and 2,405,129 transactions from genesis. The two C++ receivers produced the same result with that seed in the release build and under AddressSanitizer and UndefinedBehaviorSanitizer. The execution binary was unchanged across runs.
+
+| Observation per transport | Missing sidecars at 8415 | Complete retry |
+| --- | ---: | ---: |
+| `engine_newPayloadV6` submissions | 29 | 30 |
+| `engine_forkchoiceUpdatedV5` calls | 0 | 1 |
+| Canonical execution head | 7,946 | 7,975 |
+| Published ranges | 0 | 1 |
+| Saved beacon state slot | 8,384 | 8,415 |
+
+Both retries saved byte-identical sorted column lists. The peer replay negotiated 33 streams, including 28 column requests. After each restart the test matched all 30 canonical hashes at heights 7946 through 7975 against the signed envelopes and the known seed. The checked payload at height 7976 still needed a child to select it. This test makes no assertion about a newer finalized execution label because the short archive lacks the older checkpoint block.
+
 ## Independent replay
 
 Build this repository and [eth-cpp at 330108f](https://github.com/jiayaoqijia/eth-cpp/tree/330108f8ceb96b09094b6ac0c923bea8e18b43d9). The second argument is the execution repo containing `build/eth-cpp` and `tools/orbit.py`.
