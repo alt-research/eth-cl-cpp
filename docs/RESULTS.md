@@ -126,6 +126,30 @@ The timer includes starting a process, fetching the header and ascending from th
 
 Run `python3 -B tests/envelope_bench.py build/beacon --cache build/peer-siblings --delay-ms 50 --pairs 5` on the saved branch to reproduce the experiment.
 
+## Signed Orb fork-choice replay
+
+The [paired benchmark](../tests/branch_bench.py) compares `beacon-forks` at `e25b2da` and `21a4fc6`. The latter shares unchanged validator registries between snapshots and reuses the most recent committee calculations. Each row shows medians from six alternating pairs after a separate warm-up pair. Both executables use four threads. Peak resident memory is the operating system’s high-water mark for the child process.
+
+| Host | Input | Wall time in ms, before → after | Speedup | Faster pairs | Peak MiB, before → after |
+| --- | --- | ---: | ---: | ---: | ---: |
+| [M3 Pro](results/branch-singles-arm64.jsonl) | 451 singles | 476.8 → 85.9 | 5.55× | 6/6 | 53.6 → 47.1 |
+| [Xeon VM](results/branch-singles-x86_64.jsonl) | 451 singles | 2,848.9 → 438.3 | 6.50× | 6/6 | 51.8 → 39.6 |
+| [M3 Pro](results/branch-blocks-arm64.jsonl) | 192 slots | 2,362.2 → 1,806.7 | 1.31× | 6/6 | 1214.3 → 484.1 |
+| [Xeon VM](results/branch-blocks-x86_64.jsonl) | 192 slots | 17,644.2 → 13,521.1 | 1.30× | 6/6 | 1193.6 → 461.0 |
+
+The first workload checks and queues 451 signed individual votes reconstructed from the public Orb capture, with two blocks, two envelopes and three observations. The second processes 177 signed blocks and 176 envelopes over 192 slots with pruning. Both builds produced byte-identical observations on each host. The trace hashes also matched across hosts.
+
+Timing includes startup, input reads, signature checks, transitions and reporting. Preparing event files and checking the output happen outside the timer. These runs assume execution validity and availability. They compare two builds of this C++ client on shared hosts. They do not measure peer sync, live duty latency, other clients or the cost of running a paired execution client.
+
+Supply the two release binaries and a [saved Orb capture](ORBIT.md).
+
+```sh
+for kind in singles blocks
+do
+  python3 -B tests/branch_bench.py "$BEFORE" "$AFTER" "$CACHE" --case "$kind" --pairs 6
+done
+```
+
 ## Replay timing
 
 For signed block replay, each pair starts two new processes in alternating order. Both clients use the same thread count, config, starting state and ordered signed blocks. The timer includes input, initial cache construction, signature and state-root checks, serialization and writing a post-state. It excludes hashing that output for comparison. The harness rejects any post-state digest mismatch. Relative throughput is reference time divided by C++ time for the same number of blocks.
