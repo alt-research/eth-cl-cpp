@@ -103,6 +103,21 @@ When you have the SSZ hash tree root of a signed Izar `SingleAttestation`, add `
 
 The capture driver saves the constraint in `args.json` and the matched root in `verified.txt`. Repeat the option when refreshing from a previous capture. Without it, the existing search matches by validator, slot and requested head. The [offline test](../tests/inclusion.py) independently computes the roots of two votes with the same attestation data and checks that swapping signatures, committees or validator indices fails.
 
+### Check an entire attestation window
+
+Use `--audit-window` to ask whether any attestation from a duty appears on the checked branch. The helper needs a block and its post-state at the duty slot. Choose a signed tip at or after the last slot of the following epoch, within 64 slots of the duty. For example, this checks a public member of committee zero at genesis.
+
+```sh
+tools/orb-inclusion.py --config build/orb-devnet-1/cl/config.yaml \
+  --slot 0 --through 63 --index 12211 --audit-window --by-root --finalized \
+  --pubkey 0x2a1b777aa0d335db8e2c15047b0c744c245a98aa7b28b067abd2ff0657f002ef211d1cb3bd0746e4 \
+  --state-ssz build/orb-devnet-1/cl/genesis.ssz --out build/window-0
+```
+
+The C++ verifier checks the public key and committee assignment at the duty slot, verifies the signed transitions through the trusted tip and checks the key again. It includes votes for other heads. Neither `--vote-head` nor `--single-root` is allowed. A complete check writes `window.txt` and exits successfully for either answer. Read `window_included true` or `window_included false` from its first line. An incomplete branch or failed validation produces an error.
+
+The example finds no included vote for position 1. The same fixture includes position 14 in block 3. A negative result applies only to this branch and duty. It cannot tell whether a validator signed or broadcast anything. The helper trusts the endpoint for canonical roots and finality and assumes execution validity and data availability.
+
 ## Test-only signing
 
 `build/orb-validator check CONFIG HOME` decrypts the provisioned test keystore, verifies deposit calldata and requires exclusive access to the matching [journals](JOURNAL.md). It reports registration, activation or a scheduled duty and exits. The C++ process reads these files under a private directory outside the checkout.
@@ -135,3 +150,16 @@ Routine missed slots skip the duty. Repeated failures fetching epoch data eventu
 ## Public probe check on December 30, 2026
 
 An earlier process stopped on a rejected same-slot check before signing. The old diagnostic combined several checks, so it cannot identify the conflicting field. The corrected unsigned probe verified canonical children at slots 8,938, 8,940 and 8,942 in 4.066, 5.421 and 3.877 seconds from slot start. These measurements exclude signing and submission. The saved response sequences test retries deterministically. The public probes do not establish whether a retry occurred.
+
+## Offline historical vote checks
+
+```sh
+build/orb-validator probe-history CONFIG SLOT POST_ROOT POST.ssz CHILD_ROOT CHILD.ssz [PARENT_ENVELOPE.ssz]
+python3 -B tests/orb_probe_history.py build/orb-validator build/beacon --config CONFIG --fixture PUBLIC_8416
+```
+
+Supply independently trusted roots for the parent post-block state and its signed direct child. The vote slot must be at or after the parent and before the child, with at most one epoch between blocks. The child's bid identifies the execution branch retrospectively. Supply the signed parent envelope exactly when the child selects its payload. The probe checks the envelope and execution block hash, replays the signed consensus transition and requires a matching signed attestation in the child. It returns JSON with the unsigned data, its SSZ root, the duty dependency and the matching committee positions and validator indices.
+
+The [Gloas attestation rule](https://ethereum.github.io/consensus-specs/specs/gloas/validator/#attestation) applies to Izar. A same-slot head gets index zero. An older head gets one only on the Full branch. The public regression checks 276 matching seats across slots 8415–8417. At the missed epoch boundary 8416 the source advances to epoch 262 and the target for epoch 263 repeats block 8415. At 8417 just seven seats supported the checked same-slot head in block 8418. The probe selects by authenticated ancestry, regardless of vote counts.
+
+This fixture covers Full parents only. The offline command makes no network requests, performs no Engine or data availability checks and cannot establish what a live node knew at the deadline. It has no signing or publication path. Live duties still require a same-slot block.

@@ -2,6 +2,7 @@
 // Single-validator attester for the public orb-devnet-1 Izar test network.
 // The public Beacon API is the trusted source for the head and its state.
 #include "cl/beacon_http.hpp"
+#include "cl/execution.hpp"
 #include "cl/node.hpp"
 #include "cl/keystore.hpp"
 #include "cl/journal.hpp"
@@ -549,6 +550,85 @@ void probe(const Beacon &node, Spec s) {
         std::cout << " slot_elapsed_ms " << now_ms() - launch * 1000 - data.slot * 12000;
     std::cout << std::endl;
 }
+// Historical witnesses only. The signed child fixes the branch retrospectively.
+// Neither a missing block response nor an available envelope selects that branch.
+void probe_history(Spec s, u64 slot, const Root &post, const fs::path &snapshot, const Root &tip,
+                   const fs::path &file, const char *envelope) {
+    ensure(s.checks_signatures && s.deposit_chain_id == chain_id && s.slots_per_epoch == 32 &&
+               s.slot_duration_ms == 12000 && s.start_of(Fork::Izar) == 0 &&
+               s.version(Fork::Izar) == Bytes<4>{0xa0, 0x88, 0x22, 0x95},
+           "expected Orb devnet 1 config");
+    auto state = load_state(s, read_file(snapshot));
+    ensure(s.fork == Fork::Izar && state.genesis_time == launch &&
+               state.genesis_validators_root == genesis,
+           "wrong Orb state");
+    Shared cache;
+    Step step(s, state, cache);
+    ensure(step.state_root() == post, "post-state root mismatch");
+    const auto parent = state.slot;
+    const auto &bid = state.latest_execution_payload_bid;
+    ensure(parent && state.latest_block_header.slot == parent &&
+               state.latest_block_header.state_root == Root{} && bid.slot == parent &&
+               bid.block_hash != state.latest_block_hash,
+           "expected post-block state");
+    auto head = latest_root(s, state, post);
+    auto child = decode<SignedBeaconBlock>(s, read_file(file));
+    const auto &block = child.message;
+    ensure(block.parent_root == head && hash_tree_root(s, block) == tip, "wrong child or parent root");
+    ensure(parent <= slot && slot < block.slot && block.slot - parent <= s.slots_per_epoch,
+           "vote outside parent-child interval");
+    ensure(s.permits_attester_slashings(block.slot) || block.body.attester_slashings.empty(),
+           "block contains disabled attester slashing");
+    bool full = block.body.signed_execution_payload_bid.message.parent_block_hash == bid.block_hash;
+    ensure(full == bool(envelope), full ? "required parent envelope" : "unselected parent envelope");
+    if (full) {
+        auto signed_body = decode<SignedExecutionPayloadEnvelope>(s, read_file(envelope));
+        auto req = verify_envelope(step, signed_body, head);
+        ensure(execution_hash(s, req) == bid.block_hash, "execution block hash mismatch");
+    }
+    if (slot > parent)
+        step.process_slots(slot);
+    auto epoch = step.current_epoch(), start = step.start_of(epoch);
+    AttestationData data{slot,
+                         u64(parent < slot && full),
+                         head,
+                         state.current_justified_checkpoint,
+                         {epoch, parent <= start ? head : step.block_root_at(start)}};
+    ensure(data.source.epoch <= epoch && data.target.root != Root{}, "bad vote checkpoint");
+    // Validate the proposer, all included attestations and the child state root
+    // before reporting a matching duty. Other signed views can be in this block.
+    step.apply(child);
+    const auto &cs = step.committees(epoch);
+    J matches = J::array();
+    for (const auto &vote : block.body.attestations) {
+        if (vote.data != data)
+            continue;
+        usize offset = 0;
+        for (u64 c = 0; c < cs.per_slot; ++c) {
+            if (!vote.committee_bits.get(c))
+                continue;
+            auto members = cs.get(s, slot, c);
+            for (usize pos = 0; pos < members.size(); ++pos)
+                if (vote.aggregation_bits.get(offset + pos))
+                    matches.push_back(
+                        {{"committee_index", c}, {"position", pos}, {"validator_index", members[pos]}});
+            offset += members.size();
+        }
+    }
+    ensure(!matches.empty(), "no matching signed attestation in child");
+    J result{{"slot", slot},
+             {"head_slot", parent},
+             {"index", data.index},
+             {"beacon_block_root", hex(head)},
+             {"child_root", hex(tip)},
+             {"branch", full ? "full" : "empty"},
+             {"data_root", hex(hash_tree_root(s, data))},
+             {"source", {{"epoch", data.source.epoch}, {"root", hex(data.source.root)}}},
+             {"target", {{"epoch", epoch}, {"root", hex(data.target.root)}}},
+             {"dependent_root", hex(cs.decision)},
+             {"matches", std::move(matches)}};
+    std::cout << result.dump() << '\n';
+}
 void publish(const Beacon &node, Spec s, const Duty &duty, const ValidatorKey &key,
              const Address &withdrawal, LeafJournal &journal, View cache) {
     ensure(node.fixture.empty(), "cannot publish from fixtures");
@@ -657,6 +737,14 @@ int main(int argc, char **argv) {
         auto s = read_network(text(argv[2]));
         set_threads(4);
         const string mode = argv[1];
+        if (mode == "probe-history") {
+            ensure(argc == 8 || argc == 9,
+                   "expected probe-history CONFIG SLOT POST_ROOT POST.ssz CHILD_ROOT CHILD.ssz "
+                   "[PARENT_ENVELOPE.ssz]");
+            probe_history(s, number(J(string(argv[3]))), root(argv[4]), argv[5], root(argv[6]), argv[7],
+                          argc == 9 ? argv[8] : nullptr);
+            return 0;
+        }
         if (mode == "schedule") {
             ensure(argc == 4 || (argc == 6 && string(argv[4]) == "--fixture" && *argv[5]),
                    "expected schedule CONFIG INDEX [--fixture DIR]");

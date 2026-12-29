@@ -10,7 +10,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from orbit import CONFIG_SHA, GENESIS, GENESIS_SHA, require
+from orbit import CONFIG_SHA, GENESIS, GENESIS_SHA, SLOTS, require
 
 VOTED = "0xf7fe3c94fe4a89b358695ec350f5ac4cd5caa56a0b0339d4226a92b25dfb1e67"
 INCLUDED = "0xccc6d4683347f7a50418befdee70c0594dd6598cb3b763f28eb2b5b51f0ccb2d"
@@ -19,6 +19,11 @@ VOTE_DATA = "0x7320be00ded6cc1af9e0bdf0114eac7436bae0012726dc75d33d50691120f727"
 VALIDATOR_KEY = "0xfa3ad38e6bcdb9d9e02a6688c2d1e927f58e0e0400a7449f3a365e632038b1fc36990e007e248620"
 GENESIS_VALIDATORS = "0x18a05bd2075f7881c4a5562f741cb19c62ce919bad61efc48e7976fed24402e3"
 BLOCK_TWO_SHA = "b2a7913336fafc9974c69956d3352494a058340edfc7292a6bc9ba37fbdcae1e"
+END = "0x7c948248678cf62978b4d45237858ec0f4663a58725114d2928b08f21c338016"
+# Slot 0 has two committees. Validator 4446 is at position 14 of committee
+# zero, included in block 3. Position 1 is clear in every included aggregate.
+PRESENT = "0x3c8bbcbae194cd1392919529e43413f90283573ce8b0b3028e47b17817ed826c89000cb01959426a"
+ABSENT = "0x2a1b777aa0d335db8e2c15047b0c744c245a98aa7b28b067abd2ff0657f002ef211d1cb3bd0746e4"
 
 
 def single_root(block, committee, validator, signature_index):
@@ -63,6 +68,9 @@ def check_capture(binary, cache, tmp):
         3: (TIP, 10651, INCLUDED,
             "0xeefd5761b3ce7bc91b6e2d986c3a927aa6578505cce265bc886e48c48182fb6a",
             "0xab71852710f26f7bbe8a9d5553f5b9da2d682723d3e52ccc82d9a74095b7ab4a"),
+        63: (END, 17179, "0x89f73b7837daba3924f8da31ce6992df37afe8065b814f69d3e4a992f1740000",
+             "0x6f7f973f8672e083c75f5c7667421aa7402f4d24f2766e323b61382eab0cc11a",
+             "0xbf88c240057d4bca96c35d67ba78135721209bd5cea1d311c20ad2039c9fc7d6"),
     }
 
     def header(slot):
@@ -96,7 +104,7 @@ def check_capture(binary, cache, tmp):
     args = SimpleNamespace(binary=binary, slot=0, index=4446, through=4, finalized=True,
                            from_capture=None, by_root=False, state_ssz=None,
                            config=cache / "cl/config.yaml",
-                           pubkey="0x3c8bbcbae194cd1392919529e43413f90283573ce8b0b3028e47b17817ed826c89000cb01959426a")
+                           pubkey=PRESENT)
     folder = tmp / "evidence"
     folder.mkdir()
     out = tool.capture(args, folder)
@@ -186,6 +194,36 @@ def check_capture(binary, cache, tmp):
         (row if name in row else row["data"])[name] = value
         rejected(lambda: tool.check_header(row, 3, True), error)
     rejected(lambda: tool.check_header(header(3), 2, False), "header slot mismatch")
+    # Closing a whole window is a different claim from matching one packet.
+    # In particular a negative audit must never look like positive evidence.
+    def historical(route, binary=False, missed=False):
+        if route.startswith("v2/beacon/blocks/"):
+            n = int(route.split("/")[-1])
+            return (cache / f"blocks/{n}.ssz").read_bytes() if n in SLOTS else None
+        return numeric(route, binary, missed)
+
+    tool.get = historical
+    args.audit_window, args.by_root = True, False
+    args.through = 62
+    rejected(lambda: tool.capture(args, tmp), "incomplete attestation window")
+    args.through, args.single_root = 63, VOTE_DATA
+    rejected(lambda: tool.capture(args, tmp), "does not accept")
+    args.single_root = None
+    for validator, pubkey, answer in ((4446, PRESENT, "true"), (12211, ABSENT, "false")):
+        args.index, args.pubkey = validator, pubkey
+        directory = tmp / ("window-" + answer)
+        directory.mkdir()
+        evidence = tool.capture(args, directory)
+        count = sum(s <= 63 for s in SLOTS)
+        prefix = (f"window_included {answer} validator {validator} vote_slot 0 last_eligible_slot 63 "
+                  f"through 63 tip {END} blocks {count}\n")
+        require(evidence.startswith(prefix) and (evidence == prefix) == (answer == "false") and
+                ("inclusion_slot 3 " in evidence) == (answer == "true") and
+                (directory / "window.txt").read_text() == evidence and
+                not (directory / "verified.txt").exists(), evidence)
+        saved = json.loads((directory / "args.json").read_text())
+        require("--audit-window" in saved and "--vote-head" not in saved, "filtered window audit")
+    print("Complete slot-0 window confirmed one included and one absent duty through slot 63")
     print("Orb evidence matched the signed vote, rejected a different root and checked header errors")
 
 
@@ -276,6 +314,16 @@ def run(binary, cache, tmp):
     check(branch=[], error="inclusion CONFIG")
     check(branch=[one, three], error="block does not extend")
     check(branch=[one, two, two], error="block slot out of replay range")
+    audit = ("--audit-window", "--tip", TIP, "--pubkey", PRESENT)
+    check(*audit, index="4446", slot="0", error="incomplete attestation window")
+    check(*audit, "--audit-window", error="repeated --audit-window")
+    check(*audit, error="must start at the attestation slot")
+    check(*audit, index="12211", slot="0", error="validator key mismatch at attestation slot")
+    check("--audit-window", "--tip", TIP, "--pubkey", VALIDATOR_KEY, slot="0",
+          error="validator is not assigned")
+    for extra in ((), ("--tip", TIP), ("--pubkey", PRESENT), (*audit[1:], "--single-root", TIP),
+                  (*audit[1:], "--vote-head", VOTED)):
+        check("--audit-window", *extra, error="window audit requires")
 
     def flip(file, offset):
         data = bytearray(file.read_bytes())
@@ -288,6 +336,7 @@ def run(binary, cache, tmp):
     check("--single-root", first, branch=[one, flip(two, 422745)], error="invalid XMSS signature")
     # Reject a corrupted block after the matching vote, with no partial output.
     check(branch=[one, two, flip(three, 4)], error="invalid XMSS signature")
+    check(*audit, index="4446", slot="0", branch=[one, two, flip(three, 4)], error="invalid XMSS signature")
     print(f"Offline Izar inclusion passed, {checked} matches, {rejected} rejections")
 
 

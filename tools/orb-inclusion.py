@@ -84,6 +84,10 @@ def by_root(folder, vote_head, tip, start, end):
 
 def capture(args, folder):
     single = getattr(args, "single_root", None)
+    audit = getattr(args, "audit_window", False)
+    if audit:
+        require(single is None, "window audit does not accept a single-root filter")
+        require(args.through >= (args.slot // 32 + 2) * 32 - 1, "incomplete attestation window")
     if single is not None:
         require(re.fullmatch("0x[0-9a-fA-F]{64}", single), "expected a signed single root")
     config = args.config.read_bytes()
@@ -129,7 +133,8 @@ def capture(args, folder):
         (folder / "state.ssz").write_bytes(state.result())
     # If a provider hid an intermediate block, parent linkage fails in C++.
     argv = ["config.yaml", "state.ssz", state_root, str(args.index), str(args.slot),
-            *[f"{s}.ssz" for s in slots], "--vote-head", vote_head, "--tip", tip,
+            *[f"{s}.ssz" for s in slots], *(["--audit-window"] if audit else ["--vote-head", vote_head]),
+            "--tip", tip,
             "--pubkey", args.pubkey, "--genesis-root", GENESIS]
     if single is not None:
         argv.extend(["--single-root", single])
@@ -137,7 +142,10 @@ def capture(args, folder):
                             text=True, timeout=120)
     require(result.returncode == 0, result.stderr.strip() or "inclusion verification failed")
     (folder / "args.json").write_text(json.dumps(argv, indent=2) + "\n")
-    (folder / "verified.txt").write_text(result.stdout)
+    if audit:
+        require(result.stdout.startswith(("window_included true ", "window_included false ")),
+                "missing window audit result")
+    (folder / ("window.txt" if audit else "verified.txt")).write_text(result.stdout)
     return result.stdout
 
 
@@ -160,6 +168,8 @@ def main():
     parser.add_argument("--by-root", action="store_true",
                         help="require a block at --through and follow its parent roots to the vote")
     parser.add_argument("--finalized", action="store_true", help="require finalized API headers")
+    parser.add_argument("--audit-window", action="store_true",
+                        help="check for any included vote through the end of the following epoch")
     args = parser.parse_args()
     if args.single_root is not None:
         if len(args.single_root) != 1 or not re.fullmatch("0x[0-9a-fA-F]{64}", args.single_root[0]):
