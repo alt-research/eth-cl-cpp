@@ -31,6 +31,22 @@ Times are medians of seven alternating pairs per host. The new build uses CRC32C
 
 Run `make build/wire-bench && build/wire-bench ../eth-cl-refs/orb-devnet-1` on each build. The baseline used the unchanged framing code from `a411e93` with the same benchmark driver. The program prints counts, fingerprint and elapsed time. Numbers may vary with simultaneous builds and test traffic.
 
+## Retaining decoded SSZ in range sync
+
+On December 30, the [request and response benchmark](../tests/reqresp_bench.cpp) compared two ways to recover the signed SSZ from each decoded message. Both paths parse the same response and check its association with the request, including block roots and ancestry. One serializes the result again. The other retains the decoder's uncompressed bytes for [range sync](RANGE-SYNC.md). Both reproduced every input byte.
+
+| Host | Re-encode median | Retain median | Pairs faster with retention | Envelopes alone, re-encode → retain |
+| --- | ---: | ---: | ---: | ---: |
+| [M3 Pro, Apple Clang 21](results/reqresp-retain-arm64.jsonl) | 287.96 ms | 281.38 ms | 14 of 20 | 5.98 → 4.17 ms |
+| [Xeon VM, GCC 13.3](results/reqresp-retain-x86_64.jsonl) | 1,816.64 ms | 1,789.71 ms | 15 of 20 | 10.38 → 8.04 ms |
+
+Each pass reads 177 blocks and 176 envelopes in 24 batches spanning Orb slots 1 through 192. The 117,735,189 response bytes include the success codes and fork digests. The benchmark excludes one warm-up pair and alternates the first path in each timed pair. It compares bytes outside the timer. Block processing dominates the total. The small differences on these shared machines apply only to in-memory decoding and SSZ recovery. The measurements exclude disk, network, signature verification, state transition and execution.
+
+```sh
+make -j4 build/reqresp-bench
+build/reqresp-bench ../eth-cl-refs/orb-devnet-1 20
+```
+
 ## Checking column proofs
 
 For Orb slot 7,814, each run verified the same 512 cells from eight blobs and columns 0 through 63. Four workers each verified 16 columns. The first method invoked c-kzg once per column and the second invoked it once per worker. Both used the same executable and trusted setup. Timings are medians of seven alternating pairs after one warmup pair.
