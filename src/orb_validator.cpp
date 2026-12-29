@@ -231,6 +231,65 @@ void compare_epoch(const Beacon &node, Step &step) {
     std::cout << "committees " << count * step.committees(epoch).per_slot << " members " << checked
               << " proposers " << duties.size() << std::endl;
 }
+// A public, read-only schedule. This intentionally does not consult a
+// keystore, acquire a signing lock or request a signing root from a server.
+void schedule(const Beacon &node, Spec s, u64 index) {
+    node.network(s);
+    auto state = node.head(s);
+    Shared cache;
+    Step step(s, state, cache);
+    ensure(index < state.validators.size(), "unknown validator index");
+    const auto &v = state.validators.at(index);
+    const auto epoch = step.current_epoch();
+    auto known = [](u64 e) -> J { return e == FAR_FUTURE ? J(nullptr) : J(e); };
+    J result{
+        {"head_slot", state.slot},
+        {"state_root", hex(step.state_root())},
+        {"validator_index", index},
+        {"pubkey", hex(v.pq().pq_pubkey)},
+        {"balance_gwei", u64(state.balances.at(index))},
+        {"activation_eligibility_epoch", known(v.activation_eligibility_epoch)},
+        {"activation_epoch", known(v.activation_epoch)},
+        {"exit_epoch", known(v.exit_epoch)},
+        {"finalized_epoch", state.finalized_checkpoint.epoch},
+        {"slashed", v.slashed},
+        {"epochs", J::array()},
+    };
+    if (v.activation_epoch != FAR_FUTURE)
+        result["activation_time"] = add(launch, multiply(12, step.start_of(v.activation_epoch)));
+    for (auto e : {epoch, add(epoch, 1)}) {
+        const auto &cs = step.committees(e);
+        J row{{"epoch", e},
+              {"active", is_active(v, e)},
+              {"decision_root", hex(cs.decision)},
+              {"attestation", nullptr},
+              {"proposer_slots", J::array()},
+              {"ptc", J::array()}};
+        for (u64 slot = step.start_of(e); slot < step.start_of(e + 1); ++slot) {
+            if (step.proposer_at(slot) == index)
+                row["proposer_slots"].push_back(slot);
+            const auto &ptc = step.ptc(slot);
+            for (usize seat = 0; seat < ptc.size(); ++seat)
+                if (ptc[seat] == index)
+                    row["ptc"].push_back({{"slot", slot}, {"seat", seat}});
+            for (u64 i = 0; i < cs.per_slot; ++i) {
+                auto committee = cs.get(s, slot, i);
+                auto at = std::ranges::find(committee, index);
+                if (at == committee.end())
+                    continue;
+                ensure(row["attestation"].is_null(), "duplicate attester assignment");
+                row["attestation"] = {{"slot", slot},
+                                      {"committee_index", i},
+                                      {"committee_length", committee.size()},
+                                      {"committees_at_slot", cs.per_slot},
+                                      {"validator_committee_index", usize(at - committee.begin())}};
+            }
+        }
+        result["epochs"].push_back(std::move(row));
+    }
+    std::cout << result.dump() << '\n';
+}
+
 void audit(const Beacon &node, Spec s) {
     node.network(s);
     auto state = node.head(s);
@@ -547,6 +606,12 @@ int main(int argc, char **argv) {
         auto s = read_network(text(argv[2]));
         set_threads(4);
         const string mode = argv[1];
+        if (mode == "schedule") {
+            ensure(argc == 4 || (argc == 6 && string(argv[4]) == "--fixture" && *argv[5]),
+                   "expected schedule CONFIG INDEX [--fixture DIR]");
+            schedule(Beacon{argc == 6 ? argv[5] : ""}, s, number(J(string(argv[3]))));
+            return 0;
+        }
         if (mode == "audit" || mode == "next" || mode == "probe" || mode == "ptc") {
             ensure(argc == 3 || (argc == 5 && string(argv[3]) == "--fixture"),
                    "invalid audit arguments");

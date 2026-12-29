@@ -49,6 +49,15 @@ The audit reads the current epoch's PTC window from the checked state. It compar
 
 A successful result prints the head slot's validator indices in seat order and the epoch totals. This command checks assignments only. It makes no payload-availability decision and never signs or publishes a PTC vote.
 
+## Inspect a public validator schedule
+
+```sh
+build/orb-validator schedule build/public-orb/config.yaml 10
+build/orb-validator schedule build/public-orb/config.yaml 10 --fixture build/public-orb
+```
+
+Supply a registered validator index in canonical decimal. This command checks the Orb genesis, deposit network, sync status, canonical header and post-state before computing the schedule locally. It reads no keystore or journal. The JSON contains the validator public key, balance in gwei, eligibility and activation epochs, activation time in Unix seconds when known, and current and next epoch assignments. A null epoch is unscheduled. A null attestation means the validator has no assigned attestation that epoch. Each PTC seat is listed, including repeated assignments. These are predictions for a selected branch. A reorganization may change the schedule. No duties are submitted by this command.
+
 ## Verify inclusion without a key
 
 An accepted HTTP submission does not prove inclusion. For an attestation voting for the block at its own slot, supply the public validator index, its 40-byte key and the slot. The example uses an unrelated public validator recorded on Orb.

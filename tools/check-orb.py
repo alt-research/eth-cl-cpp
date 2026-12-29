@@ -19,20 +19,10 @@ NATIVE = {"archive_req": "archive-req-test", "range_sync": "range-sync-test"}
 def suites(args):
     beacon = args.build / "beacon"
     validator = args.build / "orb-validator"
-    for exe in (beacon, validator, args.build / "beacon-rest", args.build / "inclusion",
-                args.build / "ptc-prepare", args.build / "izar-pool-test", args.execution,
-                args.build / "ptc-pool-test", args.build / "range-sync",
-                *(args.build / exe for exe in NATIVE.values())):
-        if not exe.is_file() or not os.access(exe, os.X_OK):
-            raise ValueError(f"missing executable {exe}")
-    for folder in (args.cache, args.devnet, args.snapshot, args.ptc, args.next):
-        if not folder.is_dir():
-            raise ValueError(f"missing fixture directory {folder}")
-
     jobs = str(args.threads)
     cache = ["--cache", args.cache, "--jobs", jobs]
     engine = [beacon, args.execution, *cache]
-    snapshot = [validator, args.snapshot / "config.yaml", args.snapshot]
+    snapshot = [validator, args.snapshot and args.snapshot / "config.yaml", args.snapshot]
     # Start the slowest replays first. Each execution test launches an
     # isolated eth-cpp with a disposable database and a loopback port.
     tasks = [
@@ -46,6 +36,7 @@ def suites(args):
         ("archive_req", [args.devnet, args.cache]),
         ("izar_pool", [args.build / "izar-pool-test", "--cache", args.cache]),
         ("orb_next", [validator, args.next]),
+        ("orb_schedule", [validator, args.snapshot, args.next, args.ptc]),
         ("orb_probe", snapshot),
         ("orb_attester", snapshot),
         ("orb_ptc", [validator, args.ptc]),
@@ -61,6 +52,26 @@ def suites(args):
         if missing:
             raise ValueError("unknown suites " + ", ".join(sorted(missing)))
         tasks = [(name, argv) for name, argv in tasks if name in args.only]
+    for name, argv in tasks:
+        if None in argv:
+            raise ValueError(f"{name} is missing a required fixture or executable argument")
+        for flag in ("cache", "devnet", "snapshot", "ptc", "next"):
+            path = getattr(args, flag)
+            if path in argv and not path.is_dir():
+                raise ValueError(f"{name} needs --{flag} directory {path}")
+        if name in NATIVE:
+            bins = [args.build / NATIVE[name]]
+        elif name == "rest":
+            bins = [beacon, args.build / "beacon-rest"]
+        else:
+            bins = [argv[0]]
+        if args.execution is not None and args.execution in argv:
+            bins.append(args.execution)
+        if name == "range_engine":
+            bins.append(args.build / "range-sync")
+        for exe in bins:
+            if not exe.is_file() or not os.access(exe, os.X_OK):
+                raise ValueError(f"{name} needs executable {exe}")
     return deque(tasks)
 
 
@@ -134,21 +145,21 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--build", type=Path, default=Path("build"), help="C++ executable directory")
-    parser.add_argument("--cache", type=Path, required=True, help="cached Orb 1–192 inputs and EL genesis")
-    parser.add_argument("--execution", type=Path, required=True, help="Orbit-capable eth-cpp binary")
-    parser.add_argument("--snapshot", type=Path, required=True, help="public orb_snapshot.py directory")
-    parser.add_argument("--ptc", type=Path, required=True, help="saved PTC responses and state")
-    parser.add_argument("--next", type=Path, required=True, help="saved next-epoch responses and state")
-    parser.add_argument("--devnet", type=Path, required=True, help="Fulu to Gloas 39-slot capture")
+    parser.add_argument("--cache", type=Path, help="cached Orb 1–192 inputs and EL genesis")
+    parser.add_argument("--execution", type=Path, help="Orbit-capable eth-cpp binary")
+    parser.add_argument("--snapshot", type=Path, help="public orb_snapshot.py directory")
+    parser.add_argument("--ptc", type=Path, help="saved PTC responses and state")
+    parser.add_argument("--next", type=Path, help="saved next-epoch responses and state")
+    parser.add_argument("--devnet", type=Path, help="Fulu to Gloas 39-slot capture")
     parser.add_argument("--only", nargs="+", metavar="SUITE", help="run only named suites")
     parser.add_argument("-j", "--jobs", type=int, default=min(4, max(1, CPUS // 3)),
-                        help="maximum simultaneous suites (1–18)")
+                        help="maximum simultaneous suites (1–19)")
     parser.add_argument("--threads", type=int, help="nested replay and fixture jobs (1–32)")
     parser.add_argument("--timeout", type=int, default=900, help="seconds per suite (default 900)")
     parser.add_argument("--logs", type=Path, help="log parent directory (default BUILD/orb-tests)")
     args = parser.parse_args()
-    if not 1 <= args.jobs <= 18 or args.timeout < 1:
-        parser.error("use 1–18 jobs and a positive timeout")
+    if not 1 <= args.jobs <= 19 or args.timeout < 1:
+        parser.error("use 1–19 jobs and a positive timeout")
     if args.threads is None:
         args.threads = min(6, max(1, CPUS // args.jobs))
     if not 1 <= args.threads <= 32:

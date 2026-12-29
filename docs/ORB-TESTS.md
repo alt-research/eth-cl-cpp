@@ -1,6 +1,6 @@
 # Offline Orb integration checks
 
-Run all eighteen suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Each execution test launches a disposable local `eth-cpp` with its own database and temporary Engine authentication file.
+Run all nineteen suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Each execution test launches a disposable local `eth-cpp` with its own database and temporary Engine authentication file.
 
 ```sh
 make -j6 orb-tests
@@ -29,7 +29,7 @@ Use only public fixture directories. Paths are relative to the directory where y
 
 - `orbit_engine`, `orbit_follow` and `orbit_pending` check authenticated imports, persisted execution labels, restarts and missing envelopes.
 - `network`, `bogota_engine` and `rest` cover HTTP behavior, malformed inputs, checkpoint preservation, Engine version boundaries and read-only Beacon responses.
-- `orb_attester`, `orb_probe`, `orb_next` and `orb_ptc` verify duties, unsigned vote preparation and altered public fixtures.
+- `orb_attester`, `orb_probe`, `orb_schedule`, `orb_next` and `orb_ptc` verify duties, unsigned vote preparation and altered public fixtures.
 - `archive_store` checks publication, recovery, missed slots and delayed envelopes in the [verified archive](ARCHIVE.md).
 - `ptc_prepare` checks payload timeliness votes using verified blocks, envelopes and test observations.
 - `range_engine` syncs from an archive over local Unix streams with authenticated payload validation and an eth-cpp restart.
@@ -38,10 +38,17 @@ Use only public fixture directories. Paths are relative to the directory where y
 - `izar_pool` rebuilds attestation groups and checks their serialized bytes against the signed blocks.
 - `inclusion` checks signed Izar votes, participant bits and branch anchors.
 
-Append `--only archive_req range_sync` for a focused run. All selected suites run even if one fails. Each gets a private temporary workspace. The driver prints elapsed time per suite and total wall time. It preserves combined output and errors in a unique run directory under `BUILD/orb-tests/`. Use `--logs DIR` to change the parent. A failure line identifies the relevant log.
+Focused runs require only the chosen executables and inputs. For example, to check the range client and responder with no execution server or validator captures, run
+
+```sh
+make -j6 build/archive-req-test build/range-sync-test
+tools/check-orb.py --only archive_req range_sync --cache build/orb-devnet-1 --devnet ../eth-cl-refs/devnet
+```
+
+All selected suites run even if one fails. Each gets a private temporary workspace. The driver prints elapsed time per suite and total wall time. It preserves combined output and errors in a unique run directory under `BUILD/orb-tests/`. Use `--logs DIR` to change the parent. A failure line identifies the relevant log.
 
 ## Resource limits
 
-Use `--jobs N` to bound concurrent suites from 1 to 18. The default is one suite per three reported CPUs, capped at four. `--threads N` controls nested replay workers and validator fixture jobs, from 1 to 32. Its default is the CPU count divided by concurrent suites, rounded down and clamped to 1–6. Individual clients may also use their own internal threads. Use `--jobs 1 --threads 1` for serial diagnosis.
+Use `--jobs N` to bound concurrent suites from 1 to 19. The default is one suite per three reported CPUs, capped at four. `--threads N` controls nested replay workers and validator fixture jobs, from 1 to 32. Its default is the CPU count divided by concurrent suites, rounded down and clamped to 1–6. Individual clients may also use their own internal threads. Use `--jobs 1 --threads 1` for serial diagnosis.
 
 The default `--timeout 900` applies to each suite in seconds. On timeout the driver stops that suite's process group and continues. Exit codes are 0 for all passed, 1 for failures or timeouts, 2 for invalid arguments or setup errors, and 130 for keyboard interruption.
