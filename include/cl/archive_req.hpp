@@ -47,6 +47,14 @@ class ArchiveResponder {
             return {};
         return it->second.block.load(network.max_payload_size);
     }
+    // Same lookup policy as PayloadsByRoot. A verified envelope can be
+    // available before a child determines whether the payload was included.
+    std::optional<Buffer> envelope_at(u64 slot) const {
+        const auto it = slots.find(slot);
+        if (it == slots.end() || it->second.envelope.path.empty())
+            return {};
+        return it->second.envelope.load(network.max_payload_size);
+    }
     // A complete negotiated request. The callback consumes one complete
     // response chunk synchronously. Abort the stream on any exception.
     void respond(rpc::Protocol, View, const std::function<void(View)> &send) const;

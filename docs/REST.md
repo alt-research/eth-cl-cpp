@@ -46,6 +46,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/headers`, `v1/beacon/headers/{block_id}` | Verified signed header. Query the collection by `slot` and `parent_root`. |
 | `v2/beacon/blocks/{block_id}` | Full signed block in JSON or SSZ. With no `Accept` header the server retains its SSZ default. |
 | `v2/beacon/blocks/{block_id}/attestations` | All included attestations in block order, as versioned JSON or the SSZ list. |
+| `v1/beacon/execution_payload_envelopes/{block_id}` | Archived signed envelope in JSON or SSZ from Gloas onward. |
 | `v1/beacon/blinded_blocks/{block_id}` | Deprecated companion route through Fulu. Returns 404 from Gloas. |
 | `v2/debug/beacon/states/{state_id}` | Binary SSZ with `Eth-Consensus-Version`. Requests requiring JSON receive 406. |
 
@@ -90,6 +91,18 @@ curl -fsS -H 'Accept: application/octet-stream' \
 ```
 
 Keep the archive under trusted local control. The server retains a path and digest for each verified file and checks each archived block read against its digest. A removed or changed file returns 503. With `--block`, the independently verified head is served from memory. The head root always comes from the checkpoint.
+
+### Signed execution payload envelopes
+
+The [signed envelope endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/execution_payload/envelope_get.yaml) uses the verified archive. Select a Gloas or later block by beacon block root, slot, `head` or `finalized`. A block by itself contains a bid. The server returns the separately verified signed envelope when available, including a recovered anchor envelope or a verified terminal envelope. An envelope at the tip can still be skipped by the next proposer. The response establishes availability of that signed object only.
+
+```sh
+curl -fsS http://127.0.0.1:5052/eth/v1/beacon/execution_payload_envelopes/head
+curl -fsS -H 'Accept: application/octet-stream' \
+    http://127.0.0.1:5052/eth/v1/beacon/execution_payload_envelopes/16 -o envelope-16.ssz
+```
+
+Both formats include `Eth-Consensus-Version` for the selected slot. JSON uses `signature` for both BLS and Orb's 2,264-byte Izar signature. The `finalized` flag refers to the beacon block. The server always reports `execution_optimistic: true` for envelopes because it has no connected execution engine. Missed slots, skipped bids without stored envelopes, pending tips and pre-Gloas blocks return 404. A changed or removed verified envelope returns 503.
 
 ## Validator records, balances and identities
 
@@ -196,4 +209,4 @@ python3 -B tests/rest.py build CAPTURE build/public-orb --refs ../eth-cl-refs
 
 Optionally append `--pending-7816 PATH` with the uncompressed Orb slot 7,816 state and the public Orb snapshot directory above. The test pins its state root, checks both Izar lookup encodings and verifies that the two deposit records encoded from JSON match the SSZ response and the corresponding bytes in the input state. If the signed block `7816.ssz` sits beside the state, the test also verifies its proposer signature and compares the included Izar attestations in JSON and SSZ against the raw block. No key files are needed.
 
-Use `--orb-ptc DIR` and `--orb-next DIR` with the public captures from `tests/orb_ptc.py` and `tests/orb_next.py` to compare ordered seats, duties, committee members and dependent roots. These options are independent of the optional primary Orb snapshot. Add `--replay-fork` with `BUILD/beacon` available to verify the activation epoch's PTC dependent root and replay 39 Fulu-to-Gloas blocks in two ranges. This tests cross-fork responses, finality, invalid anchors, corrupt files and changes after startup. Add `--archive-orb DIR` with the public Orb cache containing `cl/config.yaml`, `cl/genesis.ssz`, `blocks/` and `envelopes/` to replay through slot 23 and verify lookups across missed slot 22. With `--refs`, the replay option also reconstructs the intermediate state of every fork’s two-block attestation fixture and checks that its signed child commits to the same block root. All tests use local snapshots and loopback requests.
+Use `--orb-ptc DIR` and `--orb-next DIR` with the public captures from `tests/orb_ptc.py` and `tests/orb_next.py` to compare ordered seats, duties, committee members and dependent roots. These options are independent of the optional primary Orb snapshot. Add `--replay-fork` with `BUILD/beacon` available to verify the activation epoch's PTC dependent root and replay 39 Fulu-to-Gloas blocks in two ranges. This tests cross-fork responses, finality, recovered and pending envelopes, invalid anchors, corrupt files and changes after startup. Add `--archive-orb DIR` with the public Orb cache containing `cl/config.yaml`, `cl/genesis.ssz`, `blocks/` and `envelopes/` to replay through slot 135. These checks include missed slots 22 and 131–132, the skipped bid at 133 and a verified terminal payload. The test reconstructs signed envelope SSZ from the JSON response and compares Orb’s public slot 1 response when `payload1.json` is present. With `--refs`, the replay option also reconstructs the intermediate state of every fork’s two-block attestation fixture and checks that its signed child commits to the same block root. All tests use local snapshots and loopback requests.

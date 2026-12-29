@@ -22,7 +22,7 @@ parser.add_argument("--pending-7816", type=pathlib.Path, help="raw public Orb st
 parser.add_argument("--orb-ptc", type=pathlib.Path, help="public Orb snapshot with PTC and duties")
 parser.add_argument("--orb-next", type=pathlib.Path, help="public Orb snapshot with next-epoch committees and duties")
 parser.add_argument("--replay-fork", action="store_true", help="use BUILD/beacon to replay to the Gloas fork")
-parser.add_argument("--archive-orb", type=pathlib.Path, help="Orb genesis and public blocks through slot 23")
+parser.add_argument("--archive-orb", type=pathlib.Path, help="Orb genesis, blocks and payloads through slot 135")
 args = parser.parse_args()
 if args.pending_7816 and not args.orb:
     parser.error("--pending-7816 requires the Orb snapshot directory for config.yaml")
@@ -891,6 +891,7 @@ with serve("--state-root", state_root, "--block", signed, before) as port:
     request("v1/beacon/states/18446744073709551616/root", 400)
     request("v1/beacon/states/0x10/root", 400)
     request("v1/beacon/headers/justified", 400)
+    request("v1/beacon/execution_payload_envelopes/head", 404)
     request("v1/beacon/headers?slot=39&slot=39", 400)
     request("v1/beacon/states/" + head + "/root", 404)
     request("v1/beacon/states/finalized/root", 404)
@@ -911,8 +912,74 @@ if args.replay_fork:
                         start, *(capture / f"blocks/{i:08}.ssz" for i in range(1, 17))],
                        check=True, timeout=30, stdout=subprocess.PIPE)
         with serve("--state-root", root, path) as port:
-            ptc_window(path.read_bytes(), 16, 2)
+            fork_state, fork_root = path.read_bytes(), root
+            ptc_window(fork_state, 16, 2)
 print("Beacon REST Fulu and Gloas checkpoint tests passed")
+
+
+envelope_path = "v1/beacon/execution_payload_envelopes/"
+
+
+def archived_envelope(source, slot, fork, is_final, alias=None):
+    raw = (source / f"envelopes/{slot}.ssz").read_bytes()
+    route = envelope_path + str(slot)
+    obj, headers = request(route)
+    assert obj["version"] == headers["Eth-Consensus-Version"] == fork
+    assert obj["execution_optimistic"] is True and obj["finalized"] is is_final
+    signed = obj["data"]
+    message = signed["message"]
+    payload = message["payload"]
+    header = data(f"beacon/headers/{slot}")
+    assert message["beacon_block_root"] == header["root"]
+    assert message["parent_beacon_block_root"] == header["header"]["message"]["parent_root"]
+    assert payload["slot_number"] == str(slot)
+    assert message["builder_index"] == str(2**64 - 1)  # self-built payload
+    full = request(f"v2/beacon/blocks/{slot}", Accept="application/json")[0]
+    bid = full["data"]["message"]["body"]["signed_execution_payload_bid"]["message"]
+    assert message["builder_index"] == bid["builder_index"]
+    for key in ("block_hash", "prev_randao", "gas_limit"):
+        assert payload[key] == bid[key]
+    # Reconstruct the signed envelope independently. These captures have empty request lists.
+    requests = ["deposits", "withdrawals", "consolidations", "builder_deposits", "builder_exits"]
+    if fork == "izar":
+        requests += ["validator_pq_registrations", "builder_pq_registrations"]
+    assert message["execution_requests"] == dict.fromkeys(requests, [])
+    tx_offsets, transactions = bytearray(), bytearray()
+    for tx in payload["transactions"]:
+        tx_offsets += uint32(4 * len(payload["transactions"]) + len(transactions))
+        transactions += bytes.fromhex(tx[2:])
+    txs = tx_offsets + transactions
+    withdrawals = b"".join(uint64(w["index"]) + uint64(w["validator_index"]) +
+                           raw_hex(w["address"], 20) + uint64(w["amount"]) for w in payload["withdrawals"])
+    extra = bytes.fromhex(payload["extra_data"][2:])
+    access = bytes.fromhex(payload["block_access_list"][2:])
+    fixed = (raw_hex(payload["parent_hash"], 32) + raw_hex(payload["fee_recipient"], 20) +
+             raw_hex(payload["state_root"], 32) + raw_hex(payload["receipts_root"], 32) +
+             raw_hex(payload["logs_bloom"], 256) + raw_hex(payload["prev_randao"], 32) +
+             b"".join(uint64(payload[k]) for k in ("block_number", "gas_limit", "gas_used", "timestamp")))
+    offset = len(fixed) + 4 * 4 + 32 * 2 + 8 * 3
+    encoded = (fixed + uint32(offset) + int(payload["base_fee_per_gas"]).to_bytes(32, "little") +
+               raw_hex(payload["block_hash"], 32) + uint32(offset + len(extra)) +
+               uint32(offset + len(extra) + len(txs)) + uint64(payload["blob_gas_used"]) +
+               uint64(payload["excess_blob_gas"]) + uint32(offset + len(extra) + len(txs) + len(withdrawals)) +
+               uint64(slot) + extra + txs + withdrawals + access)
+    signature = raw_hex(signed["signature"], 2264 if fork == "izar" else 96)
+    assert raw == (uint32(4 + len(signature)) + signature + uint32(80) + uint32(80 + len(encoded)) +
+                   uint64(message["builder_index"]) + raw_hex(header["root"], 32) +
+                   raw_hex(message["parent_beacon_block_root"], 32) + encoded +
+                   uint32(4 * len(requests)) * len(requests))
+    assert request(envelope_path + header["root"])[0] == obj
+    if alias:
+        assert request(envelope_path + alias)[0] == obj
+    body, headers = request(route, Accept=binary_type)
+    assert body == raw and headers["Eth-Consensus-Version"] == fork
+    assert headers.get_content_type() == binary_type
+    assert int(request(route, method="HEAD", Accept=binary_type)[1]["Content-Length"]) == len(raw)
+    request(route, 406, Accept="text/plain")
+    request(route, 405, method="POST")
+    request(route + "?slot=1", 400)
+    return signed
+
 
 def replay_archive(directory, cfg, initial, output, envelopes, blocks):
     subprocess.run([build / "beacon", "blocks", "--quiet", "--threads", "2", "--config", cfg,
@@ -969,6 +1036,21 @@ if args.replay_fork:
             for i in (1, 15, 16, 17, 38, 39):
                 archived_block(i, blocks[i - 1].read_bytes(), "fulu" if i < 16 else "gloas", i <= 16)
             assert data("beacon/headers/finalized") == data("beacon/headers/16")
+            for i, alias in ((16, "finalized"), (17, None), (39, "head")):
+                archived_envelope(capture, i, "gloas", i == 16, alias)
+            for invalid in ("15", "40", "genesis", zero, state_root):
+                request(envelope_path + invalid, 404)
+            for invalid in ("justified", "0x1234", "-1", "18446744073709551616"):
+                request(envelope_path + invalid, 400)
+            env = second / "envelopes/16.ssz"
+            original = env.read_bytes()
+            env.write_bytes((second / "envelopes/17.ssz").read_bytes())
+            request(envelope_path + "16", 503)
+            request(envelope_path + finalized, 503, Accept=binary_type)
+            env.unlink()
+            request(envelope_path + "16", 503)
+            env.write_bytes(original)
+            assert request(envelope_path + "16", Accept=binary_type)[0] == original
             assert data("beacon/blocks/finalized/root") == {"root": finalized}
             assert data("beacon/headers?slot=40") == []
             request("v1/beacon/headers/40", 404)
@@ -993,9 +1075,38 @@ if args.replay_fork:
             file.write_bytes(raw[:4] + bytes([raw[4] ^ 1]) + raw[5:])
             reject(*prefix, *ranges, before)
             file.write_bytes(raw)
+        # A pending terminal is valid archive metadata, but it contains no signed payload.
+        meta = second / "manifest.tsv"
+        assert meta.read_bytes().endswith(b"verified\n")
+        meta.write_bytes(meta.read_bytes().removesuffix(b"verified\n") + b"pending\n")
+        (second / "envelopes/39.ssz").unlink()
+        with serve(*prefix, *ranges, "--block", signed, before) as port:
+            request(envelope_path + "head", 404)
+            request(envelope_path + head, 404)
+            assert data("beacon/headers/head")["root"] == head
+            assert request(envelope_path + "38", Accept=binary_type)[0] == (capture / "envelopes/38.ssz").read_bytes()
         cached.unlink()
         cached.symlink_to(blocks[14].resolve())
         reject(*prefix, *ranges, before)
+        # A resumed follower can recover the anchor's payload without retaining its signed block.
+        anchor = root / "slot16.ssz"
+        anchor.write_bytes(fork_state)
+        replay_archive(root, config, anchor, root / "resumed.ssz", capture / "envelopes", blocks[16:])
+        resumed = next(path for path in (root / "archive/ranges").iterdir() if path not in (first, second))
+        meta = resumed / "manifest.tsv"
+        assert b"\tnone\tunchecked\n" in meta.read_bytes()
+        meta.write_bytes(meta.read_bytes().replace(b"\tnone\tunchecked\n", b"\tverified\tunchecked\n"))
+        resumed_args = ["--state-root", state_root, "--archive-state", anchor, "--archive-state-root", fork_root,
+                        "--archive-head-root", head, "--archive-range", resumed, before]
+        recovered = resumed / "envelopes/16.ssz"
+        recovered.write_bytes((capture / "envelopes/17.ssz").read_bytes())
+        reject(*resumed_args)
+        recovered.write_bytes(original)
+        with serve(*resumed_args) as port:
+            request("v1/beacon/headers/16", 404)
+            assert request(envelope_path + "16", Accept=binary_type)[0] == original
+            assert request(envelope_path + finalized)[0] == request(envelope_path + "finalized")[0]
+            assert request(envelope_path + "finalized")[0]["finalized"] is True
     print("Beacon REST verified multi-range Fulu and Gloas history tests passed")
 
 if args.archive_orb:
@@ -1017,13 +1128,38 @@ if args.archive_orb:
             parent = archived_block(21, blocks[-2].read_bytes(), "izar", False)
             child = archived_block(23, blocks[-1].read_bytes(), "izar", False)
             assert child == data("beacon/headers/head")
+            signed_first = archived_envelope(source, 1, "izar", False)
+            if (source / "payload1.json").is_file():
+                assert signed_first == json.loads((source / "payload1.json").read_text())["data"]
+            archived_envelope(source, 23, "izar", False, "head")
+            request(envelope_path + "22", 404)
             assert data("beacon/headers?parent_root=" + parent["root"]) == [child]
             assert data("beacon/headers?slot=22") == []
             assert data("beacon/headers?slot=22&parent_root=" + parent["root"]) == []
             for route in ("v1/beacon/headers/22", "v1/beacon/blocks/22/root",
                           "v2/beacon/blocks/22", "v2/beacon/blocks/22/attestations"):
                 request(route, 404)
-    print("Beacon REST verified Orb history and missed-slot tests passed")
+        last = root / "last.ssz"
+        rest = [source / f"blocks/{i}.ssz" for i in range(24, 136) if (source / f"blocks/{i}.ssz").exists()]
+        replay_archive(root, cfg, end, last, source / "envelopes", rest)
+        first, second = sorted((root / "archive/ranges").iterdir())
+        with serve("--state-root", "0x0e228d696fbbc538f40e902714ed64af0ebbc6e9f708e468dd5a785db8cd23f8",
+                   "--archive-state", initial,
+                   "--archive-state-root", "0xa038524f38d56a06b648f04de301ab7cecb7ec4f6b678cb6400021dda502e9d8",
+                   "--archive-head-root", "0xb892d42fd81e3d815c565f267b9e7fbaa661fb6d8f633c48124c36f9ea9e6a51",
+                   "--archive-range", first, "--archive-range", second, last) as port:
+            archived_envelope(source, 64, "izar", True, "finalized")
+            archived_envelope(source, 130, "izar", False)
+            for missed in ("131", "132"):
+                request(envelope_path + missed, 404)
+                request("v1/beacon/headers/" + missed, 404)
+            skipped = data("beacon/headers/133")
+            assert skipped["header"]["message"]["parent_root"] == data("beacon/headers/130")["root"]
+            request(envelope_path + "133", 404)
+            request(envelope_path + skipped["root"], 404, Accept=binary_type)
+            archived_envelope(source, 134, "izar", False)
+            archived_envelope(source, 135, "izar", False, "head")
+    print("Beacon REST verified Orb history through 135, missed slots and skipped bid tests passed")
 
 if orb:
     def fixture(name):

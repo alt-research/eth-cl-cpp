@@ -57,6 +57,7 @@ string lower(string_view s) {
     return t;
 }
 
+constexpr string_view envelope_route = "/eth/v1/beacon/execution_payload_envelopes/";
 constexpr string_view states_route = "/eth/v1/beacon/states/";
 constexpr string_view attester_route = "/eth/v1/validator/duties/attester/";
 constexpr string_view sync_route = "/eth/v1/validator/duties/sync/";
@@ -409,12 +410,13 @@ struct Snapshot {
         ensure(initial.genesis_time == genesis_time &&
                    initial.genesis_validators_root == genesis_validators_root,
                "archive genesis differs from checkpoint");
-        const auto anchor = initial.slot;
+        const auto anchor = initial.slot, anchor_block = initial.latest_block_header.slot;
         archive.emplace(network, std::move(initial), trusted, terminal, ranges);
         ensure(archive->block_slot(terminal) == header.slot, "archive terminal slot mismatch");
-        // An anchor may be a state advanced past its last block by skipped slots.
-        // It contributes no signed block to the history.
-        if (auto resolved = archive->block_slot(finalized.root); resolved && *resolved > anchor) {
+        // A recovered anchor envelope can belong to a finalized block. Do not
+        // treat an anchor advanced through missed slots as the block's slot.
+        if (auto resolved = archive->block_slot(finalized.root);
+            resolved && (*resolved > anchor || *resolved == anchor_block)) {
             ensure(*resolved <= multiply(finalized.epoch, spec.slots_per_epoch),
                    "archive finality outside checkpoint epoch");
             finalized_slot = *resolved;
@@ -1150,6 +1152,37 @@ struct Snapshot {
             return archive->block_slot(parse_root(id));
         return decimal(id);
     }
+    Response execution_envelope(const Request &req, std::optional<u64> selected) const {
+        ensure(req.query.empty(), "unexpected envelope query");
+        std::optional<Buffer> raw;
+        try {
+            if (archive && selected)
+                raw = archive->envelope_at(*selected);
+        } catch (const std::exception &) {
+            return Response::error(503, "Verified archive envelope unavailable");
+        }
+        if (!raw)
+            return Response::error(404, "Execution payload envelope unavailable");
+        const auto network = spec.at(spec.fork_at(*selected / spec.slots_per_epoch));
+        Response result;
+        result.version = names[usize(network.fork)];
+        const auto weight = req.quality("application/json");
+        if (req.quality("application/octet-stream") > weight) {
+            result.octet_stream = true;
+            result.body.assign(reinterpret_cast<const char *>(raw->data()), raw->size());
+        } else if (weight) {
+            auto value = decode<SignedExecutionPayloadEnvelope>(network, *raw);
+            // The Orb envelope API retains the name "signature" for the Izar signature.
+            Json data = {
+                {"message", BlockJson(network).field(value.message)},
+                {"signature", network.has(Fork::Izar) ? hex(value.pq_signature) : hex(value.signature)}};
+            // No local EL has validated the payload, even for a finalized block.
+            result.body = block_response(network, true, finalized_slot && *selected <= *finalized_slot,
+                                         std::move(data));
+        } else
+            return Response::error(406, "Request application/json or application/octet-stream");
+        return result;
+    }
     Response block_resource(const Request &req, std::optional<u64> selected, BlockPart part,
                             std::optional<Root> parent = {}) const {
         const auto unavailable = [&]() {
@@ -1286,6 +1319,8 @@ struct Snapshot {
                 return binary(req, state_bytes);
             return Response::error(404, "State unavailable");
         }
+        if (path.starts_with(envelope_route))
+            return execution_envelope(req, block_slot(path.substr(envelope_route.size())));
         if (path.starts_with("/eth/v2/beacon/blocks/")) {
             path.remove_prefix(string_view("/eth/v2/beacon/blocks/").size());
             constexpr string_view suffix = "/attestations";
