@@ -28,6 +28,7 @@ def suites(args):
     tasks = [
         ("range_engine", [beacon, args.build / "range-sync", args.execution, *cache]),
         ("orbit_follow", engine),
+        ("izar_proposal", [args.build / "izar-proposal-test", "--cache", args.cache]),
         ("orbit_engine", [*engine, "--offline"]),
         ("network", [beacon, args.devnet]),
         ("archive_store", [beacon, args.devnet, "--cache", args.cache]),
@@ -42,11 +43,17 @@ def suites(args):
         ("orb_ptc", [validator, args.ptc]),
         ("bogota_engine", [beacon, *cache]),
         ("rest", [args.build, args.devnet, args.snapshot, "--orb-next", args.next,
-                  "--orb-ptc", args.ptc, "--replay-fork"]),
+                  "--orb-ptc", args.ptc, "--replay-fork", "--archive-orb", args.cache]),
         ("inclusion", [args.build / "inclusion", "--cache", args.cache]),
         ("ptc_prepare", [args.build / "ptc-prepare", "--cache", args.cache]),
         ("ptc_pool", [args.build / "ptc-pool-test", "--cache", args.cache]),
     ]
+    if args.bogota or "build_payload" in (args.only or ()):
+        tasks.append(("build_payload", [beacon, args.build / "build-payload",
+                                        args.execution, *cache]))
+    if args.blob_fixture or "build_blob" in (args.only or ()):
+        tasks.append(("build_blob", [args.build / "build-blob-test", args.execution,
+                                     "--fixture", args.blob_fixture, "--setup", args.setup]))
     if args.only:
         missing = set(args.only).difference(name for name, _ in tasks)
         if missing:
@@ -61,6 +68,13 @@ def suites(args):
                 raise ValueError(f"{name} needs --{flag} directory {path}")
         if name in NATIVE:
             bins = [args.build / NATIVE[name]]
+        elif name == "build_payload":
+            bins = argv[:2]
+        elif name == "build_blob":
+            bins = [argv[0]]
+            for path in (args.blob_fixture, args.setup):
+                if not path.is_file():
+                    raise ValueError(f"{name} needs file {path}")
         elif name == "rest":
             bins = [beacon, args.build / "beacon-rest"]
         else:
@@ -145,21 +159,25 @@ def run(args):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--build", type=Path, default=Path("build"), help="C++ executable directory")
-    parser.add_argument("--cache", type=Path, help="cached Orb 1–192 inputs and EL genesis")
+    parser.add_argument("--cache", type=Path, help="cached Orb 1–322 inputs and EL genesis")
     parser.add_argument("--execution", type=Path, help="Orbit-capable eth-cpp binary")
+    parser.add_argument("--bogota", action="store_true", help="add the V6 payload construction suite")
+    parser.add_argument("--blob-fixture", type=Path, help="add the V6 blob suite using this pinned JSON")
+    parser.add_argument("--setup", type=Path, default=Path(".deps/c-kzg/src/trusted_setup.txt"),
+                        help="KZG setup for the V6 blob suite")
     parser.add_argument("--snapshot", type=Path, help="public orb_snapshot.py directory")
     parser.add_argument("--ptc", type=Path, help="saved PTC responses and state")
     parser.add_argument("--next", type=Path, help="saved next-epoch responses and state")
     parser.add_argument("--devnet", type=Path, help="Fulu to Gloas 39-slot capture")
     parser.add_argument("--only", nargs="+", metavar="SUITE", help="run only named suites")
     parser.add_argument("-j", "--jobs", type=int, default=min(4, max(1, CPUS // 3)),
-                        help="maximum simultaneous suites (1–19)")
+                        help="maximum simultaneous suites (1–32)")
     parser.add_argument("--threads", type=int, help="nested replay and fixture jobs (1–32)")
     parser.add_argument("--timeout", type=int, default=900, help="seconds per suite (default 900)")
     parser.add_argument("--logs", type=Path, help="log parent directory (default BUILD/orb-tests)")
     args = parser.parse_args()
-    if not 1 <= args.jobs <= 19 or args.timeout < 1:
-        parser.error("use 1–19 jobs and a positive timeout")
+    if not 1 <= args.jobs <= 32 or args.timeout < 1:
+        parser.error("use 1–32 jobs and a positive timeout")
     if args.threads is None:
         args.threads = min(6, max(1, CPUS // args.jobs))
     if not 1 <= args.threads <= 32:

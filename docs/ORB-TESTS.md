@@ -1,6 +1,6 @@
 # Offline Orb integration checks
 
-Run all nineteen suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Each execution test launches a disposable local `eth-cpp` with its own database and temporary Engine authentication file.
+Run the twenty core suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Each execution test launches a disposable local `eth-cpp` with its own database and temporary Engine authentication file.
 
 ```sh
 make -j6 orb-tests
@@ -36,7 +36,10 @@ Use only public fixture directories. Paths are relative to the directory where y
 - `ptc_pool` checks the absence of embedded payload votes in signed Izar blocks and reconstructs seat assignments.
 - `archive_req` and `range_sync` exchange framed blocks and envelopes with a local archive.
 - `izar_pool` rebuilds attestation groups and checks their serialized bytes against the signed blocks.
+- `izar_proposal` [reconstructs unsigned proposals](IZAR-PROPOSAL.md) and verifies their signing roots against 177 signed Orb blocks.
 - `inclusion` checks signed Izar votes, participant bits and branch anchors.
+
+Two extra suites require a Bogota-capable `eth-cpp`. Append `--bogota` for `build_payload` and `--blob-fixture ../eth-c++/tests/blob.json` for `build_blob`. The latter checks a [pinned public transaction and the entire bundle](BUILD-PAYLOAD.md#blob-fixture) against the local Engine on disposable chain 31337. It uses the KZG setup at `.deps/c-kzg/src/trusted_setup.txt` unless you pass `--setup FILE`.
 
 Focused runs require only the chosen executables and inputs. For example, to check the range client and responder with no execution server or validator captures, run
 
@@ -49,6 +52,6 @@ All selected suites run even if one fails. Each gets a private temporary workspa
 
 ## Resource limits
 
-Use `--jobs N` to bound concurrent suites from 1 to 19. The default is one suite per three reported CPUs, capped at four. `--threads N` controls nested replay workers and validator fixture jobs, from 1 to 32. Its default is the CPU count divided by concurrent suites, rounded down and clamped to 1–6. Individual clients may also use their own internal threads. Use `--jobs 1 --threads 1` for serial diagnosis.
+Use `--jobs N` to bound concurrent suites from 1 to 32. The default is one suite per three reported CPUs, capped at four. `--threads N` controls nested replay workers and validator fixture jobs, from 1 to 32. Its default is the CPU count divided by concurrent suites, rounded down and clamped to 1–6. Individual clients may also use their own internal threads. Use `--jobs 1 --threads 1` for serial diagnosis.
 
 The default `--timeout 900` applies to each suite in seconds. On timeout the driver stops that suite's process group and continues. Exit codes are 0 for all passed, 1 for failures or timeouts, 2 for invalid arguments or setup errors, and 130 for keyboard interruption.
