@@ -65,7 +65,7 @@ python3 -B tests/rest.py build ../eth-cl-refs/devnet \
   --refs ../eth-cl-refs --replay-fork --light build/light --light-checkpoint
 ```
 
-The [Ethrex loopback test](../tests/ethrex_http.py) serves the same pinned Sepolia Gloas responses as JSON and as SSZ encoded independently in Python. Ten sequences succeeded and 61 were rejected. The automatic mode used one connection for four requests and matched the saved JSON heads in both encodings. Failure cases include incomplete pagination, fork and media type mismatches, damaged SSZ frames and bad signatures. The fixture's reduced network configuration determines the test digest.
+The [Ethrex loopback test](../tests/ethrex_http.py) serves the same pinned Sepolia Gloas responses as JSON and as SSZ encoded independently in Python. Ten sequences succeeded and 61 were rejected. The automatic mode used one connection for four requests and matched the saved JSON heads in both encodings. Failure cases include incomplete pagination, fork and media type mismatches, damaged SSZ frames and bad signatures. The fixture's reduced network configuration determines the test digest. The [transport comparison](RESULTS.md#light-client-http-timing) reports response sizes and timings for the same signed updates.
 
 The [C++ server integration](../tests/rest.py) compares live results with the signed archive and SSZ files. It checks six upstream Altair through Fulu archives and the Fulu to Gloas transition. The upstream first period lacks enough participation to learn the next committee, so each period uses its own trusted checkpoint. These are loopback tests. They do not measure public network latency or independently establish a recent checkpoint.
 

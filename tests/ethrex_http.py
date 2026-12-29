@@ -8,9 +8,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
 from pathlib import Path
+import platform
+from statistics import median
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
+from time import perf_counter_ns
 from typing import Optional
 
 from ethrex_light import DIGESTS, change, status
@@ -281,12 +284,42 @@ def run(args, tmp, server):
         invalid_ssz(f"bad signature at {endpoint}", endpoint, "bad sync committee signature",
                     body=binary_reply(bad, context if endpoint == updates else None).body)
     print(f"Ethrex Sepolia HTTP verified {accepted} accepted and {rejected} rejected sequences.")
+    if args.bench_pairs:
+        # Pre-encode both representations outside the timer. Both clients
+        # get identical fork headers and one new connection per process.
+        compact = {p: Reply(json.dumps(r.body, separators=(",", ":")).encode(),
+                            versions=ssz[p].versions) for p, r in replies.items()}
+        modes = {"json": ("--source", compact), "ssz": ("--ssz-source", ssz)}
+        samples = {kind: [] for kind in modes}
+        for pair in range(args.bench_pairs + 1):
+            for kind in (tuple(modes) if pair % 2 else tuple(reversed(modes))):
+                flag, responses = modes[kind]
+                server.trace, server.connections, server.responses = [], set(), responses
+                start_ns = perf_counter_ns()
+                result = invoke(flag, url, *common, str(now))
+                elapsed = perf_counter_ns() - start_ns
+                expected = [("GET", p, [responses[p].mime]) for p in automatic]
+                require(result.returncode == 0 and result.stdout == reference.stdout and
+                        server.trace == expected and len(server.connections) == 1,
+                        f"invalid {kind} timing sample {pair} {result.stderr}")
+                if pair:
+                    samples[kind].append(elapsed)
+        medians = {k: median(v) for k, v in samples.items()}
+        sizes = {k: sum(len(r.body) for r in responses.values()) for k, (_, responses) in modes.items()}
+        print(json.dumps(dict(system=platform.system(), machine=platform.machine(),
+                              binary_sha256=sha256(args.light.read_bytes()).hexdigest(),
+                              output_sha256=sha256(reference.stdout.encode()).hexdigest(),
+                              pairs=args.bench_pairs, warmup_pairs=1, requests=4, body_bytes=sizes,
+                              times_ns=samples, median_ns=medians,
+                              json_over_ssz=medians["json"] / medians["ssz"])))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("light", type=Path)
     parser.add_argument("refs", type=Path)
+    parser.add_argument("--bench-pairs", type=int, default=0, choices=range(101), metavar="N",
+                        help="also time N alternating JSON/SSZ pairs after one warm-up pair")
     with TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Beacon) as peer:
         worker = Thread(target=peer.serve_forever, args=(0.01,), daemon=True)
         worker.start()

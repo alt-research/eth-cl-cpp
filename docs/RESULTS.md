@@ -2,6 +2,22 @@
 
 The replay measurements below were taken on December 29, 2026. They cover state transition and signed block replay from an existing checkpoint. The separate framing and HTTP tests describe their input and timing boundaries. No timing here measures public peer sync, disk database compaction, validator production or a live execution client.
 
+## Light client HTTP timing
+
+The [transport test](../tests/ethrex_http.py) serves the pinned [Ethrex Sepolia Gloas capture](LIGHT-JSON.md#http-interoperability-checks) on a loopback HTTP server. Each run starts a C++ process and uses one connection for four GETs covering the bootstrap, committee update, finality update and optimistic update. The timer includes downloading and verifying them and printing both heads. Each pair alternates the first encoding. One warm-up pair is excluded. All 80 timed runs returned byte-identical head reports.
+
+| Machine | JSON median | SSZ median | Pairs where SSZ finished faster |
+| --- | ---: | ---: | ---: |
+| [M3 Pro ARM64](results/light-transport-arm64.json) | 18.677 ms | 17.463 ms | 17 of 20 |
+| [Xeon VM x86-64](results/light-transport-x86_64.json) | 30.858 ms | 28.439 ms | 19 of 20 |
+
+Across all four response bodies, compact JSON used 115,131 bytes and SSZ used 54,020 bytes. The server prepared both sets before timing. The experiment excludes TLS, external network latency and checkpoint downloads. It compares two transports in the same C++ client.
+
+```sh
+make -j4 build/light
+python3 -B tests/ethrex_http.py build/light ../eth-cl-refs --bench-pairs 20
+```
+
 ## SSZ-snappy framing on the Orb capture
 
 These measurements time one encode, decode and byte comparison for each of 177 signed blocks and 176 execution payload envelopes from the [Orb prefix](ORBIT.md). Inputs are resident in memory. Each run covers 117,712,768 input bytes and 117,733,424 framed bytes. All 28 runs had the same SHA-256 fingerprint of ordered wire-message digests.
