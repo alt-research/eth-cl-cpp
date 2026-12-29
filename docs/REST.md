@@ -17,7 +17,7 @@ curl -fsS -H 'Accept: application/octet-stream' \
     http://127.0.0.1:5052/eth/v2/debug/beacon/states/head -o snapshot.ssz
 ```
 
-The supported operations follow the [pinned Beacon APIs](https://github.com/ethereum/beacon-APIs/tree/21bc2c853978ec286b85a98e0eaf07546048d4d5). Requests use one HTTP/1.1 connection per response. The server supports four concurrent requests with a 16 KiB request-header limit. Routes support GET and HEAD except for attester duties, validator identities and builders, which require POST. Validator and balance collections also support POST. It does not enable CORS.
+The supported operations follow the [pinned Beacon APIs](https://github.com/ethereum/beacon-APIs/tree/21bc2c853978ec286b85a98e0eaf07546048d4d5). Requests use one HTTP/1.1 connection per response. The server supports four concurrent requests with a 16 KiB request-header limit. Routes support GET and HEAD except for attester and PTC duties, validator identities and builders, which require POST. Validator and balance collections also support POST. It does not enable CORS.
 
 | Path under `/eth/` | Behavior |
 | --- | --- |
@@ -33,10 +33,12 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/states/{state_id}/builders` | POST for Gloas and later builder records with optional ID and status filters. |
 | `v1/beacon/states/{state_id}/proposer_lookahead` | Full Fulu or later proposer schedule in versioned JSON or SSZ. |
 | `v1/beacon/states/{state_id}/sync_committees` | Current or next sync committee and four subnet assignments, from Altair through Heze. |
-| `v1/beacon/states/{state_id}/committees` | Checkpoint epoch committees in slot and index order. Each `validators` array preserves committee position. |
+| `v1/beacon/states/{state_id}/ptc` | Ordered payload timeliness committee seats for a slot, as JSON or SSZ. Available from Gloas. |
+| `v1/beacon/states/{state_id}/committees` | Current or next epoch committees in slot and index order. Each `validators` array preserves committee position. |
 | `v1/beacon/states/{state_id}/randao` | State's RANDAO mix, optionally for a retained `epoch`. |
 | `v1/validator/duties/proposer/{epoch}`, `v2/validator/duties/proposer/{epoch}` | All proposers for the checkpoint epoch. V1 uses the last block before this epoch. V2 uses the attester duty anchor. |
-| `v1/validator/duties/attester/{epoch}` | POST a JSON array of decimal validator index strings. Returns assigned duties in slot, committee and position order. |
+| `v1/validator/duties/attester/{epoch}` | POST decimal validator index strings for current or next epoch duties in slot, committee and position order. |
+| `v1/validator/duties/ptc/{epoch}` | POST unique validator index strings for payload timeliness duties in the previous, current or next epoch. |
 | `v1/beacon/blocks/{block_id}/root` | Root of the latest block in the checkpoint, which can precede the state slot after skipped slots. |
 | `v1/beacon/headers`, `v1/beacon/headers/{block_id}` | Verified signed header. Query the collection by `slot` and `parent_root`. |
 | `v2/beacon/blocks/{block_id}`, `v2/debug/beacon/states/{state_id}` | Binary SSZ with `Eth-Consensus-Version`. Requests requiring JSON receive 406. |
@@ -84,13 +86,13 @@ The three queues are available from Electra. JSON responses stream in state orde
 
 ## Committees and read-only duties
 
-The [committees endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/committee.yaml) defaults to the entire checkpoint epoch. Combine the optional decimal `epoch`, `slot` and `index` filters in any order. An index alone selects that committee at every slot. The server returns 400 for duplicate or unknown filters, an epoch or slot outside the checkpoint epoch, or an index outside the per-slot committee count.
+The [committees endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/committee.yaml) defaults to the entire checkpoint epoch. Combine the optional decimal `epoch`, `slot` and `index` filters in any order. An index alone selects that committee at every slot. Select the following epoch with `epoch` when its assignments are known. A `slot` must belong to the selected epoch. The server returns 400 for duplicate or unknown filters, unavailable epochs, mismatched slots or an index outside the per-slot committee count.
 
 The [sync committees endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/sync_committees.yaml) defaults to the current sync period. Pass `epoch` to select any epoch in the current or following period. The `validators` list preserves repeated positions, and `validator_aggregates` contains four consecutive subcommittees. The endpoint returns 400 for other periods and for Phase 0 or Izar, which lack these committees.
 
 The [proposer lookahead](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/proposer_lookahead.yaml) contains the complete state vector starting at the checkpoint epoch's first slot. With the standard one-epoch lookahead the vector covers the current and following epochs. The response includes `Eth-Consensus-Version` with either decimal strings under JSON `data` or little-endian uint64 indices for `Accept: application/octet-stream`. Earlier forks than Fulu return 400.
 
-The server computes the epoch's assignments once when it loads the checkpoint. It indexes each validator's position in the shuffled committees. Proposer and attester responses use the state's execution optimism flag. Keys are 48-byte BLS public keys through Heze and 40-byte post-quantum keys on Izar. The attester dependent root comes from the last block before the previous epoch. Both anchor calculations use the genesis block root on underflow.
+The server computes the checkpoint epoch's attester assignments at startup. It also indexes the following epoch when the state determines the shuffle and membership. A pre-Izar checkpoint cannot predict the first Izar assignments. It indexes each validator's position in the shuffled committees. Proposer and attester responses use the state's execution optimism flag. Keys are 48-byte BLS public keys through Heze and 40-byte post-quantum keys on Izar. The attester dependent root comes from the last block before the epoch preceding the requested one. Both anchor calculations use the genesis block root on underflow.
 
 ```sh
 # Examples for a checkpoint in epoch 241 with 32 slots per epoch
@@ -101,7 +103,19 @@ curl -fsS -H 'Content-Type: application/json' --data '["10","27"]' \
     http://127.0.0.1:5052/eth/v1/validator/duties/attester/241
 ```
 
-The POST requires `Content-Length` and `application/json`. It accepts 1–2,048 indices and at most 65,536 bytes. Duplicate indices return one assignment. Validators without a duty are omitted. Invalid indices and requests outside the checkpoint epoch return 400. The service never signs, updates the checkpoint or publishes data.
+Attester POST requests require `Content-Length` and `application/json`. They accept 1–2,048 indices and at most 65,536 bytes. Duplicate indices return one assignment. Validators without a duty are omitted. Invalid indices and unavailable epochs return 400. The service never signs, updates the checkpoint or publishes data.
+
+### Payload timeliness committees
+
+The [state PTC endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/ptc.yaml) defaults to the checkpoint slot. Use `slot` to select an assignment from the previous epoch through the state's `MIN_SEED_LOOKAHEAD` horizon. Requests before Gloas or across the Izar change in committee size return 400. JSON preserves all seats, including repeated indices. For SSZ request `application/octet-stream` to receive the little-endian uint64 slot followed by the ordered validator indices.
+
+[PTC duties](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/validator/duties/ptc.yaml) accept 1–8,192 unique index strings in a JSON array of at most 256 KiB. Each participating validator appears once. The dependent root uses the same rule as attester duties except in the Gloas activation epoch, when it refers to the last block before the fork. Both rules use the genesis block root on underflow.
+
+```sh
+curl -fsS 'http://127.0.0.1:5052/eth/v1/beacon/states/head/ptc?slot=7730'
+curl -fsS -H 'Content-Type: application/json' --data '["10","27"]' \
+    http://127.0.0.1:5052/eth/v1/validator/duties/ptc/241
+```
 
 ## Tests
 
@@ -114,3 +128,5 @@ python3 -B tests/rest.py build CAPTURE build/public-orb --refs ../eth-cl-refs
 ```
 
 Optionally append `--pending-7816 PATH` with the uncompressed Orb slot 7,816 state and the public Orb snapshot directory above. The test pins its state root, checks both Izar lookup encodings and verifies that the two deposit records encoded from JSON match the SSZ response and the corresponding bytes in the input state. No key files are needed.
+
+Use `--orb-ptc DIR` and `--orb-next DIR` with the public captures from `tests/orb_ptc.py` and `tests/orb_next.py` to compare ordered seats, duties, committee members and dependent roots. These options are independent of the optional primary Orb snapshot. Add `--replay-fork` with `BUILD/beacon` available to replay the first 16 Fulu-to-Gloas blocks and verify the activation epoch's PTC dependent root. All tests use local snapshots and loopback requests.

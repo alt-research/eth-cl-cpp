@@ -19,6 +19,9 @@ parser.add_argument("capture", type=pathlib.Path)
 parser.add_argument("orb", type=pathlib.Path, nargs="?", help="public Orb snapshot")
 parser.add_argument("--refs", type=pathlib.Path, help="reference checkouts with minimal vectors")
 parser.add_argument("--pending-7816", type=pathlib.Path, help="raw public Orb state at slot 7816")
+parser.add_argument("--orb-ptc", type=pathlib.Path, help="public Orb snapshot with PTC and duties")
+parser.add_argument("--orb-next", type=pathlib.Path, help="public Orb snapshot with next-epoch committees and duties")
+parser.add_argument("--replay-fork", action="store_true", help="use BUILD/beacon to replay to the Gloas fork")
 args = parser.parse_args()
 if args.pending_7816 and not args.orb:
     parser.error("--pending-7816 requires the Orb snapshot directory for config.yaml")
@@ -391,6 +394,62 @@ def builder_checks(fork, state, expected=None):
     assert request(builders_path, 405, method="GET")[1]["Allow"] == "POST"
 
 
+ptc_path = "v1/beacon/states/head/ptc"
+ptc_duty = "v1/validator/duties/ptc/"
+
+
+def check_ptc(slot, state, seats):
+    route = f"{ptc_path}?slot={slot}"
+    result = request(route)[0]
+    metadata = request("v1/beacon/states/head/root")[0]
+    for key in ("execution_optimistic", "finalized"):
+        assert result[key] == metadata[key]
+    row = result["data"]
+    assert row["slot"] == str(slot) and len(row["validators"]) == seats
+    expected = b"".join(map(uint64, row["validators"]))
+    assert expected in state
+    body, headers = request(route, Accept=binary_type)
+    assert body == uint64(slot) + expected and headers.get_content_type() == binary_type
+    assert int(request(route, method="HEAD", Accept=binary_type)[1]["Content-Length"]) == len(body)
+    return row
+
+
+def ptc_window(state, current, fork_epoch):
+    epoch = current // 8
+    first = max(epoch - 1, fork_epoch)
+    assert request(ptc_path)[0]["data"] == check_ptc(current, state, 16)
+    keys = {r["index"]: r["pubkey"] for r in post(identities_path, [])["data"]}
+    for selected in range(first, epoch + 2):
+        expected = {}
+        for slot in range(selected * 8, (selected + 1) * 8):
+            seats = check_ptc(slot, state, 16)["validators"]
+            for index in seats:
+                assert expected.setdefault(index, slot) == slot
+        result = post(ptc_duty + str(selected), list(keys))
+        anchor_epoch = selected if selected == fork_epoch else selected - 1
+        # A signed block at the boundary commits to the preceding block root.
+        block = (capture / f"blocks/{8 * anchor_epoch:08}.ssz").read_bytes()
+        offset = int.from_bytes(block[:4], "little")
+        assert result["dependent_root"] == hexstr(block[offset+16:offset+48])
+        assert result["execution_optimistic"]
+        expected_rows = [{"pubkey": keys[i], "validator_index": i, "slot": str(slot)}
+                         for i, slot in expected.items()]
+        assert result["data"] == expected_rows
+    for value in (str(first * 8 - 1), str((epoch+2)*8), "-1", "", "18446744073709551616", "32&slot=32"):
+        request(ptc_path + "?slot=" + value, 400)
+    request(ptc_path + "?epoch=4", 400)
+    request(ptc_path.replace("head", zero), 404)
+    request(ptc_path, 406, Accept="text/plain")
+    for invalid in (first - 1, epoch + 2, "4?x=y", -1):
+        post(ptc_duty + str(invalid), ["0"], 400)
+    path = ptc_duty + str(epoch)
+    for invalid in ([], ["0", "0"], ["256"], [1], ["-1"], [["1"]], ["0"] * 8193):
+        post(path, invalid, 400)
+    post(path, ["0"], 406, Accept=binary_type)
+    post(path, ["0"], 415, **{"Content-Type": "text/plain"})
+    assert request(path, 405)[1]["Allow"] == "POST"
+
+
 def committee_checks(epoch, votes):
     path = "beacon/states/head/committees"
     first = epoch * 8
@@ -409,7 +468,7 @@ def committee_checks(epoch, votes):
     assert request("v1/" + path, method="HEAD")[1]["Content-Length"] == headers["Content-Length"]
     request("v1/" + path, 406, Accept="application/octet-stream")
     request(f"v1/beacon/states/{zero}/committees", 404)
-    for query in (f"epoch={epoch + 1}", f"slot={first - 1}", f"epoch={epoch}&slot={first + 8}",
+    for query in (f"epoch={epoch + 2}", f"slot={first - 1}", f"epoch={epoch}&slot={first + 8}",
                   f"epoch={epoch}&epoch={epoch}", f"slot={first}&slot={first}", "index=0&index=0",
                   "index=4", "index=-1", "epoch=", "index", "slot=18446744073709551616",
                   "slot=1a", "unknown=1", "index=0&", "index=1&&index=2"):
@@ -453,6 +512,12 @@ def minimal_duties(epoch, raw):
         assert int(row["committee_index"]) == (offset // 8) % 4
         assert int(row["validator_committee_index"]) == offset % 8
         assert row["committee_length"] == "8" and row["committees_at_slot"] == "4"
+    upcoming = attesters(epoch + 1, range(256))
+    assert upcoming["dependent_root"] == legacy["dependent_root"]
+    next_rows = data(f"beacon/states/head/committees?epoch={epoch+1}")
+    assert len(next_rows) == 32 and next_rows[0]["slot"] == str(start_slot + 8)
+    assert [i for r in next_rows for i in r["validators"]] == [r["validator_index"] for r in upcoming["data"]]
+    assert data(f"beacon/states/head/committees?slot={start_slot+8}&epoch={epoch+1}&index=0") == next_rows[:1]
     assert attesters(epoch, [0, 0, 1])["data"] == [
         r for r in votes["data"] if r["validator_index"] in ("0", "1")]
 
@@ -461,7 +526,8 @@ def duty_rejections():
     path = "v1/validator/duties/attester/4"
     for method in ("GET", "HEAD", "PUT"):
         assert request(path, 405, method)[1]["Allow"] == "POST"
-    for epoch in ("3", "5", "4?query=y", "-1", "18446744073709551616"):
+    request("v1/validator/duties/proposer/5", 400)
+    for epoch in ("3", "6", "4?query=y", "-1", "18446744073709551616"):
         request(f"v1/validator/duties/proposer/{epoch}", 400)
         attesters(epoch, [0], 400)
     attesters(4, [0], 406, Accept="application/octet-stream")
@@ -496,6 +562,8 @@ with serve("--state-root", genesis_root, start) as port:
     lookahead("fulu", 0, start.read_bytes())
     sync_committees(0, start.read_bytes())
     request(builders_path, 400, method="POST")
+    request(ptc_path, 400)
+    post(ptc_duty + "0", ["0"], 400)
     registry_checks(256)
     deposits("fulu", start.read_bytes(), count=0)
     pending_queue(partial_route, "fulu", [])
@@ -514,6 +582,7 @@ with serve("--state-root", state_root, "--block", signed, before) as port:
     lookahead("gloas", 4, state)
     sync_committees(4, state)
     builder_checks("gloas", state)
+    ptc_window(state, 39, 2)
     registry_checks(256)
     registry_limits(state)
     deposits("gloas", state)
@@ -594,6 +663,15 @@ with serve("--state-root", state_root, "--block", signed, before) as port:
         with concurrent.futures.ThreadPoolExecutor(5) as clients:
             result = list(clients.map(data, ["beacon/headers/head"] * 12))
             assert all(x == item for x in result)
+if args.replay_fork:
+    with tempfile.TemporaryDirectory() as tmp:
+        path = pathlib.Path(tmp) / "fork.ssz"
+        root = "0x0ca44965626c9844a8d64151f42861453050117fbcbf6e5cf259e6bc26e83c7e"
+        subprocess.run([build / "beacon", "blocks", "--quiet", "--config", config, "--out", path,
+                        start, *(capture / f"blocks/{i:08}.ssz" for i in range(1, 17))],
+                       check=True, timeout=30, stdout=subprocess.PIPE)
+        with serve("--state-root", root, path) as port:
+            ptc_window(path.read_bytes(), 16, 2)
 print("Beacon REST Fulu and Gloas checkpoint tests passed")
 
 if orb:
@@ -659,6 +737,41 @@ if orb:
             assert data("beacon/states/7816/pending_deposits") == data(
                 f"beacon/states/{root}/pending_deposits")
             print("Orb checkpoint 7816 matched both Izar key formats and two pending deposits")
+
+
+for folder in (args.orb_ptc, args.orb_next):
+    if not folder:
+        continue
+    message = json.loads((folder / "head.json").read_text())["data"]["header"]["message"]
+    slot = int(message["slot"])
+    base = [server, "--port", "0", "--config", folder / "config.yaml"]
+    with serve("--state-root", message["state_root"], folder / "state.ssz") as port:
+        if folder == args.orb_ptc:
+            epoch = slot // 32
+            expected = json.loads((folder / "ptc.json").read_text())["data"]
+            assert check_ptc(slot, (folder / "state.ssz").read_bytes(), 32) == expected
+            assert request(ptc_path)[0]["data"] == expected
+            duties = json.loads((folder / "ptc-duties.json").read_text())
+            members = [i for r in data("beacon/states/head/committees") for i in r["validators"]]
+            result = post(ptc_duty + str(epoch), members)
+            assert result["dependent_root"] == duties["dependent_root"]
+            assert result["execution_optimistic"] is True
+            actual = result["data"]
+            print("Orb PTC checked", len(expected["validators"]), "seats and", len(actual), "duties")
+        else:
+            epoch = slot // 32 + 1
+            committees = json.loads((folder / "committees.json").read_text())["data"]
+            assert data(f"beacon/states/{slot}/committees?epoch={epoch}") == committees
+            duties = json.loads((folder / "duties.json").read_text())
+            members = [i for r in committees for i in r["validators"]]
+            actual = []
+            for i in range(0, len(members), 2048):
+                result = attesters(epoch, members[i:i+2048])
+                assert result["execution_optimistic"] and result["dependent_root"] == duties["dependent_root"]
+                actual.extend(result["data"])
+            print("Orb next epoch checked", len(committees), "committees and", len(actual), "duties")
+        assert actual and sorted(actual, key=lambda r: r["validator_index"]) == sorted(
+            duties["data"], key=lambda r: r["validator_index"])
 
 
 if args.refs:
@@ -737,8 +850,12 @@ if args.refs:
                     request(lookahead_path, 400)
                 if fork in ("gloas", "heze", "izar"):
                     builder_checks(fork, raw)
+                    expected_seats = 16 if fork != "izar" else 8
+                    check_ptc(0, raw, expected_seats)
+                    assert post(ptc_duty + "0", ["0"])["dependent_root"] == root
                 else:
                     request(builders_path, 400, method="POST")
+                    request(ptc_path, 400)
                 rows = data("beacon/states/genesis/committees")
                 assert [v for row in rows for v in row["validators"]] == [
                     d["validator_index"] for d in votes["data"]]

@@ -56,6 +56,7 @@ string lower(string_view s) {
 
 constexpr string_view states_route = "/eth/v1/beacon/states/";
 constexpr string_view attester_route = "/eth/v1/validator/duties/attester/";
+constexpr string_view ptc_route = "/eth/v1/validator/duties/ptc/";
 constexpr string_view proposer_route = "/eth/v1/validator/duties/proposer/";
 constexpr string_view proposer_v2_route = "/eth/v2/validator/duties/proposer/";
 
@@ -106,7 +107,7 @@ struct Response {
     string version;
     string_view allow = "GET, HEAD";
     std::function<void(int)> stream;
-    bool stream_binary = false;
+    bool octet_stream = false;
     static Response json(const Json &value, unsigned code = 200) {
         Response r;
         r.status = code;
@@ -266,10 +267,20 @@ struct Snapshot {
     Checkpoint finalized, justified;
     bool optimistic;
     Json genesis, fork, finality, header_data;
-    // One reverse lookup per validator. Zero denotes no assignment this epoch.
-    std::vector<u32> duty_positions, committee_members;
-    std::vector<u64> committee_starts;
-    u64 committees_per_slot = 0;
+    struct Assignments {
+        // One reverse lookup per validator. Zero denotes no assignment this epoch.
+        std::vector<u32> duty_positions, committee_members;
+        std::vector<u64> committee_starts;
+        u64 committees_per_slot = 0;
+    };
+    Assignments current_assignments;
+    std::optional<Assignments> next_assignments;
+    struct PayloadEpoch {
+        u64 epoch;
+        Root anchor;
+        std::vector<Ptc> slots;
+    };
+    std::vector<PayloadEpoch> payload_epochs;
     Root attester_anchor, proposer_anchor;
     Json proposers = Json::array();
     Snapshot(Spec s, const fs::path &path, const Root &expected, const fs::path &block_path)
@@ -324,7 +335,6 @@ struct Snapshot {
         Shared cache;
         Step step(spec, state, cache);
         const auto epoch = step.current_epoch(), start = step.start_of(epoch);
-        const auto &cs = step.committees(epoch);
         // The underflow case in the Beacon API uses the block root, while
         // the internal shuffle cache uses the genesis validators root.
         auto before = [&](u64 epoch) {
@@ -335,17 +345,51 @@ struct Snapshot {
         };
         attester_anchor = before(saturating_sub(epoch, spec.min_seed_lookahead));
         proposer_anchor = before(epoch);
-        committees_per_slot = cs.per_slot;
-        ensure(cs.members.size() <= UINT32_MAX, "too many duties");
-        duty_positions.resize(state.validators.size());
-        committee_members.reserve(cs.members.size());
-        u64 seen = 0;
         for (u64 i = 0; i < spec.slots_per_epoch; ++i) {
             auto current = add(start, i);
             auto id = step.proposer_at(current);
             proposers.push_back({{"slot", to_string(current)},
                                  {"validator_index", to_string(id)},
                                  {"pubkey", public_key(step.validator(id))}});
+        }
+        index_assignments(step, epoch, current_assignments);
+        const auto next = add(epoch, 1);
+        // The first Izar epoch gets new keys and a new attesting set at the fork.
+        if (next < spec.unsupported_epoch && next != spec.start_of(Fork::Izar) &&
+            step.knows_committees(next) &&
+            (!spec.has(Fork::Izar) ||
+             state.attesting_sets.at(remainder(next, spec.attesting_set_epochs)).epoch == next))
+            index_assignments(step, next, next_assignments.emplace());
+
+        if (!spec.has(Fork::Gloas))
+            return;
+        const auto last = add(epoch, spec.min_seed_lookahead);
+        for (auto e = saturating_sub(epoch, 1); e <= last; ++e) {
+            // The Izar transition changes the PTC width and truncates the previous seats.
+            if (e < spec.start_of(Fork::Gloas) || e >= spec.unsupported_epoch ||
+                (e >= spec.start_of(Fork::Izar)) != spec.has(Fork::Izar))
+                continue;
+            auto decision = e == spec.start_of(Fork::Gloas) ? e : saturating_sub(e, 1);
+            // Only current, previous and next duties can be requested. More distant
+            // seats can still exist on a network with a longer state window.
+            auto anchor = e <= next ? before(decision) : Root{};
+            auto &window = payload_epochs.emplace_back(PayloadEpoch{e, anchor, {}});
+            const auto first = step.start_of(e);
+            for (u64 i = 0; i < spec.slots_per_epoch; ++i)
+                window.slots.push_back(step.ptc(add(first, i)));
+        }
+    }
+    void index_assignments(Step &step, u64 epoch, Assignments &out) const {
+        auto &[duty_positions, committee_members, committee_starts, committees_per_slot] = out;
+        const auto &cs = step.committees(epoch);
+        const auto start = step.start_of(epoch);
+        committees_per_slot = cs.per_slot;
+        ensure(cs.members.size() <= UINT32_MAX, "too many duties");
+        duty_positions.resize(step.state.validators.size());
+        committee_members.reserve(cs.members.size());
+        u64 seen = 0;
+        for (u64 i = 0; i < spec.slots_per_epoch; ++i) {
+            auto current = add(start, i);
             for (u64 j = 0; j < cs.per_slot; ++j) {
                 committee_starts.push_back(seen);
                 for (auto member : cs.get(spec, current, j)) {
@@ -360,6 +404,45 @@ struct Snapshot {
         committee_starts.push_back(seen);
         ensure(seen == cs.members.size(), "missing committee assignment");
     }
+    const Assignments &assignments(u64 epoch) const {
+        const auto current = slot / spec.slots_per_epoch;
+        if (epoch == current)
+            return current_assignments;
+        ensure(epoch == current + 1 && next_assignments, "unavailable attester epoch");
+        return *next_assignments;
+    }
+    const PayloadEpoch &payload_epoch(u64 epoch) const {
+        for (const auto &entry : payload_epochs)
+            if (epoch == entry.epoch)
+                return entry;
+        throw Invalid("slot outside the state's PTC window");
+    }
+    Response ptc(const Request &req) const {
+        auto query = req.query;
+        auto selected = slot;
+        if (!query.empty()) {
+            ensure(split(query, "=") == "slot", "invalid PTC query");
+            selected = decimal(query);
+        }
+        const auto &window = payload_epoch(selected / spec.slots_per_epoch);
+        const auto &members = window.slots[selected % spec.slots_per_epoch];
+        const auto json = req.quality("application/json");
+        if (req.quality("application/octet-stream") > json) {
+            Response result;
+            result.octet_stream = true;
+            const auto first = little(selected);
+            result.body.assign(reinterpret_cast<const char *>(first.data()), first.size());
+            const auto encoded = encode(spec, members);
+            result.body.append(reinterpret_cast<const char *>(encoded.data()), encoded.size());
+            return result;
+        }
+        if (!json)
+            return Response::error(406, "Request application/json or application/octet-stream");
+        auto data = Json::array();
+        for (auto id : members)
+            data.push_back(to_string(id));
+        return view({{"slot", to_string(selected)}, {"validators", data}}, true);
+    }
     Response duties(const Root &anchor, const Json &rows) const {
         return Response::json(
             {{"dependent_root", hex(anchor)}, {"execution_optimistic", optimistic}, {"data", rows}});
@@ -369,10 +452,7 @@ struct Snapshot {
                    decimal(req.path.substr(route.size())) == slot / spec.slots_per_epoch,
                "only the checkpoint epoch is available");
     }
-    Response attesters(const Request &req, string_view body) const {
-        check_epoch(req, attester_route);
-        if (!req.accepts("application/json"))
-            return Response::error(406, "Request application/json");
+    std::vector<u64> duty_indices(string_view body, usize limit) const {
         body = trim(body);
         // Only a flat array of quoted decimal strings is valid. Reject
         // nested containers before the general JSON parser sees them.
@@ -381,21 +461,56 @@ struct Snapshot {
                    std::count(body.begin(), body.end(), ']') == 1,
                "invalid index array");
         auto indices = Json::parse(body, nullptr, false);
-        ensure(indices.is_array() && !indices.empty() && indices.size() <= 2048, "invalid index count");
+        ensure(indices.is_array() && !indices.empty() && indices.size() <= limit, "invalid index count");
         std::vector<u64> assigned;
         for (const auto &entry : indices) {
             ensure(entry.is_string(), "expected validator index string");
             const auto &value = entry.get_ref<const string &>();
             auto id = decimal(value);
             ensure(id < validators.size() && to_string(id) == value, "invalid validator index");
-            if (duty_positions[id])
-                assigned.push_back(id);
+            assigned.push_back(id);
         }
+        return assigned;
+    }
+    Response ptc_duties(const Request &req, string_view body) const {
+        ensure(req.query.empty(), "unexpected PTC duties query");
+        const auto epoch = decimal(req.path.substr(ptc_route.size()));
+        ensure(epoch <= slot / spec.slots_per_epoch + 1, "PTC duties are available up to next epoch");
+        const auto &window = payload_epoch(epoch);
+        if (!req.accepts("application/json"))
+            return Response::error(406, "Request application/json");
+        auto ids = duty_indices(body, 8192);
+        std::set<u64> wanted(ids.begin(), ids.end());
+        ensure(wanted.size() == ids.size(), "duplicate PTC validator index");
+        auto rows = Json::array();
+        const auto first = multiply(epoch, spec.slots_per_epoch);
+        for (usize i = 0; i < window.slots.size() && !wanted.empty(); ++i) {
+            for (auto id : window.slots[i]) {
+                // The state reports every seat. Duties are unique by validator.
+                if (wanted.erase(id))
+                    rows.push_back({{"pubkey", public_key(validators[id])},
+                                    {"validator_index", to_string(id)},
+                                    {"slot", to_string(first + i)}});
+            }
+        }
+        return duties(window.anchor, rows);
+    }
+    Response attesters(const Request &req, string_view body) const {
+        ensure(req.query.empty(), "unexpected attester duties query");
+        const auto epoch = decimal(req.path.substr(attester_route.size()));
+        const auto &schedule = assignments(epoch);
+        const auto &duty_positions = schedule.duty_positions;
+        const auto &committee_starts = schedule.committee_starts;
+        const auto committees_per_slot = schedule.committees_per_slot;
+        if (!req.accepts("application/json"))
+            return Response::error(406, "Request application/json");
+        auto assigned = duty_indices(body, 2048);
+        std::erase_if(assigned, [&](u64 id) { return !duty_positions[id]; });
         std::sort(assigned.begin(), assigned.end(),
                   [&](u64 a, u64 b) { return duty_positions[a] < duty_positions[b]; });
         assigned.erase(std::unique(assigned.begin(), assigned.end()), assigned.end());
         auto rows = Json::array();
-        const auto first = slot - slot % spec.slots_per_epoch;
+        const auto first = multiply(epoch, spec.slots_per_epoch);
         for (auto id : assigned) {
             const auto offset = duty_positions[id] - 1;
             auto end = std::upper_bound(committee_starts.begin(), committee_starts.end(), offset);
@@ -409,7 +524,7 @@ struct Snapshot {
                             {"validator_committee_index", to_string(offset - begin)},
                             {"slot", to_string(first + group / committees_per_slot)}});
         }
-        return duties(attester_anchor, rows);
+        return duties(epoch == slot / spec.slots_per_epoch ? attester_anchor : proposer_anchor, rows);
     }
     void load_block(BeaconState &state, const fs::path &block_path) {
         ensure(header.slot == slot && slot != 0,
@@ -518,10 +633,13 @@ struct Snapshot {
             else
                 throw Invalid("unknown or duplicate committee filter");
         }
-        const auto current = slot / spec.slots_per_epoch;
-        ensure(!epoch || *epoch == current, "only the checkpoint epoch is available");
-        ensure(!selected_slot || *selected_slot / spec.slots_per_epoch == current,
-               "slot outside checkpoint epoch");
+        const auto selected_epoch = epoch.value_or(slot / spec.slots_per_epoch);
+        const auto &schedule = assignments(selected_epoch);
+        const auto &committee_members = schedule.committee_members;
+        const auto &committee_starts = schedule.committee_starts;
+        const auto committees_per_slot = schedule.committees_per_slot;
+        ensure(!selected_slot || *selected_slot / spec.slots_per_epoch == selected_epoch,
+               "slot outside requested epoch");
         ensure(!index || *index < committees_per_slot, "committee index out of range");
 
         // Encode numeric values directly to avoid allocating a JSON object per
@@ -529,7 +647,7 @@ struct Snapshot {
         Response response;
         auto &body = response.body;
         body = start_list();
-        const auto first_slot = slot - slot % spec.slots_per_epoch;
+        const auto first_slot = multiply(selected_epoch, spec.slots_per_epoch);
         const auto first = selected_slot ? *selected_slot - first_slot : 0;
         const auto end = selected_slot ? first + 1 : spec.slots_per_epoch;
         const auto limit = index ? *index + 1 : committees_per_slot;
@@ -628,7 +746,7 @@ struct Snapshot {
         indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
 
         Response result;
-        result.stream_binary = binary;
+        result.octet_stream = binary;
         const bool all = filters.ids.empty();
         filters.ids.clear();
         result.stream = [this, filters = std::move(filters), indices = std::move(indices), kind, all,
@@ -830,6 +948,8 @@ struct Snapshot {
             path.remove_prefix(states_route.size());
             if (!matches(split(path, "/"), true))
                 return Response::error(404, "State unavailable");
+            if (path == "ptc")
+                return ptc(req);
             if (path == "builders")
                 return builder_list(req, body.value_or(string_view{}));
             if (path == "validators")
@@ -1021,7 +1141,7 @@ void reply(int fd, const Response &r, bool head) {
         headers += "Allow: " + string(r.allow) + "\r\n";
     if (!r.version.empty())
         headers += "Eth-Consensus-Version: " + r.version + "\r\n";
-    if (r.ssz || r.stream_binary)
+    if (r.ssz || r.octet_stream)
         headers += "Content-Type: application/octet-stream\r\n";
     else if (r.stream || !body.empty())
         headers += "Content-Type: application/json\r\n";
@@ -1070,6 +1190,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
     req.query = target;
     ensure(req.path.find("//") == req.path.npos, "empty path component");
     const bool attesters = req.path.starts_with(attester_route);
+    const bool ptc = req.path.starts_with(ptc_route);
     string_view route;
     if (req.path.starts_with(states_route)) {
         route = req.path.substr(states_route.size());
@@ -1077,7 +1198,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
     }
     const bool ids_only = route == "validator_balances" || route == "validator_identities";
     const bool collection = route == "validators" || ids_only || route == "builders";
-    const bool post_only = attesters || route == "validator_identities" || route == "builders";
+    const bool post_only = attesters || ptc || route == "validator_identities" || route == "builders";
     const bool post = method == "POST";
     if (post_only ? !post : method != "GET" && !head && !(collection && post)) {
         auto error = Response::error(405, "Method not allowed");
@@ -1124,7 +1245,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
         return snapshot.get(req, string_view{});
     }
     ensure(length && *length && initial.size() <= *length, "invalid body length");
-    if (*length > (collection ? 262144 : 65536))
+    if (*length > (collection || ptc ? 262144 : 65536))
         return Response::error(413, "Request body too large");
     string body(initial);
     body.resize(*length);
@@ -1141,6 +1262,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
     }
     if (lower(trim(split(content_type, ";"))) != "application/json")
         return Response::error(415, "Expected application/json");
+    if (ptc)
+        return snapshot.ptc_duties(req, body);
     return attesters ? snapshot.attesters(req, body) : snapshot.get(req, body);
 }
 
