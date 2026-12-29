@@ -25,7 +25,8 @@ struct SocketPair {
     SocketPair() { ensure(socketpair(AF_UNIX, SOCK_STREAM, 0, fd) == 0, "cannot create local stream"); }
     SocketPair(const SocketPair &) = delete;
     ~SocketPair() {
-        close(fd[0]);
+        if (fd[0] >= 0)
+            close(fd[0]);
         if (fd[1] >= 0)
             close(fd[1]);
     }
@@ -313,7 +314,9 @@ void transfer(const ArchivePeer &peer, rpc::Protocol method, View request,
         client.send_request(method, request);
         client.responses(method, maximum, receive);
     } catch (...) {
-        shutdown(sockets.fd[0], SHUT_RDWR);
+        // Drop the client endpoint before joining. A pending write on
+        // Darwin can otherwise poll until the full deadline after shutdown.
+        close(std::exchange(sockets.fd[0], -1));
         worker.join();
         throw;
     }
@@ -348,6 +351,7 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --config FILE            network config.yaml (default mainnet)
   --out FILE               atomically save the checked SSZ state
   --archive-dir DIR        save the received branch in a separate archive
+  --by-head                download ancestry backwards from the trusted head
   --slots-per-request N    block window (1..128, default 16)
   --max-gap N              maximum gap from the latest block (default 8192)
   --max-buffered-bytes N   queued SSZ cap (default 64 MiB)
@@ -413,6 +417,8 @@ int main(int argc, char *argv[]) {
                 timeout = number(value());
             else if (flag == "--max-gap")
                 opts.max_gap = number(value());
+            else if (flag == "--by-head")
+                opts.by_head = true;
             else if (flag == "--slots-per-request")
                 opts.slots_per_request = number(value());
             else if (flag == "--max-buffered-bytes")

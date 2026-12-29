@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/node.hpp"
+#include "block_spool.hpp"
 #include "cl/build_payload.hpp"
 #include "cl/get_blobs.hpp"
 #include "cl/beacon_http.hpp"
@@ -393,18 +394,8 @@ void follow_roots(Chain &chain, const Options &opts, Http &http, const std::stri
     auto bytes = unhex(target);
     ensure(bytes.size() == 32, "invalid finalized block root");
     auto root = chunk(bytes);
-    struct Item {
-        Root root;
-        u64 slot;
-        long offset;
-        usize size;
-    };
-    std::vector<Item> history;
-    std::unique_ptr<std::FILE, decltype(&std::fclose)> spool(std::tmpfile(), std::fclose);
-    ensure(bool(spool), "cannot open temporary block file");
+    BlockSpool history;
     u64 child = end;
-    long offset = 0;
-    constexpr long max_bytes = 4L << 30;
     while (root != chain.head) {
         ensure(history.size() < 65536 && child > anchor, "finalized ancestry does not reach checkpoint");
         auto raw = http.request(blocks + hex(root), true);
@@ -413,23 +404,16 @@ void follow_roots(Chain &chain, const Options &opts, Http &http, const std::stri
         ensure(slot > anchor && (history.empty() ? slot == end : slot < child) &&
                    child - slot <= opts.max_gap && parent != root,
                "invalid finalized ancestry");
-        ensure(raw.size() <= usize(max_bytes - offset), "finalized ancestry exceeds spool limit");
-        history.push_back({root, slot, offset, raw.size()});
-        ensure(std::fwrite(raw.data(), 1, raw.size(), spool.get()) == raw.size(),
-               "temporary block write failed");
-        offset += long(raw.size());
+        history.push(root, slot, raw);
         child = slot;
         root = parent;
     }
     ensure(!history.empty() && child - anchor <= opts.max_gap, "disconnected finalized ancestry");
     Buffer raw;
-    for (auto it = history.rbegin(); it != history.rend(); ++it) {
-        raw.resize(it->size);
-        ensure(!std::fseek(spool.get(), it->offset, SEEK_SET) &&
-                   std::fread(raw.data(), 1, raw.size(), spool.get()) == raw.size(),
-               "temporary block read failed");
-        chain.apply(raw, it->slot);
-        ensure(chain.head == it->root, "fetched block root mismatch");
+    while (!history.empty()) {
+        auto [expected, slot] = history.pop(raw);
+        chain.apply(raw, slot);
+        ensure(chain.head == expected, "fetched block root mismatch");
     }
 }
 } // namespace

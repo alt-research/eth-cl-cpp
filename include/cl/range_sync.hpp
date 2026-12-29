@@ -19,6 +19,8 @@ struct RangeSyncOptions {
     NotifyForkchoice notify;
     // Require the remote tip to equal the trusted target before downloading.
     bool check_status = false;
+    // Resolve the selected ancestry first via descending BlocksByHead responses.
+    bool by_head = false;
 };
 struct RangeSyncResult {
     BeaconState state;

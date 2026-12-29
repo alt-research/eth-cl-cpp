@@ -1,12 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/range_sync.hpp"
 #include "cl/light.hpp"
+#include "block_spool.hpp"
 
 namespace cl {
 namespace {
 struct Block {
     u64 slot;
     Buffer bytes;
+};
+// Used only to group envelope downloads. Chain checks each signed block and
+// envelope independently, including all bid fields and the parent state.
+struct Hint {
+    Root parent, parent_hash, bid;
+    explicit Hint(const BeaconBlock &b)
+        : parent(b.parent_root),
+          parent_hash(b.body.signed_execution_payload_bid.message.parent_block_hash),
+          bid(b.body.signed_execution_payload_bid.message.block_hash) {}
 };
 struct Envelope {
     u64 slot;
@@ -89,6 +99,46 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             advertised = remote;
         });
     }
+    BlockSpool history;
+    std::vector<Hint> hints;
+    if (settings.by_head) {
+        const auto batch = std::min(settings.slots_per_request, network.max_request_blocks_deneb);
+        ensure(batch && target.block != chain.head, "invalid ancestry target");
+        Root next = target.block;
+        u64 child = target.slot;
+        while (next != chain.head) {
+            auto before = history.size();
+            // The wire codec checks the requested root and every descending
+            // parent link. Use the last returned parent for a short response.
+            request({BlocksByHead, rpc::Head{next, std::min(batch, child - state.slot)}},
+                    [&](const rpc::Chunk &reply) {
+                        auto &block = std::get<SignedBeaconBlock>(reply);
+                        auto &b = block.message;
+                        // The count is in blocks. Across missed slots the final
+                        // response can include the known anchor and older ancestors.
+                        if (next == chain.head) {
+                            ensure(b.slot <= state.latest_block_header.slot, "invalid anchor overlap");
+                            return;
+                        }
+                        ensure(b.slot > state.slot &&
+                                   (history.empty() ? b.slot == target.slot : b.slot < child),
+                               "disconnected head response");
+                        ensure(child - b.slot <= settings.max_gap, "range gap exceeds limit");
+                        if (history.empty())
+                            ensure(b.state_root == target.state, "range target mismatch");
+                        auto fork = network.at(network.fork_at(b.slot / network.slots_per_epoch));
+                        auto raw = encode(fork, block);
+                        ensure(raw.size() <= settings.max_buffered_bytes,
+                               "range sync buffer limit exceeded");
+                        history.push(next, b.slot, raw);
+                        hints.emplace_back(b);
+                        child = b.slot;
+                        next = b.parent_root;
+                    });
+            ensure(before != history.size(), "required head ancestor unavailable");
+        }
+        ensure(child - state.slot <= settings.max_gap, "range gap exceeds limit");
+    }
     u64 cursor = state.slot;
     while (cursor < target.slot) {
         // Empty replies only advance the search cursor. A subsequent parent
@@ -98,14 +148,16 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         auto count =
             std::min({limit, settings.slots_per_request, settings.max_gap - gap, target.slot - cursor});
         usize buffered = 0;
-        auto save = [&](const auto &value, u64 slot) {
-            auto fork = network.at(network.fork_at(slot / network.slots_per_epoch));
-            auto data = encode(fork, value);
+        auto account = [&](Buffer data) {
             ensure(data.size() <= settings.max_buffered_bytes - buffered,
                    "range sync buffer limit exceeded");
             buffered += data.size();
             peak = std::max(peak, buffered);
             return data;
+        };
+        auto save = [&](const auto &value, u64 slot) {
+            auto fork = network.at(network.fork_at(slot / network.slots_per_epoch));
+            return account(encode(fork, value));
         };
         std::vector<Block> blocks;
         std::vector<Envelope> needs;
@@ -114,24 +166,35 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         bool outstanding =
             chain.step.s.has(Fork::Gloas) &&
             (chain.blocks || (state.latest_block_header.slot && parent_bid != state.latest_block_hash));
-        request(
-            {BlocksByRange, wire::BlocksByRange{cursor + 1, count, 1}}, [&](const rpc::Chunk &reply) {
-                auto &block = std::get<SignedBeaconBlock>(reply);
-                auto &b = block.message;
-                ensure(!blocks.empty() || b.parent_root == chain.head, "disconnected range response");
-                if (b.slot == target.slot)
-                    ensure(b.state_root == target.state && hash_tree_root(network, b) == target.block,
-                           "range target mismatch");
-                // These are download hints only. Chain rechecks the
-                // dependency and the full signed transition in order.
-                auto &bid = b.body.signed_execution_payload_bid.message;
-                if (outstanding && bid.parent_block_hash == parent_bid)
-                    needs.push_back({parent_slot, b.parent_root});
-                parent_slot = b.slot;
-                parent_bid = bid.block_hash;
-                outstanding = network.fork_at(b.slot / network.slots_per_epoch) >= Fork::Gloas;
-                blocks.push_back({b.slot, save(block, b.slot)});
-            });
+        auto append = [&](const Hint &hint, u64 slot, Buffer bytes) {
+            ensure(!blocks.empty() || hint.parent == chain.head, "disconnected range response");
+            if (outstanding && hint.parent_hash == parent_bid)
+                needs.push_back({parent_slot, hint.parent});
+            parent_slot = slot;
+            parent_bid = hint.bid;
+            outstanding = network.fork_at(slot / network.slots_per_epoch) >= Fork::Gloas;
+            blocks.push_back({slot, std::move(bytes)});
+        };
+        if (settings.by_head) {
+            ensure(!history.empty(), "missing head response");
+            while (!history.empty() && blocks.size() < settings.slots_per_request) {
+                Buffer bytes;
+                auto slot = history.pop(bytes).second;
+                append(hints.back(), slot, account(std::move(bytes)));
+                hints.pop_back();
+            }
+        } else {
+            request({BlocksByRange, wire::BlocksByRange{cursor + 1, count, 1}},
+                    [&](const rpc::Chunk &reply) {
+                        auto &block = std::get<SignedBeaconBlock>(reply);
+                        auto &b = block.message;
+                        if (b.slot == target.slot)
+                            ensure(b.state_root == target.state &&
+                                       hash_tree_root(network, b) == target.block,
+                                   "range target mismatch");
+                        append(Hint(b), b.slot, save(block, b.slot));
+                    });
+        }
         if (blocks.empty()) {
             cursor += count;
             continue;
@@ -150,25 +213,30 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         };
         // Canonical range replies can omit the terminal bid. Fetch it by
         // root, along with any parent envelopes omitted by a partial reply.
-        if (!needs.empty() && needs.back().slot - needs.front().slot < network.max_request_payloads)
+        if (!settings.by_head && !needs.empty() &&
+            needs.back().slot - needs.front().slot < network.max_request_payloads)
             request({PayloadsByRange,
                      rpc::Range{needs.front().slot, needs.back().slot - needs.front().slot + 1}},
                     receive);
         if (cursor == target.slot && outstanding)
             needs.push_back({cursor, target.block});
-        rpc::Roots missing;
-        for (auto &item : needs)
-            if (item.bytes.empty()) {
-                missing.push_back(item.root);
-                if (missing.size() == network.max_request_payloads) {
-                    request({PayloadsByRoot, std::move(missing)}, receive);
-                    missing.clear();
-                }
+        // A response can stop early at a transport or peer limit. Retry
+        // only unsatisfied roots, requiring forward progress on each stream.
+        for (;;) {
+            rpc::Roots missing;
+            for (usize i = 0; i < needs.size(); ++i) {
+                if (!needs[i].bytes.empty())
+                    continue;
+                missing.push_back(needs[i].root);
+                if (missing.size() == network.max_request_payloads)
+                    break;
             }
-        if (!missing.empty())
+            if (missing.empty())
+                break;
+            const auto before = buffered;
             request({PayloadsByRoot, std::move(missing)}, receive);
-        for (auto &item : needs)
-            ensure(!item.bytes.empty(), "required range envelope unavailable");
+            ensure(buffered > before, "required range envelope unavailable");
+        }
 
         usize next = 0;
         chain.fetch = [&](u64 slot, const Root &root) {

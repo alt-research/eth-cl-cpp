@@ -27,7 +27,8 @@ struct Peer {
     std::string fault{};
     usize block_calls = 0, range_calls = 0, root_calls = 0;
     bool serving = false;
-    usize status_calls = 0;
+    usize status_calls = 0, head_calls = 0;
+    std::vector<Root> missing{};
     void operator()(rpc::Protocol method, View wire, const std::function<void(View)> &send) {
         ensure(!serving, "nested exchange");
         serving = true;
@@ -67,6 +68,8 @@ struct Peer {
         }
         if (method == BlocksByRange)
             ++block_calls;
+        else if (method == BlocksByHead)
+            ++head_calls;
         else if (method == PayloadsByRange)
             ++range_calls;
         else {
@@ -77,6 +80,15 @@ struct Peer {
             (fault == "fallback" && method == PayloadsByRange) ||
             (fault == "missing" && method != BlocksByRange))
             return;
+        if (method == PayloadsByRoot && fault == "last first") {
+            const auto &roots = std::get<rpc::Roots>(q.params);
+            if (!missing.empty())
+                ensure(roots == missing, "re-requested a resolved payload");
+            missing.assign(roots.begin(), roots.end() - 1);
+            auto last = rpc::Request{method, rpc::Roots{roots.back()}}.write(network);
+            source.respond(method, last, send);
+            return;
+        }
         rpc::Response out(network, genesis, q);
         if (fault == "error") {
             send(out.write(rpc::Error{3, {}}));
@@ -97,7 +109,8 @@ struct Peer {
                     raw.push_back(0);
                 return send(raw);
             }
-            if (method == BlocksByRange && (fault == "signature" || fault == "parent")) {
+            if ((method == BlocksByRange || method == BlocksByHead) &&
+                (fault == "signature" || fault == "parent")) {
                 auto reply = in.read(chunk);
                 auto &b = std::get<SignedBeaconBlock>(reply);
                 if (fault == "parent")
@@ -120,7 +133,8 @@ struct Peer {
             if (fault == "duplicate")
                 send(chunk);
         });
-        if (method == PayloadsByRoot && fault == "broken stream")
+        if ((method == PayloadsByRoot && fault == "broken stream") ||
+            (method == BlocksByHead && fault == "head reset"))
             throw Invalid("reset before EOF");
     }
 };
@@ -208,6 +222,28 @@ void exercise(const fs::path &data, bool orb) {
     std::cout << (orb ? "Orb" : "Gloas") << " synced " << result.blocks << " blocks, "
               << result.envelopes << " envelopes via " << result.requests << " exchanges, peak "
               << result.peak_buffered_bytes << " staged bytes\n";
+    config.by_head = true;
+    config.archive_dir = tmp.path / "backward";
+    config.output = tmp.path / "backward.ssz";
+    auto first_calls = peer.block_calls;
+    auto payload_ranges = peer.range_calls;
+    auto back = sync(initial, anchor, target);
+    ensure(back.blocks == result.blocks && back.envelopes == result.envelopes &&
+               back.peak_buffered_bytes <= config.max_buffered_bytes &&
+               read_file(config.output) == checkpoint &&
+               peer.head_calls == ceil_div(result.blocks, config.slots_per_request) &&
+               peer.block_calls == first_calls && peer.range_calls == payload_ranges &&
+               canonical == previous && canonical != last,
+           "by-head sync disagrees with range replay");
+    auto back_range = config.archive_dir / "ranges" / ranges.front().filename();
+    for (auto group : {"blocks", "envelopes"})
+        for (const auto &file : fs::directory_iterator(ranges.front() / group))
+            ensure(read_file(file) == read_file(back_range / group / file.path().filename()),
+                   "by-head archive differs from source");
+    std::cout << "By head " << peer.head_calls << " batches " << back.requests
+              << " streams, identical checkpoint\n";
+    config.by_head = false;
+
     config.archive_dir = tmp.path / "rejected";
     config.execute = {};
     config.notify = {};
@@ -239,6 +275,39 @@ void exercise(const fs::path &data, bool orb) {
         reject("late finality", "advertised finality", target, resume_root);
     // Remaining cases request prefixes ending before the advertised head.
     config.check_status = false;
+    config.by_head = true;
+    reject("empty", "ancestor unavailable", near, resume_root);
+    reject("error", "peer returned error 3", near, resume_root);
+    reject("truncated", "truncated", near, resume_root);
+    reject("trailing", "trailing", near, resume_root);
+    reject("duplicate", "wrong ancestor", near, resume_root);
+    reject("head reset", "reset before EOF", near, resume_root);
+    reject("terminal", "unavailable", near, resume_root);
+    auto bad_state = near;
+    bad_state.state[0] ^= 1;
+    reject("", "target mismatch", bad_state, resume_root);
+    config.max_buffered_bytes = 1;
+    reject("", "buffer limit", near, resume_root);
+    config.max_buffered_bytes = 64u << 20;
+    if (orb) {
+        config.max_gap = 2;
+        reject("", "gap exceeds", near, resume_root);
+        config.max_gap = 8192;
+    } else {
+        reject("signature", "signature", near, resume_root);
+        reject("broken stream", "reset before EOF", near, resume_root);
+    }
+    config.output.clear();
+    config.archive_dir.clear();
+    for (auto fault : {"", "prefix", "last first"}) {
+        peer.fault = fault;
+        auto part = sync(middle, resume_root, near);
+        ensure(part.blocks == (orb ? 3 : 5) && part.envelopes == (orb ? 3 : 5) && peer.missing.empty(),
+               "by-head resumed sync disagrees");
+    }
+    config.by_head = false;
+    config.output = tmp.path / "checkpoint.ssz";
+    config.archive_dir = tmp.path / "rejected";
     if (orb) {
         config.max_gap = 2;
         reject("", "gap exceeds", near, resume_root);
