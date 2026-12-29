@@ -1,6 +1,6 @@
 # Offline Orb integration checks
 
-Run the twenty-three core suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Each execution test launches a disposable local `eth-cpp` with its own database and temporary Engine authentication file.
+Run the twenty-five core suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Each execution test launches a disposable local `eth-cpp` with its own database and temporary Engine authentication file.
 
 ```sh
 make -j6 orb-tests
@@ -32,7 +32,7 @@ Use only public fixture directories. Paths are relative to the directory where y
 - `orb_attester`, `orb_probe`, `orb_schedule`, `orb_next` and `orb_ptc` verify duties, unsigned vote preparation and altered public fixtures.
 - `archive_store` checks publication, recovery, missed slots and delayed envelopes in the [verified archive](ARCHIVE.md).
 - `ptc_prepare` checks payload timeliness votes using verified blocks, envelopes and test observations.
-- `range_engine` syncs from an archive over local Unix streams between separate C++ processes with authenticated payload validation and an eth-cpp restart. Pass `--libp2p build/libp2p-peer` for the [independent loopback transport check](RANGE-CLI.md#independent-libp2p-transport-check).
+- `range_engine` and `head_engine` check forward range and backward ancestry sync over local Unix streams between separate C++ processes with authenticated payload validation and an eth-cpp restart. `resume_engine` starts from slot 130, crosses two skipped slots and checks the selected parent envelope. Pass `--libp2p build/libp2p-peer` for the [independent loopback transport check](RANGE-CLI.md#independent-libp2p-transport-check).
 - `ptc_pool` checks the absence of embedded payload votes in signed Izar blocks and reconstructs seat assignments.
 - `archive_req` and `range_sync` exchange framed blocks and envelopes with a local archive.
 - `izar_pool` rebuilds attestation groups and checks their serialized bytes against the signed blocks.
@@ -41,7 +41,7 @@ Use only public fixture directories. Paths are relative to the directory where y
 - `izar_envelope` [assembles execution payload envelopes](IZAR-ENVELOPE.md) from checked blocks and execution requests and verifies the archived signatures.
 - `inclusion` checks signed Izar votes, participant bits and branch anchors.
 
-The full run has 35 suites. Add the following options to the command above to enable the other twelve.
+The full run has 37 suites. Add the following options to the command above to enable the other twelve.
 
 | Option | Additional checks |
 | --- | --- |

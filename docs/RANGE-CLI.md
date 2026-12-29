@@ -107,3 +107,17 @@ python3 -B tests/range_engine.py build/beacon build/range-sync build/eth-cpp-orb
 ```
 
 Two test hosts with temporary identities connect over loopback TCP, Noise and Yamux. The requester sends its negotiation directly into a raw stream. The remote Go host selects the Ethereum protocol, then independently negotiates it with the C++ responder. The hosts copy request and response bytes without decoding consensus messages. The harness checks 28 exchanges, beginning with Status v2 and continuing with block ranges and payload envelopes by range and root. It verifies the resulting state and the execution client's persisted chain. It also checks unknown methods, fallback, malformed greetings, delimiters, token lengths and truncated inputs.
+
+### Verify reverse sync through libp2p
+
+Run the same harness with `--by-head` to exercise descending block requests against the cached Orb prefix. Rebuild the Go test peer so it advertises the head protocol.
+
+```sh
+make -j4 build/beacon build/range-sync build/libp2p-peer
+python3 -B tests/range_engine.py build/beacon build/range-sync build/eth-cpp-orb-local \
+  --cache ../eth-cl-refs/orb-devnet-1 --libp2p build/libp2p-peer --by-head
+```
+
+With a window of 16 blocks the harness checks 25 streams. Status v2 comes first, followed by 12 descending block requests and 12 payload envelope requests by root during forward replay. The archive-facing Go host hashes each framed request after protocol negotiation. The Python test reconstructs the expected frames independently from the signed parent links, the trusted head and the known payload slots. It checks every hash and the order of the requests, including omission of the skipped bid at slot 133 and retrieval of the terminal envelope. Both download modes check the same final state, archived bytes and canonical execution chain after restarting a disposable `eth-cpp` database.
+
+Use `--resume-130` in place of `--by-head` to start the receiver from slot 130 while the sender serves the full archive. This option selects separate peers and reverse sync. The harness first replays 120 signed blocks into the disposable execution database and saves the checkpoint. The transfer then checks nine streams with the Go peer. Four descending batches and four envelope batches follow Status. The receiver verifies 57 blocks and 57 envelopes, including the recovered envelope at slot 130. After restart the test repeats the same canonical chain and execution label checks.

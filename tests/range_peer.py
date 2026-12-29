@@ -91,7 +91,7 @@ def process(args, log, *fds):
 
 
 @contextmanager
-def source_peer(args, common, state, source):
+def source_peer(args, common, state, source, checkpoint):
     if not args.separate and not args.libp2p:
         yield [state, source], None
         return
@@ -110,8 +110,11 @@ def source_peer(args, common, state, source):
         bridge = None
         if args.libp2p:
             local = tmp / "client"
-            first, bridge = stack.enter_context(process([args.libp2p, local, path], tmp / "peer.log"))
+            bridge_args = [args.libp2p, local, path]
+            if args.by_head:
+                bridge_args.append("--request-hashes")
+            first, bridge = stack.enter_context(process(bridge_args, tmp / "peer.log"))
             require(first == "ready tcp /noise /yamux/1.0.0", first)
             print(first, flush=True)
             path = local
-        yield ["--stream-socket", path, state], bridge
+        yield ["--stream-socket", path, checkpoint], bridge

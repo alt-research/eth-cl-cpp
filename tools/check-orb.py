@@ -29,6 +29,10 @@ def suites(args):
     transport = ["--libp2p", args.libp2p] if args.libp2p else ["--separate"]
     tasks = [
         ("range_engine", [beacon, args.build / "range-sync", args.execution, *cache, *transport]),
+        ("head_engine", [beacon, args.build / "range-sync", args.execution, *cache, *transport,
+                         "--by-head"]),
+        ("resume_engine", [beacon, args.build / "range-sync", args.execution, *cache, *transport,
+                           "--resume-130"]),
         ("orbit_follow", engine),
         ("izar_proposal", [args.build / "izar-proposal-test", "--cache", args.cache]),
         ("orbit_engine", [*engine, "--offline"]),
@@ -132,7 +136,7 @@ def suites(args):
             bins = [argv[0]]
         if args.execution is not None and args.execution in argv:
             bins.append(args.execution)
-        if name == "range_engine":
+        if name in ("range_engine", "head_engine", "resume_engine"):
             bins.append(args.build / "range-sync")
             if args.libp2p:
                 bins.append(args.libp2p)
@@ -174,7 +178,8 @@ def run(args):
                     if name in NATIVE:
                         cmd = [args.build / NATIVE[name], *argv]
                     else:
-                        cmd = [sys.executable, "-E", "-B", "-u", TESTS / (name + ".py"), *argv]
+                        driver = "range_engine" if name in ("head_engine", "resume_engine") else name
+                        cmd = [sys.executable, "-E", "-B", "-u", TESTS / (driver + ".py"), *argv]
                     with (logs / (name + ".log")).open("wb") as log:
                         proc = subprocess.Popen(cmd, cwd=work, env=env, stdin=subprocess.DEVNULL,
                                                 stdout=log, stderr=subprocess.STDOUT,

@@ -6,7 +6,9 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
 	"fmt"
+	"hash"
 	"io"
 	"log"
 	"net"
@@ -24,7 +26,7 @@ import (
 	ms "github.com/multiformats/go-multistream"
 )
 
-func forward(stream network.Stream, socket *net.UnixConn) {
+func forward(stream network.Stream, socket *net.UnixConn, report func([]byte)) {
 	defer socket.Close()
 	defer stream.Close()
 	deadline := time.Now().Add(time.Minute)
@@ -38,9 +40,20 @@ func forward(stream network.Stream, socket *net.UnixConn) {
 		}
 		done <- err
 	}()
-	_, err := io.Copy(socket, stream)
+	// Only the archive-facing host sees the negotiated request body
+	// without multistream tokens. Hash while forwarding, before the reply.
+	var input io.Reader = stream
+	var digest hash.Hash
+	if report != nil {
+		digest = sha256.New()
+		input = io.TeeReader(stream, digest)
+	}
+	_, err := io.Copy(socket, input)
 	if err != nil {
 		log.Fatal(err)
+	}
+	if report != nil {
+		report(digest.Sum(nil))
 	}
 	if err = socket.CloseWrite(); err != nil {
 		log.Fatal(err)
@@ -51,8 +64,9 @@ func forward(stream network.Stream, socket *net.UnixConn) {
 }
 
 func main() {
-	if len(os.Args) != 3 {
-		log.Fatal("libp2p-peer LOCAL_SOCKET ARCHIVE_SOCKET")
+	trace := len(os.Args) == 4 && os.Args[3] == "--request-hashes"
+	if len(os.Args) != 3 && !trace {
+		log.Fatal("libp2p-peer LOCAL_SOCKET ARCHIVE_SOCKET [--request-hashes]")
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Minute)
 	defer cancel()
@@ -71,6 +85,7 @@ func main() {
 	defer client.Close()
 	var count atomic.Uint64
 	for _, name := range []string{"status/1", "status/2", "beacon_blocks_by_range/2", "beacon_blocks_by_root/2",
+		"beacon_blocks_by_head/1",
 		"execution_payload_envelopes_by_range/1", "execution_payload_envelopes_by_root/1"} {
 		method := protocol.ID("/eth2/beacon_chain/req/" + name + "/ssz_snappy")
 		server.SetStreamHandler(method, func(stream network.Stream) {
@@ -85,8 +100,14 @@ func main() {
 			if err := ms.SelectProtoOrFail(method, socket); err != nil {
 				log.Fatal(err)
 			}
-			fmt.Println(count.Add(1), method)
-			forward(stream, socket)
+			n := count.Add(1)
+			var report func([]byte)
+			if trace {
+				report = func(sum []byte) { fmt.Printf("%d %s %x\n", n, method, sum) }
+			} else {
+				fmt.Println(n, method)
+			}
+			forward(stream, socket, report)
 		})
 	}
 	if err := client.Connect(ctx, peer.AddrInfo{ID: server.ID(), Addrs: server.Addrs()}); err != nil {
@@ -116,6 +137,6 @@ func main() {
 		if err != nil {
 			log.Fatal(err)
 		}
-		forward(stream, local)
+		forward(stream, local, nil)
 	}
 }

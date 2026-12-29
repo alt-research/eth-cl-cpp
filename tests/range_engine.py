@@ -7,16 +7,65 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from orbit import EL_GENESIS, EL_HASHES, GENESIS, HEAD, PAYLOADS, STATE, STATE_SHA, capture, require
+from orbit import EL_GENESIS, EL_HASHES, GENESIS, HEAD, PAYLOADS, SLOTS, STATE, STATE_SHA, capture, require
 from orbit_engine import GENESIS_SHA, server
+from range_light import frame, u64
 from range_peer import source_peer
+
+WINDOW = 16
+HEAD_130 = "0x495c6ca8c71baa261f882091e11a66fac0d1be7d197a632e125b126bb8bd604c"
+STATE_130 = "0x00cdb4c12c9a59b7837f3eeff16bccb5ec78e2c24e83fe1b4a132335fd8097c5"
+
+
+def reverse_requests(blocks, anchor):
+    # Derive all ancestor roots from the captured signed children's parent
+    # fields and the pinned terminal root, independently of the archive index.
+    roots = {SLOTS[-1]: bytes.fromhex(HEAD[2:])}
+    for parent, child in zip([0, *SLOTS[:-1]], blocks):
+        with child.open("rb") as source:
+            source.seek(int.from_bytes(source.read(4), "little") + 16)
+            roots[parent] = source.read(32)
+    # The post-state at 130 finalized epoch 2, whose block is at slot 64.
+    finality = roots[64] + u64(2) if anchor else bytes(40)
+    yield "status/2", bytes.fromhex("8f08b7c1") + finality + roots[anchor] + u64(anchor) + u64(anchor + 1)
+    slots = [slot for slot in SLOTS if slot > anchor]
+    descending = slots[::-1]
+    for i in range(0, len(descending), WINDOW):
+        child = descending[i - 1] if i else descending[0]
+        yield "beacon_blocks_by_head/1", roots[descending[i]] + u64(min(WINDOW, child - anchor))
+    # A replay batch consumes parent bids, including a resumed anchor.
+    # Only the last batch also requests its terminal bid.
+    ancestry = [anchor, *slots]
+    for i in range(0, len(slots), WINDOW):
+        stop = i + WINDOW if i + WINDOW < len(slots) else len(ancestry)
+        parents = ancestry[i:stop]
+        yield "execution_payload_envelopes_by_root/1", b"".join(roots[s] for s in parents if s in PAYLOADS)
+
+
+def check_streams(bridge, count, blocks, by_head, anchor):
+    expected = list(reverse_requests(blocks, anchor)) if by_head else []
+    require(count == (len(expected) if by_head else 28), "unexpected stream count")
+    names = set()
+    for number in range(1, count + 1):
+        index, method, *trace = bridge.stdout.readline().split()
+        require(int(index) == number, "mismatched peer stream count")
+        if number == 1:
+            require(method == "/eth2/beacon_chain/req/status/2/ssz_snappy", "missing initial Status v2")
+        if by_head:
+            name, request = expected[number - 1]
+            require(method == f"/eth2/beacon_chain/req/{name}/ssz_snappy" and
+                    trace == [sha256(frame(request)).hexdigest()], f"wrong {name} request on stream {number}")
+        names.add(method)
+    print("Negotiated", count, "streams", sorted(names), flush=True)
 
 
 def run(args, tmp):
+    anchor = 130 if args.resume_130 else 0
     config, state, blocks = capture(args.cache, True)
     genesis = args.cache / "execution/genesis-spec.json"
     require(sha256(genesis.read_bytes()).hexdigest() == GENESIS_SHA, "unexpected EL genesis")
-    common = ["--config", config, "--threads", str(args.jobs), "--state-root", GENESIS]
+    network = ["--config", config, "--threads", str(args.jobs)]
+    common = [*network, "--state-root", GENESIS]
     replay = [args.beacon, "blocks", *common, "--payload-dir", args.cache / "envelopes",
               "--quiet", "--trace-payloads", state]
     src = tmp / "source"
@@ -35,12 +84,15 @@ def run(args, tmp):
     dest = tmp / "received"
     out = tmp / "checked.ssz"
     out.write_bytes(b"last good")
-    cli = [args.client, *common, "--out", out, "--archive-dir", dest]
+    cli = [args.client, *network, "--out", out, "--archive-dir", dest]
+    if args.by_head:
+        cli.extend(["--by-head", "--slots-per-request", str(WINDOW)])
     base = [*cli, "--target-slot", "192"]
     goals = ["--target-root", HEAD, "--target-state-root", STATE]
     for flags in (goals[:2], goals[2:], [*goals, "--timeout-ms", "0"],
                   [*goals, "--update-forkchoice"], [*goals, "--bogota-time", "0"]):
-        proc = subprocess.run([*base, *flags, state, source], capture_output=True, timeout=30)
+        proc = subprocess.run([*base, "--state-root", GENESIS, *flags, state, source],
+                              capture_output=True, timeout=30)
         require(proc.returncode == 1 and out.read_bytes() == b"last good" and not dest.exists(),
                 "invalid CLI input accepted or checkpoint changed")
 
@@ -68,37 +120,48 @@ def run(args, tmp):
         # supported activation profile without ever retrying a rejected payload.
         activation = "0" if "engine_newPayloadV6" in methods.splitlines() else str(2**64 - 1)
         mode = [*engine, "--update-forkchoice", "--bogota-time", activation]
-        bad = subprocess.run([*cli, *mode, "--target-slot", "2", "--target-root", second,
+        bad = subprocess.run([*cli, *mode, "--state-root", GENESIS, "--target-slot", "2", "--target-root", second,
                               "--target-state-root", GENESIS, state, tiny_range],
-                             text=True, capture_output=True, timeout=60)
+                             text=True, capture_output=True, timeout=10)
         require(bad.returncode == 1 and "target mismatch" in bad.stderr, "wrong target accepted")
         require(out.read_bytes() == b"last good" and not list(dest.glob("ranges/*")) and
                 not list(dest.glob(".stage-*")) and read("latest")["hash"] == EL_GENESIS,
                 "failed target advanced the execution head or published a range")
 
         print("Engine payload profile", "Bogota V6" if activation == "0" else "Amsterdam V5", flush=True)
-        with source_peer(args, common, state, source) as (inputs, bridge):
-            result = subprocess.check_output([*base, *mode, *goals, *inputs], text=True, timeout=480)
+        checkpoint = state
+        if anchor:
+            checkpoint = tmp / "130.ssz"
+            prefix = blocks[:SLOTS.index(anchor) + 1]
+            report = subprocess.check_output([*replay, *mode, "--out", checkpoint, "--target-root", HEAD_130,
+                                              "--archive-dir", dest, *prefix], text=True, timeout=480)
+            require(f"state_root {STATE_130}\n" in report and "finalized_epoch 2 " in report and
+                    read("latest")["hash"] == rows[PAYLOADS.index(anchor)][3], "wrong checkpoint at 130")
+        with source_peer(args, common, state, source, checkpoint) as (inputs, bridge):
+            trusted = STATE_130 if anchor else GENESIS
+            result = subprocess.check_output([*base, "--state-root", trusted, *mode, *goals, *inputs],
+                                             text=True, timeout=480)
             if bridge:
                 count = int(result.split("exchanges ")[1].split()[0])
-                require(count == 28, "unexpected stream count")
-                methods = [bridge.stdout.readline().strip().split() for _ in range(count)]
-                require([int(num) for num, _ in methods] == list(range(1, count + 1)),
-                        "mismatched peer stream count")
-                require(methods[0][1] == "/eth2/beacon_chain/req/status/2/ssz_snappy",
-                        "missing initial Status v2")
-                print("Negotiated", count, "streams", sorted({name for _, name in methods}))
+                check_streams(bridge, count, blocks, args.by_head, anchor)
+        counts = "blocks 57 envelopes 57" if anchor else "blocks 177 envelopes 176"
         require(f"slot 192\nblock_root {HEAD}\nstate_root {STATE}\n" in result and
-                "blocks 177 envelopes 176 engine enabled" in result and
+                counts + " engine enabled" in result and
                 "exchanges " in result, "incomplete range sync")
         require(sha256(out.read_bytes()).hexdigest() == STATE_SHA, "wrong checkpoint bytes")
-        received, = (dest / "ranges").iterdir()
-        require(received.name == source.name, "wrong destination range")
+        received = sorted((dest / "ranges").iterdir())
+        if anchor:
+            require(len(received) == 2 and (received[1] / "envelopes/130.ssz").is_file(),
+                    "missing recovered anchor envelope")
+        else:
+            require(len(received) == 1 and received[0].name == source.name, "wrong destination range")
         for group in ("blocks", "envelopes"):
-            originals = sorted((source / group).iterdir())
-            copies = sorted((received / group).iterdir())
-            require([p.name for p in originals] == [p.name for p in copies] and
-                    all(a.read_bytes() == b.read_bytes() for a, b in zip(originals, copies)),
+            originals = [p.name for p in (source / group).iterdir()]
+            copies = [p for directory in received for p in (directory / group).iterdir()]
+            if anchor and group == "envelopes":
+                originals.append("130.ssz")
+            require(sorted(originals) == sorted(p.name for p in copies) and
+                    all((source / group / p.name).read_bytes() == p.read_bytes() for p in copies),
                     "changed archived " + group)
         check(read)
         print(result.strip(), flush=True)
@@ -117,9 +180,14 @@ if __name__ == "__main__":
     parser.add_argument("beacon", type=Path)
     parser.add_argument("client", type=Path)
     parser.add_argument("execution", type=Path)
+    parser.add_argument("--by-head", action="store_true", help="fetch blocks by descending parent links")
+    parser.add_argument("--resume-130", action="store_true", help="resume --by-head from slot 130 on separate peers")
     parser.add_argument("--separate", action="store_true", help="use separate C++ peers")
     parser.add_argument("--libp2p", type=Path, help="interpose the test-only Go libp2p pair")
     parser.add_argument("--cache", type=Path, default=Path("build/orb-devnet-1"))
     parser.add_argument("--jobs", type=int, default=6, choices=range(1, 65))
+    args = parser.parse_args()
+    if args.resume_130:
+        args.by_head = args.separate = True
     with tempfile.TemporaryDirectory() as folder:
-        run(parser.parse_args(), Path(folder))
+        run(args, Path(folder))

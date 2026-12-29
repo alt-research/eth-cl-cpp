@@ -100,7 +100,7 @@ The [preset checks](../tests/other_fixtures.cpp) load both network configuration
 
 The [builder adapter](../tests/builder.cpp) compares all **19 paired JSON and SSZ examples** from [builder-specs fce6446](https://github.com/ethereum/builder-specs/tree/fce64468a81a87892d7cb9b4858272bb3d010e50/examples) across Bellatrix through Gloas. Ethlambda's four copies must match their corresponding examples byte for byte. The examples contain placeholder roots. For the unblinding check, the adapter derives a consistent header from each payload, compares the signed message roots, and verifies that changing one transaction causes rejection. Other controls cover a missing bundle proof and an oversized builder authentication message. These checks do not contact a relay.
 
-The [request and response tests](REQRESP.md) passed 40 exchanges and 41 rejection cases, covering 23 protocol IDs, fork digests, range ancestry, root matching, limits and terminal errors. The optional reference run also checks Lighthouse and Lodestar messages from eth-cl-rattle. The [read-only Beacon API](REST.md) has its own checkpoint and HTTP tests. Neither result measures live peer sync.
+The [request and response tests](REQRESP.md) passed 40 exchanges and 50 rejection cases, covering 23 protocol IDs, fork digests, range ancestry, root matching, limits and terminal errors. The optional reference run also checks Lighthouse and Lodestar messages from eth-cl-rattle. The [read-only Beacon API](REST.md) has its own checkpoint and HTTP tests. Neither result measures live peer sync.
 
 ### Expected rejections and historical fixtures
 
