@@ -1,6 +1,6 @@
 # Verification and timings
 
-The replay measurements below were taken on December 29, 2026. They cover state transition and signed block replay from an existing checkpoint. No timing measures peer sync, disk database compaction, validator production or a live execution client.
+The replay measurements below were taken on December 29, 2026. They cover state transition and signed block replay from an existing checkpoint. The separate framing and HTTP tests describe their input and timing boundaries. No timing here measures public peer sync, disk database compaction, validator production or a live execution client.
 
 ## SSZ-snappy framing on the Orb capture
 
@@ -14,6 +14,14 @@ These measurements time one encode, decode and byte comparison for each of 177 s
 Times are medians of seven alternating pairs per host. The new build uses CRC32C instructions when available, reserves framing space once and appends the framed payload directly. It retains the table-based checksum for portable builds. The benchmark uses the same uncompressed Snappy chunk format throughout. It excludes disk reads, SSZ interpretation, consensus checks, transport and the fingerprint calculation.
 
 Run `make build/wire-bench && build/wire-bench ../eth-cl-refs/orb-devnet-1` on each build. The baseline used the unchanged framing code from `a411e93` with the same benchmark driver. The program prints counts, fingerprint and elapsed time. Numbers may vary with simultaneous builds and test traffic.
+
+## Fetching signed Orb envelopes
+
+On the M3 Pro, [five alternating pairs](results/envelope-prefetch-arm64.jsonl) following the [signed fork at slot 8115](ORB-SIBLINGS.md) took a median **2.099 s** with serial downloads and **0.649 s** with four envelope requests in flight. The 3.23× ratio describes this loopback setup. Its server adds 50 ms per envelope request and no delay to block or header requests. All ten processes requested the same 31 signed blocks and 32 signed envelopes and wrote the exact public 8128 checkpoint. Each used three verification threads. There was no external Engine in this measurement.
+
+The timer includes starting a process, fetching the header and ascending from the head by parent root to the trusted checkpoint, verifying the selected branch in forward order and writing the post-state. It excludes initial fixture loading, the final digest comparison and server shutdown. The parallel option decodes signed block messages during the backward traversal to identify required parent bids. It still applies their full signed transitions. The default remains serial because the extra decoding can cost more than the overlap saves on low-latency sources.
+
+Run `python3 -B tests/envelope_bench.py build/beacon --cache build/peer-siblings --delay-ms 50 --pairs 5` on the saved branch to reproduce the experiment.
 
 ## Replay timing
 

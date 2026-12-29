@@ -384,17 +384,65 @@ Link block_link(const Spec &s, View raw) {
     ensure(at == prefix && raw.size() >= prefix + 48, "invalid signed block prefix");
     return {slot, chunk(raw.subspan(prefix + 16, 32))};
 }
+// A fixed ring keeps each curl handle exclusive to one request. Its
+// future joins before handle destruction, including on validation errors.
+struct Download {
+    Http client;
+    std::future<Buffer> result;
+};
+struct EnvelopePlan {
+    u64 slot;
+    Root root;
+};
+// Keep at most one live request per HTTP handle. The verifier consumes the
+// results in chain order, even if later payloads arrive first.
+class EnvelopeDownloads {
+    std::vector<EnvelopePlan> jobs;
+    std::vector<Download> workers;
+    std::string endpoint;
+    usize next = 0;
+    void start(usize index) {
+        if (index >= jobs.size())
+            return;
+        auto &worker = workers[index % workers.size()];
+        auto url = endpoint + hex(jobs[index].root);
+        worker.result = std::async(std::launch::async,
+                                   [&client = worker.client, url] { return client.request(url, true); });
+    }
+
+  public:
+    EnvelopeDownloads(std::vector<EnvelopePlan> plan, usize window, const std::string &url)
+        : jobs(std::move(plan)), workers(std::min(window, jobs.size())), endpoint(url) {
+        std::ranges::reverse(jobs);
+        for (usize i = 0; i < workers.size(); ++i)
+            start(i);
+    }
+    Buffer receive(u64 slot, const Root &root) {
+        ensure(next < jobs.size() && jobs[next].slot == slot && jobs[next].root == root,
+               "envelope plan disagrees with chain");
+        auto bytes = workers[next % workers.size()].result.get();
+        start(next + workers.size());
+        ++next;
+        return bytes;
+    }
+    bool done() const { return next == jobs.size(); }
+};
 // Resolve the advertised root's ancestry before applying any blocks. Spool
 // transient bytes to an anonymous file so a long range has bounded memory.
-void follow_roots(Chain &chain, const Options &opts, Http &http, const std::string &blocks, u64 end,
-                  const std::string &target) {
+std::shared_ptr<EnvelopeDownloads> follow_roots(Chain &chain, const Options &opts, Http &http,
+                                                const std::string &blocks, u64 end,
+                                                const std::string &target,
+                                                const std::string &envelopes) {
     const auto anchor = chain.step.state.slot;
     if (end == anchor)
-        return;
+        return {};
     auto bytes = unhex(target);
     ensure(bytes.size() == 32, "invalid finalized block root");
     auto root = chunk(bytes);
     BlockSpool history;
+    std::vector<EnvelopePlan> plan;
+    std::optional<Root> selected;
+    const auto window = opts.envelope_prefetch.value_or(1);
     u64 child = end;
     while (root != chain.head) {
         ensure(history.size() < 65536 && child > anchor, "finalized ancestry does not reach checkpoint");
@@ -405,17 +453,37 @@ void follow_roots(Chain &chain, const Options &opts, Http &http, const std::stri
                    (history.empty() ? slot == end : slot < child) && child - slot <= opts.max_gap &&
                    parent != root,
                "invalid finalized ancestry");
+        if (window > 1) {
+            auto fork = chain.step.s.at(chain.step.s.fork_at(slot / chain.step.s.slots_per_epoch));
+            if (fork.has(Fork::Gloas)) {
+                auto block = decode<SignedBeaconBlock>(fork, raw);
+                ensure(hash_tree_root(fork, block.message) == root, "fetched block root mismatch");
+                const auto &bid = block.message.body.signed_execution_payload_bid.message;
+                if (slot == end || selected == bid.block_hash)
+                    plan.push_back({slot, root});
+                selected = bid.parent_block_hash;
+            }
+        }
         history.push(root, slot, raw);
         child = slot;
         root = parent;
     }
     ensure(!history.empty() && child - anchor <= opts.max_gap, "disconnected finalized ancestry");
+    std::shared_ptr<EnvelopeDownloads> downloads;
+    if (window > 1) {
+        if (chain.needs_envelope() &&
+            selected == chain.step.state.latest_execution_payload_bid.block_hash)
+            plan.push_back({anchor, chain.head});
+        downloads = std::make_shared<EnvelopeDownloads>(std::move(plan), window, envelopes);
+        chain.fetch = [downloads](u64 slot, const Root &root) { return downloads->receive(slot, root); };
+    }
     Buffer raw;
     while (!history.empty()) {
         auto [expected, slot] = history.pop(raw);
         chain.apply(raw, slot);
         ensure(chain.head == expected, "fetched block root mismatch");
     }
+    return downloads;
 }
 } // namespace
 void follow(Chain &chain, const Options &opts) {
@@ -423,18 +491,17 @@ void follow(Chain &chain, const Options &opts) {
     std::string url = opts.source;
     while (!url.empty() && url.back() == '/')
         url.pop_back();
-    chain.fetch = [http, url](u64, const Root &root) {
-        return http->request(url + "/eth/v1/beacon/execution_payload_envelopes/" + hex(root), true);
+    const auto envelopes = url + "/eth/v1/beacon/execution_payload_envelopes/";
+    auto direct = [http, envelopes](u64, const Root &root) {
+        return http->request(envelopes + hex(root), true);
     };
+    chain.fetch = direct;
+    ensure(!opts.envelope_prefetch || (opts.by_root && *opts.envelope_prefetch &&
+                                       *opts.envelope_prefetch <= Options::max_envelope_prefetch),
+           "invalid envelope prefetch window");
     const auto window = opts.prefetch.value_or(1);
     ensure(window && window <= Options::max_prefetch, "invalid prefetch window");
     const auto blocks = url + "/eth/v2/beacon/blocks/";
-    // A fixed ring keeps each curl handle exclusive to one request. Its
-    // future joins before handle destruction, including on validation errors.
-    struct Download {
-        Http client;
-        std::future<Buffer> result;
-    };
     std::vector<Download> pending(window == 1 ? 0 : window);
     std::optional<u64> saved;
     do {
@@ -451,8 +518,10 @@ void follow(Chain &chain, const Options &opts) {
         const auto &state = chain.step.state;
         if (end >= state.slot && (!opts.resume_after || end > opts.resume_after)) {
             u64 consumed = std::max(state.slot, opts.resume_after), requested = consumed;
+            std::shared_ptr<EnvelopeDownloads> downloads;
             if (opts.by_root)
-                follow_roots(chain, opts, *http, blocks, end, target.at("root").get<std::string>());
+                downloads = follow_roots(chain, opts, *http, blocks, end,
+                                         target.at("root").get<std::string>(), envelopes);
             while (!opts.by_root && consumed < end) {
                 ensure(consumed - state.slot < opts.max_gap, "gap exceeds limit");
                 // Workers only download SSZ. Never speculate past this target
@@ -491,6 +560,10 @@ void follow(Chain &chain, const Options &opts) {
                        hex(chain.root),
                    "finalized state root mismatch");
             chain.finish();
+            if (downloads) {
+                ensure(downloads->done(), "unconsumed envelope plan");
+                chain.fetch = direct;
+            }
             if (saved != end) {
                 chain.persist();
                 saved = end;

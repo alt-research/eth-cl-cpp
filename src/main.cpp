@@ -18,6 +18,7 @@ beacon engine --execution-endpoint URL --execution-jwt-secret FILE
   --threads N           cryptography and state hashing workers
   --max-gap N           maximum slots per advance (default 8192)
   --by-root             follow finalized ancestry by block root, then replay forward
+  --prefetch-envelopes N  concurrent bid envelope reads with --by-root (1..4)
   --prefetch N          concurrent block downloads in follow (1..8, default 1)
   --archive-dir DIR     store checked block and envelope SSZ ranges (blocks, follow)
   --payload-dir DIR     verify signed Gloas envelopes DIR/SLOT.ssz
@@ -91,6 +92,12 @@ int main(int argc, char *argv[]) {
             else if (flag == "--by-root") {
                 ensure(mode == "follow" && !opts.by_root, "expected one --by-root in follow");
                 opts.by_root = true;
+            } else if (flag == "--prefetch-envelopes") {
+                ensure(mode == "follow" && !opts.envelope_prefetch,
+                       "expected one --prefetch-envelopes in follow");
+                auto n = decimal(value());
+                ensure(n && n <= Options::max_envelope_prefetch, "prefetch-envelopes must be 1..4");
+                opts.envelope_prefetch = n;
             } else if (flag == "--prefetch") {
                 ensure(mode == "follow" && !opts.prefetch, "expected one --prefetch in follow");
                 auto n = decimal(value());
@@ -147,6 +154,7 @@ int main(int argc, char *argv[]) {
         ensure((mode == "state" && files.size() == 1) || (mode == "slots" && files.size() == 2) ||
                    (mode == "blocks" && files.size() > 1) || (mode == "follow" && files.size() == 1),
                "see beacon --help for usage");
+        ensure(!opts.envelope_prefetch || opts.by_root, "--prefetch-envelopes requires --by-root");
         ensure(!opts.by_root || !opts.prefetch, "--prefetch cannot be used with --by-root");
         ensure((mode == "follow") == !opts.source.empty() && (!opts.watch || mode == "follow"),
                "invalid source or watch option");

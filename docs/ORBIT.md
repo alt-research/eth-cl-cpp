@@ -43,6 +43,14 @@ Downloads may finish in any order. The follower consumes responses in slot order
 
 `tests/network.py` holds back slot 1 until slot 2 has been served, then compares execution hashes and checkpoint bytes with the serial run. It also checks gaps, a missing block, a bad signature and a server failure. A separate loopback timing experiment injected 20 ms of latency per GET for 39 signed blocks and 24 envelopes with execution disabled. Across three alternating pairs the median fell from 2.204 seconds with one request to 1.124 seconds with four. All six outputs matched the saved checkpoint. Actual gains depend on server latency and throttling.
 
+### Concurrent envelope downloads
+
+For a finalized branch retrieved by root, add `--by-root --prefetch-envelopes 4` to `beacon follow`. The envelope window accepts 1 through 4 and defaults to 1. Each simultaneous HTTP read may buffer up to 64 MiB. The numeric block option `--prefetch` cannot be combined with `--by-root`.
+
+With a window above one, the follower checks the downloaded block roots and uses each child's bid to plan the required parent envelopes. It also requests the terminal envelope and any selected bid still outstanding at the starting checkpoint. A skipped bid needs no download. Signature checks, transitions and Engine submissions proceed in chain order. A terminal 404 leaves the bid pending. An unavailable required envelope, invalid signature or server error aborts the advance. Earlier payloads may already have reached the Engine, but the failed advance issues no fork-choice update and publishes no checkpoint or archive range.
+
+The [loopback follow test](../tests/orbit_follow.py) restarts at slot 96 and checks all 35 envelope requests through slot 135. It requires simultaneous requests for windows of 2, 3 and 4, then answers the last request in the first window before the others. At width 4 those slots are 96, 97, 99 and 100. The test records the order of authenticated calls to disposable eth-cpp, verifies that slot 133 is never requested and compares the resulting checkpoint and payload trace with serial replay. It also tests the width bounds, conflicting options, missing anchor, corrupt signature, server errors and terminal 404.
+
 ### Public network checks
 
 The [live log](results/orb-live.txt) starts at the trusted beacon state for slot 7,488. Three runs of `beacon follow` processed 154 signed blocks and 152 signed payload envelopes over 160 slots. All three output files matched the public debug state API byte for byte at slots 7,520, 7,584 and 7,648. The last SSZ file had SHA-256 `b5e6cd7a9fa5032b19d7348d5f2e078b504354c414e0b289603a3737a2eece67`. This live run checked consensus and the local payload hash. The public source supplied branch selection and finality. No local execution client replayed those later slots.

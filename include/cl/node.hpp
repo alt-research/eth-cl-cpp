@@ -13,6 +13,8 @@ struct Options {
          update_forkchoice = false;
     std::optional<u64> bogota_time, prefetch;
     static constexpr u64 max_prefetch = 8;
+    std::optional<u64> envelope_prefetch;
+    static constexpr u64 max_envelope_prefetch = 4;
     u64 max_gap = 8192;
     // After authenticating an earlier post-block state, the new branch must
     // still exclude all slots known to be empty in the trusted checkpoint.
@@ -65,6 +67,7 @@ class Chain {
     usize blocks = 0, verified_envelopes = 0;
     Chain(const Spec &, BeaconState &, const Options &);
     ~Chain();
+    bool needs_envelope() const { return envelope != Envelope::None; }
     void apply(View data, std::optional<u64> expected_slot = {});
     void finish();
     void persist();
