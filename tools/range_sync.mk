@@ -1,0 +1,3 @@
+# Native range sync. The archive responder supplies the local test peer.
+$(BUILD)/range-sync-test: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o proof.o wire.o reqresp.o archive_req.o range_sync.o) $(BUILD)/tests/range_sync.o $(LIBS)
+	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@

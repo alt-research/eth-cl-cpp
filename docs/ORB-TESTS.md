@@ -1,8 +1,9 @@
 # Offline Orb integration checks
 
-Run all thirteen suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Each execution test launches a disposable local `eth-cpp` with its own database and temporary Engine authentication file.
+Run all sixteen suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Each execution test launches a disposable local `eth-cpp` with its own database and temporary Engine authentication file.
 
 ```sh
+make -j6 orb-tests
 tools/check-orb.py \
   --build build \
   --execution ../eth-c++/build/eth-cpp \
@@ -17,7 +18,7 @@ Use only public fixture directories. Paths are relative to the directory where y
 
 | Input | Required contents |
 | --- | --- |
-| `--build` | Directory containing `beacon`, `beacon-rest`, `orb-validator`, `inclusion` and `ptc-prepare`. Defaults to `build`. |
+| `--build` | Directory containing the executables from `make orb-tests`. Defaults to `build`. |
 | `--execution` | Local `eth-cpp` executable supporting `serve --orbit`. |
 | `--cache` | [Orb prefix capture](ORBIT.md), including `cl/config.yaml`, `cl/genesis.ssz`, `blocks/`, `envelopes/` and `execution/genesis-spec.json`. |
 | `--devnet` | [Fulu to Gloas capture](DESIGN.md) with its network config, states, 39 blocks and envelopes. |
@@ -31,12 +32,14 @@ Use only public fixture directories. Paths are relative to the directory where y
 - `orb_attester`, `orb_probe`, `orb_next` and `orb_ptc` verify duties, unsigned vote preparation and altered public fixtures.
 - `archive_store` checks publication, recovery, missed slots and delayed envelopes in the [verified archive](ARCHIVE.md).
 - `ptc_prepare` checks payload timeliness votes using verified blocks, envelopes and test observations.
+- `archive_req` and `range_sync` exchange framed blocks and envelopes with a local archive.
+- `izar_pool` rebuilds attestation groups and checks their serialized bytes against the signed blocks.
 - `inclusion` checks signed Izar votes, participant bits and branch anchors.
 
-All suites run even if one fails. Each gets a private temporary workspace. The driver prints elapsed time per suite and total wall time. It preserves combined output and errors in a unique run directory under `BUILD/orb-tests/`. Use `--logs DIR` to change the parent. A failure line identifies the relevant log.
+Append `--only archive_req range_sync` for a focused run. All selected suites run even if one fails. Each gets a private temporary workspace. The driver prints elapsed time per suite and total wall time. It preserves combined output and errors in a unique run directory under `BUILD/orb-tests/`. Use `--logs DIR` to change the parent. A failure line identifies the relevant log.
 
 ## Resource limits
 
-Use `--jobs N` to bound concurrent suites from 1 to 13. The default is one suite per three reported CPUs, capped at four. `--threads N` controls nested replay workers and validator fixture jobs, from 1 to 32. Its default is the CPU count divided by concurrent suites, rounded down and clamped to 1–6. Individual clients may also use their own internal threads. Use `--jobs 1 --threads 1` for serial diagnosis.
+Use `--jobs N` to bound concurrent suites from 1 to 16. The default is one suite per three reported CPUs, capped at four. `--threads N` controls nested replay workers and validator fixture jobs, from 1 to 32. Its default is the CPU count divided by concurrent suites, rounded down and clamped to 1–6. Individual clients may also use their own internal threads. Use `--jobs 1 --threads 1` for serial diagnosis.
 
 The default `--timeout 900` applies to each suite in seconds. On timeout the driver stops that suite's process group and continues. Exit codes are 0 for all passed, 1 for failures or timeouts, 2 for invalid arguments or setup errors, and 130 for keyboard interruption.

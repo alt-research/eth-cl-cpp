@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "cl/archive_req.hpp"
+#include "cl/range_sync.hpp"
+#include <cstdlib>
+#include <iostream>
+#include <unistd.h>
+
+using namespace cl;
+using enum rpc::Protocol;
+namespace {
+struct Temporary {
+    fs::path path;
+    Temporary() {
+        auto name = (fs::temp_directory_path() / "range-sync.XXXXXX").string();
+        ensure(mkdtemp(name.data()), "cannot create range sync test directory");
+        path = name;
+    }
+    ~Temporary() {
+        std::error_code ignored;
+        fs::remove_all(path, ignored);
+    }
+};
+struct Peer {
+    const ArchiveResponder &source;
+    Spec network;
+    Root genesis;
+    std::string fault{};
+    usize block_calls = 0, range_calls = 0, root_calls = 0;
+    bool serving = false;
+    void operator()(rpc::Protocol method, View wire, const std::function<void(View)> &send) {
+        ensure(!serving, "nested exchange");
+        serving = true;
+        struct Reset {
+            bool &busy;
+            ~Reset() { busy = false; }
+        } reset{serving};
+        auto q = rpc::Request::read(network, method, wire);
+        if (method == BlocksByRange)
+            ++block_calls;
+        else if (method == PayloadsByRange)
+            ++range_calls;
+        else {
+            ensure(method == PayloadsByRoot, "unexpected sync method");
+            ++root_calls;
+        }
+        if (fault == "empty" || (fault == "terminal" && method == PayloadsByRoot) ||
+            (fault == "fallback" && method == PayloadsByRange) ||
+            (fault == "missing" && method != BlocksByRange))
+            return;
+        rpc::Response out(network, genesis, q);
+        if (fault == "error") {
+            send(out.write(rpc::Error{3, {}}));
+            return;
+        }
+        rpc::Response in(network, genesis, q);
+        usize i = 0;
+        source.respond(method, wire, [&](View chunk) {
+            if (fault == "prefix" && i++)
+                return;
+            if (fault == "truncated")
+                return send(chunk.first(chunk.size() - 1));
+            if (fault == "trailing" || fault == "context") {
+                Buffer raw(chunk.begin(), chunk.end());
+                if (fault == "context")
+                    raw[1] ^= 1;
+                else
+                    raw.push_back(0);
+                return send(raw);
+            }
+            if (method == BlocksByRange && (fault == "signature" || fault == "parent")) {
+                auto reply = in.read(chunk);
+                auto &b = std::get<SignedBeaconBlock>(reply);
+                if (fault == "parent")
+                    b.message.parent_root[0] ^= 1;
+                else
+                    b.signature[0] ^= 1;
+                return send(out.write(reply));
+            }
+            if ((method == PayloadsByRange && (fault == "payload" || fault == "association")) ||
+                (method == PayloadsByRoot && fault == "bad terminal")) {
+                auto reply = in.read(chunk);
+                auto &e = std::get<SignedExecutionPayloadEnvelope>(reply);
+                if (fault == "association")
+                    e.message.beacon_block_root[0] ^= 1;
+                else
+                    e.signature[0] ^= 1;
+                return send(out.write(reply));
+            }
+            send(chunk);
+            if (fault == "duplicate")
+                send(chunk);
+        });
+        if (method == PayloadsByRoot && fault == "broken stream")
+            throw Invalid("reset before EOF");
+    }
+};
+void exercise(const fs::path &data, bool orb) {
+    Temporary tmp;
+    auto spec = read_network(text(data / (orb ? "cl/config.yaml" : "config.yaml")));
+    auto initial = read_file(data / (orb ? "cl/genesis.ssz" : "states/start.ssz"));
+    auto state = load_state(spec, initial);
+    auto genesis = state.genesis_validators_root;
+    const u64 split = orb ? 130 : 15, end = orb ? 192 : 39;
+    Options opts;
+    opts.quiet = true;
+    opts.envelopes = data / "envelopes";
+    opts.archive_dir = tmp.path / "source";
+    Chain source(spec, state, opts);
+    auto anchor = source.root;
+    Buffer middle;
+    Root resume_root{};
+    RangeTarget near{};
+    for (u64 slot = 1; slot <= end; ++slot) {
+        auto name = std::to_string(slot);
+        if (!orb)
+            name = std::string(8 - name.size(), '0') + name;
+        auto file = data / "blocks" / (name + ".ssz");
+        if (orb && !fs::exists(file))
+            continue;
+        source.apply(read_file(file), slot);
+        if (slot == split) {
+            middle = encode(source.step.s, state);
+            resume_root = source.root;
+        }
+        if (slot == split + 5)
+            near = {slot, source.head, source.root};
+    }
+    source.finish();
+    source.persist();
+    RangeTarget target{end, source.head, source.root};
+    ensure(hex(anchor) == (orb ? "0xa038524f38d56a06b648f04de301ab7cecb7ec4f6b678cb6400021dda502e9d8"
+                               : "0x1ceb10e6edb3d765b73433d0c88ab43b96096fbbe6b37d10e9622a6c546a6778"),
+           "wrong capture anchor");
+    ensure(hex(target.block) ==
+                   (orb ? "0x654a056134943ff08e0db93963264821bba8a360a024a047e9c9683e29856fc8"
+                        : "0xa5f4d79c70ab5efaa909187fbfd2dfa466264ea133103e870eba72320757099e") &&
+               hex(target.state) ==
+                   (orb ? "0x560a723151d0abe59e2b644c7d69a1807dbb1e49a186062fed63773e4b24615e"
+                        : "0xbc4306906789f6a09a9aec5e16214bcf85af54896e6c4c9249a16af95c4c99ed"),
+           "wrong capture target");
+    auto ranges = std::array<fs::path, 1>{fs::directory_iterator(opts.archive_dir / "ranges")->path()};
+    auto start_state = load_state(spec, initial);
+    ArchiveResponder responder(spec, std::move(start_state), anchor, target.block, ranges);
+    Peer peer{responder, source.step.s, genesis};
+    RangeSyncOptions config;
+    config.output = tmp.path / "checkpoint.ssz";
+    config.archive_dir = tmp.path / "destination";
+    Root previous{}, last{}, canonical{};
+    config.execute = [&](const Spec &, const NewPayloadRequest &p) {
+        previous = last;
+        last = p.execution_payload.block_hash;
+    };
+    config.notify = [&](const Spec &, const ForkchoiceUpdate &choice) { canonical = choice.head; };
+    auto sync = [&](const Buffer &bytes, Root trusted, RangeTarget goal) {
+        Spec network = spec;
+        auto start = load_state(network, bytes);
+        return sync_range(network, std::move(start), trusted, goal, std::ref(peer), config);
+    };
+    auto result = sync(initial, anchor, target);
+    ensure(result.blocks == (orb ? 177 : 39) && result.envelopes == (orb ? 176 : 24) &&
+               result.state.slot == end &&
+               result.requests == peer.block_calls + peer.range_calls + peer.root_calls &&
+               result.peak_buffered_bytes <= config.max_buffered_bytes && peer.range_calls &&
+               peer.root_calls == 1 && canonical == previous && canonical != last,
+           "invalid sync result or terminal fork choice");
+    auto destination = config.archive_dir / "ranges" / ranges.front().filename();
+    for (auto group : {"blocks", "envelopes"})
+        for (const auto &file : fs::directory_iterator(ranges.front() / group))
+            ensure(read_file(file) == read_file(destination / group / file.path().filename()),
+                   "synchronized archive differs from source");
+    auto checkpoint = read_file(config.output);
+    ensure(orb ? hex(sha256(checkpoint)) ==
+                     "0xd61035ebcd2e680825d88af9786d353a1d3286b5b44e468917d510749590739e"
+               : checkpoint == read_file(data / "states/before.ssz"),
+           "wrong checkpoint bytes");
+    std::cout << (orb ? "Orb" : "Gloas") << " synced " << result.blocks << " blocks, "
+              << result.envelopes << " envelopes via " << result.requests << " exchanges, peak "
+              << result.peak_buffered_bytes << " staged bytes\n";
+    config.archive_dir = tmp.path / "rejected";
+    config.execute = {};
+    config.notify = {};
+    auto reject = [&](std::string fault, std::string_view expected, auto goal, Root trusted) {
+        peer.fault = fault;
+        try {
+            sync(middle, trusted, goal);
+        } catch (const Invalid &e) {
+            if (std::string_view(e.what()).find(expected) == std::string_view::npos)
+                throw Invalid(fault + " unexpected error " + e.what());
+            ensure(read_file(config.output) == checkpoint, "failed sync replaced checkpoint");
+            if (fs::exists(config.archive_dir))
+                for (auto &entry : fs::directory_iterator(config.archive_dir))
+                    ensure(entry.path().filename() == "ranges" && fs::is_empty(entry.path()),
+                           "failed sync published a range");
+            return;
+        }
+        throw Invalid("accepted bad sync " + fault);
+    };
+    if (orb) {
+        config.max_gap = 2;
+        reject("", "gap exceeds", near, resume_root);
+        config.max_gap = 8192;
+        config.slots_per_request = 1;
+        config.archive_dir.clear();
+        auto resumed = sync(middle, resume_root, near);
+        ensure(resumed.blocks == 3 && resumed.envelopes == 3 && resumed.state.slot == 135,
+               "missed slots or skipped bid handled incorrectly");
+        return;
+    }
+    auto wrong = near;
+    wrong.block[0] ^= 1;
+    reject("", "target mismatch", wrong, resume_root);
+    wrong = near;
+    wrong.state[0] ^= 1;
+    reject("", "target mismatch", wrong, resume_root);
+    reject("", "trusted state", near, {});
+    reject("error", "peer returned error 3", near, resume_root);
+    reject("empty", "target mismatch", near, resume_root);
+    reject("parent", "disconnected", near, resume_root);
+    reject("truncated", "truncated", near, resume_root);
+    reject("trailing", "trailing", near, resume_root);
+    reject("context", "digest", near, resume_root);
+    reject("duplicate", "ancestry", near, resume_root);
+    reject("signature", "signature", near, resume_root);
+    reject("association", "unexpected envelope", near, resume_root);
+    reject("payload", "signature", near, resume_root);
+    reject("terminal", "unavailable", near, resume_root);
+    reject("missing", "unavailable", near, resume_root);
+    config.max_buffered_bytes = 1;
+    reject("", "buffer limit", near, resume_root);
+    config.max_buffered_bytes = 64u << 20;
+    config.slots_per_request = 0;
+    reject("", "sync bounds", near, resume_root);
+    config.slots_per_request = 2;
+    reject("broken stream", "reset before EOF", near, resume_root);
+    reject("bad terminal", "signature", near, resume_root);
+    config.execute = [](const Spec &, const NewPayloadRequest &) { throw Invalid("bad payload"); };
+    reject("", "bad payload", near, resume_root);
+    config.execute = [](const Spec &, const NewPayloadRequest &) {};
+    config.notify = [](const Spec &, const ForkchoiceUpdate &) { throw Invalid("bad fork choice"); };
+    reject("", "bad fork choice", near, resume_root);
+    config.execute = {};
+    config.notify = {};
+    config.archive_dir.clear();
+    for (auto fault : {"prefix", "fallback"}) {
+        peer.fault = fault;
+        auto resumed = sync(middle, resume_root, near);
+        ensure(resumed.state.slot == near.slot && resumed.envelopes == 5,
+               "short response recovery failed");
+    }
+    std::cout << "Rejected bad targets, streams, transitions and Engine results without publication\n";
+}
+} // namespace
+int main(int argc, char **argv) {
+    try {
+        ensure(argc == 2 || argc == 3, "range-sync-test DEVNET [ORB_CACHE]");
+        set_threads(3);
+        exercise(argv[1], false);
+        if (argc == 3)
+            exercise(argv[2], true);
+    } catch (const std::exception &e) {
+        std::cerr << e.what() << "\n";
+        return 1;
+    }
+}

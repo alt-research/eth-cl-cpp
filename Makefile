@@ -158,3 +158,8 @@ $(eval $(call register_test,attestation,attestation-test,tests/attestation.py))
 
 include tools/ptc_sign.mk
 include tools/archive_req.mk
+include tools/izar_pool.mk
+include tools/range_sync.mk
+
+.PHONY: orb-tests
+orb-tests: $(addprefix $(BUILD)/,beacon beacon-rest orb-validator inclusion ptc-prepare archive-req-test range-sync-test izar-pool-test)
