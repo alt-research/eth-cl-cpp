@@ -14,7 +14,21 @@ void Step::expect_block_signature(const SignedBeaconBlock &signed_block) {
     this->expect_signature(std::array<Pubkey, 1>{pubkey}, message, signed_block.signature);
 }
 
+// In-memory proposers can set fields that a fork's SSZ schema omits. Never
+// execute an operation if the block signature cannot commit to its list.
+static void check_operation_lists(const Spec &s, const BeaconBlockBody &body) {
+    if (s.has(Fork::Heze))
+        ensure(body.deposits.empty(), "deposits absent from block schema");
+    if (s.has(Fork::Izar))
+        ensure(body.voluntary_exits.empty(), "voluntary exits absent from block schema");
+    if (!s.has(Fork::Capella) || s.has(Fork::Izar))
+        ensure(body.bls_to_execution_changes.empty(), "BLS changes absent from block schema");
+    if (!s.has(Fork::Gloas) || s.has(Fork::Izar))
+        ensure(body.payload_attestations.empty(), "payload attestations absent from block schema");
+}
+
 void Step::process_block(const BeaconBlock &block) {
+    check_operation_lists(s, block.body);
     const auto &body = block.body;
     auto parent_slot = this->state.latest_block_header.slot;
     if (this->s.has(Fork::Gloas)) {
@@ -106,6 +120,7 @@ u64 Step::expected_deposits() {
 }
 
 void Step::process_operations(const BeaconBlockBody &body, u64 parent_slot) {
+    check_operation_lists(s, body);
     ensure(static_cast<u64>(body.deposits.size()) == this->expected_deposits(),
            "a block has the wrong number of deposits");
     if (s.has(Fork::Izar)) {

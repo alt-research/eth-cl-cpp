@@ -217,6 +217,30 @@ void check_izar() {
     rejects([&] { verified_mix({}, 0, zero<VrfProof>(s), {}); });
     rejects([&] { step.expect_pq_attesters(std::array<u64, 1>{0}, AttestationData{}, {}); });
     auto signed_block = zero<SignedBeaconBlock>(s);
+    // Direct block construction bypasses the decoder. These extra operations
+    // disappear on the wire, so both block and operation entry points reject.
+    const auto original = encode(s, signed_block);
+    auto check_absent = [&](auto member) {
+        auto block = signed_block;
+        (block.message.body.*member).push_back({});
+        ensure(original == encode(s, block), "unexpected Izar list serialization");
+        for (bool direct : {false, true}) {
+            bool rejected = false;
+            try {
+                if (direct)
+                    step.process_operations(block.message.body, 0);
+                else
+                    step.process_block(block.message);
+            } catch (const Invalid &e) {
+                rejected = std::string_view(e.what()).ends_with("absent from block schema");
+            }
+            ensure(rejected, "accepted operation omitted from signed block");
+        }
+    };
+    check_absent(&BeaconBlockBody::payload_attestations);
+    check_absent(&BeaconBlockBody::voluntary_exits);
+    check_absent(&BeaconBlockBody::bls_to_execution_changes);
+    check_absent(&BeaconBlockBody::deposits);
     ensure(offset_at(encode(s, signed_block), 0) == 2268, "wrong Izar signed block offset");
     ensure(offset_at(encode(s.at(Fork::Heze), zero<SignedBeaconBlock>(s.at(Fork::Heze))), 0) == 100,
            "wrong Heze offset");
