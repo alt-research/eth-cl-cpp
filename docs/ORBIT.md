@@ -77,6 +77,14 @@ python3 -B tests/orbit_recent.py build/beacon ../eth-c++/build/eth-cpp \
   "$SNAPSHOT/chain.sqlite" --cache build/orb-recent
 ```
 
+### Live paired follow from 7936 through 8288
+
+Starting with the checked 7936 state and the isolated eth-cpp database, the authenticated follower processed 347 more signed blocks. The [eleven successive checkpoints](results/orb-finalized-8288.jsonl) all matched the public Beacon API's SSZ byte for byte. At slot 8288, execution head was 7852, safe and finalized were both 7789, and payload 7853 still awaited selection. Each JSON line records the source slot, the verified block and state roots, the SSZ digest and size, the archived file counts for that interval and the execution labels observed immediately after publication. The source supplies consensus finality.
+
+The original numeric follower stopped at [the competing signed sibling](ORB-SIBLINGS.md) without replacing the 8096 checkpoint. The patched C++ follower resumed there with `--by-root`. It excluded slot 8115. The selected branch also had no blocks at 8131, 8148, 8190 or 8226.
+
+Both [local peer modes](RANGE-SYNC.md) replayed the same eleven archives without another Engine import. They each checked 347 blocks and 346 envelopes and produced the exact 8288 state. The by-head run used 45 streams and the by-range run used 46. The archives contain 348 envelope files across the individual ranges. A restart checked the 8096 anchor a second time. The envelope at 8032 was valid at the end of one range, but the child at 8033 skipped that bid. The full replay requested neither a duplicate nor that skipped envelope. It included the 7936 anchor and the terminal envelope at 8288.
+
 ## Independent replay
 
 Build this repository and [eth-cpp at 330108f](https://github.com/jiayaoqijia/eth-cpp/tree/330108f8ceb96b09094b6ac0c923bea8e18b43d9). The second argument is the execution repo containing `build/eth-cpp` and `tools/orbit.py`.
