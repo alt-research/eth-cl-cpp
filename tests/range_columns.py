@@ -15,7 +15,7 @@ from threading import Thread
 
 from orbit import require
 from orbit_availability import ANCHOR, BLOCK, POST, ROOTS, check_archived_columns, public_columns, trial
-from range_light import PING, VERSION, frame, method, query, serve
+from range_light import INVALID_REQUEST, PING, VERSION, frame, invalid_request, method, query, serve
 from range_peer import exchange, process
 
 BY_ROOT = method("data_column_sidecars_by_root")
@@ -32,6 +32,8 @@ def request(slot, indices=range(64)):
 
 def check_range(peer, columns):
     indices = (0, 63, 127)
+    invalid_request(peer, BY_RANGE, pack("<QQIQ", 7813, 2, 21, 0))
+    invalid_request(peer, BY_RANGE, pack("<QQI2Q", 7813, 2, 20, 0, 128))
     body = pack("<QQI3Q", 7813, 2, 20, *indices)
     expected = b"".join(PREFIX + frame(columns[slot][i]) for slot in ROOTS for i in indices)
     require(query(peer, BY_RANGE, body) == expected, "wrong ColumnsByRange data or fork context")
@@ -50,13 +52,20 @@ def check_request_limits(peer, columns):
     require(query(peer, BY_ROOT, body) == expected, "full ColumnsByRoot request failed")
 
     # One byte beyond the SSZ bound, then beyond the negotiated wire bound.
-    # Both streams must end without returning even a prefix of the sidecars.
-    require(not query(peer, BY_ROOT, body + b"\0"), "accepted oversized column SSZ")
+    # Both streams must return only InvalidRequest, without a sidecar prefix.
+    invalid_request(peer, BY_ROOT, body + b"\0")
     limit = 10 + 32 + len(body) + len(body) // 6
-    require(exchange(peer, VERSION + BY_ROOT + bytes(limit + 1), oversize=True) == BY_ROOT,
+    require(exchange(peer, VERSION + BY_ROOT + bytes(limit + 1), oversize=True) ==
+            BY_ROOT + INVALID_REQUEST,
             "accepted oversized column stream")
-    require(exchange(peer, VERSION + PING + bytes(65537), oversize=True) == PING + b"\1\0",
+    require(exchange(peer, VERSION + PING + bytes(65537), oversize=True) == PING + INVALID_REQUEST,
             "invalid control request did not preserve the 64 KiB limit")
+    invalid_request(peer, BY_ROOT, pack("<I32sI2Q", 4, roots[0], 36, 0, 128))
+    invalid_request(peer, BY_ROOT, pack("<I32sIQ", 4, roots[0], 35, 0))
+    require(query(peer, BY_ROOT, pack("<I32sIQ", 4, bytes(32), 36, 0)) == b"",
+            "unknown column root returned data")
+    require(query(peer, BY_ROOT, pack("<I32sIQ", 4, roots[0], 36, 0)) ==
+            PREFIX + frame(columns[7813][0]), "wrong column after rejected requests")
 
 
 @contextmanager

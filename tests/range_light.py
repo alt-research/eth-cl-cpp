@@ -30,6 +30,7 @@ PERIODS = method("light_client_updates_by_range")
 FINAL = method("light_client_finality_update")
 OPT = method("light_client_optimistic_update")
 IDENTIFIER = b"\xff\x06\0\0sNaPpY"
+INVALID_REQUEST = b"\x01\x00"
 
 
 def u64(n):
@@ -77,6 +78,40 @@ def query(path, name, request=b"", *, fallback=()):
     return reply[len(selected):]
 
 
+def invalid_request(path, name, body):
+    require(query(path, name, body) == INVALID_REQUEST, f"wrong InvalidRequest for {name!r}")
+
+
+def archive_requests(path, root, status, advertised):
+    # Reject both invalid SSZ and framing faults before serving any data.
+    valid = frame(root + u64(1))
+    bad_crc = valid[:-1] + bytes([valid[-1] ^ 1])
+    for raw in (b"", valid[:-1], bad_crc, valid + b"\0", valid * 2):
+        require(exchange(path, VERSION + HEAD + raw) == HEAD + INVALID_REQUEST,
+                "malformed by-head frame did not receive exactly one error")
+    for count in (0, 129):
+        invalid_request(path, HEAD, root + u64(count))
+    for version in (1, 2):
+        blocks = method("beacon_blocks_by_range", version)
+        invalid_request(path, blocks, u64(18) + u64(1) + u64(2))
+        by_root = method("beacon_blocks_by_root", version)
+        invalid_request(path, by_root, root + b"\0")
+        require(query(path, by_root, bytes(32)) == b"", "unknown block root returned data")
+        # A syntactically valid peer on another fork is disconnected. The
+        # wrong Status layout is a request error even on a compatible fork.
+        name = method("status", version)
+        suffix = u64(1) if version == 2 else b""
+        invalid_request(path, name, status + (b"" if suffix else u64(1)))
+        wrong_fork = bytes([status[0] ^ 1]) + status[1:] + suffix
+        require(query(path, name, wrong_fork) == b"", "wrong peer fork received a response")
+        require(query(path, name, status + suffix) == b"\0" + frame(advertised + suffix),
+                "wrong archive Status after rejected peer")
+    envelopes = method("execution_payload_envelopes_by_root")
+    invalid_request(path, envelopes, root[:-1])
+    invalid_request(path, method("execution_payload_envelopes_by_range"), u64(18) + u64(0))
+    require(query(path, envelopes, bytes(32)) == b"", "unknown payload root returned data")
+
+
 def control(path):
     # A response has one success byte and a single SSZ payload, without a
     # fork digest. Use the Lodestar Ping(1) fixture from Rattle messages.rs.
@@ -96,11 +131,11 @@ def control(path):
     for method_id in (PING, GOODBYE):
         for raw in (b"", frame(bytes(7)), frame(bytes(9)), lodestar[:-1], bad_crc,
                     lodestar * 2, bytes(65536), bytes(65537)):
-            require(exchange(path, VERSION + method_id + raw) == method_id + b"\1\0",
-                    "malformed control request")
+            reply = exchange(path, VERSION + method_id + raw, oversize=len(raw) > 65536)
+            require(reply == method_id + INVALID_REQUEST, "malformed control request")
     for method_id in (METADATA2, METADATA3):
         for raw in (b"\0", lodestar):
-            require(exchange(path, VERSION + method_id + raw) == method_id + b"\1\0",
+            require(exchange(path, VERSION + method_id + raw) == method_id + INVALID_REQUEST,
                     "accepted metadata request body")
     for reason in (1, 2, 3, 128, 2**64 - 1):
         require(query(path, GOODBYE, u64(reason)) == zero, "wrong Goodbye acknowledgement")
@@ -258,6 +293,8 @@ def devnet(build, data, tmp, libp2p):
     anchor = bytes.fromhex(client.roots[0][0][2:])
     root18 = blocks[18].read_bytes()[116:148]  # signed block 19's parent
     by_head = root18 + u64(5)
+    status = bytes.fromhex(gloas) + bytes(40) + anchor + u64(0)
+    advertised = (bytes.fromhex(gloas + fork_root[2:]) + u64(2) + bytes.fromhex(head[2:]) + u64(39))
     request = [*cli, "--target-slot", "39", "--target-state-root", target, "--out", tmp / "result"]
     for invalid, error in ((["--archive-light"], "requires --serve-fd"),
                            (["--archive-light", "--archive-light"], "duplicate option")):
@@ -276,6 +313,7 @@ def devnet(build, data, tmp, libp2p):
         with serve(cli, state, source, light=enabled) as path:
             handshake_tests(path)
             control(path)
+            archive_requests(path, root18, status, advertised)
             # When the optional methods are disabled, reject all four on
             # this stream before accepting the baseline descending request.
             fallback = () if enabled else (BOOT, PERIODS, FINAL, OPT)
@@ -285,10 +323,12 @@ def devnet(build, data, tmp, libp2p):
                     "wrong descending block sequence")
             require(not query(path, HEAD, bytes(32) + u64(5)), "unknown head returned data")
             if enabled:
+                invalid_request(path, BOOT, bytes(31))
+                invalid_request(path, PERIODS, bytes(16))
+                invalid_request(path, FINAL, b"bad")
+                invalid_request(path, OPT, b"bad")
                 require(query(path, BOOT, bytes(32)) == b"\3\0", "missing bootstrap error")
                 require(not query(path, PERIODS, u64(1) + u64(128)), "unexpected period")
-                require(not query(path, PERIODS, bytes(16)), "accepted zero count")
-                require(not query(path, OPT, b"bad"), "accepted optimistic request body")
                 boot, = unpack(query(path, BOOT, bytes.fromhex(fork_root[2:])), gloas)
                 require(boot[:8] == u64(16), "wrong finalized bootstrap")
                 seed, = unpack(query(path, BOOT, anchor), fulu)

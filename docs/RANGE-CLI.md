@@ -69,6 +69,8 @@ The two endpoints use nonblocking I/O and share an absolute per-exchange deadlin
 
 Framed requests are capped at 64 KiB except for `DataColumnSidecarsByRoot`. That method allows up to `MAX_REQUEST_BLOCKS_DENEB` identifiers, each containing up to `NUMBER_OF_COLUMNS` indices. With 128 of each, the maximum is 136,192 SSZ bytes, or 158,932 bytes including the Snappy expansion allowance and size prefix. The network payload limit still applies to the uncompressed request.
 
+After negotiation, the listener returns one [`InvalidRequest` chunk](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#L1381-L1393) for a malformed frame, truncated or trailing bytes, or an invalid request body. It sends code 1 and a zero-length error message without a fork digest. A valid range with no matching objects can still end without any chunks. Transport failures, incompatible peer status and local archive errors remain separate.
+
 ## Local peer metadata and liveness
 
 The listener handles these methods with or without light client collection. After negotiation the requester must close its write side, including for a request with no body. Replies use one SSZ-snappy chunk without a fork digest. The stream deadline and 64 KiB request limit apply. Malformed control requests receive `InvalidRequest` when the stream remains writable.

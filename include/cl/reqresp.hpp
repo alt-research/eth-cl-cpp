@@ -6,6 +6,12 @@
 #include <variant>
 
 namespace cl::rpc {
+// A negotiated request failed framing, decoding or request validation.
+// Transport, archive and peer compatibility failures are distinct.
+struct InvalidRequest : Invalid {
+    using Invalid::Invalid;
+};
+
 enum class Protocol {
     StatusV1,
     StatusV2,

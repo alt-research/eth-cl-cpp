@@ -40,20 +40,12 @@ struct ArchivePeer {
     const LightResponder *light = nullptr;
     const ArchiveColumns *columns = nullptr;
 
-    Buffer control(rpc::Protocol method, const Stream &server) const {
+    Buffer control(rpc::Protocol method, View input) const {
         using enum rpc::Protocol;
         // A static archive has no gossip subscriptions, custody or changing
         // metadata. Both metadata versions and Ping use the same sequence.
         constexpr wire::Metadata local{};
-        rpc::Request query{method};
-        try {
-            query = rpc::Request::read(network, method, server.request(network, method));
-        } catch (const Invalid &) {
-            // There is no decoded request to bind a Response to.
-            Buffer error{1}; // InvalidRequest, empty ErrorMessage
-            wire::append_message(error, {}, network.max_payload_size);
-            return error;
-        }
+        auto query = rpc::Request::read(network, method, input);
         rpc::Response response(network, genesis, std::move(query));
         Buffer reply;
         if (method == MetadataV2 || method == MetadataV3)
@@ -83,18 +75,24 @@ struct ArchivePeer {
             *end++ = ColumnsByRange;
         }
         auto method = rpc::multistream::negotiate(server, std::span(methods.begin(), end));
-        if (method == Ping || method == Goodbye || method == MetadataV2 || method == MetadataV3) {
-            server.write(control(method, server));
-            return;
+        try {
+            auto input = server.request(network, method);
+            auto send = [&](View chunk) { server.write(chunk); };
+            if (method == Ping || method == Goodbye || method == MetadataV2 || method == MetadataV3)
+                send(control(method, input));
+            else if (columns && (method == ColumnsByRoot || method == ColumnsByRange))
+                columns->respond(blocks, method, input, send);
+            else if (light && std::ranges::find(updates, method) != updates.end())
+                light->respond(method, input, send);
+            else
+                blocks.respond(method, input, send);
+        } catch (const rpc::InvalidRequest &) {
+            // No request was accepted. Emit a terminal error without a fork
+            // digest so a malformed request cannot look like an empty range.
+            Buffer error{1};
+            wire::append_message(error, {}, network.max_payload_size);
+            server.write(error);
         }
-        auto input = server.request(network, method);
-        auto send = [&](View chunk) { server.write(chunk); };
-        if (columns && (method == ColumnsByRoot || method == ColumnsByRange))
-            columns->respond(blocks, method, input, send);
-        else if (light && std::ranges::find(updates, method) != updates.end())
-            light->respond(method, input, send);
-        else
-            blocks.respond(method, input, send);
     }
 };
 // Require an inherited Unix stream listener. This never creates a network

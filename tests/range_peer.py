@@ -61,9 +61,11 @@ def handshake_tests(path):
 
     # Unknown methods may fall back. The accepted method consumes exactly
     # its delimiter, leaving the (here intentionally absent) request to SSZ.
-    require(query(version + token("/future/method") + blocks) == token("na") + blocks,
+    invalid_request = b"\x01\x00"
+    require(query(version + token("/future/method") + blocks) == token("na") + blocks + invalid_request,
             "failed method fallback")
-    require(query(version + b"\x80\x01" + b"z" * 127 + b"\n" + blocks) == token("na") + blocks,
+    require(query(version + b"\x80\x01" + b"z" * 127 + b"\n" + blocks) ==
+            token("na") + blocks + invalid_request,
             "failed multi-byte prefix")
     for invalid in (token("/multistream/2.0.0"), version + b"\0", version + b"\x01\n",
                     version + b"\x81\x08", version + b"\x80\x00", version + b"\xff\xff",

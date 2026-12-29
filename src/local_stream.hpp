@@ -133,7 +133,8 @@ class Stream {
             if (size == raw.size() && size <= limit)
                 raw.resize(limit + 1);
         }
-        ensure(size <= limit, "oversize range request");
+        if (size > limit)
+            throw rpc::InvalidRequest("oversize range request");
         raw.resize(size);
         return raw;
     }

@@ -44,7 +44,7 @@ Use `blocks.respond` for [block, envelope and status requests](ARCHIVE-REQ.md). 
 | `light_client_finality_update/1/ssz_snappy` | Empty | Latest participating aggregate with a verified finality branch |
 | `light_client_optimistic_update/1/ssz_snappy` | Empty | Latest participating aggregate and attested header |
 
-Unavailable single objects produce `ResourceUnavailable` (code 3). An empty range produces no chunks. Zero counts, overflowing ranges, malformed frames and unsupported methods raise errors. Bootstrap contexts follow the block fork. Update contexts follow the attested fork even when the signature came from a later fork.
+Unavailable single objects produce `ResourceUnavailable` (code 3). An empty range produces no chunks. The [archive listener](RANGE-CLI.md#transport-and-limits) returns `InvalidRequest` (code 1) for zero counts, overflowing ranges and malformed frames. It declines unsupported methods during negotiation. Bootstrap contexts follow the block fork. Update contexts follow the attested fork even when the signature came from a later fork.
 
 ## Verification and limits
 

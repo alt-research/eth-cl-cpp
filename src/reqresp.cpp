@@ -257,7 +257,7 @@ u64 Request::limit(const Spec &s) const {
         throw Invalid("unknown method");
     }
 }
-Request Request::read(const Spec &s, Protocol p, View input) {
+Request Request::read(const Spec &s, Protocol p, View input) try {
     if (empty(p)) {
         ensure(input.empty(), "unexpected request data");
         return {p};
@@ -310,6 +310,8 @@ Request Request::read(const Spec &s, Protocol p, View input) {
     }
     q.limit(s);
     return q;
+} catch (const Invalid &error) {
+    throw InvalidRequest(error.what());
 }
 Buffer Request::write(const Spec &s) const {
     limit(s);
