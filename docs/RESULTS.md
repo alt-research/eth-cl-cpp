@@ -160,6 +160,39 @@ The [paired C++ runs](results/mainnet-cache-paired.jsonl) measured **5.6% higher
 
 Sampling showed most CPU time in first-use public key decoding and subgroup checks. The updated executable packs verified points by first use, checks cached keys against the registry, distributes small groups of cold keys dynamically among workers and sizes the checkpoint buffer before writing. Individual blst subgroup checks remain enabled. Rattle also has a batch path in `crates/bls/src/signatures.rs`.
 
+### Encoding a pre-Izar validator registry
+
+The writer reserves output space once and encodes fixed-width rows in groups of eight for registries of at least 128 entries. Each row follows the schema's field order, including its single canonical boolean byte. Izar keeps the generic writer. The mainnet test encoded 2,428,004 validators into 293,788,484 bytes and the Hoodi test encoded 1,737,066 into 210,184,986 bytes.
+
+The registry test alternates two encoders in one process with a reserved output buffer. The reference encodes one validator at a time. Every run compares all bytes outside the timer. The checkpoint test alternates two executables with six threads and measures `process_s` after loading each state, including writing and syncing a fresh file. It verifies every output digest and checks agreement on the state root. Both tests discard one warm-up pair.
+
+| Host and slot | Test | Reference median | Eight-row median | Relative throughput | Faster pairs |
+| --- | --- | ---: | ---: | ---: | ---: |
+| M3 Pro, mainnet 15,976,032 | [Registry](results/registry-short-arm64.jsonl) | 133.261 ms | 14.901 ms | 8.94× | 10/10 |
+| M3 Pro, mainnet 15,976,065 | [Checkpoint](results/checkpoint-short-arm64.jsonl) | 208.332 ms | 167.972 ms | 1.24× | 7/10 |
+| Xeon VM, Hoodi 4,637,632 | [Registry](results/registry-short-x86_64.jsonl) | 70.512 ms | 63.195 ms | 1.12× | 9/10 |
+| Xeon VM, Hoodi 4,637,632 | [Checkpoint](results/checkpoint-short-x86_64.jsonl) | 988.218 ms | 937.084 ms | 1.05× | 10/10 |
+
+An earlier prototype used 128 rows per resize. The [Mac registry test](results/registry-mainnet-arm64.jsonl) was faster at 11.720 ms, but [Hoodi on GCC](results/registry-hoodi-x86_64.jsonl) regressed from 50.841 ms to 61.430 ms in all ten pairs. That result prompted the shorter batches. The prototype's [Hoodi checkpoint](results/checkpoint-hoodi-x86_64.jsonl) took 957.904 ms compared with 992.302 ms. The [first mainnet checkpoint test](results/checkpoint-mainnet-arm64.jsonl) regressed from 211.203 ms to 502.182 ms. A [separate repeat](results/checkpoint-mainnet-repeat.jsonl) with the same binaries improved from 198.845 ms to 150.407 ms. The checkpoint tests include storage latency and ran under changing background load. The Hoodi scalar median also varied between runs, from 50.841 ms to 70.512 ms. Compare each writer with its paired reference. Neither run isolates the effect of changing the batch size on its own.
+
+For the full-process comparison, each executable replayed 33 signed mainnet blocks from 15,976,033 through 15,976,065 and wrote a byte-identical final state. The Mac reference was C++ `ea01df9666` or Rattle `ee437b9ef7`. These separate paired runs show why the registry speedup alone cannot predict client performance.
+
+| C++ candidate | Reference and threads | Reference median | C++ median | Relative throughput | Faster pairs |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Eight rows `1fb823355b` | [Earlier C++, 11](results/registry-short-previous_cpp.jsonl) | 7.578 s | 7.078 s | 1.07× | 3/4 |
+| Eight rows `1fb823355b` | [Rattle, 11](results/registry-short-rattle.jsonl) | 6.457 s | 7.938 s | 0.81× | 0/4 |
+| Prototype `66163b893d` | [Earlier C++, 6](results/registry-replay-6.jsonl) | 8.328 s | 7.799 s | 1.07× | 4/6 |
+| Prototype `66163b893d` | [Earlier C++, 11](results/registry-replay-11.jsonl) | 6.686 s | 6.919 s | 0.97× | 2/5 |
+| Prototype `66163b893d` | [Rattle, 11](results/registry-rattle-11.jsonl) | 5.749 s | 7.094 s | 0.81× | 2/5 |
+
+To repeat the encoding measurements, set `config`, `anchor` and `latest` to the chain configuration and uncompressed states. Set `before` to a saved reference executable.
+
+```sh
+make -j6 build/beacon build/registry-bench
+build/registry-bench "$config" "$anchor"
+python3 -B tools/compare-checkpoint.py build/beacon "$before" "$config" "$latest" --threads 6 --pairs 10
+```
+
 ### Earlier comparisons against eth-cl-rattle
 
 These samples predate the cache change. Each row is a separate paired experiment. The table identifies the C++ executable by the same digest prefix convention.

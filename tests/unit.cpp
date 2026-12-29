@@ -129,6 +129,68 @@ void check_signer_reduction() {
         }
     }
 }
+void check_validator_encoding() {
+    for (auto fork : {Fork::Phase0, Fork::Fulu, Fork::Heze, Fork::Izar}) {
+        const Spec s(false, fork);
+        const usize width = s.has(Fork::Izar) ? 150 : 121;
+        Validators registry;
+        Buffer reference;
+        // Compare the list writer with the single-record codec on both sides
+        // of the threshold and across eight-row batches with a short tail.
+        for (usize n : {0, 1, 127, 128, 129, 135, 136, 137, 256, 4097}) {
+            while (registry.size() < n) {
+                const auto i = registry.size();
+                Validator v{};
+                if (s.has(Fork::Izar)) {
+                    auto pq = std::make_shared<IzarValidator>();
+                    pq->version = u8(i);
+                    pq->pq_pubkey.fill(u8(i + 1));
+                    pq->vrf_root.fill(u8(i + 2));
+                    pq->execution_address.fill(u8(i + 3));
+                    pq->max_effective_balance = 32000000000ULL + i;
+                    v.izar.data = pq;
+                } else {
+                    std::iota(v.pubkey.begin(), v.pubkey.end(), u8(i));
+                    std::iota(v.withdrawal_credentials.begin(), v.withdrawal_credentials.end(),
+                              u8(i + 48));
+                }
+                v.effective_balance = 0x0102030405060708ULL + i;
+                v.slashed = i % 2;
+                v.activation_eligibility_epoch = i;
+                v.activation_epoch = i + 1;
+                v.exit_epoch = UINT64_MAX - i;
+                v.withdrawable_epoch = UINT64_MAX - i - 1;
+                Codec<Validator>::write(s, reference, v);
+                registry.push_back(v);
+            }
+            auto bytes = encode(s, registry);
+            ensure(bytes.size() == n * width && bytes == reference, "validator list encoding");
+            ensure(decode<Validators>(s, bytes) == registry, "validator list round trip");
+            // A checkpoint appends its registry after an existing header.
+            Buffer prefixed{0xf0, 0x0d, 0x55};
+            auto expected = prefixed;
+            append(expected, reference);
+            prefixed.reserve(expected.size());
+            Codec<Validators>::write(s, prefixed, registry);
+            ensure(prefixed == expected, "validator list changed checkpoint prefix");
+            if (n == 4097 && fork == Fork::Fulu)
+                parallel_for(8, [&](usize lo, usize hi) {
+                    for (usize i = lo; i < hi; ++i)
+                        ensure(encode(s, registry) == reference, "validator list inside worker");
+                });
+            if (!n)
+                continue;
+            // Four uint64 epochs follow the canonical slashed byte in both schemas.
+            auto flag = bytes.size() - 33;
+            ensure(bytes[flag] == u8(registry[n - 1].slashed), "validator slashed byte");
+            bytes[flag] = 2;
+            rejects([&] { decode<Validators>(s, bytes); });
+            bytes[flag] = reference[flag];
+            bytes.pop_back();
+            rejects([&] { decode<Validators>(s, bytes); });
+        }
+    }
+}
 void check_pages() {
     for (auto fork : {Fork::Phase0, Fork::Gloas, Fork::Heze, Fork::Izar}) {
         Spec s(false, fork);
@@ -446,6 +508,7 @@ int main() {
         check_pq_signature_roots();
         check_izar();
         check_workers();
+        check_validator_encoding();
         check_pages();
         check_signer_cache();
         check_signer_reduction();

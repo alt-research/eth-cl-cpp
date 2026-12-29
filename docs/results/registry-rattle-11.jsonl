@@ -1,0 +1,12 @@
+{"platform": "macOS-27.2.1-arm64-arm-64bit", "threads": 11, "config": "018d5589e77de9732a03aa82f52ad8a62d19032c4cc7e134fc28b2cd604f3ed5", "hegota_devnet_0": false, "envelopes": false, "expected": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46", "binaries": {"cpp": "66163b893d3defc82d36ae4a4c92962fdd3c94ac9fbe5e51e3be2b9c1c29eca4", "rattle": "ee437b9ef7c64185142826c6fbeeb907fb764daec862f49347a893c1bade1129"}, "blocks": 33, "first": "15976033.ssz", "last": "15976065.ssz", "start": "5ca9ae13942e033da3d9ccf780306a8f1c0fa5c2e046738cb3a39ad327ae68b2"}
+{"run": 1, "client": "cpp", "seconds": 7.205286209, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 1, "client": "rattle", "seconds": 7.599131084000001, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 2, "client": "rattle", "seconds": 7.615214792, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 2, "client": "cpp", "seconds": 7.093507958, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 3, "client": "cpp", "seconds": 8.040676667, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 3, "client": "rattle", "seconds": 5.749283040999998, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 4, "client": "rattle", "seconds": 5.120239749999996, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 4, "client": "cpp", "seconds": 6.161777749999999, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 5, "client": "cpp", "seconds": 7.037333916999998, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 5, "client": "rattle", "seconds": 5.654130166000002, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"median_seconds": {"cpp": 7.093507958, "rattle": 5.749283040999998}, "speedup": 0.8104992727210525}

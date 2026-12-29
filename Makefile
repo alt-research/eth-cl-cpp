@@ -77,6 +77,8 @@ $(BUILD)/clients: $(BUILD)/src/kzg.o $(BUILD)/src/ckzg.o $(filter-out $(BUILD)/s
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) $(ZLIB_LIBS) -o $@
 $(BUILD)/unit: $(BASE) $(EXECUTION) $(BUILD)/src/node.o $(BUILD)/tests/unit.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
+$(BUILD)/registry-bench: $(BASE) $(EXECUTION) $(BUILD)/src/node.o $(BUILD)/tests/registry_bench.o $(LIBS)
+	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 $(BUILD)/%.o: %.cpp | .deps/blst.ready
 	@mkdir -p $(@D)
 	$(COMPILER_CACHE) $(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -pthread -MMD -MP -c $< -o $@

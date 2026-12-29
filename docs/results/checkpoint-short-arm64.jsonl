@@ -1,0 +1,12 @@
+{"platform": "macOS-27.2.1-arm64-arm-64bit", "threads": 6, "bytes": 341340974, "state": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46", "config": "018d5589e77de9732a03aa82f52ad8a62d19032c4cc7e134fc28b2cd604f3ed5", "binaries": {"cpp": "1fb823355b4119842eb5afaedabd3397e5aa42683b8f5f01596dd7dc933188eb", "previous_cpp": "ea01df96661d6b8d893739fc6c8199ca8f184964ee1d7fa5e9d53ef8e8a68f30"}}
+{"pair": 1, "seconds": {"cpp": 0.0677225, "previous_cpp": 0.18419}}
+{"pair": 2, "seconds": {"previous_cpp": 0.192522, "cpp": 0.0670555}}
+{"pair": 3, "seconds": {"cpp": 0.0630603, "previous_cpp": 0.186703}}
+{"pair": 4, "seconds": {"previous_cpp": 0.378123, "cpp": 0.0691135}}
+{"pair": 5, "seconds": {"cpp": 0.247733, "previous_cpp": 0.275682}}
+{"pair": 6, "seconds": {"previous_cpp": 0.208693, "cpp": 0.378606}}
+{"pair": 7, "seconds": {"cpp": 0.319153, "previous_cpp": 0.207971}}
+{"pair": 8, "seconds": {"previous_cpp": 0.333755, "cpp": 0.128494}}
+{"pair": 9, "seconds": {"cpp": 0.355542, "previous_cpp": 0.191935}}
+{"pair": 10, "seconds": {"previous_cpp": 0.238263, "cpp": 0.207449}}
+{"root": "0x4080d54d1c2da185ea1937a883a26d38b957f77e32a3d640700c41c2d37d4da6", "median_seconds": {"cpp": 0.1679715, "previous_cpp": 0.208332}, "faster_pairs": 7, "speedup": 1.24028183352533}

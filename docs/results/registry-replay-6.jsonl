@@ -1,0 +1,14 @@
+{"platform": "macOS-27.2.1-arm64-arm-64bit", "threads": 6, "config": "018d5589e77de9732a03aa82f52ad8a62d19032c4cc7e134fc28b2cd604f3ed5", "hegota_devnet_0": false, "envelopes": false, "expected": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46", "binaries": {"cpp": "66163b893d3defc82d36ae4a4c92962fdd3c94ac9fbe5e51e3be2b9c1c29eca4", "previous_cpp": "ea01df96661d6b8d893739fc6c8199ca8f184964ee1d7fa5e9d53ef8e8a68f30"}, "blocks": 33, "first": "15976033.ssz", "last": "15976065.ssz", "start": "5ca9ae13942e033da3d9ccf780306a8f1c0fa5c2e046738cb3a39ad327ae68b2"}
+{"run": 1, "client": "cpp", "seconds": 7.530071458, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 1, "client": "previous_cpp", "seconds": 7.283741166999999, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 2, "client": "previous_cpp", "seconds": 7.834785291999999, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 2, "client": "cpp", "seconds": 7.596473624999998, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 3, "client": "cpp", "seconds": 7.669546041, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 3, "client": "previous_cpp", "seconds": 8.262487375, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 4, "client": "previous_cpp", "seconds": 9.318330916999997, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 4, "client": "cpp", "seconds": 7.927874957999997, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 5, "client": "cpp", "seconds": 8.75151375, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 5, "client": "previous_cpp", "seconds": 8.394468250000003, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 6, "client": "previous_cpp", "seconds": 9.594120625000002, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"run": 6, "client": "cpp", "seconds": 8.354369208000008, "post": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46"}
+{"median_seconds": {"cpp": 7.7987104994999985, "previous_cpp": 8.328477812500001}, "speedup": 1.0679301165281065}

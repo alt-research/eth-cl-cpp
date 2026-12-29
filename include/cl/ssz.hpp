@@ -2,6 +2,7 @@
 #pragma once
 #include "hash.hpp"
 #include "shape.hpp"
+#include <type_traits>
 #include <utility>
 namespace cl {
 constexpr usize dynamic = SIZE_MAX;
@@ -241,6 +242,29 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
             append(out, {reinterpret_cast<const u8 *>(x.data()), sizeof(T) * x.size()});
         } else {
             usize k = Codec<T>::fixed(s), start = out.size();
+            if constexpr (std::is_same_v<T, Validator>) {
+                // Keep field order in Validator::visit. The native struct also
+                // contains padding and a pointer, neither of which is on the wire.
+                // Resize in short runs to keep the just-cleared bytes in cache.
+                constexpr usize batch = 8;
+                if (!s.has(Fork::Izar) && k != dynamic && x.size() >= 128) {
+                    ensure(k && x.size() <= (out.max_size() - start) / k, "oversize validator list");
+                    out.reserve(start + k * x.size());
+                    for (usize first = 0; first < x.size(); first += batch) {
+                        const usize last = std::min(first + batch, x.size());
+                        out.resize(start + k * last);
+                        auto *dest = out.data() + start + k * first;
+                        auto put = [&]<class F>(const F &field, const char *) {
+                            static_assert(std::is_base_of_v<Plain<F>, Codec<F>>);
+                            std::memcpy(dest, &field, sizeof(F));
+                            dest += sizeof(F);
+                        };
+                        for (usize i = first; i < last; ++i)
+                            T::visit(s, x.data_[i], put);
+                    }
+                    return;
+                }
+            }
             if (k == dynamic)
                 out.resize(start + 4 * x.size());
             else if (out.capacity() < out.size() + k * x.size())
