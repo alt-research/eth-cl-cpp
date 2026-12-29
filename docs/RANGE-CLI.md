@@ -58,6 +58,29 @@ Pass `--stream-socket PATH` to the requester and omit the archive ranges. Each r
 
 A separate `range-sync` process can serve that endpoint. Supply `--serve-fd FD` with an inherited blocking Unix listener, `--state-root`, `--target-root`, the checkpoint and the branch ranges. It opens the archive once and handles one exchange at a time. The supervisor owns the socket path and process lifetime. Use a private directory because this interface grants read access to verified archive data. The [integration harness](../tests/range_peer.py) shows both commands and file descriptor handling. Add `--separate` to the Orb integration command to exercise this setup.
 
+## Historical light client and descending block requests
+
+Add `--archive-light` to the `--serve-fd` command to collect [verified light client data](LIGHT-REQ.md) during the same archive replay. For the 39-slot example, a supervisor that passes a listening Unix socket as file descriptor 3 can run
+
+```sh
+build/range-sync --serve-fd 3 --archive-light --config "$data/config.yaml" \
+  --state-root 0x1ceb10e6edb3d765b73433d0c88ab43b96096fbbe6b37d10e9622a6c546a6778 \
+  --target-root 0xa5f4d79c70ab5efaa909187fbfd2dfa466264ea133103e870eba72320757099e \
+  "$data/states/start.ssz" build/gloas-archive/ranges/*
+```
+
+The server then negotiates v1 bootstrap, updates by range, finality and optimistic requests in addition to its ordinary methods. Without the flag, the server answers those offers with `na` and allows another offer on the same stream. The option adds startup verification and retains the selected proofs and updates in memory. It requires an Altair through Heze terminal block. Izar has no sync committees. Both requester modes reject this option.
+
+Both server modes negotiate `/eth2/beacon_chain/req/beacon_blocks_by_head/1/ssz_snappy`. Send the selected block root and a positive little-endian uint64 count in a framed SSZ request. The responder starts with the named block and follows parent links toward the archive anchor, skipping missed slots. It stops at the requested count, the retention limit or the last available signed block. Unknown roots return no chunks.
+
+The [local integration test](../tests/range_light.py) uses Python's standard library to check negotiation, frame lengths, CRC32C, fork digests, upstream SSZ and ordinary range sync with and without light collection. The optional Orb cache adds rejection of light collection on Izar and descending block requests across missed slots 131 and 132.
+
+```sh
+make -j4 build/beacon build/range-sync
+python3 -B tests/range_light.py build ../eth-cl-refs/devnet \
+  ../eth-cl-refs/vectors/tests/minimal --cache ../eth-cl-refs/orb-devnet-1
+```
+
 ## Independent libp2p transport check
 
 The optional [Go test](../tests/libp2p_peer.go) builds against the dependency graph in the pinned Prysm checkout. It uses go-libp2p v0.55.0 and go-multistream v0.6.1. Build it with a Go toolchain compatible with that checkout. Only the test needs Go.

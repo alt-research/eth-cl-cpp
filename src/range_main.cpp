@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-#include "cl/archive_req.hpp"
+#include "cl/light_req.hpp"
 #include "cl/range_sync.hpp"
 #include "cl/multistream.hpp"
 #include <sys/un.h>
@@ -184,14 +184,23 @@ class Stream {
     }
 };
 
-void respond(const Stream &server, const ArchiveResponder &peer) {
+void respond(const Stream &server, const ArchiveResponder &peer, const LightResponder *light = nullptr) {
     using enum rpc::Protocol;
-    constexpr rpc::Protocol supported[]{StatusV1,        StatusV2,        BlocksByRange,
-                                        BlocksByRoot,    PayloadsByRange, PayloadsByRoot,
-                                        BlocksByRangeV1, BlocksByRootV1};
-    auto method = rpc::multistream::negotiate(server, supported);
+    // Keep optional protocols together so a normal archive peer rejects them
+    // during negotiation and the requester can offer a different method.
+    constexpr std::array supported{StatusV1,        StatusV2,       BlocksByRange,   BlocksByRoot,
+                                   PayloadsByRange, PayloadsByRoot, BlocksByRangeV1, BlocksByRootV1,
+                                   BlocksByHead,    LightBootstrap, LightUpdates,    LightFinality,
+                                   LightOptimistic};
+    auto first_light = std::ranges::find(supported, LightBootstrap);
+    auto methods = std::span(supported.begin(), light ? supported.end() : first_light);
+    auto method = rpc::multistream::negotiate(server, methods);
     auto input = server.request();
-    peer.respond(method, input, [&](View chunk) { server.write(chunk); });
+    auto send = [&](View chunk) { server.write(chunk); };
+    if (light && std::find(first_light, supported.end(), method) != supported.end())
+        light->respond(method, input, send);
+    else
+        peer.respond(method, input, send);
 }
 struct LocalSocket {
     int fd;
@@ -201,7 +210,7 @@ struct LocalSocket {
 };
 // Require an inherited Unix stream listener. This never creates a network
 // listener, manages a peer identity, or removes a caller's socket path.
-void serve(int fd, const ArchiveResponder &peer, u64 timeout_ms) {
+void serve(int fd, const ArchiveResponder &peer, u64 timeout_ms, const LightResponder *light = nullptr) {
     sockaddr_un address{};
     socklen_t size = sizeof(address);
     ensure(getsockname(fd, reinterpret_cast<sockaddr *>(&address), &size) == 0 &&
@@ -226,7 +235,8 @@ void serve(int fd, const ArchiveResponder &peer, u64 timeout_ms) {
             continue;
         LocalSocket socket(next);
         try {
-            respond(Stream(socket.fd, Clock::now() + std::chrono::milliseconds(timeout_ms)), peer);
+            respond(Stream(socket.fd, Clock::now() + std::chrono::milliseconds(timeout_ms)), peer,
+                    light);
         } catch (const Invalid &e) {
             std::cerr << "archive stream " << e.what() << "\n";
         }
@@ -277,7 +287,7 @@ Root parse_root(std::string_view value) {
     return chunk(data);
 }
 u64 number(std::string_view value) {
-    u64 n;
+    u64 n = 0;
     auto end = value.data() + value.size();
     auto result = std::from_chars(value.data(), end, n);
     ensure(result.ec == std::errc{} && result.ptr == end, "invalid numeric argument");
@@ -289,6 +299,7 @@ range-sync [options] --stream-socket PATH STATE
 range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --stream-socket PATH     open each negotiated stream at this Unix socket
   --serve-fd FD            serve a checked branch on an inherited Unix listener
+  --archive-light          also serve verified light client updates and bootstraps (server only)
   --state-root HASH        trusted starting state root
   --target-slot N          required final block slot
   --target-root HASH       required final block root
@@ -318,6 +329,7 @@ int main(int argc, char *argv[]) {
         Options engine;
         fs::path config, endpoint;
         std::optional<int> listener;
+        bool collect_light = false;
         std::vector<fs::path> files;
         std::optional<Root> trusted, head, state_root;
         std::optional<u64> slot;
@@ -338,6 +350,8 @@ int main(int argc, char *argv[]) {
                 config = value();
             else if (flag == "--stream-socket")
                 endpoint = value();
+            else if (flag == "--archive-light")
+                collect_light = true;
             else if (flag == "--serve-fd") {
                 auto fd = number(value());
                 ensure(fd >= 3 && fd <= INT_MAX, "invalid Unix listener");
@@ -379,11 +393,13 @@ int main(int argc, char *argv[]) {
         }
         ensure(trusted && head && (endpoint.empty() ? files.size() >= 2 : files.size() == 1),
                "see range-sync --help");
+        ensure(!collect_light || listener, "--archive-light requires --serve-fd");
         if (listener) {
             ensure(endpoint.empty(), "conflicting stream modes");
             for (auto flag : seen)
-                ensure(flag == "--config" || flag == "--serve-fd" || flag == "--threads" ||
-                           flag == "--target-root" || flag == "--state-root" || flag == "--timeout-ms",
+                ensure(flag == "--config" || flag == "--serve-fd" || flag == "--archive-light" ||
+                           flag == "--threads" || flag == "--target-root" || flag == "--state-root" ||
+                           flag == "--timeout-ms",
                        "invalid option for archive server");
         } else
             ensure(state_root && slot, "missing target for range-sync");
@@ -408,13 +424,20 @@ int main(int argc, char *argv[]) {
             }
         }
         std::optional<ArchiveResponder> peer;
+        if (listener) {
+            Buffer{}.swap(initial);
+            if (collect_light) {
+                auto [archive, light] =
+                    LightResponder::open(spec, std::move(state), *trusted, *head, ranges);
+                serve(*listener, archive, timeout, &light);
+            } else {
+                ArchiveResponder archive(spec, std::move(state), *trusted, *head, ranges);
+                serve(*listener, archive, timeout);
+            }
+            return 0;
+        }
         if (endpoint.empty()) {
             peer.emplace(spec, std::move(state), *trusted, *head, ranges);
-            if (listener) {
-                Buffer{}.swap(initial);
-                serve(*listener, *peer, timeout);
-                return 0;
-            }
             state = load_state(spec, initial);
         }
         Buffer{}.swap(initial);

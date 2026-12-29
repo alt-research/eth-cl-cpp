@@ -16,35 +16,40 @@ def token(text):
     return bytes([len(raw)]) + raw
 
 
+def exchange(path, payload, *, malformed=False):
+    version = token("/multistream/1.0.0")
+    with socket.socket(socket.AF_UNIX) as stream:
+        stream.settimeout(5)
+        stream.connect(str(path))
+        response = bytearray()
+        while len(response) < len(version):
+            part = stream.recv(256)
+            require(part, "missing handshake")
+            response.extend(part)
+        require(response == version, "bad greeting")
+        stream.sendall(payload)
+        stream.shutdown(socket.SHUT_WR)
+        reply = bytearray()
+        while True:
+            try:
+                chunk = stream.recv(1024)
+            except ConnectionResetError:
+                # Linux resets AF_UNIX when the decoder closes with unread
+                # bytes. Only a deliberate malformed offer may do this.
+                if not malformed or reply:
+                    raise
+                return reply
+            if not chunk:
+                return reply
+            reply.extend(chunk)
+
+
 def handshake_tests(path):
     version = token("/multistream/1.0.0")
     blocks = token("/eth2/beacon_chain/req/beacon_blocks_by_range/2/ssz_snappy")
 
     def query(payload, *, malformed=False):
-        with socket.socket(socket.AF_UNIX) as stream:
-            stream.settimeout(5)
-            stream.connect(str(path))
-            response = bytearray()
-            while len(response) < len(version):
-                part = stream.recv(256)
-                require(part, "missing handshake")
-                response.extend(part)
-            require(response == version, "bad greeting")
-            stream.sendall(payload)
-            stream.shutdown(socket.SHUT_WR)
-            reply = bytearray()
-            while True:
-                try:
-                    chunk = stream.recv(1024)
-                except ConnectionResetError:
-                    # Linux resets AF_UNIX when the decoder closes with unread
-                    # bytes. Only a deliberate malformed offer may do this.
-                    if not malformed or reply:
-                        raise
-                    return reply
-                if not chunk:
-                    return reply
-                reply.extend(chunk)
+        return exchange(path, payload, malformed=malformed)
 
     # Unknown methods may fall back. The accepted method consumes exactly
     # its delimiter, leaving the (here intentionally absent) request to SSZ.
