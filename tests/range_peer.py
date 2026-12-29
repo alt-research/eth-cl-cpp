@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Run C++ negotiated peers on private Unix sockets, optionally with go-libp2p in between."""
 from contextlib import contextmanager, ExitStack
+import errno
 from pathlib import Path
 import selectors
 import socket
@@ -16,7 +17,7 @@ def token(text):
     return bytes([len(raw)]) + raw
 
 
-def exchange(path, payload, *, malformed=False):
+def exchange(path, payload, *, malformed=False, oversize=False):
     version = token("/multistream/1.0.0")
     with socket.socket(socket.AF_UNIX) as stream:
         stream.settimeout(5)
@@ -28,7 +29,14 @@ def exchange(path, payload, *, malformed=False):
             response.extend(part)
         require(response == version, "bad greeting")
         stream.sendall(payload)
-        stream.shutdown(socket.SHUT_WR)
+        try:
+            stream.shutdown(socket.SHUT_WR)
+        except OSError as error:
+            # An invalid offer or the first byte above a request limit can
+            # close the peer before half-close on Darwin. Still read and
+            # check the exact reply. Never mask a short write or recv error.
+            if error.errno != errno.ENOTCONN or not (malformed or oversize):
+                raise
         reply = bytearray()
         while True:
             try:

@@ -53,9 +53,9 @@ def check_request_limits(peer, columns):
     # Both streams must end without returning even a prefix of the sidecars.
     require(not query(peer, BY_ROOT, body + b"\0"), "accepted oversized column SSZ")
     limit = 10 + 32 + len(body) + len(body) // 6
-    require(exchange(peer, VERSION + BY_ROOT + bytes(limit + 1)) == BY_ROOT,
+    require(exchange(peer, VERSION + BY_ROOT + bytes(limit + 1), oversize=True) == BY_ROOT,
             "accepted oversized column stream")
-    require(exchange(peer, VERSION + PING + bytes(65537)) == PING + b"\1\0",
+    require(exchange(peer, VERSION + PING + bytes(65537), oversize=True) == PING + b"\1\0",
             "invalid control request did not preserve the 64 KiB limit")
 
 
