@@ -123,6 +123,8 @@ Izar removes sync committees. This program rejects Izar bootstraps and updates. 
 
 Use [`light --beacon-json`](docs/LIGHT-JSON.md) for saved Beacon API responses. It accepts versioned bootstrap, full, finality and optimistic updates, including an array of consecutive full updates. The [Ethrex Sepolia test](tests/ethrex_light.py) verifies a Gloas checkpoint and both heads against pinned public fixtures.
 
+Use [`light --source URL` or `light --ssz-source URL`](docs/LIGHT-JSON.md#sync-from-a-beacon-api) to check those responses directly from a Beacon API. Supply the same configuration, genesis validators root, trusted block root and current slot. With no extra actions the client fetches the bootstrap, committee updates, finality and optimistic heads.
+
 ## Replay a saved Rattle branch
 
 ```sh

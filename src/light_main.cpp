@@ -2,6 +2,7 @@
 #include "cl/io.hpp"
 #include "cl/light.hpp"
 #include "cl/light_json.hpp"
+#include "light_http.hpp"
 #include <charconv>
 #include <fstream>
 #include <iostream>
@@ -27,66 +28,82 @@ static std::string response(const fs::path &path) {
     ensure(bool(file.read(raw.data(), n)), "failed to read light client JSON");
     return raw;
 }
-int main(int argc, char *argv[]) {
-    const bool json = argc > 1 && std::string_view(argv[1]) == "--beacon-json";
-    if (json) {
-        --argc;
-        ++argv;
+static LightHeads local(const Spec &s, const Root &genesis, const Root &trusted, u64 now, bool json,
+                        std::span<const std::string_view> files) {
+    auto [fork, bootstrap] = [&] {
+        if (json)
+            return read_light_bootstrap_json(s, response(files[0]));
+        auto [schema, data] = input(files[0]);
+        return std::pair{schema, decode<LightClientBootstrap>(s.at(schema), data)};
+    }();
+    ensure(now >= bootstrap.header.beacon.slot, "bootstrap is in the future");
+    auto fork_at = [&](u64 at) { return s.fork_at(at / s.slots_per_epoch); };
+    if (json)
+        ensure(fork == fork_at(bootstrap.header.beacon.slot), "wrong bootstrap version");
+    LightStore store(s.at(fork), genesis, trusted, bootstrap);
+    for (usize i = 1; i < files.size(); ++i) {
+        if (json) {
+            std::optional<u64> previous;
+            for (const auto &[schema, update] : read_light_updates_json(s, response(files[i]))) {
+                ensure(schema == fork_at(update.attested_header.beacon.slot), "wrong update version");
+                auto period = update.attested_header.beacon.slot / s.slots_per_epoch /
+                              s.epochs_per_sync_committee_period;
+                ensure(!previous || period == *previous + 1, "nonconsecutive light client updates");
+                previous = period;
+                store.apply(schema, update, now);
+            }
+            continue;
+        }
+        auto [schema, raw] = input(files[i]);
+        store.apply(schema, decode<LightClientUpdate>(s.at(schema), raw), now);
     }
-    if (argc < 6 || std::string_view(argv[1]) == "--help") {
+    return {store.finalized(), store.optimistic()};
+}
+int main(int argc, char *argv[]) {
+    std::vector<std::string_view> options(argv + 1, argv + argc);
+    auto args = std::span<const std::string_view>(options);
+    auto mode = args.empty() ? std::string_view{} : args.front();
+    const bool binary = mode == "--ssz-source";
+    const bool remote = binary || mode == "--source";
+    const bool json = mode == "--beacon-json";
+    if (mode == "--help" || args.size() < (remote || json ? 6u : 5u)) {
         std::cout
             << "light CONFIG GENESIS_VALIDATORS_ROOT TRUSTED_BLOCK_ROOT CURRENT_SLOT "
                "FORK:BOOTSTRAP [FORK:UPDATE ...]\n"
                "light --beacon-json CONFIG GENESIS_VALIDATORS_ROOT TRUSTED_BLOCK_ROOT CURRENT_SLOT "
-               "BOOTSTRAP.json [UPDATE.json ...]\n";
-        return argc == 2 && std::string_view(argv[1]) == "--help" ? 0 : 2;
+               "BOOTSTRAP.json [UPDATE.json ...]\n"
+               "light (--source URL | --ssz-source URL) CONFIG GENESIS_VALIDATORS_ROOT "
+               "TRUSTED_BLOCK_ROOT CURRENT_SLOT [ACTION ...]\n"
+               "  Default: sync committee periods, finality and optimistic updates.\n"
+               "  ACTION: updates:START_PERIOD:COUNT, finality, optimistic or bootstrap alone.\n";
+        return mode == "--help" && args.size() == 1 ? 0 : 2;
     }
     try {
-        Spec s = read_network(text(argv[1]));
-        auto genesis = root_arg(argv[2]), trusted = root_arg(argv[3]);
+        std::string url;
+        if (remote)
+            url = args[1];
+        args = args.subspan(remote ? 2 : json ? 1 : 0);
+        Spec s = read_network(text(args[0]));
+        auto genesis = root_arg(args[1]), trusted = root_arg(args[2]);
         u64 now = 0;
-        std::string_view slot = argv[4];
-        auto result = std::from_chars(slot.begin(), slot.end(), now);
-        ensure(result.ec == std::errc{} && result.ptr == slot.end(), "invalid current slot");
-        auto [fork, bootstrap] = [&] {
-            if (json)
-                return read_light_bootstrap_json(s, response(argv[5]));
-            auto [schema, data] = input(argv[5]);
-            return std::pair{schema, decode<LightClientBootstrap>(s.at(schema), data)};
-        }();
-        ensure(now >= bootstrap.header.beacon.slot, "bootstrap is in the future");
+        auto slot = args[3];
+        auto result = std::from_chars(slot.data(), slot.data() + slot.size(), now);
+        ensure(result.ec == std::errc{} && result.ptr == slot.data() + slot.size(),
+               "invalid current slot");
+        LightHeads heads = remote ? sync_light(s, genesis, trusted, now, url, binary, args.subspan(4))
+                                  : local(s, genesis, trusted, now, json, args.subspan(4));
         auto fork_at = [&](u64 at) { return s.fork_at(at / s.slots_per_epoch); };
-        if (json)
-            ensure(fork == fork_at(bootstrap.header.beacon.slot), "wrong bootstrap version");
-        LightStore store(s.at(fork), genesis, trusted, bootstrap);
-        for (int i = 6; i < argc; ++i) {
-            if (json) {
-                std::optional<u64> previous;
-                for (const auto &[schema, update] : read_light_updates_json(s, response(argv[i]))) {
-                    ensure(schema == fork_at(update.attested_header.beacon.slot),
-                           "wrong update version");
-                    auto period = update.attested_header.beacon.slot / s.slots_per_epoch /
-                                  s.epochs_per_sync_committee_period;
-                    ensure(!previous || period == *previous + 1, "nonconsecutive light client updates");
-                    previous = period;
-                    store.apply(schema, update, now);
-                }
-                continue;
-            }
-            auto [schema, raw] = input(argv[i]);
-            store.apply(schema, decode<LightClientUpdate>(s.at(schema), raw), now);
-        }
         auto print = [&](const char *type, const LightHead &h) {
             std::cout << type << " slot " << h.beacon.slot << " block_root "
                       << hex(hash_tree_root(s, h.beacon)) << " state_root " << hex(h.beacon.state_root);
-            if (json && fork_at(h.beacon.slot) >= Fork::Capella)
+            if ((json || remote) && fork_at(h.beacon.slot) >= Fork::Capella)
                 std::cout << (fork_at(h.beacon.slot) >= Fork::Gloas ? " execution_hash "
                                                                     : " execution_root ")
                           << hex(h.execution);
             std::cout << "\n";
         };
-        print("finalized", store.finalized());
-        print("optimistic", store.optimistic());
+        print("finalized", heads.finalized);
+        print("optimistic", heads.optimistic);
         return 0;
     } catch (const std::exception &e) {
         std::cerr << "light: " << e.what() << "\n";

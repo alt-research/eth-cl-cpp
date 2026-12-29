@@ -1,4 +1,4 @@
-# Verify Beacon API light client responses
+# Verify Beacon API light client responses over HTTP or from files
 
 `build/light --beacon-json` reads saved [Beacon API light client responses](https://github.com/ethereum/beacon-APIs/tree/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/light_client) from disk. Start with a trusted beacon block root, the network configuration, the genesis validators root and the current slot from a trusted clock. The bootstrap must prove the current sync committee against that block. The [light client store](../src/light.cpp) checks the update slots, sync committee signatures, committee and finality proofs and execution commitments.
 
@@ -16,9 +16,44 @@ Use only the files relevant to that checkpoint in the order they should be appli
 - The bootstrap is one object with `version` and `data`. Each update file can contain a single versioned full, finality or optimistic update. The two shorter formats are expanded with the [fork's SSZ defaults](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/light-client/sync-protocol.md#process_light_client_finality_update).
 - An updates-by-range file holds an array of 1–128 versioned full updates in consecutive sync committee periods. Each element has its own version. The CLI checks it against the attested header's slot. The signature domain depends on the signature slot.
 - The supported versions are Altair through Heze. Izar removes sync committees. The [decoder](../src/light_json.cpp) uses each container's SSZ fields and limits. It expects decimal strings for integers and `0x`-prefixed bytes. Missing, unknown and duplicate fields fail. Each file is limited to 16 MiB.
-- The original [SSZ command](../README.md#verify-light-client-updates) still accepts fork-prefixed bootstrap and full update paths. Neither command downloads data, advances the full node or persists the light store.
+- The original [SSZ command](../README.md#verify-light-client-updates) still accepts fork-prefixed bootstrap and full update paths. The two file modes work offline. The light store is in memory for a single invocation.
 
 For Capella through Fulu, `execution_root` denotes the committed execution payload header root. From Gloas, `execution_hash` is the block hash proven under the bid in the beacon body. An optimistic head can be newer than the finalized head. Use a finalized state root when checking a finalized checkpoint.
+
+## Sync from a Beacon API
+
+A single invocation fetches and checks the requested responses in order. Use a known beacon block root and a network schedule obtained independently of the server. Select JSON with `--source` or binary SSZ with `--ssz-source`.
+
+```sh
+build/light --source "$BEACON" config.yaml "$GENESIS_VALIDATORS_ROOT" \
+  "$TRUSTED_BLOCK_ROOT" "$CURRENT_SLOT"
+build/light --ssz-source "$BEACON" config.yaml "$GENESIS_VALIDATORS_ROOT" \
+  "$TRUSTED_BLOCK_ROOT" "$CURRENT_SLOT" bootstrap
+```
+
+The first command requests the bootstrap by block root. It then requests every sync committee period from the bootstrap through the supplied current slot, followed by the latest finality and optimistic updates. Each page contains up to 128 updates. A short consecutive prefix advances the next request by the number actually returned. An empty page, gap, unknown signing committee or invalid proof stops the run. A stale update also stops the run. No timeout forces a change to finality.
+
+The second command checks just the bootstrap. To select updates manually, replace `bootstrap` with one or more space-separated actions. The program still fetches the bootstrap first.
+
+| Action | Request |
+| --- | --- |
+| `updates:START_PERIOD:COUNT` | Exactly `COUNT` consecutive full updates starting at `START_PERIOD`. Use 1–128. |
+| `finality` | One finality update |
+| `optimistic` | One optimistic update |
+
+The [HTTP reader](../src/light_http.cpp) reuses its connection where possible and sends GET requests only. It requires HTTP 200, the selected content type and a nonempty response. Each light client body is limited to 16 MiB. Redirects stop the run. Single SSZ responses require `Eth-Consensus-Version`. The [range decoder](../src/light_binary.cpp) checks each eight-byte little-endian length and the four-byte fork digest included in that length. It recomputes the digest at the attested slot, including blob parameter changes. A JSON version and any supplied version header must agree. Neither transport prints a partial result on failure.
+
+## HTTP interoperability checks
+
+```sh
+make -j4 build/beacon build/beacon-rest test-light-http
+python3 -B tests/rest.py build ../eth-cl-refs/devnet \
+  --refs ../eth-cl-refs --replay-fork --light build/light
+```
+
+The [Ethrex loopback test](../tests/ethrex_http.py) serves the same pinned Sepolia Gloas responses as JSON and as SSZ encoded independently in Python. Ten sequences succeeded and 61 were rejected. The automatic mode used one connection for four requests and matched the saved JSON heads in both encodings. Failure cases include incomplete pagination, fork and media type mismatches, damaged SSZ frames and bad signatures. The fixture's reduced network configuration determines the test digest.
+
+The [C++ server integration](../tests/rest.py) compares live results with the signed archive and SSZ files. It checks six upstream Altair through Fulu archives and the Fulu to Gloas transition. The upstream first period lacks enough participation to learn the next committee, so each period uses its own trusted checkpoint. These are loopback tests. They do not measure public network latency or independently establish a recent checkpoint.
 
 ## Test coverage
 

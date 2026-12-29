@@ -5,7 +5,7 @@
 #include "cl/get_blobs.hpp"
 #include "cl/beacon_http.hpp"
 #include "cl/execution.hpp"
-#include <curl/curl.h>
+#include "http.hpp"
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 #include <json.hpp>
@@ -21,78 +21,6 @@
 namespace cl {
 namespace {
 using Json = nlohmann::json;
-struct Response {
-    Buffer bytes;
-    static size_t write(char *data, size_t size, size_t n, void *context) noexcept {
-        auto &dst = static_cast<Response *>(context)->bytes;
-        constexpr usize limit = 64 * 1024 * 1024;
-        if (!size || n > (limit - dst.size()) / size)
-            return 0;
-        try {
-            dst.insert(dst.end(), data, data + size * n);
-            return size * n;
-        } catch (...) {
-            return 0;
-        }
-    }
-};
-class Http {
-    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> handle{curl_easy_init(), curl_easy_cleanup};
-
-  public:
-    Buffer request(const std::string &url, bool binary = false, const std::string &body = {},
-                   const std::string &auth = {}, bool attestation = false, long timeout_ms = 45000) {
-        ensure(url.starts_with("http://") || url.starts_with("https://"), "expected HTTP(S) endpoint");
-        auto h = handle.get();
-        ensure(h, "curl initialization failed");
-        curl_easy_reset(h);
-        Response result;
-        curl_slist *raw = nullptr;
-        auto add_header = [&](const char *str) {
-            auto next = curl_slist_append(raw, str);
-            if (!next) {
-                curl_slist_free_all(raw);
-                throw std::bad_alloc();
-            }
-            raw = next;
-        };
-        add_header(binary ? "Accept: application/octet-stream" : "Accept: application/json");
-        if (!auth.empty())
-            add_header(auth.c_str());
-        if (attestation) {
-            add_header("Content-Type: application/octet-stream");
-            add_header("Eth-Consensus-Version: izar");
-        } else if (!body.empty())
-            add_header("Content-Type: application/json");
-        std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(raw, curl_slist_free_all);
-        auto set = [&](CURLoption opt, auto value) {
-            ensure(curl_easy_setopt(h, opt, value) == CURLE_OK, "curl option failed");
-        };
-        set(CURLOPT_URL, url.c_str());
-        set(CURLOPT_HTTPHEADER, headers.get());
-        set(CURLOPT_WRITEFUNCTION, &Response::write);
-        set(CURLOPT_WRITEDATA, &result);
-        set(CURLOPT_CONNECTTIMEOUT, 10L);
-        ensure(timeout_ms > 0, "request deadline expired");
-        set(CURLOPT_TIMEOUT_MS, timeout_ms);
-        set(CURLOPT_NOSIGNAL, 1L);
-        if (!body.empty()) {
-            set(CURLOPT_POSTFIELDS, body.c_str());
-            set(CURLOPT_POSTFIELDSIZE, long(body.size()));
-        }
-        auto status = curl_easy_perform(h);
-        if (status != CURLE_OK)
-            throw std::runtime_error(curl_easy_strerror(status));
-        long code = 0;
-        curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &code);
-        if (code == 404 && binary)
-            return {};
-        if (code != 200)
-            throw std::runtime_error("HTTP " + std::to_string(code));
-        ensure(attestation || !result.bytes.empty(), "empty response");
-        return std::move(result.bytes);
-    }
-};
 std::string b64url(View input) {
     std::string s(4 * ceil_div(input.size(), 3) + 1, '\0');
     int n =

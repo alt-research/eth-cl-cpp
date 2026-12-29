@@ -90,6 +90,8 @@ build/light config.yaml "$GENESIS_VALIDATORS_ROOT" "$TRUSTED_BLOCK_ROOT" "$CURRE
 
 Set `FORK` to the block's fork name in lowercase. The bootstrap initializes the light client at the caller's trusted root. It cannot establish that the root is finalized, verify execution or provide later light client updates.
 
+The [HTTP light client](LIGHT-JSON.md#sync-from-a-beacon-api) can also request the same bootstrap directly. Pass the `bootstrap` action for a snapshot without archive history.
+
 ## Verified block history
 
 To serve earlier blocks, select a single branch from a [local archive](ARCHIVE.md). Pass each published range directory under `ranges/` as a separate `--archive-range` in chronological order. Obtain the initial state root, terminal block root and checkpoint state root independently. The terminal block must be the checkpoint's latest block.

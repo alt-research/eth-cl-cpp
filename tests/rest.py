@@ -24,7 +24,7 @@ parser.add_argument("--orb-ptc", type=pathlib.Path, help="public Orb snapshot wi
 parser.add_argument("--orb-next", type=pathlib.Path, help="public Orb snapshot with next-epoch committees and duties")
 parser.add_argument("--replay-fork", action="store_true", help="use BUILD/beacon to replay to the Gloas fork")
 parser.add_argument("--archive-orb", type=pathlib.Path, help="Orb genesis, blocks and payloads through slot 135")
-parser.add_argument("--light", type=pathlib.Path, help="validate returned SSZ with the light client CLI")
+parser.add_argument("--light", type=pathlib.Path, help="verify file and HTTP light client results in JSON and SSZ")
 args = parser.parse_args()
 if args.pending_7816 and not args.orb:
     parser.error("--pending-7816 requires the Orb snapshot directory for config.yaml")
@@ -1156,6 +1156,41 @@ updates_route = light_route + "updates"
 latest_routes = (light_route + "finality_update", light_route + "optimistic_update")
 
 
+def light_source_checks(params, action, checkpoint, update=None, files=()):
+    # A fresh store always follows the first signed attestation optimistically.
+    # Finality can advance only with a newer, supermajority-backed checkpoint.
+    final = optimistic = checkpoint
+    if update:
+        optimistic = update["attested_header"]
+        assert int(optimistic["beacon"]["slot"]) > int(checkpoint["beacon"]["slot"])
+        candidate = update.get("finalized_header")
+        if candidate and int(candidate["beacon"]["slot"]) > int(checkpoint["beacon"]["slot"]):
+            bits = bytes.fromhex(update["sync_aggregate"]["sync_committee_bits"][2:])
+            if 3 * sum(bin(b).count("1") for b in bits) >= 2 * 8 * len(bits):
+                final = candidate
+
+    heads, with_execution = [], []
+    for label, header in (("finalized", final), ("optimistic", optimistic)):
+        h = header["beacon"]
+        line = f"{label} slot {h['slot']} block_root {header_root(h)} state_root {h['state_root']}"
+        heads.append(line)
+        if "execution_block_hash" in header:
+            line += " execution_hash " + header["execution_block_hash"]
+        elif "execution" in header:
+            line += " execution_root " + hexstr(execution_header_root(header["execution"]))
+        with_execution.append(line)
+
+    def run(*arguments):
+        result = subprocess.run([args.light, *arguments], check=True, text=True, stdout=subprocess.PIPE, timeout=10)
+        return result.stdout.splitlines()
+
+    if files:
+        assert run(*params, *files) == heads
+    for source in ("--source", "--ssz-source"):
+        actual = run(source, f"http://127.0.0.1:{port}", *params, action)
+        assert actual == with_execution, (source, action, actual, with_execution)
+
+
 def update_checks(fork, attested, signature, periods, digest=None):
     query = updates_route + "?start_period=0&count=128"
     objects, headers = request(query)
@@ -1221,25 +1256,32 @@ def update_checks(fork, attested, signature, periods, digest=None):
     bootstraps = {}
     for i in ((0, 7, 13, 24, 32, 39, 56, 63, 72) if digest else (0, 16) if fork == "gloas" else (0,)):
         block_root = data(f"beacon/headers/{i}")["root"] if i else data("beacon/headers/1")["header"]["message"]["parent_root"]
-        bootstraps[i] = block_root, request(bootstrap_path + block_root, Accept=binary_type)[0]
-        combined.update(bootstraps[i][1])
-        assert request(bootstrap_path + block_root)[0]["data"]["header"]["beacon"]["slot"] == str(i)
+        seed = request(bootstrap_path + block_root, Accept=binary_type)[0]
+        combined.update(seed)
+        bootstrap = request(bootstrap_path + block_root)[0]
+        assert bootstrap["data"]["header"]["beacon"]["slot"] == str(i)
+        bootstraps[i] = block_root, seed, bootstrap
     if digest:
         assert combined.hexdigest() == digest
     if args.light:
         # The upstream first period lacks enough votes to learn the next
         # committee. Verify each update from its own trusted checkpoint.
         for period, update in enumerate(updates):
-            trusted, seed = bootstraps[72 if period else 0]
+            trusted, seed, bootstrap = bootstraps[72 if period else 0]
+            checkpoint = bootstrap["data"]["header"]
+            params = [base[-1], genesis, trusted, str(signature)]
             with tempfile.TemporaryDirectory() as tmp:
                 boot, blob = pathlib.Path(tmp) / "bootstrap.ssz", pathlib.Path(tmp) / "update.ssz"
                 boot.write_bytes(seed)
                 blob.write_bytes(update)
-                name = objects[period]["version"]
-                command = [args.light, base[-1], genesis, trusted, str(signature), f"{name}:{boot}", f"{name}:{blob}"]
-                subprocess.run(command, check=True, stdout=subprocess.PIPE, timeout=10)
+                files = [f"{bootstrap['version']}:{boot}", f"{objects[period]['version']}:{blob}"]
+                light_source_checks(params, "bootstrap", checkpoint, files=files[:1])
+                light_source_checks(params, f"updates:{period}:1", checkpoint, objects[period]["data"], files)
+                if period + 1 == periods:
+                    light_source_checks(params, "finality", checkpoint, finality)
+                    light_source_checks(params, "optimistic", checkpoint, optimistic)
                 blob.write_bytes(update[:-1] + bytes([update[-1] ^ 128]))
-                assert subprocess.run(command, capture_output=True, timeout=10).returncode == 1
+                assert subprocess.run([args.light, *params, *files], capture_output=True, timeout=10).returncode == 1
 
 
 def archived_block(slot, raw, fork, is_final):

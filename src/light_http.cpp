@@ -1,0 +1,208 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "light_http.hpp"
+#include "cl/io.hpp"
+#include "cl/light_binary.hpp"
+#include "cl/light_json.hpp"
+#include "http.hpp"
+#include <charconv>
+
+namespace cl {
+namespace {
+using std::string;
+using std::string_view;
+
+struct Query {
+    enum Kind { Bootstrap, Range, Finality, Optimistic } kind;
+    u64 start = 0, count = 0;
+};
+u64 decimal(string_view text) {
+    u64 value = 0;
+    auto end = text.data() + text.size();
+    auto parsed = std::from_chars(text.data(), end, value);
+    ensure(parsed.ptr == end && parsed.ec == std::errc{}, "invalid light client range");
+    return value;
+}
+Query parse_action(string_view action) {
+    if (action == "bootstrap")
+        return {Query::Bootstrap};
+    if (action == "finality")
+        return {Query::Finality};
+    if (action == "optimistic")
+        return {Query::Optimistic};
+    constexpr string_view prefix = "updates:";
+    ensure(action.starts_with(prefix), "invalid light client action");
+    action.remove_prefix(prefix.size());
+    auto colon = action.find(':');
+    ensure(colon != action.npos, "expected updates:START_PERIOD:COUNT");
+    auto start = decimal(action.substr(0, colon));
+    auto count = decimal(action.substr(colon + 1));
+    ensure(count && count <= 128 && count - 1 <= UINT64_MAX - start, "invalid light client range");
+    return {Query::Range, start, count};
+}
+
+string_view trim(string_view text) {
+    while (!text.empty() && (text.front() == ' ' || text.front() == '\t'))
+        text.remove_prefix(1);
+    while (!text.empty() && (text.back() == ' ' || text.back() == '\t'))
+        text.remove_suffix(1);
+    return text;
+}
+void check_type(const Http::Headers &headers, bool binary) {
+    ensure(headers.content_type.has_value(), "missing response content type");
+    string type = *headers.content_type;
+    for (auto &c : type)
+        if (c >= 'A' && c <= 'Z')
+            c += 'a' - 'A';
+    auto remaining = string_view(type);
+    auto next = [&]() {
+        auto end = remaining.find(';');
+        auto result = trim(remaining.substr(0, end));
+        remaining = end == remaining.npos ? string_view{} : remaining.substr(end + 1);
+        return result;
+    };
+    ensure(next() == (binary ? "application/octet-stream" : "application/json"),
+           "wrong light client content type");
+    while (!remaining.empty()) {
+        const auto parameter = next();
+        const auto equals = parameter.find('=');
+        if (trim(parameter.substr(0, equals)) == "charset") {
+            ensure(equals != parameter.npos, "invalid charset parameter");
+            auto charset = trim(parameter.substr(equals + 1));
+            ensure(!binary && (charset == "utf-8" || charset == "\"utf-8\""),
+                   "expected UTF-8 light client JSON");
+        }
+    }
+}
+struct Reply {
+    Buffer bytes;
+    std::optional<Fork> version;
+    string_view text() const { return {reinterpret_cast<const char *>(bytes.data()), bytes.size()}; }
+    Fork required_version() const {
+        ensure(version.has_value(), "missing Eth-Consensus-Version");
+        return *version;
+    }
+    void check(Fork fork) const {
+        ensure(!version || *version == fork, "conflicting light client versions");
+    }
+};
+class Source {
+    const Spec &network;
+    const Root &genesis;
+    string base;
+    bool binary;
+    Http http;
+    Reply get(const string &path) {
+        Http::Headers headers;
+        auto bytes =
+            http.request(base + path, binary, {}, {}, false, 45000, &headers, max_light_json_bytes);
+        check_type(headers, binary);
+        Reply reply{std::move(bytes), {}};
+        if (headers.consensus_version)
+            reply.version = parse_fork(*headers.consensus_version);
+        return reply;
+    }
+
+  public:
+    Source(const Spec &s, const Root &root, string url, bool ssz)
+        : network(s), genesis(root), base(std::move(url)), binary(ssz) {
+        ensure((base.starts_with("https://") || base.starts_with("http://")) &&
+                   base.find_first_of("?#@") == string::npos,
+               "expected Beacon API base URL");
+        const auto authority = base.find("://") + 3;
+        ensure(base.size() > authority && base[authority] != '/', "missing Beacon API host");
+        while (base.back() == '/')
+            base.pop_back();
+        base += "/eth/v1/beacon/light_client/";
+    }
+    std::pair<Fork, LightClientBootstrap> bootstrap(const Root &trusted) {
+        auto response = get("bootstrap/" + hex(trusted));
+        if (binary) {
+            auto fork = response.required_version();
+            return {fork, read_light_bootstrap_ssz(network, fork, response.bytes)};
+        }
+        auto result = read_light_bootstrap_json(network, response.text());
+        response.check(result.first);
+        return result;
+    }
+    std::vector<std::pair<Fork, LightClientUpdate>> updates(Query query) {
+        auto route = query.kind == Query::Range ? "updates?start_period=" + std::to_string(query.start) +
+                                                      "&count=" + std::to_string(query.count)
+                     : query.kind == Query::Finality ? "finality_update"
+                                                     : "optimistic_update";
+        auto response = get(route);
+        std::vector<std::pair<Fork, LightClientUpdate>> results;
+        if (!binary) {
+            auto type = query.kind == Query::Range      ? LightJsonResponse::Range
+                        : query.kind == Query::Finality ? LightJsonResponse::Finality
+                                                        : LightJsonResponse::Optimistic;
+            results = read_light_updates_json(network, response.text(), type);
+        } else if (query.kind == Query::Range)
+            results = read_light_range_ssz(network, genesis, response.bytes);
+        else {
+            auto fork = response.required_version();
+            auto read =
+                query.kind == Query::Finality ? read_light_finality_ssz : read_light_optimistic_ssz;
+            results.emplace_back(fork, read(network, fork, response.bytes));
+        }
+        for (const auto &entry : results)
+            response.check(entry.first);
+        return results;
+    }
+};
+} // namespace
+
+LightHeads sync_light(const Spec &s, const Root &genesis, const Root &trusted, u64 now, std::string url,
+                      bool binary, std::span<const std::string_view> actions) {
+    // Parse the whole plan before contacting the source.
+    std::vector<Query> plan;
+    for (auto action : actions) {
+        auto query = parse_action(action);
+        ensure(query.kind != Query::Bootstrap || actions.size() == 1,
+               "bootstrap must be the only action");
+        plan.push_back(query);
+    }
+    Source source(s, genesis, std::move(url), binary);
+    auto [schema, seed] = source.bootstrap(trusted);
+    const auto anchor = seed.header.beacon.slot;
+    auto fork_at = [&](u64 at) { return s.fork_at(at / s.slots_per_epoch); };
+    auto period = [&](u64 at) { return at / s.slots_per_epoch / s.epochs_per_sync_committee_period; };
+    ensure(anchor <= now, "bootstrap is in the future");
+    ensure(schema == fork_at(anchor), "wrong bootstrap version");
+    LightStore store(s.at(schema), genesis, trusted, seed);
+    auto apply = [&](Query query) -> u64 {
+        auto updates = source.updates(query);
+        if (query.kind == Query::Range)
+            ensure(!updates.empty() && updates.size() <= query.count &&
+                       (actions.empty() || updates.size() == query.count),
+                   "wrong light client update count");
+        for (usize i = 0; i < updates.size(); ++i) {
+            const auto &[fork, update] = updates[i];
+            const auto slot = update.attested_header.beacon.slot;
+            ensure(fork == fork_at(slot), "wrong update version");
+            if (query.kind == Query::Range)
+                ensure(period(slot) == query.start + i, "wrong light client update period");
+            store.apply(fork, update, now);
+        }
+        return updates.size();
+    };
+    if (plan.empty()) {
+        // An API can return a shorter consecutive prefix. Resume at the first
+        // missing period and never skip an absent committee or force finality.
+        const auto last = period(now);
+        u64 start = period(anchor);
+        for (;;) {
+            const auto remaining = last - start;
+            const auto fetched = apply({Query::Range, start, 1 + std::min<u64>(127, remaining)});
+            if (fetched > remaining)
+                break;
+            start += fetched;
+        }
+        apply({Query::Finality});
+        apply({Query::Optimistic});
+    } else
+        for (auto query : plan)
+            if (query.kind != Query::Bootstrap)
+                apply(query);
+    return {store.finalized(), store.optimistic()};
+}
+} // namespace cl

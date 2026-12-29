@@ -149,9 +149,18 @@ std::pair<Fork, LightClientBootstrap> read_light_bootstrap_json(const Spec &netw
     read(network.at(fork), response.at("data"), result);
     return {fork, std::move(result)};
 }
-std::vector<std::pair<Fork, LightClientUpdate>> read_light_updates_json(const Spec &network,
-                                                                        std::string_view raw) {
+std::vector<std::pair<Fork, LightClientUpdate>>
+read_light_updates_json(const Spec &network, std::string_view raw, LightJsonResponse expected) {
     auto response = parse(raw);
+    if (expected == LightJsonResponse::Range)
+        ensure(response.is_array(), "expected updates-by-range array");
+    if (expected == LightJsonResponse::Finality || expected == LightJsonResponse::Optimistic) {
+        ensure(response.contains("data"), "expected one light client update");
+        const auto &body = response.at("data");
+        ensure(!body.contains("next_sync_committee") &&
+                   body.contains("finalized_header") == (expected == LightJsonResponse::Finality),
+               "wrong light client response type");
+    }
     std::vector<std::pair<Fork, LightClientUpdate>> result;
     if (response.is_array()) {
         ensure(!response.empty() && response.size() <= 128, "invalid light client update count");
