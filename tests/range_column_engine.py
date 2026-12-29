@@ -98,7 +98,7 @@ def requester(args, tmp, mode, bad, columns, blobs):
             del files[COLUMNS + HEAD + INDICES]
         with serve_http(files) as url:
             yield [args.beacon, "follow", *common, "--source", url, "--quiet",
-                   "--by-root", "--prefetch-envelopes", "4", "--prefetch-columns", "4"]
+                   "--by-root", "--prefetch-envelopes", "4", "--prefetch-columns", "4"], None
         return
 
     fallback = None
@@ -125,8 +125,27 @@ def requester(args, tmp, mode, bad, columns, blobs):
         with process([args.libp2p, path, peer], tmp / "bridge.log") as (ready, bridge):
             require(ready == "ready tcp /noise /yamux/1.0.0", ready)
             yield [*base, "--target-slot", "8415", "--target-state-root", POST, "--by-head",
-                   "--stream-socket", path, *extra]
+                   "--stream-socket", path, *extra], path
             require(bridge.poll() is None, "peer bridge terminated")
+
+
+def check_history(args, path, checkpoint):
+    # The peer has 29 signed blocks. Its slot-8384 anchor is a state only.
+    # Reuse the new, independently pinned post-state as the registry.
+    require(sha256(checkpoint.read_bytes()).hexdigest() == POST_SHA, "wrong backfill registry")
+    command = [args.client.with_name("backfill"), "--stream-socket", path, args.config,
+               checkpoint, POST, HEAD]
+    oldest = "0xfb1c79dfc732a8158bb35dd803f47df6638df1facd23bc740b90e8a4cb606e6b"
+    for count in (29, 28):
+        result = subprocess.run([*command, str(count)], text=True, capture_output=True, timeout=120)
+        if count == 29:
+            require(result.returncode == 1 and not result.stdout and
+                    result.stderr == "backfill: required backfill block unavailable\n", result)
+        else:
+            require(result.returncode == 0 and not result.stderr and
+                    result.stdout == "verified 28 unavailable 0 skipped 0 oldest_slot 8385 "
+                                     f"oldest_root {oldest} requests 2\n", result)
+    print("Backfill stopped before the unsigned anchor and verified 28 historical envelopes.")
 
 
 def run(args, tmp, mode):
@@ -149,10 +168,13 @@ def run(args, tmp, mode):
         require(read("latest")["hash"] == FIRST, "seed is not at execution height 7946")
         for bad in (True, False):
             archive = tmp / ("failed" if bad else "accepted")
-            with requester(args, tmp, mode, bad, columns, blobs) as base, trace(engine) as (rpc, probe):
+            with requester(args, tmp, mode, bad, columns, blobs) as request, trace(engine) as (rpc, probe):
+                base, peer = request
                 cmd = [*base, "--archive-dir", archive, "--out", out, "--update-forkchoice",
                        "--bogota-time", "0", *rpc, args.state]
                 result = subprocess.run(cmd, text=True, capture_output=True, timeout=240)
+                if peer and not bad and result.returncode == 0:
+                    check_history(args, peer, out)
             require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr,
                     result.stderr)
             wanted = SLOTS[:-1] if bad else SLOTS

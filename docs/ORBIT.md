@@ -90,7 +90,7 @@ Both [local peer modes](RANGE-SYNC.md) replayed the same eleven archives without
 The [fixture builder](../tests/range_column_capture.py) starts from the saved post-block state at 8384. Its SHA-256 must be `2b9c652c71260bbf00af19350603297cccda2ffe03e05609d25e769ef7f257cc`. The downloader follows parent roots from the pinned 8415 block, then requests signed envelopes and sidecars by root. It uses the public Orb endpoint only when given `--download` and a new fixture directory. The C++ follower then verifies the captured branch through a loopback HTTP server.
 
 ```sh
-make -j4 build/beacon build/range-sync build/libp2p-peer
+make -j4 build/beacon build/range-sync build/backfill build/libp2p-peer
 config=../eth-cl-refs/orb-devnet-1/cl/config.yaml
 state=STATE_8384.ssz
 fixture=build/orb-8415
@@ -140,6 +140,14 @@ On the Mac, the isolated eth-cpp seed executed 7,946 blocks and 2,405,129 transa
 Both retries saved byte-identical sorted column lists. The peer replay negotiated 33 streams, including 28 column requests. After each restart the test matched all 30 canonical hashes at heights 7946 through 7975 against the signed envelopes and the known seed. The checked payload at height 7976 still needed a child to select it. This test makes no assertion about a newer finalized execution label because the short archive lacks the older checkpoint block.
 
 For a two-peer retry, append `--transport fallback` to the paired command. The primary serves the even indices at slots 8384 and 8415 over the loopback bridge. A second C++ responder on a Unix socket receives only the missing odd indices. With one terminal index withheld across both peers, eth-cpp received 29 payloads and no fork choice update. The checkpoint stayed at 8384 and no archive was published. The complete retry used 35 exchanges, including 30 column requests and two fallbacks. It verified all 1,792 sidecars and reproduced the same execution hashes after restart. Both the release and sanitized C++ clients passed on the Mac.
+
+The paired test also reuses the successful libp2p connection and the verified 8415 state for [historical backfill](BACKFILL.md#fetch-a-historical-branch). The responder has 29 signed blocks and an unsigned checkpoint at 8384. Asking for 29 parent links must fail without a partial result. Asking for 28 verifies every selected envelope down to 8385 across the two missed slots. The test expects no additional Engine calls.
+
+### Public checkpoint comparison from 8960 through 8992
+
+On December 30 Singapore time, the C++ follower downloaded 30 signed blocks and 31 envelopes from the public Orb Beacon API. It verified 1,856 sidecars from 29 bids using four concurrent envelope requests and up to four column requests. The resulting state matched the separate C++ and eth-cpp observer byte for byte at finalized slot 8992. Its SHA-256 was `7eddf32d0722d8375268481b2822d8b0b6022cb623e4e677a5b75c0fb964353a`.
+
+The C++ archive responder then served this range through the loopback libp2p bridge. The descending range requester reconstructed the same state and all 91 archive files in 34 exchanges. Starting from the 8992 root, backfill independently verified 29 historical envelope signatures down to 8962 in two requests. The download and peer replays used consensus and column checks. Only the separate observer executed the transactions.
 
 ## Independent replay
 
