@@ -49,7 +49,8 @@ build/beacon follow --config config.yaml --source http://127.0.0.1:5052 \
 - `state` computes the state and latest block roots. A trusted **state** root differs from a trusted **block** root.
 - `blocks` consumes files in argument order. Use zero-padded slot names for glob expansion. Empty slots advance automatically. A gap above 8,192 slots requires an explicit `--max-gap`.
 - `slots` assumes every intervening slot is empty. This is a state-transition tool.
-- `follow` fetches the source's finalized header and signed blocks over the Beacon REST API. Without `--watch` it stops at that header. It checks parent links, signatures and post-state roots, then writes a temporary file and renames it over the checkpoint. Restart from the last saved state after a failure.
+- `follow --by-root` requests the finalized block by root, walks its parent roots back to the trusted checkpoint, then checks the signed transitions in ascending order. Use this when numeric lookups return competing branches. This mode requires block-by-root support. Its anonymous temporary file is capped at 4 GiB and 65,536 blocks per finalized range. Each step depends on the preceding download, so omit `--prefetch`.
+- `follow` fetches the source's finalized header and signed blocks over the Beacon REST API. Without `--watch` it stops at that header. It checks parent links, signatures and post-state roots, then writes a temporary file and renames it over the checkpoint. Restart from the last saved state after a failure. Numeric lookups can return a sibling of the latest verified block. The client ignores that off-branch candidate only before the target, requires an unbroken signed path and checks both finalized roots before publication.
 
 ### Trust and execution
 

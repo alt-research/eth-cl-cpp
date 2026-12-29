@@ -11,6 +11,7 @@
 #include <charconv>
 #include <chrono>
 #include <ctime>
+#include <cstdio>
 #include <future>
 #include <iostream>
 #include <memory>
@@ -367,6 +368,71 @@ Execution engine_client(const Options &opts, bool report, NotifyForkchoice *noti
         ensure(valid_hash(status, req.execution_payload.block_hash), "engine hash mismatch");
     };
 }
+namespace {
+// Only the fixed slot and parent fields are inspected during retrieval.
+// The ordinary signed transition authenticates the full SSZ before persistence.
+struct Link {
+    u64 slot;
+    Root parent;
+};
+Link block_link(const Spec &s, View raw) {
+    const auto at = offset_at(raw, 0);
+    auto slot = read_slot(raw, at);
+    auto fork = s.fork_at(slot / s.slots_per_epoch);
+    auto prefix = 4 + (fork == Fork::Izar ? sizeof(PqSignature) : sizeof(Signature));
+    ensure(at == prefix && raw.size() >= prefix + 48, "invalid signed block prefix");
+    return {slot, chunk(raw.subspan(prefix + 16, 32))};
+}
+// Resolve the advertised root's ancestry before applying any blocks. Spool
+// transient bytes to an anonymous file so a long range has bounded memory.
+void follow_roots(Chain &chain, const Options &opts, Http &http, const std::string &blocks, u64 end,
+                  const std::string &target) {
+    const auto anchor = chain.step.state.slot;
+    if (end == anchor)
+        return;
+    auto bytes = unhex(target);
+    ensure(bytes.size() == 32, "invalid finalized block root");
+    auto root = chunk(bytes);
+    struct Item {
+        Root root;
+        u64 slot;
+        long offset;
+        usize size;
+    };
+    std::vector<Item> history;
+    std::unique_ptr<std::FILE, decltype(&std::fclose)> spool(std::tmpfile(), std::fclose);
+    ensure(bool(spool), "cannot open temporary block file");
+    u64 child = end;
+    long offset = 0;
+    constexpr long max_bytes = 4L << 30;
+    while (root != chain.head) {
+        ensure(history.size() < 65536 && child > anchor, "finalized ancestry does not reach checkpoint");
+        auto raw = http.request(blocks + hex(root), true);
+        ensure(!raw.empty(), "missing block by root");
+        auto [slot, parent] = block_link(chain.step.s, raw);
+        ensure(slot > anchor && (history.empty() ? slot == end : slot < child) &&
+                   child - slot <= opts.max_gap && parent != root,
+               "invalid finalized ancestry");
+        ensure(raw.size() <= usize(max_bytes - offset), "finalized ancestry exceeds spool limit");
+        history.push_back({root, slot, offset, raw.size()});
+        ensure(std::fwrite(raw.data(), 1, raw.size(), spool.get()) == raw.size(),
+               "temporary block write failed");
+        offset += long(raw.size());
+        child = slot;
+        root = parent;
+    }
+    ensure(!history.empty() && child - anchor <= opts.max_gap, "disconnected finalized ancestry");
+    Buffer raw;
+    for (auto it = history.rbegin(); it != history.rend(); ++it) {
+        raw.resize(it->size);
+        ensure(!std::fseek(spool.get(), it->offset, SEEK_SET) &&
+                   std::fread(raw.data(), 1, raw.size(), spool.get()) == raw.size(),
+               "temporary block read failed");
+        chain.apply(raw, it->slot);
+        ensure(chain.head == it->root, "fetched block root mismatch");
+    }
+}
+} // namespace
 void follow(Chain &chain, const Options &opts) {
     auto http = std::make_shared<Http>();
     std::string url = opts.source;
@@ -400,7 +466,9 @@ void follow(Chain &chain, const Options &opts) {
         const auto &state = chain.step.state;
         if (end >= state.slot) {
             u64 consumed = state.slot, requested = consumed;
-            while (consumed < end) {
+            if (opts.by_root)
+                follow_roots(chain, opts, *http, blocks, end, target.at("root").get<std::string>());
+            while (!opts.by_root && consumed < end) {
                 ensure(consumed - state.slot < opts.max_gap, "gap exceeds limit");
                 // Workers only download SSZ. Never speculate past this target
                 // or the maximum gap from the last verified block.
@@ -418,8 +486,19 @@ void follow(Chain &chain, const Options &opts) {
                                            : pending[consumed % window].result.get();
                 // A 404 may be a skipped slot. The next block must still
                 // link to the last verified header. Apply strictly in order.
-                if (!raw.empty())
-                    chain.apply(raw, consumed);
+                if (raw.empty())
+                    continue;
+                auto link = block_link(chain.step.s, raw);
+                ensure(link.slot == consumed, "unexpected slot from node");
+                // Slot lookups can leak a sibling of the latest block even
+                // after finalization. Discard only that off-branch candidate.
+                // A later signed child and both target roots must still match.
+                if (consumed < end && state.latest_block_header.slot && link.parent != chain.head &&
+                    link.parent == state.latest_block_header.parent_root) {
+                    std::cerr << "ignored sibling slot " << consumed << " after " << state.slot << "\n";
+                    continue;
+                }
+                chain.apply(raw, consumed);
             }
             ensure(state.slot == end && target.at("root").get<std::string>() == hex(chain.head),
                    "finalized target mismatch");

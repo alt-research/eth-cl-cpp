@@ -16,6 +16,7 @@ beacon engine --execution-endpoint URL --execution-jwt-secret FILE
   --target-root HASH    require this final block root before publishing a blocks replay
   --threads N           cryptography and state hashing workers
   --max-gap N           maximum slots per advance (default 8192)
+  --by-root             follow finalized ancestry by block root, then replay forward
   --prefetch N          concurrent block downloads in follow (1..8, default 1)
   --archive-dir DIR     store checked block and envelope SSZ ranges (blocks, follow)
   --payload-dir DIR     verify signed Gloas envelopes DIR/SLOT.ssz
@@ -28,7 +29,7 @@ beacon engine --execution-endpoint URL --execution-jwt-secret FILE
 )";
 }
 static u64 decimal(std::string_view arg) {
-    u64 n;
+    u64 n = 0;
     auto parsed = std::from_chars(arg.data(), arg.data() + arg.size(), n);
     ensure(parsed.ec == std::errc{} && parsed.ptr == arg.data() + arg.size(),
            "invalid numeric argument");
@@ -81,7 +82,10 @@ int main(int argc, char *argv[]) {
                 target_root = chunk(b);
             } else if (flag == "--max-gap")
                 opts.max_gap = decimal(value());
-            else if (flag == "--prefetch") {
+            else if (flag == "--by-root") {
+                ensure(mode == "follow" && !opts.by_root, "expected one --by-root in follow");
+                opts.by_root = true;
+            } else if (flag == "--prefetch") {
                 ensure(mode == "follow" && !opts.prefetch, "expected one --prefetch in follow");
                 auto n = decimal(value());
                 ensure(n && n <= Options::max_prefetch, "prefetch must be 1..8");
@@ -137,6 +141,7 @@ int main(int argc, char *argv[]) {
         ensure((mode == "state" && files.size() == 1) || (mode == "slots" && files.size() == 2) ||
                    (mode == "blocks" && files.size() > 1) || (mode == "follow" && files.size() == 1),
                "see beacon --help for usage");
+        ensure(!opts.by_root || !opts.prefetch, "--prefetch cannot be used with --by-root");
         ensure((mode == "follow") == !opts.source.empty() && (!opts.watch || mode == "follow"),
                "invalid source or watch option");
         ensure(opts.engine.empty() == opts.secret.empty(), "supply both engine URL and JWT secret");

@@ -23,6 +23,14 @@ def run(args, tmp):
     genesis = args.cache / "execution/genesis-spec.json"
     require(sha256(genesis.read_bytes()).hexdigest() == GENESIS_SHA, "wrong EL genesis")
     files = {"/eth/v2/beacon/blocks/" + p.stem: p for p in blocks}
+    # The next block names the previous message root, including the block
+    # with no execution envelope and blocks preceding skipped slots.
+    child_parent = HEAD
+    for path in reversed(blocks):
+        files["/eth/v2/beacon/blocks/" + child_parent] = path
+        with path.open("rb") as f:
+            f.seek(int.from_bytes(f.read(4), "little") + 16)
+            child_parent = "0x" + f.read(32).hex()
     for slot in PAYLOADS:
         path = args.cache / f"envelopes/{slot}.ssz"
         # The Izar envelope's first offset skips the signature. Two further
@@ -64,6 +72,25 @@ def run(args, tmp):
                     cmd = [args.beacon, "follow", "--state-root", anchor, "--config", config,
                            "--threads", str(args.jobs), "--source", url, "--out", out,
                            "--archive-dir", tmp / "archive", "--trace-payloads", "--update-forkchoice", "--quiet", *engine, state]
+                    if end == 135:
+                        cmd.insert(2, "--by-root")
+                        guarded = out.with_name("guarded.ssz")
+                        guarded.write_bytes(b"untouched")
+                        bad = [*cmd]
+                        bad[bad.index(out)] = guarded
+                        for options in (["--prefetch", "2"], ["--by-root"]):
+                            invalid = subprocess.run([*bad, *options], capture_output=True, timeout=15)
+                            require(invalid.returncode == 1 and guarded.read_bytes() == b"untouched",
+                                    "accepted conflicting ancestry options")
+                        key = "/eth/v2/beacon/blocks/" + head
+                        original = files.pop(key)
+                        for other in (None, blocks[0]):
+                            if other:
+                                files[key] = other
+                            invalid = subprocess.run(bad, capture_output=True, timeout=30)
+                            require(invalid.returncode == 1 and guarded.read_bytes() == b"untouched",
+                                    "published an unavailable or mismatched target by root")
+                        files[key] = original
                     result = subprocess.check_output(cmd, text=True, timeout=480)
                     rows = [line.split() for line in result.splitlines() if line.startswith("payload ")]
                     require([int(r[1]) for r in rows] == [i for i in PAYLOADS if start <= i <= end],

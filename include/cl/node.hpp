@@ -9,7 +9,8 @@ namespace cl {
 struct Options {
     std::string source, engine;
     fs::path secret, output, envelopes, archive_dir;
-    bool quiet = false, watch = false, trace_payloads = false, update_forkchoice = false;
+    bool quiet = false, watch = false, by_root = false, trace_payloads = false,
+         update_forkchoice = false;
     std::optional<u64> bogota_time, prefetch;
     static constexpr u64 max_prefetch = 8;
     u64 max_gap = 8192;
