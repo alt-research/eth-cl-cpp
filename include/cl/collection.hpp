@@ -40,6 +40,13 @@ class LightCollector {
     LightCollector(const Spec &, const BeaconBlock &, const BeaconState &);
     void block(const BeaconBlock &, const BeaconState &);
     void select(const Root &);
+    // Keep the authenticated committee of a selected block before a later
+    // finality advance prunes the entry from the working set.
+    Forked<LightClientBootstrap> indexed_bootstrap(const Root &root) const {
+        const auto it = index.find(root);
+        ensure(it != index.end(), "unknown bootstrap block");
+        return entries[it->second].bootstrap();
+    }
     const auto &bootstraps() const { return bootstraps_; }
     const auto &best() const { return best_; }
     const auto &finalized() const { return finalized_; }

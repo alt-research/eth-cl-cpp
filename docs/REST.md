@@ -117,7 +117,7 @@ Keep the archive under trusted local control. The server retains a path and dige
 
 ### Historical light client data
 
-Add `--archive-light` to the archive command to collect light client proofs as each verified block and its immediate post-state pass through replay. This optional step adds proof computation and retains committee branches, selected updates and bootstraps in memory. No results are exposed until the whole branch and selected terminal block have passed verification. Requests read these cached results. The selected branch acts as the local canonical chain for this offline view.
+Add `--archive-light` to the archive command to collect light client proofs as each verified block and its immediate post-state pass through replay. The [C++ light client responder](LIGHT-REQ.md) serves the same verified objects over the request and response protocols. This optional step adds proof computation and retains committee branches, selected updates and bootstraps in memory. No results are exposed until the whole branch and selected terminal block have passed verification. Requests read these cached results. The selected branch acts as the local canonical chain for this offline view.
 
 ```sh
 build/beacon-rest --config config.yaml --state-root "$CHECKPOINT_STATE_ROOT" \

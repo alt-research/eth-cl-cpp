@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Immutable, root-pinned checkpoint view. No remote access to the filesystem.
-#include "cl/archive_req.hpp"
 #include "cl/builder.hpp"
-#include "cl/collection.hpp"
+#include "cl/light_req.hpp"
 #include "cl/node.hpp"
 #include <json.hpp>
 #include <arpa/inet.h>
@@ -327,7 +326,7 @@ struct ArchiveInput {
 
 struct Snapshot {
     std::optional<ArchiveResponder> archive;
-    std::optional<LightCollector> light;
+    std::optional<LightResponder> light;
     std::optional<u64> finalized_slot;
     Spec spec;
     Validators validators;
@@ -396,9 +395,18 @@ struct Snapshot {
         index_duties(state);
         if (history)
             open_archive(*history);
+        // Reuse the terminal proof from verified archive replay, when present.
+        if (light && can_bootstrap()) {
+            if (auto item = light->bootstrap(block_root)) {
+                bootstrap_bytes = encode(spec, item->second);
+                bootstrap_json = Json{{"version", names[usize(spec.fork)]},
+                                      {"data", BlockJson(spec).field(item->second)}}
+                                     .dump();
+            }
+        }
         if (!block_path.empty())
             load_block(state, block_path);
-        else if (can_bootstrap()) {
+        else if (can_bootstrap() && bootstrap_bytes.empty()) {
             if (!spec.has(Fork::Capella))
                 build_bootstrap(state, nullptr);
             else if (!slot) {
@@ -445,45 +453,16 @@ struct Snapshot {
                    initial.genesis_validators_root == genesis_validators_root,
                "archive genesis differs from checkpoint");
         const auto anchor = initial.slot, anchor_block = initial.latest_block_header.slot;
-        ArchiveResponder::Replay replay;
-        u64 first = 0;
         if (collect_light) {
             ensure(spec.has(Fork::Altair) && !spec.has(Fork::Izar),
                    "archive light updates require Altair through Heze");
-            // Genesis is reconstructible. An arbitrary later anchor has no signed
-            // body, so start the collector with the first replayed block instead.
-            if (!anchor && network.has(Fork::Altair)) {
-                auto genesis_block = zero<BeaconBlock>(network);
-                genesis_block.state_root = trusted;
-                if (network.has(Fork::Gloas))
-                    genesis_block.body.signed_execution_payload_bid.message =
-                        initial.latest_execution_payload_bid;
-                if (hash_tree_root(network, genesis_block) == latest_root(network, initial, trusted))
-                    light.emplace(network, genesis_block, initial);
-            }
-            replay = [&](const Spec &s, const BeaconState &post, const Root &root, View raw) {
-                if (!s.has(Fork::Altair))
-                    return;
-                auto block = decode<SignedBeaconBlock>(s, raw);
-                if (!light) {
-                    first = post.slot;
-                    light.emplace(s, block.message, post);
-                } else
-                    light->block(block.message, post);
-                const auto &cp = post.finalized_checkpoint;
-                const bool advanced = cp.epoch > light->finalized().epoch;
-                // A partial archive can finalize an older, unavailable block.
-                // Defer pruning until finality falls inside verified history.
-                if (advanced && multiply(cp.epoch, s.slots_per_epoch) < first) {
-                    if (root == terminal)
-                        light.reset();
-                    return;
-                }
-                if (advanced || root == terminal)
-                    light->select(root);
-            };
-        }
-        archive.emplace(network, std::move(initial), trusted, terminal, ranges, replay);
+            auto [branch, responses] =
+                LightResponder::open(network, std::move(initial), trusted, terminal, ranges);
+            archive.emplace(std::move(branch));
+            if (responses.available())
+                light.emplace(std::move(responses));
+        } else
+            archive.emplace(network, std::move(initial), trusted, terminal, ranges);
         ensure(archive->block_slot(terminal) == header.slot, "archive terminal slot mismatch");
         // A recovered anchor envelope can belong to a finalized block. Do not
         // treat an anchor advanced through missed slots as the block's slot.
@@ -838,7 +817,7 @@ struct Snapshot {
             head_aggregate = aggregate;
         }
         step.settle();
-        if (can_bootstrap())
+        if (can_bootstrap() && bootstrap_bytes.empty())
             build_bootstrap(state, &block.message.body);
         header_data = signed_header(spec, header, block, block_root);
         const auto &votes = block.message.body.attestations;
@@ -1380,31 +1359,22 @@ struct Snapshot {
         response.octet_stream = binary;
         if (!binary)
             response.body = "[";
-        const auto &best = light->best();
-        auto it = best.lower_bound(*start);
-        // Start at the earliest known period in the window, then stop at
-        // the first gap. Subtraction keeps the window safe at UINT64_MAX.
-        if (it != best.end()) {
-            const auto first = it->first;
-            for (u64 i = 0;
-                 i < 128 && it != best.end() && it->first - *start < *count && it->first - first == i;
-                 ++it, ++i) {
-                const auto &[fork, update] = *it->second;
-                const auto network = spec.at(fork);
-                if (binary) {
-                    const auto bytes = encode(network, update);
-                    const auto epoch = update.attested_header.beacon.slot / network.slots_per_epoch;
-                    const auto digest = fork_digest(network, epoch, genesis_validators_root);
-                    const auto length = little(u64(digest.size() + bytes.size()));
-                    for (auto part : {View(length), View(digest), View(bytes)})
-                        response.body.append(reinterpret_cast<const char *>(part.data()), part.size());
-                } else {
-                    if (i)
-                        response.body += ',';
-                    response.body +=
-                        Json{{"version", names[usize(fork)]}, {"data", BlockJson(network).field(update)}}
-                            .dump();
-                }
+        for (auto item : light->updates(*start, *count)) {
+            const auto &[fork, update] = *item;
+            const auto network = spec.at(fork);
+            if (binary) {
+                const auto bytes = encode(network, update);
+                const auto epoch = update.attested_header.beacon.slot / network.slots_per_epoch;
+                const auto digest = fork_digest(network, epoch, genesis_validators_root);
+                const auto length = little(u64(digest.size() + bytes.size()));
+                for (auto part : {View(length), View(digest), View(bytes)})
+                    response.body.append(reinterpret_cast<const char *>(part.data()), part.size());
+            } else {
+                if (response.body.size() > 1)
+                    response.body += ',';
+                response.body +=
+                    Json{{"version", names[usize(fork)]}, {"data", BlockJson(network).field(update)}}
+                        .dump();
             }
         }
         if (!binary)
@@ -1579,31 +1549,23 @@ struct Snapshot {
             const auto root = parse_root(path.substr(bootstrap_route.size()));
             if (root == block_root && !bootstrap_bytes.empty())
                 return block_view(req, bootstrap_bytes, bootstrap_json);
-            if (light) {
-                auto it = light->bootstraps().find(root);
-                if (it != light->bootstraps().end())
-                    return light_object(req, it->second);
-            }
+            if (light)
+                if (auto item = light->bootstrap(root))
+                    return light_object(req, *item);
             return Response::error(404, "Light client bootstrap unavailable");
         }
         if (path == "/eth/v1/beacon/light_client/updates")
             return light_updates(req);
         if (path == "/eth/v1/beacon/light_client/optimistic_update") {
             ensure(req.query.empty(), "unexpected light client query");
-            if (light)
-                if (auto update = light->optimistic())
-                    return light_object(req, *update);
+            if (light && light->optimistic())
+                return light_object(req, *light->optimistic());
             return Response::error(404, "Light client optimistic update unavailable");
         }
         if (path == "/eth/v1/beacon/light_client/finality_update") {
             ensure(req.query.empty(), "unexpected light client query");
-            if (light)
-                if (auto update = light->finality()) {
-                    const auto &branch = update->second.finality_branch;
-                    if (std::any_of(branch.begin(), branch.end(),
-                                    [](const Root &r) { return r != Root{}; }))
-                        return light_object(req, *update);
-                }
+            if (light && light->finality())
+                return light_object(req, *light->finality());
             return Response::error(404, "Light client finality proof unavailable");
         }
         if (path.starts_with(sync_rewards_route))
