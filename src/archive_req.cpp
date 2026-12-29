@@ -41,7 +41,7 @@ std::string padded(u64 slot) {
     return std::string(20 - raw.size(), '0') + raw;
 }
 u64 number(const std::string &s) {
-    u64 n;
+    u64 n = 0;
     auto result = std::from_chars(s.data(), s.data() + s.size(), n);
     ensure(result.ec == std::errc{} && std::to_string(n) == s, "invalid archive slot");
     return n;
@@ -54,7 +54,8 @@ Buffer ArchiveResponder::File::load(u64 limit) const {
 }
 
 ArchiveResponder::ArchiveResponder(Spec spec, BeaconState state, const Root &trusted_state,
-                                   const Root &selected_head, std::span<const fs::path> ranges)
+                                   const Root &selected_head, std::span<const fs::path> ranges,
+                                   const Replay &replay)
     : network(spec), genesis(state.genesis_validators_root), anchor(state.slot) {
     ensure(!ranges.empty(), "no archive ranges selected");
     Options options;
@@ -141,6 +142,8 @@ ArchiveResponder::ArchiveResponder(Spec spec, BeaconState state, const Root &tru
                        : mark == "none",
                    "invalid archive envelope marker");
             envelope(dir / "envelopes" / (raw_slot + ".ssz"), mark);
+            if (replay)
+                replay(chain.step.s, state, chain.head, data);
             status = mark;
             if (!first)
                 first = slot;

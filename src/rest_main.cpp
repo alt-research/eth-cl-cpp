@@ -2,7 +2,7 @@
 // Immutable, root-pinned checkpoint view. No remote access to the filesystem.
 #include "cl/archive_req.hpp"
 #include "cl/builder.hpp"
-#include "cl/light.hpp"
+#include "cl/collection.hpp"
 #include "cl/node.hpp"
 #include <json.hpp>
 #include <arpa/inet.h>
@@ -322,10 +322,12 @@ struct ArchiveInput {
     fs::path state;
     Root trusted, terminal;
     std::span<const fs::path> ranges;
+    bool collect_light;
 };
 
 struct Snapshot {
     std::optional<ArchiveResponder> archive;
+    std::optional<LightCollector> light;
     std::optional<u64> finalized_slot;
     Spec spec;
     Validators validators;
@@ -393,7 +395,7 @@ struct Snapshot {
         // A state alone contains the unsigned header. Never invent the signature.
         index_duties(state);
         if (history)
-            open_archive(history->state, history->trusted, history->terminal, history->ranges);
+            open_archive(*history);
         if (!block_path.empty())
             load_block(state, block_path);
         else if (can_bootstrap()) {
@@ -434,8 +436,8 @@ struct Snapshot {
         }
         mixes = std::move(state.randao_mixes);
     }
-    void open_archive(const fs::path &path, const Root &trusted, const Root &terminal,
-                      std::span<const fs::path> ranges) {
+    void open_archive(const ArchiveInput &input) {
+        const auto &[path, trusted, terminal, ranges, collect_light] = input;
         ensure(terminal == block_root, "archive head differs from checkpoint");
         auto network = spec;
         auto initial = load_state(network, read_file(path));
@@ -443,7 +445,45 @@ struct Snapshot {
                    initial.genesis_validators_root == genesis_validators_root,
                "archive genesis differs from checkpoint");
         const auto anchor = initial.slot, anchor_block = initial.latest_block_header.slot;
-        archive.emplace(network, std::move(initial), trusted, terminal, ranges);
+        ArchiveResponder::Replay replay;
+        u64 first = 0;
+        if (collect_light) {
+            ensure(spec.has(Fork::Altair) && !spec.has(Fork::Izar),
+                   "archive light updates require Altair through Heze");
+            // Genesis is reconstructible. An arbitrary later anchor has no signed
+            // body, so start the collector with the first replayed block instead.
+            if (!anchor && network.has(Fork::Altair)) {
+                auto genesis_block = zero<BeaconBlock>(network);
+                genesis_block.state_root = trusted;
+                if (network.has(Fork::Gloas))
+                    genesis_block.body.signed_execution_payload_bid.message =
+                        initial.latest_execution_payload_bid;
+                if (hash_tree_root(network, genesis_block) == latest_root(network, initial, trusted))
+                    light.emplace(network, genesis_block, initial);
+            }
+            replay = [&](const Spec &s, const BeaconState &post, const Root &root, View raw) {
+                if (!s.has(Fork::Altair))
+                    return;
+                auto block = decode<SignedBeaconBlock>(s, raw);
+                if (!light) {
+                    first = post.slot;
+                    light.emplace(s, block.message, post);
+                } else
+                    light->block(block.message, post);
+                const auto &cp = post.finalized_checkpoint;
+                const bool advanced = cp.epoch > light->finalized().epoch;
+                // A partial archive can finalize an older, unavailable block.
+                // Defer pruning until finality falls inside verified history.
+                if (advanced && multiply(cp.epoch, s.slots_per_epoch) < first) {
+                    if (root == terminal)
+                        light.reset();
+                    return;
+                }
+                if (advanced || root == terminal)
+                    light->select(root);
+            };
+        }
+        archive.emplace(network, std::move(initial), trusted, terminal, ranges, replay);
         ensure(archive->block_slot(terminal) == header.slot, "archive terminal slot mismatch");
         // A recovered anchor envelope can belong to a finalized block. Do not
         // treat an anchor advanced through missed slots as the block's slot.
@@ -1297,6 +1337,80 @@ struct Snapshot {
             return archive->block_slot(parse_root(id));
         return decimal(id);
     }
+    template <typename T> Response light_object(const Request &req, const Forked<T> &item) const {
+        ensure(req.query.empty(), "unexpected light client query");
+        const auto network = spec.at(item.first);
+        Response result;
+        result.version = names[usize(item.first)];
+        const auto weight = req.quality("application/json");
+        if (req.quality("application/octet-stream") > weight) {
+            auto bytes = encode(network, item.second);
+            result.octet_stream = true;
+            result.body.assign(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+        } else if (weight)
+            result.body =
+                Json{{"version", result.version}, {"data", BlockJson(network).field(item.second)}}
+                    .dump();
+        else
+            return Response::error(406, "Request application/json or application/octet-stream");
+        return result;
+    }
+    Response light_updates(const Request &req) const {
+        auto query = req.query;
+        std::optional<u64> start, count;
+        ensure(!query.ends_with('&'), "empty light update parameter");
+        while (!query.empty()) {
+            auto part = split(query, "&");
+            auto key = split(part, "=");
+            if (key == "start_period" && !start)
+                start = decimal(part);
+            else if (key == "count" && !count)
+                count = decimal(part);
+            else
+                throw Invalid("unknown or duplicate light update parameter");
+        }
+        ensure(start && count, "start_period and count are required");
+        if (!light)
+            return Response::error(404, "No light client archive");
+        const auto weight = req.quality("application/json");
+        const bool binary = req.quality("application/octet-stream") > weight;
+        if (!weight && !binary)
+            return Response::error(406, "Request application/json or application/octet-stream");
+        Response response;
+        response.octet_stream = binary;
+        if (!binary)
+            response.body = "[";
+        const auto &best = light->best();
+        auto it = best.lower_bound(*start);
+        // Start at the earliest known period in the window, then stop at
+        // the first gap. Subtraction keeps the window safe at UINT64_MAX.
+        if (it != best.end()) {
+            const auto first = it->first;
+            for (u64 i = 0;
+                 i < 128 && it != best.end() && it->first - *start < *count && it->first - first == i;
+                 ++it, ++i) {
+                const auto &[fork, update] = *it->second;
+                const auto network = spec.at(fork);
+                if (binary) {
+                    const auto bytes = encode(network, update);
+                    const auto epoch = update.attested_header.beacon.slot / network.slots_per_epoch;
+                    const auto digest = fork_digest(network, epoch, genesis_validators_root);
+                    const auto length = little(u64(digest.size() + bytes.size()));
+                    for (auto part : {View(length), View(digest), View(bytes)})
+                        response.body.append(reinterpret_cast<const char *>(part.data()), part.size());
+                } else {
+                    if (i)
+                        response.body += ',';
+                    response.body +=
+                        Json{{"version", names[usize(fork)]}, {"data", BlockJson(network).field(update)}}
+                            .dump();
+                }
+            }
+        }
+        if (!binary)
+            response.body += ']';
+        return response;
+    }
     Response execution_envelope(const Request &req, std::optional<u64> selected) const {
         ensure(req.query.empty(), "unexpected envelope query");
         std::optional<Buffer> raw;
@@ -1462,9 +1576,35 @@ struct Snapshot {
         }
         if (path.starts_with(bootstrap_route)) {
             ensure(req.query.empty(), "unexpected bootstrap query");
-            if (parse_root(path.substr(bootstrap_route.size())) != block_root || bootstrap_bytes.empty())
-                return Response::error(404, "Light client bootstrap unavailable");
-            return block_view(req, bootstrap_bytes, bootstrap_json);
+            const auto root = parse_root(path.substr(bootstrap_route.size()));
+            if (root == block_root && !bootstrap_bytes.empty())
+                return block_view(req, bootstrap_bytes, bootstrap_json);
+            if (light) {
+                auto it = light->bootstraps().find(root);
+                if (it != light->bootstraps().end())
+                    return light_object(req, it->second);
+            }
+            return Response::error(404, "Light client bootstrap unavailable");
+        }
+        if (path == "/eth/v1/beacon/light_client/updates")
+            return light_updates(req);
+        if (path == "/eth/v1/beacon/light_client/optimistic_update") {
+            ensure(req.query.empty(), "unexpected light client query");
+            if (light)
+                if (auto update = light->optimistic())
+                    return light_object(req, *update);
+            return Response::error(404, "Light client optimistic update unavailable");
+        }
+        if (path == "/eth/v1/beacon/light_client/finality_update") {
+            ensure(req.query.empty(), "unexpected light client query");
+            if (light)
+                if (auto update = light->finality()) {
+                    const auto &branch = update->second.finality_branch;
+                    if (std::any_of(branch.begin(), branch.end(),
+                                    [](const Root &r) { return r != Root{}; }))
+                        return light_object(req, *update);
+                }
+            return Response::error(404, "Light client finality proof unavailable");
         }
         if (path.starts_with(sync_rewards_route))
             return sync_committee_rewards(req, body.value_or(""));
@@ -1871,6 +2011,7 @@ int main(int argc, char *argv[]) {
         fs::path path, config, block, archive_state;
         std::optional<Root> expected, archive_root, terminal;
         std::vector<fs::path> ranges;
+        bool collect_light = false;
         u64 port = 5052;
         for (int i = 1; i < argc; ++i) {
             string_view arg = argv[i];
@@ -1879,9 +2020,10 @@ int main(int argc, char *argv[]) {
                 return argv[i];
             };
             if (arg == "--help") {
-                std::cout << "beacon-rest --state-root 0x... [--block SIGNED_BLOCK] [--config FILE] "
-                             "[--port N] [--archive-state FILE --archive-state-root HASH "
-                             "--archive-head-root HASH --archive-range DIR ...] STATE\n";
+                std::cout
+                    << "beacon-rest --state-root 0x... [--block SIGNED_BLOCK] [--config FILE] "
+                       "[--port N] [--archive-state FILE --archive-state-root HASH "
+                       "--archive-head-root HASH --archive-range DIR ... [--archive-light]] STATE\n";
                 return 0;
             }
             if (arg == "--archive-state" && archive_state.empty())
@@ -1890,6 +2032,8 @@ int main(int argc, char *argv[]) {
                 archive_root = parse_root(value());
             else if (arg == "--archive-head-root" && !terminal)
                 terminal = parse_root(value());
+            else if (arg == "--archive-light" && !collect_light)
+                collect_light = true;
             else if (arg == "--archive-range")
                 ranges.emplace_back(value());
             else if (arg == "--config" && config.empty())
@@ -1907,12 +2051,13 @@ int main(int argc, char *argv[]) {
         }
         ensure(!path.empty() && expected && port <= 65535, "see beacon-rest --help");
         std::signal(SIGPIPE, SIG_IGN);
-        const bool history = !archive_state.empty() || archive_root || terminal || !ranges.empty();
+        const bool history =
+            collect_light || !archive_state.empty() || archive_root || terminal || !ranges.empty();
         ensure(!history || (!archive_state.empty() && archive_root && terminal && !ranges.empty()),
                "archive requires initial state, state root, head root and at least one range");
         std::optional<ArchiveInput> source;
         if (history)
-            source.emplace(ArchiveInput{archive_state, *archive_root, *terminal, ranges});
+            source.emplace(ArchiveInput{archive_state, *archive_root, *terminal, ranges, collect_light});
         const Snapshot snapshot(config.empty() ? Spec{} : read_network(text(config)), path, *expected,
                                 block, source);
         listen_local(snapshot, u16(port));

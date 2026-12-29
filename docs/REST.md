@@ -49,7 +49,9 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v2/beacon/blocks/{block_id}/attestations` | All included attestations in block order, as versioned JSON or the SSZ list. |
 | `v1/beacon/execution_payload_envelopes/{block_id}` | Archived signed envelope in JSON or SSZ from Gloas onward. |
 | `v1/beacon/blinded_blocks/{block_id}` | Deprecated companion route through Fulu. Returns 404 from Gloas. |
-| `v1/beacon/light_client/bootstrap/{block_root}` | JSON or SSZ for the checkpoint's exact block root from Altair through Heze. |
+| `v1/beacon/light_client/bootstrap/{block_root}` | JSON or SSZ by verified block root from Altair through Heze. |
+| `v1/beacon/light_client/updates` | Best available archive updates by sync committee period. |
+| `v1/beacon/light_client/optimistic_update`, `.../finality_update` | Latest valid archive update for the requested type. |
 | `v2/debug/beacon/states/{state_id}` | Binary SSZ with `Eth-Consensus-Version`. Requests requiring JSON receive 406. |
 
 Identifiers accept `head`, the exact slot or the matching 32-byte root. The aliases `genesis`, `finalized` and state-only `justified` resolve only when the snapshot establishes the requested identity. Unavailable objects return 404. Invalid identifiers return 400. The server reports execution optimism when Bellatrix has transitioned to execution payloads and for every Capella or later state. A trusted state root alone does not establish local execution validity or data availability. Izar SSZ and its `pq_signature` header field extend the pinned API, which specifies forks through Heze.
@@ -71,7 +73,7 @@ curl -fsS -H 'Accept: application/octet-stream' \
 
 ## Light client bootstrap
 
-The [bootstrap endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/light_client/bootstrap.yaml) accepts the exact 32-byte beacon block root. A slot or an alias such as `head` returns 400. The server requires the block's immediate post-state. It returns 404 for any other root, a state advanced past the block by empty slots, Phase 0 or Izar. The archive supplies signed blocks and leaves historical post-states unavailable.
+The [bootstrap endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/light_client/bootstrap.yaml) accepts the exact 32-byte beacon block root. A slot or an alias such as `head` returns 400. The server requires the block's immediate post-state. It returns 404 for unknown roots, a state advanced past the block by empty slots, Phase 0 or Izar. Use `--archive-light` to also collect historical bootstraps while replaying blocks.
 
 Altair and Bellatrix need only the trusted post-state. From Capella through Heze, supply the signed block with `--block` or select an archive that ends at the checkpoint. Genesis is a special case. The server reconstructs the unsigned genesis body and checks its root against the trusted header before deriving the execution proof. From Capella through Fulu the bootstrap proves the execution payload header. Gloas and Heze prove the parent execution block hash committed by the bid.
 
@@ -112,6 +114,28 @@ curl -fsS -H 'Accept: application/octet-stream' \
 ```
 
 Keep the archive under trusted local control. The server retains a path and digest for each verified file and checks each archived block read against its digest. A removed or changed file returns 503. With `--block`, the independently verified head is served from memory. The head root always comes from the checkpoint.
+
+### Historical light client data
+
+Add `--archive-light` to the archive command to collect light client proofs as each verified block and its immediate post-state pass through replay. This optional step adds proof computation and retains committee branches, selected updates and bootstraps in memory. No results are exposed until the whole branch and selected terminal block have passed verification. Requests read these cached results. The selected branch acts as the local canonical chain for this offline view.
+
+```sh
+build/beacon-rest --config config.yaml --state-root "$CHECKPOINT_STATE_ROOT" \
+    --archive-state initial.ssz --archive-state-root "$INITIAL_STATE_ROOT" \
+    --archive-head-root "$TERMINAL_BLOCK_ROOT" --archive-range "$FIRST_RANGE" \
+    --archive-light checkpoint.ssz
+
+api=http://127.0.0.1:5052/eth/v1/beacon/light_client
+curl -fsS "$api/updates?start_period=0&count=2"
+curl -fsS -H 'Accept: application/octet-stream' "$api/finality_update" -o finality.ssz
+curl -fsS "$api/optimistic_update"
+```
+
+The terminal fork must lie between Altair and Heze. A verified genesis body can seed the first bootstrap. For other starting states, collection begins with the first replayed block with a sync committee. The collector keeps bootstraps for that initial block and finalized epoch boundaries, including the last block before a boundary when its slot was missed. A later archive can advance finality to a block before its first available body. Until replay reaches an available finalized block, the server withholds that incomplete collection and returns 404. The current snapshot's own bootstrap remains independent.
+
+[Range requests](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/light_client/updates.yaml) require unsigned decimal `start_period` and `count`. The response begins with the earliest available update in that window and stops at the first gap or 128 results. Zero count and empty windows return an empty array or zero bytes. Each JSON array item carries its own `version` and `data`. Each binary item starts with an eight-byte little-endian length covering its four-byte fork digest and SSZ payload. The digest and version use the attested block's fork, even when a later fork supplied the signature. Strip the length and digest before passing an individual update to `build/light`.
+
+The latest [optimistic](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/light_client/optimistic_update.yaml) and [finality](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/light_client/finality_update.yaml) responses each contain a single versioned JSON object or raw SSZ with `Eth-Consensus-Version`. Both require a sync aggregate with participation. Finality also requires a proven branch. Missing objects return 404. An update may have too few participants to advance a light client's trusted committee.
 
 ### Signed execution payload envelopes
 
@@ -244,4 +268,4 @@ python3 -B tests/rest.py build CAPTURE build/public-orb --refs ../eth-cl-refs
 
 Optionally append `--pending-7816 PATH` with the uncompressed Orb slot 7,816 state and the public Orb snapshot directory above. The test pins its state root, checks both Izar lookup encodings and verifies that the two deposit records encoded from JSON match the SSZ response and the corresponding bytes in the input state. If the signed block `7816.ssz` sits beside the state, the test also verifies its proposer signature and compares the included Izar attestations in JSON and SSZ against the raw block. No key files are needed.
 
-Use `--orb-ptc DIR` and `--orb-next DIR` with the public captures from `tests/orb_ptc.py` and `tests/orb_next.py` to compare ordered seats, duties, committee members and dependent roots. These options are independent of the optional primary Orb snapshot. Add `--replay-fork` with `BUILD/beacon` available to verify the activation epoch's PTC dependent root and replay 39 Fulu-to-Gloas blocks in two ranges. This tests cross-fork responses, finality, recovered and pending envelopes, invalid anchors, corrupt files and changes after startup. Add `--archive-orb DIR` with the public Orb cache containing `cl/config.yaml`, `cl/genesis.ssz`, `blocks/` and `envelopes/` to replay through slot 135. These checks include missed slots 22 and 131–132, the skipped bid at 133 and a verified terminal payload. The test reconstructs signed envelope SSZ from the JSON response and compares Orb’s public slot 1 response when `payload1.json` is present. With `--refs`, the replay option also reconstructs the intermediate state of every fork’s two-block attestation fixture and checks that its signed child commits to the same block root. All tests use local snapshots and loopback requests.
+Use `--orb-ptc DIR` and `--orb-next DIR` with the public captures from `tests/orb_ptc.py` and `tests/orb_next.py` to compare ordered seats, duties, committee members and dependent roots. These options are independent of the optional primary Orb snapshot. Add `--replay-fork` with `BUILD/beacon` available to verify the activation epoch's PTC dependent root and replay 39 Fulu-to-Gloas blocks in two ranges. This tests cross-fork responses, finality, recovered and pending envelopes, invalid anchors, corrupt files and changes after startup. Add `--archive-orb DIR` with the public Orb cache containing `cl/config.yaml`, `cl/genesis.ssz`, `blocks/` and `envelopes/` to replay through slot 135. These checks include missed slots 22 and 131–132, the skipped bid at 133 and a verified terminal payload. The test reconstructs signed envelope SSZ from the JSON response and compares Orb’s public slot 1 response when `payload1.json` is present. With `--refs`, the replay option also checks 12 period updates, 12 latest updates and 54 historical bootstraps against six upstream light client archives from Altair through Fulu. The test replays each selected branch through slot 89. With `--light`, each period uses an independently trusted bootstrap because the low participation fixture cannot advance the signing committee from period zero. The replay test also reconstructs the intermediate state of every fork’s two-block attestation fixture and checks that its signed child commits to the same block root. All tests use local snapshots and loopback requests.

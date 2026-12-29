@@ -26,8 +26,12 @@ class ArchiveResponder {
     std::map<Root, u64> roots;
 
   public:
+    // Consume the verified block and its immediate post-state synchronously.
+    // These views expire on return. Publish results only after the entire
+    // constructor succeeds, including terminal head verification.
+    using Replay = std::function<void(const Spec &, const BeaconState &, const Root &, View)>;
     ArchiveResponder(Spec, BeaconState, const Root &trusted_state, const Root &selected_head,
-                     std::span<const fs::path> ranges);
+                     std::span<const fs::path> ranges, const Replay &replay = {});
     // The selected canonical branch can skip slots. A parent lookup asks
     // for the first actual child, including the child of the unsigned anchor.
     std::optional<u64> block_slot(const Root &root, bool child = false) const {

@@ -1151,6 +1151,97 @@ def replay_archive(directory, cfg, initial, output, envelopes, blocks):
                     initial, *blocks], check=True, stdout=subprocess.PIPE, timeout=30)
 
 
+light_route = "v1/beacon/light_client/"
+updates_route = light_route + "updates"
+latest_routes = (light_route + "finality_update", light_route + "optimistic_update")
+
+
+def update_checks(fork, attested, signature, periods, digest=None):
+    query = updates_route + "?start_period=0&count=128"
+    objects, headers = request(query)
+    raw, binary_headers = request(query, Accept=binary_type)
+    assert binary_headers.get_content_type() == binary_type and "Eth-Consensus-Version" not in headers
+    assert len(objects) == periods
+    assert int(request(query, method="HEAD", Accept=binary_type)[1]["Content-Length"]) == len(raw)
+    assert request(updates_route + "?count=18446744073709551615&start_period=0")[0] == objects
+    assert request(updates_route + "?count=1&start_period=1")[0] == objects[1:]
+    for empty in ("count=0&start_period=0", "start_period=18446744073709551615&count=7"):
+        assert request(updates_route + "?" + empty)[0] == []
+        assert request(updates_route + "?" + empty, Accept=binary_type)[0] == b""
+    for invalid in ("", "start_period=0", "count=1", "start_period=-1&count=1", "start_period=0&count=0&",
+                    "start_period=0&count=1&count=1", "start_period=0&count=1&foo=0",
+                    "count=1&start_period=0&start_period=1", "count=18446744073709551616&start_period=0"):
+        request(updates_route + "?" + invalid, 400)
+    request(query, 406, Accept="text/plain")
+    request(query, 405, method="POST")
+    wire = raw
+    updates = []
+    for period, obj in enumerate(objects):
+        size = int.from_bytes(wire[:8], "little")
+        assert 4 < size <= len(wire) - 8
+        assert obj["data"]["attested_header"]["beacon"]["slot"] == str((13, 88)[period] if digest else 1)
+        assert obj["version"] == (fork if digest else "fulu")
+        if not digest:
+            assert wire[8:12] == bytes.fromhex("b11e37f7")
+        updates.append(wire[12:8 + size])
+        wire = wire[8 + size:]
+    assert wire == b""
+    latest = []
+    combined = hashlib.sha256(raw)
+    for route in latest_routes:
+        obj, headers = request(route)
+        assert set(obj) == {"version", "data"} and headers["Eth-Consensus-Version"] == obj["version"] == fork
+        value = obj["data"]
+        assert value["attested_header"]["beacon"]["slot"] == str(attested)
+        assert value["signature_slot"] == str(signature)
+        assert header_root(value["attested_header"]["beacon"]) == data(f"beacon/headers/{attested}")["root"]
+        signed = request(f"v2/beacon/blocks/{signature}", Accept="application/json")[0]
+        assert value["sync_aggregate"] == signed["data"]["message"]["body"]["sync_aggregate"]
+        payload, headers = request(route, Accept=binary_type)
+        combined.update(payload)
+        assert headers["Eth-Consensus-Version"] == fork and headers.get_content_type() == binary_type
+        assert int(request(route, method="HEAD", Accept=binary_type)[1]["Content-Length"]) == len(payload)
+        request(route, 405, method="POST")
+        request(route, 406, Accept="text/plain")
+        request(route + "?slot=1", 400)
+        latest.append(value)
+    finality, optimistic = latest
+    assert optimistic == {k: v for k, v in finality.items() if k not in ("finalized_header", "finality_branch")}
+    finalized_header = finality["finalized_header"]["beacon"]
+    leaf = bytes(32) if finalized_header["slot"] == "0" else raw_hex(header_root(finalized_header), 32)
+    index = 735 if fork == "gloas" else 169 if fork in ("electra", "fulu") else 105
+    verify_branch(leaf, index, finality["finality_branch"], finality["attested_header"]["beacon"]["state_root"])
+    if digest:
+        assert finalized_header["slot"] == "72"
+        assert finality == {k: v for k, v in objects[-1]["data"].items() if not k.startswith("next_sync_")}
+    elif fork == "gloas":
+        assert header_root(finalized_header) == finalized
+
+    genesis = data("beacon/genesis")["genesis_validators_root"]
+    bootstraps = {}
+    for i in ((0, 7, 13, 24, 32, 39, 56, 63, 72) if digest else (0, 16) if fork == "gloas" else (0,)):
+        block_root = data(f"beacon/headers/{i}")["root"] if i else data("beacon/headers/1")["header"]["message"]["parent_root"]
+        bootstraps[i] = block_root, request(bootstrap_path + block_root, Accept=binary_type)[0]
+        combined.update(bootstraps[i][1])
+        assert request(bootstrap_path + block_root)[0]["data"]["header"]["beacon"]["slot"] == str(i)
+    if digest:
+        assert combined.hexdigest() == digest
+    if args.light:
+        # The upstream first period lacks enough votes to learn the next
+        # committee. Verify each update from its own trusted checkpoint.
+        for period, update in enumerate(updates):
+            trusted, seed = bootstraps[72 if period else 0]
+            with tempfile.TemporaryDirectory() as tmp:
+                boot, blob = pathlib.Path(tmp) / "bootstrap.ssz", pathlib.Path(tmp) / "update.ssz"
+                boot.write_bytes(seed)
+                blob.write_bytes(update)
+                name = objects[period]["version"]
+                command = [args.light, base[-1], genesis, trusted, str(signature), f"{name}:{boot}", f"{name}:{blob}"]
+                subprocess.run(command, check=True, stdout=subprocess.PIPE, timeout=10)
+                blob.write_bytes(update[:-1] + bytes([update[-1] ^ 128]))
+                assert subprocess.run(command, capture_output=True, timeout=10).returncode == 1
+
+
 def archived_block(slot, raw, fork, is_final):
     item = data(f"beacon/headers/{slot}")
     h = item["header"]["message"]
@@ -1195,7 +1286,19 @@ if args.replay_fork:
         reject(*prefix, "--archive-range", second, "--archive-range", first, before)
         reject(*prefix, "--archive-range", first, before)
         cached = first / "blocks" / f"{15:020}.ssz"
+        reject("--state-root", state_root, "--archive-light", before)
+        with serve(*prefix, *ranges, "--archive-light", before) as port:
+            update_checks("gloas", 38, 39, 1)
+        # At the fork, the signature is Gloas but the attested block is Fulu.
+        boundary = root / "boundary.ssz"
+        replay_archive(root, config, start, boundary, capture / "envelopes", blocks[:16])
+        extra = next(d for d in (root / "archive/ranges").iterdir() if d not in (first, second))
+        with serve("--state-root", fork_root, "--archive-state", start, "--archive-state-root", genesis_root,
+                   "--archive-head-root", finalized, "--archive-range", extra, "--archive-light", boundary) as port:
+            update_checks("fulu", 15, 16, 1)
         with serve(*prefix, *ranges, before) as port:
+            for route in (*latest_routes, updates_route + "?start_period=0&count=5"):
+                request(route, 404)
             block_checks("gloas", signed.read_bytes())
             request(bootstrap_path + finalized, 404)
             sync_rewards("38")
@@ -1246,6 +1349,7 @@ if args.replay_fork:
             raw = file.read_bytes()
             file.write_bytes(raw[:4] + bytes([raw[4] ^ 1]) + raw[5:])
             reject(*prefix, *ranges, before)
+            reject(*prefix, *ranges, "--archive-light", before)
             file.write_bytes(raw)
         # A pending terminal is valid archive metadata, but it contains no signed payload.
         meta = second / "manifest.tsv"
@@ -1264,7 +1368,7 @@ if args.replay_fork:
         anchor = root / "slot16.ssz"
         anchor.write_bytes(fork_state)
         replay_archive(root, config, anchor, root / "resumed.ssz", capture / "envelopes", blocks[16:])
-        resumed = next(path for path in (root / "archive/ranges").iterdir() if path not in (first, second))
+        resumed = next(path for path in (root / "archive/ranges").iterdir() if path not in (first, second, extra))
         meta = resumed / "manifest.tsv"
         assert b"\tnone\tunchecked\n" in meta.read_bytes()
         meta.write_bytes(meta.read_bytes().replace(b"\tnone\tunchecked\n", b"\tverified\tunchecked\n"))
@@ -1274,7 +1378,11 @@ if args.replay_fork:
         recovered.write_bytes((capture / "envelopes/17.ssz").read_bytes())
         reject(*resumed_args)
         recovered.write_bytes(original)
-        with serve(*resumed_args) as port:
+        with serve(*resumed_args, "--archive-light") as port:
+            # The advancing finalized block is the unsigned anchor. Its missing body
+            # prevents selection of this incomplete light history.
+            for route in (*latest_routes, updates_route + "?start_period=0&count=1"):
+                request(route, 404)
             request("v1/beacon/headers/16", 404)
             assert request(envelope_path + "16", Accept=binary_type)[0] == original
             assert request(envelope_path + finalized)[0] == request(envelope_path + "finalized")[0]
@@ -1292,6 +1400,11 @@ if args.archive_orb:
         blocks = [source / f"blocks/{i}.ssz" for i in (*range(1, 22), 23)]
         replay_archive(root, cfg, initial, end, source / "envelopes", blocks)
         (directory,) = (root / "archive/ranges").iterdir()
+        reject("--state-root", "0x91e992fbbce318cafeafb312d7438702f1729c6fa45bdf5fe76a25d220c7a73c",
+               "--archive-state", initial, "--archive-light",
+               "--archive-state-root", "0xa038524f38d56a06b648f04de301ab7cecb7ec4f6b678cb6400021dda502e9d8",
+               "--archive-head-root", "0x3b7a984797e8ddf3960c80335a5e7e9eaafe65b73ace9c0964bf94d02a9e205c",
+               "--archive-range", directory, end)
         with serve("--state-root", "0x91e992fbbce318cafeafb312d7438702f1729c6fa45bdf5fe76a25d220c7a73c",
                    "--archive-state", initial,
                    "--archive-state-root", "0xa038524f38d56a06b648f04de301ab7cecb7ec4f6b678cb6400021dda502e9d8",
@@ -1619,6 +1732,59 @@ if args.refs:
                     pending_queue(consolidation_route, fork, [
                         {"source_index": str(i), "target_index": str(i+4)} for i in range(4)])
                     assert [r["index"] for r in data("beacon/states/head/validators?status=active_exiting")] == ["2"]
+    if args.replay_fork:
+        # Selected terminal state and block, then SHA-256 over the two length-prefixed
+        # fork-digested updates, finality, optimistic update and nine bootstraps
+        # in slot order from each official data_collection fixture.
+        light_vectors = {
+            "altair": ("0x8d06e94ab418c43c35e5b6dd2b587ee6c080dbb40b65fc131918274e7e40fcf5",
+                          "0xdeb06d908d0c0f2038a407504d375b0b3361a49b435852ab1b8589a368de9bc1",
+                          "4ffcf7b04b442be7f3d46de344d36dc87fe135e1a73e8f2a46a5684aba59e592"),
+            "bellatrix": ("0x75726f89672eb970d9e3cf324652f38a42f02c35590d41a74d201c011f68ac6e",
+                          "0x114740121ca7e934630dc2790e20832a6df27839f8e840fad3fbb305d8b21d19",
+                          "d2e50643ccc3660e06e05636f2b18d91da7488d464d84b0028b9eddd89123f49"),
+            "capella": ("0x7af341282e7719c11ac647b1c4c8c4b43ffbdb2e417f8fc8a1dc8305ee8a819e",
+                          "0x998ac2238cf7e08aa43fd3010d5651d5bbf6260bf2cc4003ad5501204fd8463a",
+                          "b7bed53fc9fc5bef1df82ec52b2aa05f3492f055f84210cbe5252cbb83c24afb"),
+            "deneb": ("0x1456b6c02e9469e18edac2ca679a5a391cb459daa5d189238ad8dc2f4322e508",
+                          "0xdbe0549922fca5b9bb13bd8b166d3fd59574a4c2ce99c3bf1ab30adb58c834eb",
+                          "d4aa6f57be15795f257584503769954c253839c45c33ec2537cbc08582d4804e"),
+            "electra": ("0x8b7f526cd0df3ea33cc7e6486a446e64387f5f73a54e76b34b12757b4a08a104",
+                          "0x923fc51efc9874833a964867ac6d8410f845b0b683578265e980ea1a362b0956",
+                          "27d0b67c152046ee3a16fb0d82aadfd2893f38fe1527f9160bf8ecf7a0a2fbb6"),
+            "fulu": ("0x8d2abf6dcc36f30c583cc59bb07144aafd78f8a8a9bc94ce8ea9e8b4006b7d9c",
+                          "0x9448b75bbbfca498d502761c9679e4c76dddeea306ad4e8eb7aff16b97240374",
+                          "03e3aadd5f85750ee72d3a4e7a07a023c3e219b7fe7e04c0c88170f306e216e2"),
+        }
+        # Follow only the branch selected in the last new_head step.
+        slots = (1, 3, 7, 13, *range(24, 40), *range(50, 64), *range(65, 90))
+        for fork, (terminal_state, selected, digest) in light_vectors.items():
+            folder = (args.refs / "vectors/tests/minimal" / fork /
+                      "light_client/data_collection/pyspec_tests/light_client_data_collection")
+            initial = folder / "initial_state.ssz_snappy"
+            cfg = folder / "config.yaml"
+            base = [server, "--port", "0", "--config", cfg]
+            with tempfile.TemporaryDirectory() as tmp:
+                root = pathlib.Path(tmp)
+                output = root / "end.ssz"
+                blocks = [next(folder.glob(f"block_{i}_*.ssz_snappy")) for i in slots]
+                replay_archive(root, cfg, initial, output, folder, blocks)
+                (directory,) = (root / "archive/ranges").iterdir()
+                with serve("--state-root", terminal_state, "--archive-state", initial, "--archive-state-root", commitments[fork],
+                           "--archive-head-root", selected, "--archive-range", directory, "--archive-light", output) as port:
+                    update_checks(fork, 88, 89, 2, digest)
+                if fork == "altair":
+                    # The first block has no participating sync committee seats.
+                    replay_archive(root, cfg, initial, root / "first.ssz", folder, blocks[:1])
+                    short = next(item for item in (root / "archive/ranges").iterdir() if item != directory)
+                    with serve("--state-root", "0x0f75a76675689301cc6ad31dd9566e9bd9999889e28a1fe2189a9669e8bd52c0",
+                               "--archive-state", initial, "--archive-state-root", commitments[fork],
+                               "--archive-head-root", "0xd8073ffdd11c559cb3d12141c5a5253b92dcf6d22deb5316704dba72313e1380",
+                               "--archive-range", short, "--archive-light", root / "first.ssz") as port:
+                        assert request(updates_route + "?start_period=0&count=1")[0] == []
+                        for route in latest_routes:
+                            request(route, 404)
+        print("REST matched 6 upstream archives with 12 best updates, 12 latest updates and 54 bootstraps")
     reward_cases = [
         ("minimal", "empty", 0, "0x0f75a76675689301cc6ad31dd9566e9bd9999889e28a1fe2189a9669e8bd52c0"),
         ("minimal", "half", 16, "0xa3a4adcdb1574f85b1b1547e1b9fd0af191b101d90f41d55ae5085a2a3ad0ba5"),
