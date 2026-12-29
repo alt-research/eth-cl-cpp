@@ -155,6 +155,31 @@ def attesters(epoch, ids, code=200, **headers):
                    **{"Content-Type": "application/json; charset=UTF-8", **headers})[0]
 
 
+def committee_checks(epoch, votes):
+    path = "beacon/states/head/committees"
+    first = epoch * 8
+    result, headers = request("v1/" + path)
+    meta = request("v1/beacon/states/head/root")[0]
+    for key in ("execution_optimistic", "finalized"):
+        assert result[key] == meta[key]
+    rows = result["data"]
+    assert rows == [{"slot": str(first + i // 4), "index": str(i % 4),
+                     "validators": [v["validator_index"] for v in votes[i * 8:i * 8 + 8]]}
+                    for i in range(32)]
+    assert data(f"beacon/states/{meta['data']['root']}/committees?epoch={epoch}") == rows
+    assert data(f"{path}?slot={first}") == rows[:4]
+    assert data(f"{path}?index=0") == rows[::4]
+    assert data(f"{path}?index=3&slot={first + 7}&epoch={epoch}") == [rows[-1]]
+    assert request("v1/" + path, method="HEAD")[1]["Content-Length"] == headers["Content-Length"]
+    request("v1/" + path, 406, Accept="application/octet-stream")
+    request(f"v1/beacon/states/{zero}/committees", 404)
+    for query in (f"epoch={epoch + 1}", f"slot={first - 1}", f"epoch={epoch}&slot={first + 8}",
+                  f"epoch={epoch}&epoch={epoch}", f"slot={first}&slot={first}", "index=0&index=0",
+                  "index=4", "index=-1", "epoch=", "index", "slot=18446744073709551616",
+                  "slot=1a", "unknown=1", "index=0&", "index=1&&index=2"):
+        request(f"v1/{path}?{query}", 400)
+
+
 def minimal_duties(epoch, raw):
     start_slot = epoch * 8
     registry = int.from_bytes(raw[4360:4364], "little")
@@ -183,6 +208,7 @@ def minimal_duties(epoch, raw):
     else:
         genesis_block = data("beacon/blocks/genesis/root")["root"]
         assert current["dependent_root"] == legacy["dependent_root"] == genesis_block
+    committee_checks(epoch, votes["data"])
     assert len(votes["data"]) == 256
     assert {int(row["validator_index"]) for row in votes["data"]} == set(range(256))
     for offset, row in enumerate(votes["data"]):
@@ -341,6 +367,10 @@ if orb:
             assert sorted(response["data"], key=lambda r: (r["slot"], r["validator_index"])) == sorted(
                 reference["data"], key=lambda r: (r["slot"], r["validator_index"]))
         committees = fixture("committees")["data"]
+        assert data("beacon/states/head/committees") == committees
+        slot = message["slot"]
+        assert data(f"beacon/states/{slot}/committees?epoch={epoch}&slot={slot}") == [
+            row for row in committees if row["slot"] == slot]
         expected = [(v, row["slot"], row["index"], str(i), str(len(row["validators"])))
                     for row in committees for i, v in enumerate(row["validators"])]
         for start_index in range(0, len(expected), 2048):
@@ -351,7 +381,8 @@ if orb:
             assert all(len(r["pubkey"]) == 82 and int(r["committees_at_slot"]) * 32 == len(committees)
                        for r in rows)
         assert len(expected) > 0
-        print("Orb REST matched", len(proposers["data"]), "proposers and", len(expected), "positions")
+        print("Orb REST matched", len(proposers["data"]), "proposers,", len(committees),
+              "committees and", len(expected), "positions")
 
     if args.pending_7816:
         root = "0xfeea30d54f254746ba9e13e2469d73154112d34f335fd0ff253b0638d7a1f7a2"
@@ -402,6 +433,9 @@ if args.refs:
                 root = data("beacon/blocks/genesis/root")["root"]
                 proposals = request("v1/validator/duties/proposer/0")[0]
                 votes = attesters(0, range(64))
+                rows = data("beacon/states/genesis/committees")
+                assert [v for row in rows for v in row["validators"]] == [
+                    d["validator_index"] for d in votes["data"]]
                 assert votes["dependent_root"] == proposals["dependent_root"] == root
                 assert [int(d["slot"]) for d in proposals["data"]] == list(range(8))
                 assert sorted(int(d["validator_index"]) for d in votes["data"]) == list(range(64))

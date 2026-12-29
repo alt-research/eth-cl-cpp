@@ -149,7 +149,7 @@ struct Snapshot {
     bool optimistic;
     Json genesis, fork, finality, header_data;
     // One reverse lookup per validator. Zero denotes no assignment this epoch.
-    std::vector<u32> duty_positions;
+    std::vector<u32> duty_positions, committee_members;
     std::vector<u64> committee_starts;
     u64 committees_per_slot = 0;
     Root attester_anchor, proposer_anchor;
@@ -210,6 +210,7 @@ struct Snapshot {
         committees_per_slot = cs.per_slot;
         ensure(cs.members.size() <= UINT32_MAX, "too many duties");
         duty_positions.resize(state.validators.size());
+        committee_members.reserve(cs.members.size());
         u64 seen = 0;
         for (u64 i = 0; i < spec.slots_per_epoch; ++i) {
             auto current = add(start, i);
@@ -220,8 +221,10 @@ struct Snapshot {
             for (u64 j = 0; j < cs.per_slot; ++j) {
                 committee_starts.push_back(seen);
                 for (auto member : cs.get(spec, current, j)) {
-                    ensure(member < duty_positions.size() && !duty_positions[member],
+                    ensure(member <= UINT32_MAX && member < duty_positions.size() &&
+                               !duty_positions[member],
                            "invalid committee assignment");
+                    committee_members.push_back(u32(member));
                     duty_positions[member] = u32(++seen);
                 }
             }
@@ -329,6 +332,60 @@ struct Snapshot {
         return Response::json({{"data", data},
                                {"execution_optimistic", optimistic},
                                {"finalized", at_checkpoint(finalized, state)}});
+    }
+    Response committees(string_view query) const {
+        std::optional<u64> epoch, selected_slot, index;
+        ensure(!query.ends_with("&"), "empty committee filter");
+        while (!query.empty()) {
+            auto part = split(query, "&");
+            auto key = split(part, "=");
+            if (key == "epoch" && !epoch)
+                epoch = decimal(part);
+            else if (key == "slot" && !selected_slot)
+                selected_slot = decimal(part);
+            else if (key == "index" && !index)
+                index = decimal(part);
+            else
+                throw Invalid("unknown or duplicate committee filter");
+        }
+        const auto current = slot / spec.slots_per_epoch;
+        ensure(!epoch || *epoch == current, "only the checkpoint epoch is available");
+        ensure(!selected_slot || *selected_slot / spec.slots_per_epoch == current,
+               "slot outside checkpoint epoch");
+        ensure(!index || *index < committees_per_slot, "committee index out of range");
+
+        // Encode numeric values directly to avoid allocating a JSON object per
+        // validator when a client requests the entire epoch.
+        Response response;
+        auto &body = response.body;
+        body = R"({"execution_optimistic":)";
+        body += optimistic ? "true" : "false";
+        body += R"(,"finalized":)";
+        body += at_checkpoint(finalized, true) ? "true" : "false";
+        body += R"(,"data":[)";
+        const auto first_slot = slot - slot % spec.slots_per_epoch;
+        const auto first = selected_slot ? *selected_slot - first_slot : 0;
+        const auto end = selected_slot ? first + 1 : spec.slots_per_epoch;
+        const auto limit = index ? *index + 1 : committees_per_slot;
+        for (auto offset = first; offset < end; ++offset) {
+            for (auto i = index.value_or(0); i < limit; ++i) {
+                const auto group = offset * committees_per_slot + i;
+                if (body.back() != '[')
+                    body += ',';
+                body += R"({"index":")" + to_string(i) + R"(","slot":")" +
+                        to_string(first_slot + offset) + R"(","validators":[)";
+                for (auto j = committee_starts[group]; j < committee_starts[group + 1]; ++j) {
+                    if (j != committee_starts[group])
+                        body += ',';
+                    body += '"';
+                    body += to_string(committee_members[j]);
+                    body += '"';
+                }
+                body += "]}";
+            }
+        }
+        body += "]}";
+        return response;
     }
     Response validator(string_view id) const {
         const bool izar = spec.has(Fork::Izar);
@@ -454,6 +511,8 @@ struct Snapshot {
                 return pending_deposits(req);
             if (!req.accepts("application/json"))
                 return Response::error(406, "Request application/json");
+            if (path == "committees")
+                return committees(query);
             if (path.starts_with("validators/"))
                 return validator(path.substr(11));
             if (path == "randao") {

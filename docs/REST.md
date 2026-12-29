@@ -27,6 +27,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/states/{state_id}/root`, `.../fork`, `.../finality_checkpoints` | State metadata. Returned finality checkpoints can refer to historical states outside this snapshot. |
 | `v1/beacon/states/{state_id}/validators/{id}` | Single validator by index or public key. Through Heze this is a 48-byte BLS public key. Izar accepts a 40-byte public key directly or left-padded with eight zero bytes. |
 | `v1/beacon/states/{state_id}/pending_deposits` | Entire pending deposit queue in state order, as versioned JSON or SSZ. Before Electra the server returns 400. |
+| `v1/beacon/states/{state_id}/committees` | Checkpoint epoch committees in slot and index order. Each `validators` array preserves committee position. |
 | `v1/beacon/states/{state_id}/randao` | State's RANDAO mix, optionally for a retained `epoch`. |
 | `v1/validator/duties/proposer/{epoch}`, `v2/validator/duties/proposer/{epoch}` | All proposers for the checkpoint epoch. V1 uses the last block before this epoch. V2 uses the attester duty anchor. |
 | `v1/validator/duties/attester/{epoch}` | POST a JSON array of decimal validator index strings. Returns assigned duties in slot, committee and position order. |
@@ -42,12 +43,15 @@ An Izar validator record follows the [pinned Rattle schema](https://github.com/j
 
 [Pending deposits](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/pending_deposits.yaml) retain the execution request's 48-byte key, withdrawal credentials and 96-byte signature even on Izar. The default JSON response includes `version`, `execution_optimistic`, `finalized` and `data`. Use `Accept: application/octet-stream` for the SSZ list, which is empty when no deposits are pending. Both formats include the `Eth-Consensus-Version` response header. A queued deposit alone does not imply registration or activation.
 
-## Read-only duties
+## Committees and read-only duties
+
+The [committees endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/committee.yaml) defaults to the entire checkpoint epoch. Combine the optional decimal `epoch`, `slot` and `index` filters in any order. An index alone selects that committee at every slot. The server returns 400 for duplicate or unknown filters, an epoch or slot outside the checkpoint epoch, or an index outside the per-slot committee count.
 
 The server computes the epoch's assignments once when it loads the checkpoint. It indexes each validator's position in the shuffled committees. Proposer and attester responses use the state's execution optimism flag. Keys are 48-byte BLS public keys through Heze and 40-byte post-quantum keys on Izar. The attester dependent root comes from the last block before the previous epoch. Both anchor calculations use the genesis block root on underflow.
 
 ```sh
-# Example for a checkpoint in epoch 241
+# Examples for a checkpoint in epoch 241 with 32 slots per epoch
+curl -fsS 'http://127.0.0.1:5052/eth/v1/beacon/states/head/committees?epoch=241&slot=7712&index=0'
 curl -fsS http://127.0.0.1:5052/eth/v1/validator/duties/proposer/241
 curl -fsS -H 'Content-Type: application/json' --data '["10","27"]' \
     http://127.0.0.1:5052/eth/v1/validator/duties/attester/241
@@ -59,7 +63,7 @@ The POST requires `Content-Length` and `application/json`. It accepts 1–2,048 
 
 Run `python3 -B tests/rest.py build CAPTURE` with the same Fulu-to-Gloas fixture as `tests/network.py`. The test verifies independently computed block-header roots, signed data, exact SSZ, validator fields, RANDAO, startup rejection of wrong roots or signatures and parallel requests.
 
-Append an optional public [Orb snapshot](ORB-VALIDATOR.md) directory to check both duty roots, all proposers, sampled duties and every attester's position against the public captures. Add `--refs DIR` to test the ten minimal `slots_1` genesis checkpoints from Phase 0 through Izar. This directory must contain the pinned `consensus-specs` checkout and the extracted `vectors/tests` tree.
+Append an optional public [Orb snapshot](ORB-VALIDATOR.md) directory to check both duty roots, all proposers, every ordered committee, sampled duties and every attester's position against the public captures. Add `--refs DIR` to test the ten minimal `slots_1` genesis checkpoints from Phase 0 through Izar. This directory must contain the pinned `consensus-specs` checkout and the extracted `vectors/tests` tree.
 
 ```sh
 python3 -B tests/rest.py build CAPTURE build/public-orb --refs ../eth-cl-refs

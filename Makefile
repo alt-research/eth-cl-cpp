@@ -132,6 +132,7 @@ all: $(BUILD)/orb-validator
 $(BUILD)/orb-deposit-test: $(BUILD)/tests/orb_deposit.o $(BUILD)/src/io.o $(BUILD)/src/hash.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 include tools/attestation.mk
+include tools/inclusion.mk
 
 # Direct test targets always run. The opt-in incremental target reuses a
 # successful result only while the executable, driver and recipe are unchanged.

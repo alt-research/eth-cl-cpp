@@ -1,0 +1,130 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Verify an Izar vote on a supplied branch. Only an independently trusted
+// terminal root can identify the branch as canonical or finalized.
+#include "cl/node.hpp"
+#include <charconv>
+#include <iostream>
+
+using namespace cl;
+namespace {
+constexpr auto usage = R"(inclusion CONFIG STATE STATE_ROOT VALIDATOR VOTE_SLOT BLOCK [BLOCK ...]
+  --vote-head ROOT    match only votes for this beacon block root
+  --tip ROOT          require the last block to have this trusted root
+  --payload-dir DIR   also verify signed execution envelopes from DIR/SLOT.ssz
+)";
+u64 decimal(std::string_view value) {
+    u64 n = 0;
+    auto [end, error] = std::from_chars(value.data(), value.data() + value.size(), n);
+    ensure(error == std::errc{} && end == value.data() + value.size() && std::to_string(n) == value,
+           "invalid decimal argument");
+    return n;
+}
+Root read_root(std::string_view value) {
+    ensure(value.size() == 66 && value.starts_with("0x"), "expected a 32-byte 0x root");
+    return chunk(unhex(value));
+}
+struct Match {
+    u64 slot, committee, position, signature_index;
+    Root included_in, voted_head, data_root;
+};
+std::optional<Match> find_vote(Chain &chain, View bytes, u64 validator, u64 slot,
+                               const std::optional<Root> &head) {
+    auto &step = chain.step;
+    // Chain::apply has already checked the complete transition, including
+    // every XMSS signature in sorted validator-index order and the post-root.
+    const auto block = decode<SignedBeaconBlock>(step.s, bytes);
+    for (const auto &att : block.message.body.attestations) {
+        if (att.data.slot != slot || (head && att.data.beacon_block_root != *head))
+            continue;
+        const auto signers = step.attesters(att);
+        auto signer = std::lower_bound(signers.begin(), signers.end(), validator);
+        if (signer == signers.end() || *signer != validator)
+            continue;
+        // Committee bits select concatenated ranges. A committee assignment
+        // alone is insufficient if its corresponding aggregation bit is clear.
+        const auto &cs = step.committees(step.epoch_of(slot));
+        usize offset = 0;
+        for (u64 index = 0; index < cs.per_slot; ++index) {
+            if (!att.committee_bits.get(index))
+                continue;
+            auto committee = cs.get(step.s, slot, index);
+            auto at = std::ranges::find(committee, validator);
+            if (at != committee.end()) {
+                auto pos = usize(at - committee.begin());
+                ensure(att.aggregation_bits.get(offset + pos), "missing attester bit");
+                return Match{step.state.slot,
+                             index,
+                             pos,
+                             u64(signer - signers.begin()),
+                             chain.head,
+                             att.data.beacon_block_root,
+                             hash_tree_root(step.s, att.data)};
+            }
+            offset += committee.size();
+        }
+        throw Invalid("signer outside selected committees");
+    }
+    return {};
+}
+void run(int argc, char **argv) {
+    ensure(argc >= 7, usage);
+    auto anchor = read_root(argv[3]);
+    auto id = decimal(argv[4]), slot = decimal(argv[5]);
+    std::optional<Root> head, tip;
+    Options opts;
+    opts.quiet = true;
+    std::vector<fs::path> paths;
+    for (int i = 6; i < argc; ++i) {
+        std::string_view arg(argv[i]);
+        if (arg == "--vote-head" || arg == "--tip") {
+            auto &value = arg == "--tip" ? tip : head;
+            ensure(!value && ++i < argc, "missing or repeated root");
+            value = read_root(argv[i]);
+        } else if (arg == "--payload-dir") {
+            ensure(opts.envelopes.empty() && ++i < argc && *argv[i], "invalid envelope directory");
+            opts.envelopes = argv[i];
+        } else {
+            ensure(!arg.starts_with("-"), "unknown option");
+            paths.emplace_back(arg);
+        }
+    }
+    ensure(!paths.empty(), "expected at least one signed block");
+    auto spec = read_network(text(argv[1]));
+    auto state = load_state(spec, read_file(argv[2]));
+    ensure(spec.fork == Fork::Izar && spec.fork_at(slot / spec.slots_per_epoch) == Fork::Izar,
+           "expected Izar parent and vote");
+    Chain chain(spec, state, opts);
+    ensure(chain.root == anchor, "trusted parent state root mismatch");
+    std::optional<Match> match;
+    for (const auto &path : paths) {
+        auto bytes = read_file(path);
+        chain.apply(bytes);
+        if (!match && state.slot > slot)
+            match = find_vote(chain, bytes, id, slot, head);
+    }
+    // A later failure must suppress evidence from an unverified prefix.
+    chain.finish();
+    ensure(!tip || *tip == chain.head, "terminal root mismatch");
+    ensure(id < state.validators.size(), "unknown validator");
+    ensure(match.has_value(), "no matching vote in supplied blocks");
+    std::cout << "validator " << id << " vote_slot " << slot << " voted_head " << hex(match->voted_head)
+              << " data_root " << hex(match->data_root) << " committee " << match->committee
+              << " position " << match->position << " signature_index " << match->signature_index
+              << "\ninclusion_slot " << match->slot << " block_root " << hex(match->included_in)
+              << " tip " << hex(chain.head) << " blocks " << chain.blocks << " envelopes "
+              << chain.verified_envelopes << '\n';
+}
+} // namespace
+int main(int argc, char **argv) {
+    if (argc == 2 && std::string_view(argv[1]) == "--help") {
+        std::cout << usage;
+        return 0;
+    }
+    try {
+        run(argc, argv);
+        return 0;
+    } catch (const std::exception &e) {
+        std::cerr << "inclusion: " << e.what() << '\n';
+        return 1;
+    }
+}
