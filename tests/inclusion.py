@@ -21,6 +21,34 @@ GENESIS_VALIDATORS = "0x18a05bd2075f7881c4a5562f741cb19c62ce919bad61efc48e7976fe
 BLOCK_TWO_SHA = "b2a7913336fafc9974c69956d3352494a058340edfc7292a6bc9ba37fbdcae1e"
 
 
+def single_root(block, committee, validator, signature_index):
+    """Reconstruct an Izar SingleAttestation from the pinned slot 2 aggregate."""
+    def tree(raw):
+        # Pad fixed-width fields to a power-of-two number of SSZ chunks.
+        raw = raw.ljust(1 << (len(raw) - 1).bit_length(), b"\0")
+        while len(raw) > 32:
+            raw = b"".join(sha256(raw[i:i + 64]).digest() for i in range(0, len(raw), 64))
+        return raw
+
+    # The first attestation starts at 3728. Its 128-byte AttestationData
+    # follows the aggregation bits offset, before the signature list offset.
+    start = 3728
+    data = block[start + 4:start + 132]
+    source = tree(data[48:56] + bytes(24) + data[56:88])
+    target = tree(data[88:96] + bytes(24) + data[96:128])
+    vote = tree(data[:8] + bytes(24) + data[8:16] + bytes(24) + data[16:48] + source + target)
+    require("0x" + vote.hex() == VOTE_DATA, "unexpected slot 1 vote data")
+
+    # Signatures follow sorted validator indices, independently of committee
+    # positions. XMSSSignature is a ByteVector[2264] with no length mix-in.
+    first = start + int.from_bytes(block[start + 132:start + 136], "little")
+    offset = first + 2264 * signature_index
+    signature = block[offset:offset + 2264]
+    require(first == 3905 and len(signature) == 2264, "unexpected signature list")
+    fields = committee.to_bytes(32, "little") + validator.to_bytes(32, "little")
+    return "0x" + tree(fields + vote + tree(signature)).hex()
+
+
 def check_capture(binary, cache, tmp):
     # Enter through the public capture driver, with every response supplied
     # locally. Both headers come from Orb. Signatures are verified in SSZ.
@@ -81,6 +109,23 @@ def check_capture(binary, cache, tmp):
     replay = tmp / "refreshed"
     replay.mkdir()
     require(tool.capture(args, replay) == out, "saved SSZ failed refreshed header check")
+    # The second aggregate at slot 3 starts at byte 508781. Its first
+    # signature is validator 4446's vote for slot 0.
+    args.single_root = "0x4449a9ff8d8efc068149b7903525f50d6f1a149020807af1ce6eae559173e7f2"
+    exact = tmp / "exact"
+    exact.mkdir()
+    evidence = tool.capture(args, exact)
+    saved = json.loads((exact / "args.json").read_bytes())
+    require(f" single_root {args.single_root}\n" in evidence and
+            saved[-2:] == ["--single-root", args.single_root] and
+            subprocess.check_output([binary.resolve(), *saved], text=True, cwd=exact) == evidence,
+            "exact signed vote missing from replay")
+    args.single_root = VOTE_DATA
+    mismatch = tmp / "mismatch"
+    mismatch.mkdir()
+    rejected(lambda: tool.capture(args, mismatch), "no matching vote")
+    require(not (mismatch / "verified.txt").exists(), "published wrong signed vote")
+    args.single_root = None
     args.from_capture = None
     missing_dir = tmp / "missing"
     missing_dir.mkdir()
@@ -141,7 +186,7 @@ def check_capture(binary, cache, tmp):
         (row if name in row else row["data"])[name] = value
         rejected(lambda: tool.check_header(row, 3, True), error)
     rejected(lambda: tool.check_header(header(3), 2, False), "header slot mismatch")
-    print("Orb evidence capture replayed a signed vote and rejected 6 invalid captures")
+    print("Orb evidence matched the signed vote, rejected a different root and checked header errors")
 
 
 def run(binary, cache, tmp):
@@ -171,16 +216,38 @@ def run(binary, cache, tmp):
 
     # Committee 1, position 0 uses the second aggregation range. Its
     # signature is at position 185 in the sorted list of signed indices.
-    result = check("--tip", TIP, "--vote-head", VOTED, "--payload-dir", envelopes,
-                   "--genesis-root", GENESIS_VALIDATORS, "--pubkey", VALIDATOR_KEY)
+    flags = ("--tip", TIP, "--vote-head", VOTED, "--payload-dir", envelopes,
+             "--genesis-root", GENESIS_VALIDATORS, "--pubkey", VALIDATOR_KEY)
+    result = check(*flags)
     require(result == f"validator 38630 vote_slot 1 voted_head {VOTED} data_root {VOTE_DATA} "
                       "committee 1 position 0 signature_index 185\n"
                       f"inclusion_slot 2 block_root {INCLUDED} tip {TIP} blocks 3 envelopes 3\n",
             result)
+    block = two.read_bytes()
+    first = single_root(block, 1, 38630, 185)
+    second = single_root(block, 0, 3007, 15)
+    exact = check(*flags, "--single-root", first)
+    require(exact == result.replace("signature_index 185\n", f"signature_index 185 single_root {first}\n"),
+            exact)
     result = check(index="3007", branch=[one, two])
     require("committee 0 position 0 signature_index 15\ninclusion_slot 2 " in result, result)
+    exact = check("--single-root", second, index="3007", branch=[one, two])
+    require(exact == result.replace("signature_index 15\n", f"signature_index 15 single_root {second}\n"),
+            exact)
     result = check(index="4446", slot="0")
     require("committee 0 position 14 signature_index 0\ninclusion_slot 3 " in result, result)
+
+    # Matching the same vote data and head is insufficient. Change just the
+    # committee, validator or signature, then use the other valid single.
+    for wrong in (single_root(block, 0, 38630, 185), single_root(block, 1, 3007, 185),
+                  single_root(block, 1, 38630, 15), second, VOTE_DATA):
+        check("--vote-head", VOTED, "--single-root", wrong, branch=[one, two],
+              error="no matching vote")
+    check("--single-root", first, "--vote-head", TIP, error="no matching vote")
+    check("--single-root", first, "--single-root", first, error="repeated root")
+    check("--single-root", first[:-2], error="expected a 32-byte 0x root")
+    check("--single-root", first[:-1] + "z", error="invalid hex")
+    check("--single-root", error="missing")
 
     # Both validators belong to participating committees but their bits are clear.
     for absent in ("37197", "35190"):
@@ -218,7 +285,7 @@ def run(binary, cache, tmp):
         return target
 
     # Offset 422745 starts validator 38630's XMSS signature in the pinned block.
-    check(branch=[one, flip(two, 422745)], error="invalid XMSS signature")
+    check("--single-root", first, branch=[one, flip(two, 422745)], error="invalid XMSS signature")
     # Reject a corrupted block after the matching vote, with no partial output.
     check(branch=[one, two, flip(three, 4)], error="invalid XMSS signature")
     print(f"Offline Izar inclusion passed, {checked} matches, {rejected} rejections")

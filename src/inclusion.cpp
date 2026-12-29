@@ -4,11 +4,13 @@
 #include "cl/node.hpp"
 #include <charconv>
 #include <iostream>
+#include <utility>
 
 using namespace cl;
 namespace {
 constexpr auto usage = R"(inclusion CONFIG STATE STATE_ROOT VALIDATOR VOTE_SLOT BLOCK [BLOCK ...]
   --vote-head ROOT    match only votes for this beacon block root
+  --single-root ROOT  require this signed SingleAttestation SSZ root
   --pubkey KEY        require this validator's 40-byte public key
   --genesis-root ROOT require this genesis validators root
   --tip ROOT          require the last block to have this trusted root
@@ -29,8 +31,27 @@ struct Match {
     u64 slot, committee, position, signature_index;
     Root included_in, voted_head, data_root;
 };
+std::pair<u64, usize> membership(Step &step, const Attestation &att, u64 validator) {
+    // Committee bits select concatenated ranges. A committee assignment
+    // alone is insufficient if its corresponding aggregation bit is clear.
+    const auto &cs = step.committees(step.epoch_of(att.data.slot));
+    usize offset = 0;
+    for (u64 index = 0; index < cs.per_slot; ++index) {
+        if (!att.committee_bits.get(index))
+            continue;
+        auto committee = cs.get(step.s, att.data.slot, index);
+        auto at = std::ranges::find(committee, validator);
+        if (at != committee.end()) {
+            auto pos = usize(at - committee.begin());
+            ensure(att.aggregation_bits.get(offset + pos), "missing attester bit");
+            return {index, pos};
+        }
+        offset += committee.size();
+    }
+    throw Invalid("signer outside selected committees");
+}
 std::optional<Match> find_vote(Chain &chain, View bytes, u64 validator, u64 slot,
-                               const std::optional<Root> &head) {
+                               const std::optional<Root> &head, const std::optional<Root> &single_root) {
     auto &step = chain.step;
     // Chain::apply has already checked the complete transition, including
     // every XMSS signature in sorted validator-index order and the post-root.
@@ -42,29 +63,24 @@ std::optional<Match> find_vote(Chain &chain, View bytes, u64 validator, u64 slot
         auto signer = std::lower_bound(signers.begin(), signers.end(), validator);
         if (signer == signers.end() || *signer != validator)
             continue;
-        // Committee bits select concatenated ranges. A committee assignment
-        // alone is insufficient if its corresponding aggregation bit is clear.
-        const auto &cs = step.committees(step.epoch_of(slot));
-        usize offset = 0;
-        for (u64 index = 0; index < cs.per_slot; ++index) {
-            if (!att.committee_bits.get(index))
+        const auto [committee, position] = membership(step, att, validator);
+        const auto signature_index = usize(signer - signers.begin());
+        if (single_root) {
+            ensure(att.pq_signatures.size() == signers.size(), "wrong number of signatures");
+            const SingleAttestation single{.committee_index = committee,
+                                           .attester_index = validator,
+                                           .data = att.data,
+                                           .pq_signature = att.pq_signatures.at(signature_index)};
+            if (hash_tree_root(step.s, single) != *single_root)
                 continue;
-            auto committee = cs.get(step.s, slot, index);
-            auto at = std::ranges::find(committee, validator);
-            if (at != committee.end()) {
-                auto pos = usize(at - committee.begin());
-                ensure(att.aggregation_bits.get(offset + pos), "missing attester bit");
-                return Match{step.state.slot,
-                             index,
-                             pos,
-                             u64(signer - signers.begin()),
-                             chain.head,
-                             att.data.beacon_block_root,
-                             hash_tree_root(step.s, att.data)};
-            }
-            offset += committee.size();
         }
-        throw Invalid("signer outside selected committees");
+        return Match{step.state.slot,
+                     committee,
+                     position,
+                     signature_index,
+                     chain.head,
+                     att.data.beacon_block_root,
+                     hash_tree_root(step.s, att.data)};
     }
     return {};
 }
@@ -72,18 +88,26 @@ void run(int argc, char **argv) {
     ensure(argc >= 7, usage);
     auto anchor = read_root(argv[3]);
     auto id = decimal(argv[4]), slot = decimal(argv[5]);
-    std::optional<Root> head, tip, genesis;
+    std::optional<Root> head, tip, genesis, single_root;
     std::optional<PqPubkey> pubkey;
     Options opts;
     opts.quiet = true;
     std::vector<fs::path> paths;
     for (int i = 6; i < argc; ++i) {
         std::string_view arg(argv[i]);
-        if (arg == "--vote-head" || arg == "--tip" || arg == "--genesis-root") {
-            auto &value = arg == "--tip" ? tip : arg == "--vote-head" ? head : genesis;
+        auto parse_root = [&](std::optional<Root> &value) {
             ensure(!value && ++i < argc, "missing or repeated root");
             value = read_root(argv[i]);
-        } else if (arg == "--pubkey") {
+        };
+        if (arg == "--vote-head")
+            parse_root(head);
+        else if (arg == "--single-root")
+            parse_root(single_root);
+        else if (arg == "--tip")
+            parse_root(tip);
+        else if (arg == "--genesis-root")
+            parse_root(genesis);
+        else if (arg == "--pubkey") {
             ensure(!pubkey && ++i < argc, "missing or repeated public key");
             std::string_view value(argv[i]);
             ensure(value.size() == 82 && value.starts_with("0x"), "expected a 40-byte 0x key");
@@ -112,7 +136,7 @@ void run(int argc, char **argv) {
         auto bytes = read_file(path);
         chain.apply(bytes);
         if (!match && state.slot > slot)
-            match = find_vote(chain, bytes, id, slot, head);
+            match = find_vote(chain, bytes, id, slot, head, single_root);
     }
     // A later failure must suppress evidence from an unverified prefix.
     chain.finish();
@@ -122,8 +146,10 @@ void run(int argc, char **argv) {
     ensure(match.has_value(), "no matching vote in supplied blocks");
     std::cout << "validator " << id << " vote_slot " << slot << " voted_head " << hex(match->voted_head)
               << " data_root " << hex(match->data_root) << " committee " << match->committee
-              << " position " << match->position << " signature_index " << match->signature_index
-              << "\ninclusion_slot " << match->slot << " block_root " << hex(match->included_in)
+              << " position " << match->position << " signature_index " << match->signature_index;
+    if (single_root)
+        std::cout << " single_root " << hex(*single_root);
+    std::cout << "\ninclusion_slot " << match->slot << " block_root " << hex(match->included_in)
               << " tip " << hex(chain.head) << " blocks " << chain.blocks << " envelopes "
               << chain.verified_envelopes << '\n';
 }

@@ -83,6 +83,9 @@ def by_root(folder, vote_head, tip, start, end):
 
 
 def capture(args, folder):
+    single = getattr(args, "single_root", None)
+    if single is not None:
+        require(re.fullmatch("0x[0-9a-fA-F]{64}", single), "expected a signed single root")
     config = args.config.read_bytes()
     require(sha256(config).hexdigest() == CONFIG_SHA, "wrong Orb config")
     (folder / "config.yaml").write_bytes(config)
@@ -128,6 +131,8 @@ def capture(args, folder):
     argv = ["config.yaml", "state.ssz", state_root, str(args.index), str(args.slot),
             *[f"{s}.ssz" for s in slots], "--vote-head", vote_head, "--tip", tip,
             "--pubkey", args.pubkey, "--genesis-root", GENESIS]
+    if single is not None:
+        argv.extend(["--single-root", single])
     result = subprocess.run([args.binary.resolve(), *argv], cwd=folder, capture_output=True,
                             text=True, timeout=120)
     require(result.returncode == 0, result.stderr.strip() or "inclusion verification failed")
@@ -142,6 +147,8 @@ def main():
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--index", type=int, required=True)
     parser.add_argument("--pubkey", required=True, help="40-byte public Izar validator key")
+    parser.add_argument("--single-root", action="append", metavar="ROOT",
+                        help="require the exact signed SingleAttestation SSZ root")
     parser.add_argument("--slot", type=int, required=True, help="slot of the signed vote")
     parser.add_argument("--through", type=int, required=True, help="last child slot to request")
     parser.add_argument("--out", required=True, type=Path, help="new evidence directory")
@@ -154,6 +161,10 @@ def main():
                         help="require a block at --through and follow its parent roots to the vote")
     parser.add_argument("--finalized", action="store_true", help="require finalized API headers")
     args = parser.parse_args()
+    if args.single_root is not None:
+        if len(args.single_root) != 1 or not re.fullmatch("0x[0-9a-fA-F]{64}", args.single_root[0]):
+            parser.error("supply one 32-byte --single-root with a 0x prefix")
+        args.single_root = args.single_root[0]
     if not 0 <= args.slot < args.through < 2**64 or args.through - args.slot > 64:
         parser.error("request between one and 64 child slots")
     if not 0 <= args.index < 2**64 or not re.fullmatch("0x[0-9a-fA-F]{80}", args.pubkey):

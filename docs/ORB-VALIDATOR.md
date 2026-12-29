@@ -81,6 +81,12 @@ The C++ program checks the state, genesis validators root, public key, signer se
 python3 -B tests/inclusion.py build/inclusion --cache build/orb-devnet-1
 ```
 
+### Match the exact signed vote
+
+When you have the SSZ hash tree root of a signed Izar `SingleAttestation`, add `--single-root 0x…` to `tools/orb-inclusion.py` or `build/inclusion`. Use the full object root, including the signature. The verifier reconstructs the single from the included aggregate, using the committee bits to locate the voter and the sorted validator indices to select its signature. It still checks the rest of the branch and any `--vote-head` constraint before printing evidence.
+
+The capture driver saves the constraint in `args.json` and the matched root in `verified.txt`. Repeat the option when refreshing from a previous capture. Without it, the existing search matches by validator, slot and requested head. The [offline test](../tests/inclusion.py) independently computes the roots of two votes with the same attestation data and checks that swapping signatures, committees or validator indices fails.
+
 ## Test-only signing
 
 `build/orb-validator check CONFIG HOME` decrypts the provisioned test keystore, verifies deposit calldata and requires exclusive access to the matching [journals](JOURNAL.md). It reports registration, activation or a scheduled duty and exits. The C++ process reads these files under a private directory outside the checkout.
