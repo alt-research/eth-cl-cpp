@@ -1,0 +1,14 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include "spec.hpp"
+#include <filesystem>
+namespace cl {
+namespace fs = std::filesystem;
+Buffer read_file(const fs::path &);
+Buffer unsnappy(View);
+std::string text(const fs::path &);
+std::string hex(View);
+Buffer unhex(std::string_view);
+bool minimal_preset(const fs::path &);
+void configure(Spec &, const fs::path &);
+} // namespace cl

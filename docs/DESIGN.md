@@ -1,0 +1,44 @@
+# Design and reference map
+
+## Importing a block
+
+1. Read the slot at the canonical offset of a signed SSZ block. Pick its schema from the configured fork schedule. Check the outer offset, the gap and the parent before advancing state.
+2. Resolve the previous Gloas bid against the child when envelopes are enabled. Switch the state through each intervening slot, epoch and upgrade in order.
+3. Apply the block to a private mutable state. The block header already stores the body root. Restoring the advertised state root in a copy of that header gives the signing root without another pass over the transactions.
+4. Check signatures and the computed SSZ root. Where enabled, ask the Engine API to validate the payload. No failed session can be reused. The checkpoint file is replaced only after the complete input or the remote target passes.
+
+## Costs and invariants
+
+The shared type visitors describe the active fields, fixed sizes, dynamic offsets, encoding and Merkle leaves for each fork. A progressive container also commits to its active fields. Tracked SSZ sequences retain 64-chunk roots. For progressive lists the first three subtrees have 1, 4 and 16 chunks, so page zero starts at chunk 21. Each edit invalidates the corresponding page and top root. Appends and pops invalidate partial pages, too. Changing forks discards old pages. The unit tests compare each cache with the uncached generic tree.
+
+A validator page hashes all public keys in one batch, then the eight fields per validator one level at a time. Hashtree chooses the CPU implementation. Ordinary SHA-256 and BLS verification use blst. Public keys are decoded and subgroup checked once per validator index. This cache is private to one append-only branch. Sharing it across competing branches would require a different key. A separate open-addressed table resolves validator indices by their full keys.
+
+A caller-owned worker pool divides large page ranges and disjoint shuffle pairs. Each shuffle round finishes before the next begins. Sorted unique attesting indices allow independent public-key cache writes, followed by reduction of the partial sums. Verification checks each signature separately. Exceptions are forwarded after workers finish. The pool size includes the caller. The transition itself stays ordered.
+
+## Reference checkouts
+
+Run `tools/references.sh ../refs` to fetch the exact commits listed in [references.tsv](../tools/references.tsv). This is optional. External clients, archives, captures and credentials are excluded from this tree. The review focused on the following portions of client implementations, their docs and their tests. The checkout list is a dated sample, not a claim to cover every historical implementation.
+
+| Checkout | Reference path | Design or test question |
+| --- | --- | --- |
+| consensus-specs | `specs/`, `tests/formats/` | Fork-specific validity rules and expected fixture outputs |
+| beacon-APIs, execution-apis | `apis/`, `src/engine/` | Header and binary block routes, payload versions and status checks |
+| eth-cl-rattle | `crates/types`, `crates/transition`, `docs/CLIENTS.md` | Porting basis, rule decomposition and differential replay |
+| lighthouse | `consensus/state_processing/src/block_replayer.rs`, `testing/ef_tests/src/cases/transition.rs` | Slot advancement and state verification during replay |
+| prysm | `beacon-chain/core/transition/transition.go`, `beacon-chain/core/fulu/transition_test.go` | Separating state updates from signature checks |
+| nimbus-eth2 | `beacon_chain/spec/state_transition.nim`, `tests/test_gossip_transition.nim` | Fork dispatch and validation boundaries |
+| teku | `ethereum/spec/.../logic/StateTransition.java`, `EpochCachePrimerTest.java` | Epoch cache lifetimes |
+| lodestar | `packages/state-transition/src/stateTransition.ts` | Ordering of slot, block and root validation |
+| grandine | `transition_functions/src/fulu/state_transition.rs`, `attestation_rewards.rs` | Attestation accounting and block validation |
+| erigon | `cl/transition/machine/transition.go`, `cl/transition/epoch_transition_test.go` | Transition interfaces and epoch tests in Caplin |
+| ream | `crates/common/consensus/beacon/src/electra/beacon_state.rs`, `testing/ef-tests/src/macros/ssz_static.rs` | Type dispatch in the static vector runner |
+| lambda_ethereum_consensus | `lib/lambda_ethereum_consensus/state_transition/cache.ex`, `test/unit/state_transition/misc_test.exs` | Cache keys and consensus helper tests |
+| ethlambda | `crates/blockchain/state_transition/src/beacon/stf/fulu.rs` | Reuse of the block body hash and signature collection |
+
+The remaining checkouts supply network presets, SSZ and API references, execution-side context and build dependencies. Reading a client's tests does not establish its performance. The paired benchmark requires a matching workload and byte-identical post-states.
+
+## Testing boundaries
+
+State cases compare serialized SSZ byte for byte, then compare the cached root with the root of a freshly decoded expected state. Invalid cases must reject. Static cases also check the reference root and exact encoding. The harness is separate from the CLI, so test-only execution and signature settings cannot be selected by a node operator.
+
+`python3 tests/network.py build/beacon CAPTURE` uses a saved 39-block Fulu to Gloas devnet fixture containing `config.yaml`, `states/start.ssz`, `states/before.ssz`, `blocks/` and `envelopes/`. The test checks JWT authentication, 15 V4 calls, 24 V5 calls, the resulting SSZ, and preservation of an existing checkpoint after malformed input or a negative Engine response. The capture is external.

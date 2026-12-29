@@ -1,0 +1,7 @@
+/build*/
+/.deps/
+*.ssz
+*.ssz_snappy
+*.log
+__pycache__/
+.DS_Store

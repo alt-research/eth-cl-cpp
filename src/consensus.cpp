@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "cl/transition.hpp"
+namespace cl {
+Shuffle::Shuffle(const Root &key, u64 n, u64 rounds) : seed(key), count(n) {
+    ensure(n > 0 && n < (1ull << 40) && rounds <= 256, "invalid shuffle parameters");
+    for (u64 i = 0; i < rounds; ++i) {
+        Bytes<33> data;
+        std::copy(seed.begin(), seed.end(), data.begin());
+        data[32] = u8(i);
+        auto digest = sha256(data);
+        u64 pivot;
+        std::memcpy(&pivot, digest.data(), 8);
+        pivots.push_back(pivot % n);
+    }
+}
+Root Shuffle::source(u8 round, u32 bucket) const {
+    Bytes<37> data;
+    std::memcpy(data.data(), seed.data(), 32);
+    data[32] = round;
+    std::memcpy(data.data() + 33, &bucket, 4);
+    return sha256(data);
+}
+u64 Shuffle::at(u64 index) const {
+    ensure(index < count, "shuffle index out of range");
+    for (usize i = 0; i < pivots.size(); ++i) {
+        u64 flip = pivots[i] >= index ? pivots[i] - index : pivots[i] + count - index;
+        u64 pos = std::max(index, flip);
+        auto bits = source(u8(i), u32(pos >> 8));
+        if ((bits[(pos >> 3) & 31] >> (pos & 7)) & 1)
+            index = flip;
+    }
+    return index;
+}
+// Reverse round order for the full permutation. In each half, visit the
+// larger index in descending order to reuse all 256 bits of a digest.
+void Shuffle::apply(std::span<u64> items) const {
+    ensure(items.size() == count, "shuffle length mismatch");
+    for (usize i = pivots.size(); i > 0; --i) {
+        auto pivot = pivots[i - 1];
+        const usize first = (pivot + 1) / 2, total = first + (count - pivot - 1) / 2;
+        // Each pair in a round touches two distinct entries, with no overlap
+        // across workers. The pool barrier separates successive rounds.
+        auto swap_pairs = [&](usize l, usize h, usize pairs) {
+            const auto end = l + pairs;
+            while (l < end) {
+                const auto bits = source(u8(i - 1), u32(h >> 8));
+                const auto base = h & ~usize(255);
+                while (l < end && h >= base) {
+                    auto bit = (bits[(h >> 3) & 31] >> (h & 7)) & 1;
+                    const u64 mask = u64(0) - bit;
+                    const u64 d = (items[l] ^ items[h]) & mask;
+                    items[l++] ^= d;
+                    items[h--] ^= d;
+                }
+            }
+        };
+        auto round = [&](usize lo, usize hi) {
+            if (lo < first)
+                swap_pairs(lo, pivot - lo, std::min(first, hi) - lo);
+            if (hi > first) {
+                auto j = std::max(first, lo);
+                swap_pairs(pivot + 1 + (j - first), count - 1 - (j - first), hi - j);
+            }
+        };
+        if (total >= 65536)
+            parallel_for(total, round);
+        else
+            round(0, total);
+    }
+}
+std::span<const u64> Committees::get(const Spec &s, u64 slot, u64 index) const {
+    ensure(index < per_slot, "committee out of range");
+    auto count = multiply(per_slot, s.slots_per_epoch);
+    auto i = (slot % s.slots_per_epoch) * per_slot + index;
+    auto first = multiply(members.size(), i) / count, end = multiply(members.size(), i + 1) / count;
+    return std::span(members).subspan(first, end - first);
+}
+std::optional<Root> Step::decision_root(u64 epoch) {
+    const auto slot = start_of(saturating_sub(epoch, s.min_seed_lookahead));
+    if (!slot)
+        return state.genesis_validators_root;
+    if (slot > state.slot || state.slot - slot >= s.slots_per_historical_root)
+        return {};
+    return block_root_at(slot - 1);
+}
+const Committees &Step::committees(u64 epoch) {
+    auto id = decision_root(epoch);
+    ensure(id.has_value(), "unknown committee epoch");
+    for (const auto &c : shared.cache)
+        if (c.epoch == epoch && c.decision == *id)
+            return c;
+    if (shared.cache.size() == 8)
+        shared.cache.pop_front();
+    shared.cache.push_back(shuffle_committees(epoch, *id));
+    return shared.cache.back();
+}
+std::vector<u64> Step::slot_committee(u64 slot) {
+    auto epoch = epoch_of(slot);
+    Committees tmp{};
+    const auto &group =
+        knows_committees(epoch) ? committees(epoch) : (tmp = shuffle_committees(epoch, {}));
+    std::vector<u64> indices;
+    for (usize i = 0; i < group.per_slot; ++i)
+        extend(indices, group.get(s, slot, i));
+    return indices;
+}
+std::optional<usize> Shared::place(const Validators &vals, const Pubkey &key) {
+    ensure(vals.size() < UINT32_MAX, "validator index capacity");
+    if (scanned > vals.size() || vals.size() * 3 > registry.size() * 2 || registry.empty()) {
+        scanned = 0;
+        registry.assign(std::bit_ceil(vals.size() * 2 + 1), 0);
+    }
+    auto mask = registry.size() - 1;
+    auto locate = [&](const Pubkey &k) {
+        auto j = KeyHash{}(k)&mask;
+        while (registry[j] != 0 && vals[registry[j] - 1].pubkey != k)
+            j = (j + 1) & mask;
+        return j;
+    };
+    while (scanned < vals.size()) {
+        auto j = locate(vals[scanned].pubkey);
+        if (!registry[j])
+            registry[j] = u32(scanned + 1);
+        ++scanned;
+    }
+    auto found = registry[locate(key)];
+    if (!found)
+        return {};
+    return found - 1;
+}
+std::vector<usize> Shared::places(const Validators &vals, std::span<const Pubkey> pubs) {
+    std::vector<usize> ids;
+    ids.reserve(pubs.size());
+    for (auto &k : pubs) {
+        auto i = place(vals, k);
+        ensure(i.has_value(), "sync committee key missing from state");
+        ids.push_back(*i);
+    }
+    return ids;
+}
+static blst_p1_affine unpack(const Pubkey &encoded) {
+    blst_p1_affine p;
+    ensure(blst_p1_uncompress(&p, encoded.data()) == BLST_SUCCESS && !blst_p1_affine_is_inf(&p) &&
+               blst_p1_affine_in_g1(&p),
+           "invalid BLS public key");
+    return p;
+}
+// Indices are sorted before aggregation. A single branch only appends
+// validators and keeps their public keys immutable through Heze.
+blst_p1_affine Shared::sum_indices(const Validators &vals, std::span<const u64> indices) {
+    ensure(!indices.empty(), "no signers");
+    if (points.size() < vals.size()) {
+        points.resize(vals.size());
+        available.resize(vals.size());
+    }
+    usize missing = 0;
+    u64 previous = UINT64_MAX;
+    for (auto i : indices) {
+        ensure(i < vals.size() && (previous == UINT64_MAX || i > previous), "invalid signer indices");
+        if (!available[i])
+            ++missing;
+        previous = i;
+    }
+    // Sorted indices are unique, so each shard owns its cache entries.
+    // Each shard reduces its subset before one final addition per shard.
+    const usize count = indices.size();
+    const usize parts = std::min<usize>(256, ceil_div(count, 64));
+    std::vector<blst_p1> sums(parts);
+    auto load = [&](usize lo, usize hi) {
+        for (usize j = lo; j < hi; ++j) {
+            auto &acc = sums[j];
+            for (usize k = count * j / parts; k < count * (j + 1) / parts; ++k) {
+                auto i = indices[k];
+                if (!available[i]) {
+                    points[i] = unpack(vals[i].pubkey);
+                    available[i] = 1;
+                }
+                blst_p1_add_or_double_affine(&acc, &acc, &points[i]);
+            }
+        }
+    };
+    if ((missing >= 64 || count >= 512) && parts > 1)
+        parallel_for(parts, load);
+    else
+        load(0, parts);
+    auto acc = sums.front();
+    for (usize i = 1; i < parts; ++i)
+        blst_p1_add_or_double(&acc, &acc, &sums[i]);
+    blst_p1_affine sum;
+    blst_p1_to_affine(&sum, &acc);
+    return sum;
+}
+blst_p1_affine Shared::sum(std::span<const Pubkey> pubs) {
+    ensure(!pubs.empty(), "missing signers");
+    std::vector<Pubkey> missing;
+    for (auto &key : pubs)
+        if (!keys.contains(key))
+            missing.push_back(key);
+    if (!missing.empty()) {
+        std::vector<blst_p1_affine> fresh(missing.size());
+        auto work = [&](usize lo, usize hi) {
+            for (usize i = lo; i < hi; ++i)
+                fresh[i] = unpack(missing[i]);
+        };
+        if (missing.size() >= 128)
+            parallel_for(missing.size(), work);
+        else
+            work(0, missing.size());
+        for (usize i = 0; i < missing.size(); ++i)
+            keys.emplace(missing[i], fresh[i]);
+    }
+    blst_p1 acc{};
+    for (const auto &key : pubs)
+        blst_p1_add_or_double_affine(&acc, &acc, &keys.at(key));
+    blst_p1_affine result;
+    blst_p1_to_affine(&result, &acc);
+    return result;
+}
+Pubkey Shared::aggregate_key(std::span<const Pubkey> pubs) {
+    auto p = sum(pubs);
+    Pubkey out;
+    blst_p1_affine_compress(out.data(), &p);
+    return out;
+}
+SignatureSet Shared::signature_set(std::span<const Pubkey> pubs, const Root &msg, const Signature &sig) {
+    return {sum(pubs), msg, sig};
+}
+bool SignatureSet::valid() const {
+    static constexpr char dst[] = "BLS_SIG_BLS12381G2_XMD:SHA-256_SSWU_RO_POP_";
+    blst_p2_affine p;
+    return !blst_p1_affine_is_inf(&key) && blst_p2_uncompress(&p, signature.data()) == BLST_SUCCESS &&
+           !blst_p2_affine_is_inf(&p) && blst_p2_affine_in_g2(&p) &&
+           blst_core_verify_pk_in_g1(&key, &p, true, message.data(), message.size(),
+                                     reinterpret_cast<const u8 *>(dst), sizeof(dst) - 1, nullptr,
+                                     0) == BLST_SUCCESS;
+}
+bool Shared::is_signed(const Pubkey &key, const Root &msg, const Signature &sig) {
+    try {
+        return SignatureSet{unpack(key), msg, sig}.valid();
+    } catch (const Invalid &) {
+        return false;
+    }
+}
+void Step::expect_signature(std::span<const Pubkey> pubs, const Root &msg, const Signature &sig) {
+    if (s.checks_signatures)
+        signatures.push_back(shared.signature_set(pubs, msg, sig));
+}
+void Step::expect_attestation(const Attestation &att, std::span<const u64> indices) {
+    if (!s.checks_signatures)
+        return;
+    auto key = shared.sum_indices(state.validators, indices);
+    auto msg = message(att.data, DOMAIN_BEACON_ATTESTER, att.data.target.epoch);
+    signatures.push_back({key, msg, att.signature});
+}
+void Step::settle() {
+    auto pending = std::exchange(signatures, {});
+    parallel_for(pending.size(), [&](usize lo, usize hi) {
+        for (usize i = lo; i < hi; ++i)
+            ensure(pending[i].valid(), "invalid BLS signature");
+    });
+}
+} // namespace cl

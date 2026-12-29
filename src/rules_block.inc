@@ -1,0 +1,127 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// C++ port of eth-cl-rattle consensus rules. See NOTICE.
+void Step::expect_block_signature(const SignedBeaconBlock &signed_block) {
+    auto pubkey = this->validator(signed_block.message.proposer_index).pubkey;
+    auto epoch = this->current_epoch();
+    // process_block_header already committed the body root. Reconstruct the
+    // signed header with the advertised state root to avoid hashing the body twice.
+    auto header = state.latest_block_header;
+    header.state_root = signed_block.message.state_root;
+    auto message = this->message(header, DOMAIN_BEACON_PROPOSER, epoch);
+    this->expect_signature(std::array<Pubkey, 1>{pubkey}, message, signed_block.signature);
+}
+
+void Step::process_block(const BeaconBlock &block) {
+    const auto &body = block.body;
+    auto parent_slot = this->state.latest_block_header.slot;
+    if (this->s.has(Fork::Gloas)) {
+        this->process_parent_execution_payload(block);
+    }
+    this->process_block_header(block);
+    if (this->s.has(Fork::Gloas)) {
+        this->process_expected_withdrawals();
+        this->process_execution_payload_bid(body.signed_execution_payload_bid);
+    } else if (this->s.has(Fork::Bellatrix) && this->is_execution_enabled(body)) {
+        if (this->s.has(Fork::Capella)) {
+            this->process_withdrawals(body.execution_payload);
+        }
+        this->process_execution_payload(body);
+    }
+    this->process_randao(body);
+    if (!this->s.has(Fork::Heze)) {
+        this->process_eth1_data(body.eth1_data);
+    }
+    this->process_operations(body, parent_slot);
+    if (this->s.has(Fork::Altair)) {
+        this->process_sync_aggregate(body.sync_aggregate);
+    }
+}
+
+void Step::process_block_header(const BeaconBlock &block) {
+    ensure(block.slot == this->state.slot, "a block is for another slot");
+    ensure(block.slot > this->state.latest_block_header.slot, "a block isn't newer than the last one");
+    ensure(block.proposer_index == this->proposer(), "a block has the wrong proposer");
+    ensure(block.parent_root == hash_tree_root(this->s, this->state.latest_block_header),
+           "a block has another parent");
+    ensure(!this->validator(block.proposer_index).slashed, "a block's proposer is slashed");
+    this->state.latest_block_header =
+        BeaconBlockHeader{.slot = block.slot,
+                          .proposer_index = block.proposer_index,
+                          .parent_root = block.parent_root,
+                          .state_root = Bytes<32>{},
+                          .body_root = hash_tree_root(this->s, block.body)};
+}
+
+void Step::process_randao(const BeaconBlockBody &body) {
+    auto epoch = this->current_epoch();
+    auto proposer = this->proposer();
+    auto pubkey = this->validator(proposer).pubkey;
+    auto message = this->message(epoch, DOMAIN_RANDAO, epoch);
+    this->expect_signature(std::array<Pubkey, 1>{pubkey}, message, body.randao_reveal);
+    auto mix = this->randao_mix(epoch);
+    auto reveal = sha256(body.randao_reveal);
+    u64 i = 0;
+    while (i < 32) {
+        mix[i] ^= reveal[i];
+        i += 1;
+    }
+    auto place = static_cast<usize>(remainder(epoch, this->s.epochs_per_historical_vector));
+    this->state.randao_mixes.set(place, mix);
+}
+
+void Step::process_eth1_data(const Eth1Data &vote) {
+    this->state.eth1_data_votes.push_back(vote);
+    u64 count = 0;
+    {
+        for (const auto &other : this->state.eth1_data_votes) {
+            if (other == vote) {
+                count = saturating_add(count, 1);
+            }
+        }
+    }
+    auto slots = this->s.slots_per_epoch;
+    auto period = saturating_mul(this->s.epochs_per_eth1_voting_period, slots);
+    if (saturating_mul(count, 2) > period) {
+        this->state.eth1_data = vote;
+    }
+}
+
+u64 Step::expected_deposits() {
+    if (this->s.has(Fork::Fulu)) {
+        return 0;
+    }
+    auto limit = this->state.eth1_data.deposit_count;
+    if (this->s.has(Fork::Electra)) {
+        limit = min(limit, this->state.deposit_requests_start_index);
+    }
+    return min(saturating_sub(limit, this->state.eth1_deposit_index), this->s.max_deposits);
+}
+
+void Step::process_operations(const BeaconBlockBody &body, u64 parent_slot) {
+    ensure(static_cast<u64>(body.deposits.size()) == this->expected_deposits(),
+           "a block has the wrong number of deposits");
+    for (const auto &slashing : body.proposer_slashings) {
+        this->process_proposer_slashing(slashing);
+    }
+    for (const auto &slashing : body.attester_slashings) {
+        this->process_attester_slashing(slashing);
+    }
+    for (const auto &attestation : body.attestations) {
+        this->process_attestation(attestation, parent_slot);
+    }
+    for (const auto &deposit : body.deposits) {
+        this->process_deposit(deposit);
+    }
+    for (const auto &exit : body.voluntary_exits) {
+        this->process_voluntary_exit(exit);
+    }
+    for (const auto &change : body.bls_to_execution_changes) {
+        this->process_bls_to_execution_change(change);
+    }
+    for (const auto &attestation : body.payload_attestations) {
+        this->process_payload_attestation(attestation);
+    }
+    if (this->s.has(Fork::Electra) && !this->s.has(Fork::Gloas)) {
+        this->process_requests(body.execution_requests);
+    }
+}

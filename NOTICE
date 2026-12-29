@@ -1,0 +1,26 @@
+eth-cl-cpp
+Copyright (C) 2026 the eth-cl-rattle authors and eth-cl-cpp contributors
+GNU General Public License version 3 only. See LICENSE. No warranty.
+
+This is a modified, native C++20 port of parts of eth-cl-rattle.
+https://github.com/jiayaoqijia/eth-cl-rattle/tree/9cfb3096fac53da1ee45998c123de1309e279858
+https://github.com/jiayaoqijia/eth-cl-rattle/tree/32df904beb911d11afec18de716c78ba67abca05
+
+On 2026-12-29 the consensus rules, type layouts, presets and portions of
+the test dispatch were translated from crates/transition, crates/types and
+the associated tests, using mechanical translation followed by editing.
+Changes include the C++ container and error model, fork rules for the
+v1.7.3 fixtures, SSZ implementation, parallel hashing, signature validation,
+committee computation, checkpoint handling, API clients and test runners.
+This tree builds from the C++ sources directly. Proofs about the original
+implementation do not establish properties of this port.
+
+The consensus rules and test vectors are from ethereum/consensus-specs,
+v1.7.3 (CC0). See tools/references.tsv for inspected revisions. External
+source checkouts, vectors, state captures and build dependencies stay
+outside version control. Dependencies keep their own terms.
+
+supranational/blst v0.3.16 (Apache-2.0)
+OffchainLabs/hashtree v0.2.6 (MIT, Copyright 2021 Prysmatic Labs)
+nlohmann/json v3.11.3 (MIT, Copyright 2013-2023 Niels Lohmann)
+OpenSSL 3 (Apache-2.0) and libcurl (curl license) from the system

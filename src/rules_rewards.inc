@@ -1,0 +1,368 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// C++ port of eth-cl-rattle consensus rules. See NOTICE.
+Deltas Deltas::make(usize count) {
+    return Deltas{.rewards = std::vector<u64>(count), .penalties = std::vector<u64>(count)};
+}
+
+u64 Duty::reward(u64 share) const {
+    if (this->is_leaking) {
+        return 0;
+    }
+    return divide(multiply(share, this->participating), this->most);
+}
+
+u64 Duty::component_reward(u64 base) const {
+    if (this->is_leaking) {
+        return base;
+    }
+    return this->reward(base);
+}
+
+u64 Step::base_reward_per_increment() {
+    auto increment = this->s.effective_balance_increment;
+    auto whole = multiply(increment, this->s.base_reward_factor);
+    return divide(whole, this->active().root);
+}
+
+u64 Step::base_reward(u64 effective_balance) {
+    if (this->s.has(Fork::Altair)) {
+        auto increments = divide(effective_balance, this->s.effective_balance_increment);
+        return multiply(increments, this->base_reward_per_increment());
+    }
+    auto whole = multiply(effective_balance, this->s.base_reward_factor);
+    return (divide(whole, this->active().root) / BASE_REWARDS_PER_EPOCH);
+}
+
+bool Step::is_eligible(const Validator &validator) {
+    auto previous = this->previous_epoch();
+    return (is_active(validator, previous) ||
+            (validator.slashed && (saturating_add(previous, 1) < validator.withdrawable_epoch)));
+}
+
+Brief Step::brief() {
+    auto previous = this->previous_epoch();
+    auto current = this->current_epoch();
+    auto count = this->state.validators.size();
+    std::vector<u8> kinds;
+    kinds.reserve(count);
+    std::vector<u64> effective_balances;
+    effective_balances.reserve(count);
+    {
+        for (const auto &validator : this->state.validators) {
+            u64 kind = 0;
+            if (this->is_eligible(validator)) {
+                kind |= ELIGIBLE;
+            }
+            if (!validator.slashed) {
+                if (is_active(validator, previous)) {
+                    kind |= IN_PREVIOUS;
+                }
+                if (is_active(validator, current)) {
+                    kind |= IN_CURRENT;
+                }
+            }
+            kinds.push_back(kind);
+            effective_balances.push_back(validator.effective_balance);
+        }
+    }
+    return Brief{.kinds = std::move(kinds),
+                 .effective_balances = std::move(effective_balances),
+                 .previous = this->state.previous_epoch_participation.to_vec(),
+                 .current = this->state.current_epoch_participation.to_vec()};
+}
+
+bool Step::has_participated(const Brief &brief, usize i, u32 flag, bool in_previous) {
+    auto kind = (in_previous ? IN_PREVIOUS : IN_CURRENT);
+    const auto &participation = (in_previous ? brief.previous : brief.current);
+    return (((at(brief.kinds, i) & kind) != 0) && ((wrapping_shr(at(participation, i), flag) & 1) == 1));
+}
+
+u64 Step::participating_balance(const Brief &brief, u32 flag, bool in_previous) {
+    auto count = brief.kinds.size();
+    u64 balance = 0;
+    u64 i = 0;
+    while (i < count) {
+        if (this->has_participated(brief, i, flag, in_previous)) {
+            balance = saturating_add(balance, at(brief.effective_balances, i));
+        }
+        i += 1;
+    }
+    return this->at_least_one_increment(balance);
+}
+
+u64 Step::balance_of(std::span<const u8> members) {
+    u64 balance = 0;
+    auto rest = members;
+    {
+        for (const auto &validator : this->state.validators) {
+            if (rest.empty()) {
+                break;
+            }
+            auto is_member = rest[0];
+            rest = rest.subspan(1);
+            if (is_member) {
+                balance = saturating_add(balance, validator.effective_balance);
+            }
+        }
+    }
+    return this->at_least_one_increment(balance);
+}
+
+Attesters Step::attesters_of(u64 epoch) {
+    auto count = this->state.validators.size();
+    auto attesters = Attesters{.source = std::vector<u8>(count),
+                               .target = std::vector<u8>(count),
+                               .head = std::vector<u8>(count),
+                               .inclusion = std::vector<std::optional<std::pair<u64, u64>>>(count)};
+    auto is_current = (epoch == this->current_epoch());
+    auto length = (is_current ? this->state.current_epoch_attestations.size()
+                              : this->state.previous_epoch_attestations.size());
+    u64 i = 0;
+    while (i < length) {
+        auto attestation = (is_current ? this->state.current_epoch_attestations.at(i)
+                                       : this->state.previous_epoch_attestations.at(i));
+        i += 1;
+        auto data = attestation.data;
+        auto has_target = (data.target.root == this->block_root(epoch));
+        auto has_head = has_target && data.slot < state.slot &&
+                        state.slot - data.slot <= s.slots_per_historical_root &&
+                        block_root_at(data.slot) == data.beacon_block_root;
+        auto committee = this->committee(data.slot, data.index);
+        u64 k = 0;
+        while (k < committee.size()) {
+            auto member = static_cast<usize>(committee[k]);
+            auto has_attested = attestation.aggregation_bits.get(k);
+            k += 1;
+            if (!has_attested || this->state.validators.at(member).slashed) {
+                continue;
+            }
+            mark(attesters.source, member, true);
+            mark(attesters.target, member, has_target);
+            mark(attesters.head, member, has_head);
+            if (!attesters.inclusion[member].has_value() ||
+                (attestation.inclusion_delay < attesters.inclusion[member].value().first)) {
+                attesters.inclusion[member] =
+                    std::pair{attestation.inclusion_delay, attestation.proposer_index};
+            }
+        }
+    }
+    return attesters;
+}
+
+Duty Step::component(std::span<const u8> attesters) {
+    auto increment = this->s.effective_balance_increment;
+    return Duty{.weight = 1,
+                .participating = divide(this->balance_of(attesters), increment),
+                .most = divide(this->active().balance, increment),
+                .is_leaking = this->is_leaking()};
+}
+
+Deltas Step::component_deltas(std::span<const u8> attesters) {
+    auto count = this->state.validators.size();
+    auto deltas = Deltas::make(count);
+    auto duty = this->component(attesters);
+    u64 i = 0;
+    while (i < count) {
+        const auto &validator = this->state.validators.at(i);
+        if (this->is_eligible(validator)) {
+            auto reward = this->base_reward(validator.effective_balance);
+            if (!at(attesters, i)) {
+                put(deltas.penalties, i, reward);
+            } else {
+                put(deltas.rewards, i, duty.component_reward(reward));
+            }
+        }
+        i += 1;
+    }
+    return deltas;
+}
+
+Deltas Step::inclusion_deltas(const Attesters &attesters, bool with_proposers) {
+    auto count = this->state.validators.size();
+    auto deltas = Deltas::make(count);
+    u64 i = 0;
+    while (i < count) {
+        if (auto opt = at(attesters.inclusion, i); opt.has_value()) {
+            auto pair = *opt;
+            auto [delay, proposer] = pair;
+            auto balance = this->state.validators.at(i).effective_balance;
+            auto reward = this->base_reward(balance);
+            auto proposer_part = divide(reward, this->s.proposer_reward_quotient);
+            if (with_proposers) {
+                this->place(proposer);
+                auto sum = add(at(deltas.rewards, proposer), proposer_part);
+                put(deltas.rewards, proposer, sum);
+            }
+            auto own_part = (saturating_sub(reward, proposer_part) / max(delay, 1));
+            auto sum = add(at(deltas.rewards, i), own_part);
+            put(deltas.rewards, i, sum);
+        }
+        i += 1;
+    }
+    return deltas;
+}
+
+Deltas Step::leak_deltas(const Attesters &attesters) {
+    auto count = this->state.validators.size();
+    auto deltas = Deltas::make(count);
+    if (!this->is_leaking()) {
+        return deltas;
+    }
+    auto delay = this->finality_delay();
+    u64 i = 0;
+    while (i < count) {
+        const auto &validator = this->state.validators.at(i);
+        auto balance = validator.effective_balance;
+        if (this->is_eligible(validator)) {
+            auto reward = this->base_reward(balance);
+            auto proposer_part = divide(reward, this->s.proposer_reward_quotient);
+            auto penalty = subtract(multiply(BASE_REWARDS_PER_EPOCH, reward), proposer_part);
+            if (!at(attesters.target, i)) {
+                auto more = scale(balance, delay, this->s.inactivity_penalty_quotient);
+                penalty = add(penalty, more);
+            }
+            put(deltas.penalties, i, penalty);
+        }
+        i += 1;
+    }
+    return deltas;
+}
+
+Duty Step::duty(const Brief &brief, u32 flag) {
+    auto increment = this->s.effective_balance_increment;
+    auto active = divide(this->active().balance, increment);
+    return Duty{.weight = at(FLAG_WEIGHTS, static_cast<usize>(flag)),
+                .participating = divide(this->participating_balance(brief, flag, true), increment),
+                .most = multiply(active, WEIGHT_DENOMINATOR),
+                .is_leaking = this->is_leaking()};
+}
+
+Deltas Step::flag_deltas(const Brief &brief, u32 flag) {
+    auto count = brief.kinds.size();
+    auto deltas = Deltas::make(count);
+    auto duty = this->duty(brief, flag);
+    std::optional<std::pair<u64, u64>> last = std::nullopt;
+    u64 i = 0;
+    while (i < count) {
+        if ((at(brief.kinds, i) & ELIGIBLE) != 0) {
+            auto balance = at(brief.effective_balances, i);
+            auto share = ((last.has_value() && (last.value().first == balance))
+                              ? last.value().second
+                              : multiply(this->base_reward(balance), duty.weight));
+            last = std::pair{balance, share};
+            if (this->has_participated(brief, i, flag, true)) {
+                put(deltas.rewards, i, duty.reward(share));
+            } else if (static_cast<usize>(flag) != TIMELY_HEAD) {
+                put(deltas.penalties, i, share / WEIGHT_DENOMINATOR);
+            }
+        }
+        i += 1;
+    }
+    return deltas;
+}
+
+Deltas Step::inactivity_deltas(const Brief &brief) {
+    auto count = brief.kinds.size();
+    auto deltas = Deltas::make(count);
+    auto quotient = (this->s.has(Fork::Bellatrix) ? this->s.inactivity_penalty_quotient_bellatrix
+                                                  : this->s.inactivity_penalty_quotient_altair);
+    auto denominator = multiply(this->s.inactivity_score_bias, quotient);
+    u64 i = 0;
+    while (i < count) {
+        if (((at(brief.kinds, i) & ELIGIBLE) != 0) &&
+            !this->has_participated(brief, i, static_cast<u32>(TIMELY_TARGET), true)) {
+            auto score = this->state.inactivity_scores.at(i);
+            auto balance = at(brief.effective_balances, i);
+            auto penalty = scale(balance, score, denominator);
+            put(deltas.penalties, i, penalty);
+        }
+        i += 1;
+    }
+    return deltas;
+}
+
+std::vector<Deltas> Step::reward_parts() {
+    auto brief = this->brief();
+    return this->reward_parts_of(brief);
+}
+
+std::vector<Deltas> Step::reward_parts_of(const Brief &brief) {
+    if (this->s.has(Fork::Altair)) {
+        return {this->flag_deltas(brief, 0), this->flag_deltas(brief, 1), this->flag_deltas(brief, 2),
+                this->inactivity_deltas(brief)};
+    }
+    auto attesters = this->attesters_of(this->previous_epoch());
+    return this->component_parts(attesters, true);
+}
+
+std::vector<Deltas> Step::component_parts(const Attesters &attesters, bool with_proposers) {
+    return {this->component_deltas(attesters.source), this->component_deltas(attesters.target),
+            this->component_deltas(attesters.head), this->inclusion_deltas(attesters, with_proposers),
+            this->leak_deltas(attesters)};
+}
+
+void Step::process_rewards_and_penalties() {
+    auto brief = this->brief();
+    this->reward(brief);
+}
+
+void Step::reward(const Brief &brief) {
+    if (this->current_epoch() == GENESIS_EPOCH) {
+        return;
+    }
+    auto parts = this->reward_parts_of(brief);
+    auto adds_up_first = !this->s.has(Fork::Altair);
+    auto count = this->state.validators.size();
+    if (this->state.balances.size() != count) {
+        throw Invalid("short list");
+    }
+    std::vector<u64> balances;
+    balances.reserve(count);
+    u64 i = 0;
+    {
+        for (const auto &old : this->state.balances) {
+            auto balance = old;
+            u64 penalty = 0;
+            for (const auto &part : parts) {
+                balance = add(balance, at(part.rewards, i));
+                if (adds_up_first) {
+                    penalty = add(penalty, at(part.penalties, i));
+                } else {
+                    balance = saturating_sub(balance, at(part.penalties, i));
+                }
+            }
+            balances.push_back(saturating_sub(balance, penalty));
+            i = saturating_add(i, 1);
+        }
+    }
+    this->state.balances.replace(std::move(balances));
+}
+
+void Step::process_inactivity_updates() {
+    auto brief = this->brief();
+    this->update_inactivity(brief);
+}
+
+void Step::update_inactivity(const Brief &brief) {
+    if (this->current_epoch() == GENESIS_EPOCH) {
+        return;
+    }
+    auto is_leaking = this->is_leaking();
+    auto count = brief.kinds.size();
+    u64 i = 0;
+    while (i < count) {
+        if ((at(brief.kinds, i) & ELIGIBLE) != 0) {
+            auto old = this->state.inactivity_scores.at(i);
+            auto score = (this->has_participated(brief, i, static_cast<u32>(TIMELY_TARGET), true)
+                              ? saturating_sub(old, 1)
+                              : add(old, this->s.inactivity_score_bias));
+            if (!is_leaking) {
+                score = saturating_sub(score, this->s.inactivity_score_recovery_rate);
+            }
+            if (score != old) {
+                this->state.inactivity_scores.set(i, score);
+            }
+        }
+        i += 1;
+    }
+}

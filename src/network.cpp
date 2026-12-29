@@ -1,0 +1,254 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "cl/node.hpp"
+#include <curl/curl.h>
+#include <openssl/evp.h>
+#include <openssl/hmac.h>
+#include <json.hpp>
+#include <charconv>
+#include <chrono>
+#include <ctime>
+#include <iostream>
+#include <memory>
+#include <thread>
+
+namespace cl {
+namespace {
+using Json = nlohmann::json;
+struct Response {
+    Buffer bytes;
+    static size_t write(char *data, size_t size, size_t n, void *context) noexcept {
+        auto &dst = static_cast<Response *>(context)->bytes;
+        constexpr usize limit = 64 * 1024 * 1024;
+        if (!size || n > (limit - dst.size()) / size)
+            return 0;
+        try {
+            dst.insert(dst.end(), data, data + size * n);
+            return size * n;
+        } catch (...) {
+            return 0;
+        }
+    }
+};
+class Http {
+    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> handle{curl_easy_init(), curl_easy_cleanup};
+
+  public:
+    Buffer request(const std::string &url, bool binary = false, const std::string &body = {},
+                   const std::string &auth = {}) {
+        ensure(url.starts_with("http://") || url.starts_with("https://"), "expected HTTP(S) endpoint");
+        auto h = handle.get();
+        ensure(h, "curl initialization failed");
+        curl_easy_reset(h);
+        Response result;
+        curl_slist *raw = nullptr;
+        auto add_header = [&](const char *str) {
+            auto next = curl_slist_append(raw, str);
+            if (!next) {
+                curl_slist_free_all(raw);
+                throw std::bad_alloc();
+            }
+            raw = next;
+        };
+        add_header(binary ? "Accept: application/octet-stream" : "Accept: application/json");
+        if (!auth.empty())
+            add_header(auth.c_str());
+        if (!body.empty())
+            add_header("Content-Type: application/json");
+        std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(raw, curl_slist_free_all);
+        auto set = [&](CURLoption opt, auto value) {
+            ensure(curl_easy_setopt(h, opt, value) == CURLE_OK, "curl option failed");
+        };
+        set(CURLOPT_URL, url.c_str());
+        set(CURLOPT_HTTPHEADER, headers.get());
+        set(CURLOPT_WRITEFUNCTION, &Response::write);
+        set(CURLOPT_WRITEDATA, &result);
+        set(CURLOPT_CONNECTTIMEOUT, 10L);
+        set(CURLOPT_TIMEOUT, 45L);
+        set(CURLOPT_NOSIGNAL, 1L);
+        if (!body.empty()) {
+            set(CURLOPT_POSTFIELDS, body.c_str());
+            set(CURLOPT_POSTFIELDSIZE, long(body.size()));
+        }
+        auto status = curl_easy_perform(h);
+        if (status != CURLE_OK)
+            throw std::runtime_error(curl_easy_strerror(status));
+        long code = 0;
+        curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &code);
+        if (code == 404 && binary)
+            return {};
+        if (code != 200)
+            throw std::runtime_error("HTTP " + std::to_string(code));
+        ensure(!result.bytes.empty(), "empty response");
+        return std::move(result.bytes);
+    }
+};
+std::string b64url(View input) {
+    std::string s(4 * ceil_div(input.size(), 3) + 1, '\0');
+    int n =
+        EVP_EncodeBlock(reinterpret_cast<unsigned char *>(s.data()), input.data(), int(input.size()));
+    ensure(n >= 0, "JWT encoding failed");
+    s.resize(n);
+    while (!s.empty() && s.back() == '=')
+        s.pop_back();
+    std::replace(s.begin(), s.end(), '+', '-');
+    std::replace(s.begin(), s.end(), '/', '_');
+    return s;
+}
+std::string authorization(View secret) {
+    auto claims = Json{{"iat", std::time(nullptr)}}.dump();
+    std::string msg = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9." +
+                      b64url({reinterpret_cast<const u8 *>(claims.data()), claims.size()});
+    Root mac;
+    unsigned size = 0;
+    ensure(HMAC(EVP_sha256(), secret.data(), int(secret.size()),
+                reinterpret_cast<const u8 *>(msg.data()), msg.size(), mac.data(), &size) &&
+               size == 32,
+           "JWT signing failed");
+    return "Authorization: Bearer " + msg + "." + b64url(mac);
+}
+std::string quantity(u64 value) {
+    char bytes[16];
+    auto last = std::to_chars(bytes, bytes + 16, value, 16);
+    return "0x" + std::string(bytes, last.ptr);
+}
+std::string big_quantity(Root value) {
+    std::reverse(value.begin(), value.end());
+    auto bytes = hex(value);
+    auto first = bytes.find_first_not_of('0', 2);
+    return first == bytes.npos ? "0x0" : "0x" + bytes.substr(first);
+}
+Json payload_json(const Spec &s, const ExecutionPayload &p) {
+    Json data{
+        {"parentHash", hex(p.parent_hash)},        {"feeRecipient", hex(p.fee_recipient)},
+        {"stateRoot", hex(p.state_root)},          {"receiptsRoot", hex(p.receipts_root)},
+        {"logsBloom", hex(p.logs_bloom)},          {"prevRandao", hex(p.prev_randao)},
+        {"blockNumber", quantity(p.block_number)}, {"gasLimit", quantity(p.gas_limit)},
+        {"gasUsed", quantity(p.gas_used)},         {"timestamp", quantity(p.timestamp)},
+        {"extraData", hex(p.extra_data.items())},  {"baseFeePerGas", big_quantity(p.base_fee_per_gas)},
+        {"blockHash", hex(p.block_hash)},          {"transactions", Json::array()}};
+    for (const auto &tx : p.transactions)
+        data["transactions"].push_back(hex(tx.items()));
+    if (s.has(Fork::Capella)) {
+        auto &out = data["withdrawals"] = Json::array();
+        for (auto &w : p.withdrawals)
+            out.push_back({{"index", quantity(w.index)},
+                           {"validatorIndex", quantity(w.validator_index)},
+                           {"address", hex(w.address)},
+                           {"amount", quantity(w.amount)}});
+    }
+    if (s.has(Fork::Deneb)) {
+        data["blobGasUsed"] = quantity(p.blob_gas_used);
+        data["excessBlobGas"] = quantity(p.excess_blob_gas);
+    }
+    if (s.has(Fork::Gloas)) {
+        data["blockAccessList"] = hex(p.block_access_list.items());
+        data["slotNumber"] = quantity(p.slot_number);
+    }
+    return data;
+}
+Json request_params(const Spec &s, const NewPayloadRequest &req) {
+    Json params = Json::array({payload_json(s, req.execution_payload)});
+    if (s.has(Fork::Deneb)) {
+        auto hashes = Json::array();
+        for (auto &hash : req.versioned_hashes)
+            hashes.push_back(hex(hash));
+        params.push_back(std::move(hashes));
+        params.push_back(hex(req.parent_beacon_block_root));
+    }
+    if (s.has(Fork::Electra)) {
+        auto out = Json::array();
+        auto put = [&](u8 kind, const auto &list) {
+            if (!list.empty()) {
+                Buffer b{kind};
+                append(b, encode(s, list));
+                out.push_back(hex(b));
+            }
+        };
+        const auto &r = req.execution_requests;
+        put(0, r.deposits);
+        put(1, r.withdrawals);
+        put(2, r.consolidations);
+        put(3, r.builder_deposits);
+        put(4, r.builder_exits);
+        put(5, r.validator_pq_registrations);
+        put(6, r.builder_pq_registrations);
+        params.push_back(std::move(out));
+    }
+    return params;
+}
+} // namespace
+Execution engine_client(const Options &opts) {
+    auto input = text(opts.secret);
+    while (!input.empty() && std::isspace(static_cast<unsigned char>(input.back())))
+        input.pop_back();
+    auto secret = unhex(input);
+    ensure(secret.size() == 32, "expected 32-byte Engine API secret");
+    return [http = std::make_shared<Http>(), url = opts.engine, secret = std::move(secret),
+            id = u64(0)](const Spec &s, const NewPayloadRequest &req) mutable {
+        int v = s.has(Fork::Gloas)     ? 5
+                : s.has(Fork::Electra) ? 4
+                : s.has(Fork::Deneb)   ? 3
+                : s.has(Fork::Capella) ? 2
+                                       : 1;
+        auto body = Json{{"id", ++id},
+                         {"jsonrpc", "2.0"},
+                         {"method", "engine_newPayloadV" + std::to_string(v)},
+                         {"params", request_params(s, req)}}
+                        .dump();
+        auto reply = Json::parse(http->request(url, false, body, authorization(secret)));
+        ensure(!reply.contains("error") && reply.at("jsonrpc") == "2.0" && reply.at("id") == id,
+               "unexpected Engine API response");
+        const auto &status = reply.at("result");
+        ensure(status.at("status") == "VALID", "execution engine did not return VALID");
+        ensure(status.at("latestValidHash") == hex(req.execution_payload.block_hash),
+               "engine hash mismatch");
+    };
+}
+void follow(Chain &chain, const Options &opts) {
+    auto http = std::make_shared<Http>();
+    std::string url = opts.source;
+    while (!url.empty() && url.back() == '/')
+        url.pop_back();
+    chain.fetch = [http, url](u64, const Root &root) {
+        auto b = http->request(url + "/eth/v1/beacon/execution_payload_envelopes/" + hex(root), true);
+        ensure(!b.empty(), "finalized payload unavailable");
+        return b;
+    };
+    std::optional<u64> saved;
+    do {
+        const auto response = Json::parse(http->request(url + "/eth/v1/beacon/headers/finalized"));
+        const auto &target = response.at("data");
+        ensure(target.at("canonical").get<bool>(), "noncanonical target");
+        auto slot = target.at("header").at("message").at("slot").get<std::string>();
+        u64 end = 0;
+        auto parsed = std::from_chars(slot.data(), slot.data() + slot.size(), end);
+        ensure(parsed.ec == std::errc{} && parsed.ptr == slot.data() + slot.size(),
+               "invalid finalized slot");
+        const auto &state = chain.step.state;
+        if (end >= state.slot) {
+            u64 previous = state.slot;
+            // A 404 may be a skipped slot. The next block must still link to
+            // our last verified header. No intermediate state is published.
+            while (previous < end) {
+                ++previous;
+                ensure(previous - state.slot <= opts.max_gap, "gap exceeds limit");
+                auto raw =
+                    http->request(url + "/eth/v2/beacon/blocks/" + std::to_string(previous), true);
+                if (!raw.empty())
+                    chain.apply(raw, previous);
+            }
+            ensure(state.slot == end && target.at("root").get<std::string>() == hex(chain.head),
+                   "finalized target mismatch");
+            chain.finish();
+            if (saved != end) {
+                chain.persist();
+                saved = end;
+                std::cout << "source_finalized " << end << " " << hex(chain.head) << std::endl;
+            }
+        } else
+            ensure(opts.watch, "source is behind the checkpoint");
+        if (opts.watch)
+            std::this_thread::sleep_for(std::chrono::seconds(12));
+    } while (opts.watch);
+}
+} // namespace cl

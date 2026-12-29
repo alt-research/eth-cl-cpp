@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "cl/node.hpp"
+#include <chrono>
+#include <iostream>
+#include <charconv>
+using namespace cl;
+static void usage() {
+    std::cout << R"(beacon state [options] STATE
+beacon blocks [options] STATE BLOCK [BLOCK ...]
+beacon slots [options] STATE TARGET_SLOT
+beacon follow [options] STATE --source URL [--watch]
+  --config FILE         network config.yaml (default mainnet)
+  --state-root HASH     require a specific starting state root
+  --threads N           cryptography and state hashing workers
+  --max-gap N           maximum slots per advance (default 8192)
+  --payload-dir DIR     verify signed Gloas envelopes DIR/SLOT.ssz
+  --execution-endpoint URL --execution-jwt-secret FILE
+  --out FILE            atomically save the verified SSZ state
+  --quiet               omit per-block output
+)";
+}
+static u64 decimal(std::string_view arg) {
+    u64 n;
+    auto parsed = std::from_chars(arg.data(), arg.data() + arg.size(), n);
+    ensure(parsed.ec == std::errc{} && parsed.ptr == arg.data() + arg.size(),
+           "invalid numeric argument");
+    return n;
+}
+int main(int argc, char *argv[]) {
+    std::string where;
+    try {
+        if (argc < 2) {
+            usage();
+            return 2;
+        }
+        std::string mode = argv[1];
+        if (mode == "--help") {
+            usage();
+            return 0;
+        }
+        if (mode == "--version") {
+            std::cout << "eth-cl-cpp 0.1.0\n";
+            return 0;
+        }
+        Options opts;
+        fs::path config;
+        std::vector<std::string> files;
+        std::optional<Root> expected;
+        for (int i = 2; i < argc; ++i) {
+            std::string flag = argv[i];
+            auto value = [&]() {
+                ensure(++i < argc, "missing option value");
+                return std::string(argv[i]);
+            };
+            if (flag == "--config")
+                config = value();
+            else if (flag == "--threads") {
+                auto n = decimal(value());
+                ensure(n <= 256, "too many threads");
+                set_threads(unsigned(n));
+            } else if (flag == "--state-root") {
+                auto b = unhex(value());
+                ensure(b.size() == 32, "invalid state root");
+                expected = chunk(b);
+            } else if (flag == "--max-gap")
+                opts.max_gap = decimal(value());
+            else if (flag == "--out")
+                opts.output = value();
+            else if (flag == "--payload-dir")
+                opts.envelopes = value();
+            else if (flag == "--source")
+                opts.source = value();
+            else if (flag == "--watch")
+                opts.watch = true;
+            else if (flag == "--execution-endpoint")
+                opts.engine = value();
+            else if (flag == "--execution-jwt-secret")
+                opts.secret = value();
+            else if (flag == "--quiet")
+                opts.quiet = true;
+            else if (flag.starts_with("-"))
+                throw Invalid("unknown option");
+            else
+                files.push_back(flag);
+        }
+        ensure((mode == "state" && files.size() == 1) || (mode == "slots" && files.size() == 2) ||
+                   (mode == "blocks" && files.size() > 1) || (mode == "follow" && files.size() == 1),
+               "see beacon --help for usage");
+        ensure((mode == "follow") == !opts.source.empty() && (!opts.watch || mode == "follow"),
+               "invalid source or watch option");
+        ensure(opts.engine.empty() == opts.secret.empty(), "supply both engine URL and JWT secret");
+        ensure((mode == "blocks" || mode == "follow") || (opts.envelopes.empty() && opts.engine.empty()),
+               "execution options require blocks or follow");
+        ensure(opts.envelopes.empty() || mode == "blocks", "follow uses the remote envelope endpoint");
+        ensure(opts.output.extension() != ".ssz_snappy", "output is uncompressed SSZ");
+        bool small = !config.empty() && minimal_preset(config);
+        Spec s(small);
+        if (!config.empty())
+            configure(s, config);
+        where = files[0];
+        auto start = std::chrono::steady_clock::now();
+        auto state = load_state(s, read_file(where));
+        Chain chain(s, state, opts);
+        if (expected)
+            ensure(chain.root == *expected, "trusted state root mismatch");
+        auto loaded = std::chrono::steady_clock::now();
+#ifdef CL_NETWORK
+        if (!opts.engine.empty())
+            chain.execute = engine_client(opts);
+        if (mode == "follow")
+            follow(chain, opts);
+#else
+        ensure(mode != "follow" && opts.engine.empty(), "build with networking enabled");
+#endif
+        if (mode == "blocks") {
+            for (usize i = 1; i < files.size(); ++i) {
+                where = files[i];
+                chain.apply(read_file(where));
+            }
+        }
+        if (mode == "slots") {
+            auto target = decimal(files[1]);
+            ensure(target > state.slot && target - state.slot <= opts.max_gap,
+                   "target outside slot range");
+            chain.step.process_slots(target);
+            chain.root = chain.step.state_root();
+            chain.head = latest_root(chain.step.s, state, chain.root);
+        }
+        chain.finish();
+        if (mode != "follow")
+            chain.persist();
+        auto elapsed = [](auto a, auto b) { return std::chrono::duration<double>(b - a).count(); };
+        std::cout << "slot " << state.slot << " fork " << names[usize(chain.step.s.fork)]
+                  << " validators " << state.validators.size() << "\nstate_root " << hex(chain.root)
+                  << "\nblock_root " << hex(chain.head) << "\nfinalized_epoch "
+                  << state.finalized_checkpoint.epoch << " finalized_root "
+                  << hex(state.finalized_checkpoint.root) << "\nblocks " << chain.blocks << " envelopes "
+                  << chain.verified_envelopes << " engine " << (chain.execute ? "enabled" : "unchecked")
+                  << "\nload_s " << elapsed(start, loaded) << " process_s "
+                  << elapsed(loaded, std::chrono::steady_clock::now()) << "\n";
+        return 0;
+    } catch (const std::exception &error) {
+        std::cerr << "beacon " << where << ": " << error.what() << "\n";
+        return 1;
+    }
+}

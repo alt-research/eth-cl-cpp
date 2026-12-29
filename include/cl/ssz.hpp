@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include "hash.hpp"
+#include "shape.hpp"
+#include <utility>
+namespace cl {
+constexpr usize dynamic = SIZE_MAX;
+inline u32 offset_at(View v, usize pos) {
+    ensure(pos <= v.size() && 4 <= v.size() - pos, "truncated SSZ offset");
+    u32 x;
+    std::memcpy(&x, v.data() + pos, 4);
+    return x;
+}
+inline void offset_to(Buffer &b, usize pos, usize n) {
+    ensure(n <= UINT32_MAX, "SSZ object too large");
+    auto x = u32(n);
+    std::memcpy(b.data() + pos, &x, 4);
+}
+inline void append(Buffer &b, View v) {
+    if (!v.empty())
+        b.insert(b.end(), v.begin(), v.end());
+}
+struct Gaps {
+    void gap() {}
+};
+template <class T> struct Codec;
+template <class T> Root hash_tree_root(const Spec &s, const T &x) {
+    return Codec<T>::root(s, x);
+}
+template <class T> T decode(const Spec &s, View b) {
+    ensure(b.size() <= UINT32_MAX, "oversize SSZ input");
+    T value{};
+    Codec<T>::read(s, b, value);
+    return value;
+}
+template <class T> Buffer encode(const Spec &s, const T &value) {
+    Buffer b;
+    Codec<T>::write(s, b, value);
+    return b;
+}
+template <class T> T zero(const Spec &s) {
+    T v{};
+    Codec<T>::init(s, v);
+    return v;
+}
+template <class T> struct Plain {
+    static void init(const Spec &, T &) {}
+    static constexpr usize fixed(const Spec &) { return sizeof(T); }
+    static void read(const Spec &, View b, T &x) {
+        ensure(b.size() == sizeof(T), "wrong SSZ field size");
+        if constexpr (std::is_same_v<T, bool>)
+            ensure(b[0] <= 1, "noncanonical SSZ boolean");
+        std::memcpy(&x, b.data(), sizeof(T));
+    }
+    static void write(const Spec &, Buffer &b, const T &x) {
+        append(b, {reinterpret_cast<const u8 *>(&x), sizeof(T)});
+    }
+    static Root root(const Spec &, const T &x) {
+        View v{reinterpret_cast<const u8 *>(&x), sizeof(T)};
+        if constexpr (sizeof(T) <= 32)
+            return chunk(v);
+        else
+            return bytes_root(v, sizeof(T));
+    }
+};
+template <> struct Codec<bool> : Plain<bool> {};
+template <> struct Codec<u64> : Plain<u64> {};
+template <> struct Codec<u8> : Plain<u8> {};
+template <> struct Codec<u16> : Plain<u16> {};
+template <> struct Codec<u32> : Plain<u32> {};
+template <usize N> struct Codec<Bytes<N>> : Plain<Bytes<N>> {};
+template <Shape S> struct Bits {
+    Buffer bytes;
+    usize length = 0;
+    bool operator==(const Bits &) const = default;
+    static Bits zeros(usize n) { return {Buffer(ceil_div(n, 8)), n}; }
+    usize size() const { return length; }
+    bool get(usize i) const { return i < length && ((bytes[i / 8] >> (i % 8)) & 1); }
+    void set(usize i, bool bit) {
+        ensure(i < length, "bit index out of range");
+        set_bit(bytes, i, bit);
+    }
+    usize count() const {
+        usize n = 0;
+        for (auto b : bytes)
+            n += std::popcount(b);
+        return n;
+    }
+    View as_bytes() const { return bytes; }
+};
+template <Shape S> struct Codec<Bits<S>> {
+    using T = Bits<S>;
+    static void init(const Spec &s, T &x) {
+        auto b = bounds(S, s);
+        if (b.fixed)
+            x = T::zeros(b.limit);
+    }
+    static usize fixed(const Spec &s) {
+        auto b = bounds(S, s);
+        return b.fixed ? ceil_div(b.limit, 8) : dynamic;
+    }
+    static void read(const Spec &s, View data, T &x) {
+        auto b = bounds(S, s);
+        usize n = b.limit;
+        if (b.fixed) {
+            ensure(data.size() == ceil_div(n, 8), "wrong bitvector length");
+            if (n % 8)
+                ensure(!(data.back() >> (n % 8)), "nonzero bitvector padding");
+        } else {
+            ensure(!data.empty() && data.back(), "bitlist missing delimiter");
+            n = (data.size() - 1) * 8 + std::bit_width(data.back()) - 1;
+            b.check(n);
+        }
+        x.length = n;
+        x.bytes.assign(data.begin(), data.begin() + ceil_div(n, 8));
+        if (!b.fixed && n % 8)
+            x.bytes.back() ^= u8(1u << (n % 8));
+    }
+    static void write(const Spec &s, Buffer &data, const T &x) {
+        auto b = bounds(S, s);
+        b.check(x.length);
+        append(data, x.bytes);
+        if (!b.fixed) {
+            if (!(x.length % 8))
+                data.push_back(1);
+            else
+                data.back() |= u8(1u << (x.length % 8));
+        }
+    }
+    static Root root(const Spec &s, const T &x) {
+        auto b = bounds(S, s);
+        b.check(x.length);
+        auto r = bytes_root(x.bytes, ceil_div(b.limit, 8), b.progressive);
+        return b.fixed ? r : pair_hash(r, number_chunk(x.length));
+    }
+};
+template <class T, Shape S, bool Track> class Sequence {
+    friend struct Codec<Sequence>;
+    std::vector<T> data_;
+    struct Empty {};
+    [[no_unique_address]] mutable std::conditional_t<Track, Pages, Empty> pages_;
+    static constexpr bool basic = std::is_same_v<T, u64> || std::is_same_v<T, u8>;
+    void touch(usize i) {
+        if constexpr (Track)
+            pages_.touch(basic ? i * sizeof(T) / 32 : i);
+    }
+
+  public:
+    Sequence() = default;
+    Sequence(std::vector<T> v) : data_(std::move(v)) {}
+    bool operator==(const Sequence &x) const { return data_ == x.data_; }
+    usize size() const { return data_.size(); }
+    bool empty() const { return data_.empty(); }
+    const T &at(usize i) const {
+        ensure(i < size(), "sequence index out of range");
+        return data_[i];
+    }
+    const T &operator[](usize i) const { return at(i); }
+    const auto &items() const { return data_; }
+    std::vector<T> to_vec() const { return data_; }
+    auto begin() const { return data_.begin(); }
+    auto end() const { return data_.end(); }
+    const T *data() const { return data_.data(); }
+    T &edit(usize i) {
+        ensure(i < size(), "sequence edit out of range");
+        touch(i);
+        return data_[i];
+    }
+    void set(usize i, const T &val) { edit(i) = val; }
+    void push_back(T v) {
+        touch(size());
+        data_.push_back(std::move(v));
+    }
+    T pop() {
+        ensure(!empty(), "pop from empty list");
+        touch(size() - 1);
+        T t = std::move(data_.back());
+        data_.pop_back();
+        return t;
+    }
+    void replace(std::vector<T> v) {
+        if constexpr (Track)
+            pages_.reset();
+        data_ = std::move(v);
+    }
+};
+template <class T, Shape S> using Seq = Sequence<T, S, false>;
+template <class T, Shape S> using Tracked = Sequence<T, S, true>;
+
+template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
+    using L = Sequence<T, S, Track>;
+    static void init(const Spec &s, L &x) {
+        auto b = bounds(S, s);
+        if (b.fixed)
+            x.data_.assign(b.limit, zero<T>(s));
+    }
+    static usize fixed(const Spec &s) {
+        auto b = bounds(S, s);
+        if (!b.fixed)
+            return dynamic;
+        usize k = Codec<T>::fixed(s);
+        return k == dynamic ? dynamic : k * b.limit;
+    }
+    static void read(const Spec &s, View data, L &x) {
+        auto b = bounds(S, s);
+        usize k = Codec<T>::fixed(s), n = 0;
+        if (k == dynamic) {
+            if (!data.empty()) {
+                auto first = offset_at(data, 0);
+                ensure(first >= 4 && first % 4 == 0 && first <= data.size(), "bad SSZ list head");
+                n = first / 4;
+            }
+        } else {
+            ensure(k && data.size() % k == 0, "truncated SSZ element");
+            n = data.size() / k;
+        }
+        b.check(n);
+        x.data_.resize(n);
+        if constexpr (L::basic || std::is_same_v<T, Root> || std::is_same_v<T, Pubkey>) {
+            if (n)
+                std::memcpy(x.data_.data(), data.data(), data.size());
+        } else {
+            usize pos = 4 * n;
+            for (usize i = 0; i < n; ++i) {
+                View part;
+                if (k == dynamic) {
+                    usize end = i + 1 == n ? data.size() : offset_at(data, 4 * (i + 1));
+                    ensure(pos <= end && end <= data.size(), "bad SSZ list offsets");
+                    part = data.subspan(pos, end - pos);
+                    pos = end;
+                } else
+                    part = data.subspan(i * k, k);
+                Codec<T>::read(s, part, x.data_[i]);
+            }
+        }
+    }
+    static void write(const Spec &s, Buffer &out, const L &x) {
+        bounds(S, s).check(x.size());
+        if constexpr (L::basic || std::is_same_v<T, Root> || std::is_same_v<T, Pubkey>) {
+            append(out, {reinterpret_cast<const u8 *>(x.data()), sizeof(T) * x.size()});
+        } else {
+            usize k = Codec<T>::fixed(s), start = out.size();
+            if (k == dynamic)
+                out.resize(start + 4 * x.size());
+            else if (out.capacity() < out.size() + k * x.size())
+                out.reserve(out.size() + k * x.size());
+            for (usize i = 0; i < x.size(); ++i) {
+                if (k == dynamic)
+                    offset_to(out, start + i * 4, out.size() - start);
+                Codec<T>::write(s, out, x.data_[i]);
+            }
+        }
+    }
+    static Root root(const Spec &s, const L &x) {
+        auto b = bounds(S, s);
+        b.check(x.size());
+        constexpr usize pack = L::basic ? 32 / sizeof(T) : 1;
+        usize n = ceil_div(x.size(), pack);
+        auto leaf = [&](usize i) -> Root {
+            if constexpr (L::basic) {
+                usize off = i * 32, bytes = x.size() * sizeof(T);
+                return chunk(
+                    {reinterpret_cast<const u8 *>(x.data()) + off, std::min<usize>(32, bytes - off)});
+            } else
+                return hash_tree_root(s, x.data_[i]);
+        };
+        Root r;
+        if constexpr (Track) {
+            auto batch = [&](Page &page, usize first, usize len) {
+                if constexpr (std::is_same_v<T, Validator>) {
+                    validator_leaves({x.data() + first, len}, page);
+                } else if constexpr (L::basic || std::is_same_v<T, Root>) {
+                    page[len - 1] = {};
+                    std::memcpy(page.data(), reinterpret_cast<const u8 *>(x.data()) + first * 32,
+                                std::min<usize>(len * 32, x.size() * sizeof(T) - first * 32));
+                } else
+                    for (usize j = 0; j < len; ++j)
+                        page[j] = leaf(first + j);
+            };
+            r = x.pages_.root(s, n, ceil_div(b.limit, pack), b.progressive, leaf, batch);
+        } else
+            r = tree_root(n, ceil_div(b.limit, pack), b.progressive, leaf);
+        return b.fixed ? r : pair_hash(r, number_chunk(x.size()));
+    }
+};
+struct Initializer : Gaps {
+    const Spec &s;
+    template <class T> void operator()(T &x, const char *) { Codec<T>::init(s, x); }
+};
+struct Layout : Gaps {
+    const Spec &s;
+    usize size = 0;
+    bool variable = false;
+    template <class T> void operator()(const T &, const char *) {
+        usize k = Codec<T>::fixed(s);
+        variable |= k == dynamic;
+        size += k == dynamic ? 4 : k;
+    }
+};
+struct Reader : Gaps {
+    const Spec &s;
+    View data;
+    usize pos = 0, head = 0, tail = 0;
+    void *deferred = nullptr;
+    void (*read_field)(const Spec &, View, void *) = nullptr;
+    void flush(usize next) {
+        ensure(next >= tail && next <= data.size(), "bad SSZ container offsets");
+        if (deferred)
+            read_field(s, data.subspan(tail, next - tail), deferred);
+        else
+            ensure(next == head, "noncanonical SSZ head");
+        tail = next;
+    }
+    template <class T> void operator()(T &x, const char *) {
+        auto k = Codec<T>::fixed(s);
+        if (k == dynamic) {
+            flush(offset_at(data, pos));
+            pos += 4;
+            deferred = &x;
+            read_field = [](const Spec &spec, View v, void *p) {
+                Codec<T>::read(spec, v, *static_cast<T *>(p));
+            };
+        } else {
+            ensure(k <= data.size() - pos, "missing SSZ field");
+            Codec<T>::read(s, data.subspan(pos, k), x);
+            pos += k;
+        }
+    }
+};
+struct Writer : Gaps {
+    const Spec &s;
+    Buffer &data;
+    usize start;
+    bool tail;
+    usize pos = 0;
+    template <class T> void operator()(const T &x, const char *) {
+        auto k = Codec<T>::fixed(s);
+        if (k == dynamic) {
+            if (tail) {
+                offset_to(data, start + pos, data.size() - start);
+                Codec<T>::write(s, data, x);
+            } else
+                data.resize(data.size() + 4);
+            pos += 4;
+        } else {
+            if (!tail)
+                Codec<T>::write(s, data, x);
+            pos += k;
+        }
+    }
+};
+struct Leaves {
+    const Spec &s;
+    std::array<Root, 64> roots;
+    Root active{};
+    usize n = 0;
+    void gap() {
+        ensure(n < roots.size(), "SSZ field count");
+        roots[n++] = {};
+    }
+    template <class T> void operator()(const T &x, const char *) {
+        ensure(n < roots.size(), "SSZ field count");
+        set_bit(active, n, true);
+        roots[n++] = hash_tree_root(s, x);
+    }
+    explicit Leaves(const Spec &spec) : s(spec) {}
+};
+template <class T> struct Codec {
+    static void init(const Spec &s, T &v) {
+        Initializer f{{}, s};
+        T::visit(s, v, f);
+    }
+    static Layout layout(const Spec &s, const T &v) {
+        Layout f{{}, s};
+        T::visit(s, v, f);
+        return f;
+    }
+    static usize fixed(const Spec &s) {
+        auto f = layout(s, T{});
+        return f.variable ? dynamic : f.size;
+    }
+    static void read(const Spec &s, View data, T &x) {
+        auto l = layout(s, x);
+        ensure(data.size() >= l.size, "truncated SSZ container");
+        Reader r{{}, s, data, 0, l.size, l.size};
+        T::visit(s, x, r);
+        r.flush(data.size());
+    }
+    static void write(const Spec &s, Buffer &b, const T &x) {
+        Writer w{{}, s, b, b.size(), false};
+        T::visit(s, x, w);
+        if (layout(s, x).variable) {
+            w.tail = true;
+            w.pos = 0;
+            T::visit(s, x, w);
+        }
+    }
+    static Root root(const Spec &s, const T &x) {
+        Leaves f(s);
+        T::visit(s, x, f);
+        bool progressive = T::progressive && s.has(Fork::Gloas);
+        auto r = merkleize({f.roots.data(), f.n}, f.n, progressive);
+        return progressive ? pair_hash(r, f.active) : r;
+    }
+};
+} // namespace cl

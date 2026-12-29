@@ -1,0 +1,149 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "cl/node.hpp"
+#include <iostream>
+#include <unistd.h>
+#include <fcntl.h>
+#include <cerrno>
+
+namespace cl {
+u64 read_slot(View data, usize offset) {
+    ensure(offset <= data.size() && data.size() - offset >= 8, "missing SSZ slot");
+    u64 n;
+    std::memcpy(&n, data.data() + offset, 8);
+    return n;
+}
+BeaconState load_state(Spec &s, View data) {
+    s.fork = s.fork_at(read_slot(data, 40) / s.slots_per_epoch);
+    auto state = decode<BeaconState>(s, data);
+    ensure(state.fork.current_version == s.version(s.fork),
+           "checkpoint fork version differs from config");
+    check_state(s, state);
+    return state;
+}
+void save_state(const fs::path &path, const Spec &s, const BeaconState &state) {
+    auto bytes = encode(s, state);
+    auto tmp = path.string() + ".tmp.XXXXXX";
+    int fd = mkstemp(tmp.data());
+    if (fd < 0)
+        throw std::runtime_error("cannot open temporary checkpoint");
+    try {
+        usize pos = 0;
+        while (pos < bytes.size()) {
+            auto n = write(fd, bytes.data() + pos, bytes.size() - pos);
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n <= 0)
+                throw std::runtime_error("checkpoint write failed");
+            pos += n;
+        }
+        if (fsync(fd) != 0)
+            throw std::runtime_error("checkpoint sync failed");
+        if (close(std::exchange(fd, -1)) != 0)
+            throw std::runtime_error("checkpoint close failed");
+        fs::rename(tmp, path);
+    } catch (...) {
+        if (fd >= 0)
+            close(fd);
+        unlink(tmp.c_str());
+        throw;
+    }
+}
+Root latest_root(const Spec &s, const BeaconState &state, const Root &root) {
+    auto header = state.latest_block_header;
+    if (header.state_root == Root{})
+        header.state_root = root;
+    return hash_tree_root(s, header);
+}
+NewPayloadRequest verify_envelope(Step &step, const SignedExecutionPayloadEnvelope &signed_payload,
+                                  const Root &head) {
+    const auto &e = signed_payload.message;
+    const auto &p = e.payload;
+    const auto &st = step.state;
+    const auto &bid = st.latest_execution_payload_bid;
+    ensure(step.s.has(Fork::Gloas) && e.beacon_block_root == head, "envelope block root mismatch");
+    ensure(e.builder_index == bid.builder_index && p.gas_limit == bid.gas_limit &&
+               p.prev_randao == bid.prev_randao && p.block_hash == bid.block_hash,
+           "payload disagrees with bid");
+    ensure(p.slot_number == st.slot && p.parent_hash == st.latest_block_hash &&
+               e.parent_beacon_block_root == st.latest_block_header.parent_root,
+           "payload parent or slot mismatch");
+    ensure(hash_tree_root(step.s, e.execution_requests) == bid.execution_requests_root,
+           "execution requests disagree with bid");
+    ensure(p.timestamp == step.time_at(st.slot) && p.withdrawals == st.payload_expected_withdrawals,
+           "wrong timestamp or withdrawals");
+    ensure(has_whole_transactions(p), "empty transaction");
+    step.expect_envelope_signature(signed_payload);
+    step.settle();
+    NewPayloadRequest r;
+    r.execution_payload = p;
+    r.parent_beacon_block_root = e.parent_beacon_block_root;
+    r.execution_requests = e.execution_requests;
+    for (const auto &c : bid.blob_kzg_commitments)
+        r.versioned_hashes.push_back(versioned_hash(c));
+    return r;
+}
+Chain::Chain(const Spec &s, BeaconState &st, const Options &o) : opts(o), step(s, st, cache) {
+    ensure(s.checks_signatures, "chain requires BLS verification");
+    root = step.state_root();
+    head = latest_root(s, st, root);
+    if (!opts.envelopes.empty())
+        fetch = [&o](u64 slot, const Root &) {
+            return read_file(o.envelopes / (std::to_string(slot) + ".ssz"));
+        };
+}
+void Chain::check_parent_payload(const BeaconBlock *next) {
+    if (!needs_envelope)
+        return;
+    const auto &bid = step.state.latest_execution_payload_bid;
+    if (next && next->body.signed_execution_payload_bid.message.parent_block_hash != bid.block_hash) {
+        needs_envelope = false;
+        return;
+    }
+    ensure(bool(fetch) || !execute, "missing Gloas payload source");
+    if (fetch) {
+        auto data = fetch(step.state.slot, head);
+        auto payload = decode<SignedExecutionPayloadEnvelope>(step.s, data);
+        auto req = verify_envelope(step, payload, head);
+        if (execute)
+            execute(step.s, req);
+        ++verified_envelopes;
+    }
+    needs_envelope = false;
+}
+void Chain::apply(View data, std::optional<u64> expected_slot) {
+    ensure(usable, "discard failed replay session");
+    usable = false;
+    ensure(offset_at(data, 0) == 100, "noncanonical signed block offset");
+    auto slot = read_slot(data, 100);
+    ensure(!expected_slot || slot == *expected_slot, "unexpected slot from node");
+    ensure(slot > step.state.slot && slot - step.state.slot <= opts.max_gap,
+           "block slot out of replay range");
+    auto spec = step.s.at(step.s.fork_at(slot / step.s.slots_per_epoch));
+    auto block = decode<SignedBeaconBlock>(spec, data);
+    ensure(block.message.parent_root == head, "block does not extend checkpoint");
+    check_parent_payload(&block.message);
+    step.payload_request.reset();
+    step.apply(block);
+    ensure(spec.fork == step.s.fork, "unexpected fork transition");
+    if (step.payload_request && execute)
+        execute(step.s, *step.payload_request);
+    needs_envelope = step.s.has(Fork::Gloas);
+    root = block.message.state_root;
+    head = latest_root(step.s, step.state, root);
+    ++blocks;
+    usable = true;
+    if (!opts.quiet)
+        std::cout << slot << " " << hex(head) << " state " << hex(root) << "\n";
+}
+void Chain::finish() {
+    ensure(usable, "discard failed replay session");
+    usable = false;
+    check_parent_payload(nullptr);
+    usable = true;
+}
+void Chain::persist() {
+    ensure(usable && !needs_envelope, "unverified checkpoint");
+    if (!opts.output.empty())
+        save_state(opts.output, step.s, step.state);
+}
+} // namespace cl

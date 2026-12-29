@@ -1,0 +1,43 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include "transition.hpp"
+#include "io.hpp"
+#include <functional>
+#include <string>
+namespace cl {
+struct Options {
+    std::string source, engine;
+    fs::path secret, output, envelopes;
+    bool quiet = false, watch = false;
+    u64 max_gap = 8192;
+};
+using FetchEnvelope = std::function<Buffer(u64, const Root &)>;
+using Execution = std::function<void(const Spec &, const NewPayloadRequest &)>;
+u64 read_slot(View data, usize offset);
+BeaconState load_state(Spec &, View);
+void save_state(const fs::path &, const Spec &, const BeaconState &);
+Root latest_root(const Spec &, const BeaconState &, const Root &);
+NewPayloadRequest verify_envelope(Step &, const SignedExecutionPayloadEnvelope &, const Root &);
+// A single branch, starting at a trusted state. Failed transitions invalidate
+// this session. Persistence only occurs at successfully checked boundaries.
+class Chain {
+    Shared cache;
+    const Options &opts;
+    bool usable = true;
+    bool needs_envelope = false;
+    void check_parent_payload(const BeaconBlock *);
+
+  public:
+    Step step;
+    Root head, root;
+    FetchEnvelope fetch;
+    Execution execute;
+    usize blocks = 0, verified_envelopes = 0;
+    Chain(const Spec &, BeaconState &, const Options &);
+    void apply(View data, std::optional<u64> expected_slot = {});
+    void finish();
+    void persist();
+};
+void follow(Chain &, const Options &);
+Execution engine_client(const Options &);
+} // namespace cl
