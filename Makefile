@@ -157,3 +157,4 @@ $(eval $(call register_test,deposit,orb-deposit-test))
 $(eval $(call register_test,attestation,attestation-test,tests/attestation.py))
 
 include tools/ptc_sign.mk
+include tools/archive_req.mk
