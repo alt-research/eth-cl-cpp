@@ -37,6 +37,8 @@ def suites(args):
         ("range_sync", [args.devnet, args.cache]),
         ("archive_req", [args.devnet, args.cache]),
         ("izar_pool", [args.build / "izar-pool-test", "--cache", args.cache]),
+        ("izar_envelope", [args.build / "izar-envelope-test", args.build / "izar-envelope",
+                           "--cache", args.cache]),
         ("proposal_cli", [args.build / "izar-proposal", beacon, "--cache", args.cache]),
         ("self_build", [args.build / "self-build-test", "--cache", args.cache, "--devnet", args.devnet]),
         ("orb_next", [validator, args.next]),
@@ -71,7 +73,7 @@ def suites(args):
                 raise ValueError(f"{name} needs --{flag} directory {path}")
         if name in NATIVE:
             bins = [args.build / NATIVE[name]]
-        elif name == "proposal_cli":
+        elif name in ("proposal_cli", "izar_envelope"):
             bins = argv[:2]
         elif name == "build_payload":
             bins = [*argv[:2], args.build / "izar-proposal"]
