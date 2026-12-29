@@ -61,6 +61,74 @@ void check_signer_cache() {
         rejects(aggregate);
     }
 }
+void check_signer_reduction() {
+    // Distinct public points expose a dropped or duplicated chunk even when
+    // the total number of additions stays the same.
+    Validators vals;
+    std::vector<u64> indices, warm;
+    auto point = *blst_p1_generator();
+    for (usize i = 0; i < 2 * 513; ++i) {
+        Validator v{};
+        blst_p1_compress(v.pubkey.data(), &point);
+        vals.push_back(v);
+        blst_p1_double(&point, &point);
+        if (i % 2) {
+            indices.push_back(i);
+            if (indices.size() <= 511 && indices.size() % 8)
+                warm.push_back(i);
+        }
+    }
+    Shared reference;
+    auto expected = [&](std::span<const u64> ids) {
+        std::vector<Pubkey> keys;
+        for (auto i : ids)
+            keys.push_back(vals[i].pubkey);
+        return reference.aggregate_key(keys);
+    };
+    auto aggregate = [&](Shared &cache, std::span<const u64> ids) {
+        auto sum = cache.sum_indices(vals, ids);
+        Pubkey key;
+        blst_p1_affine_compress(key.data(), &sum);
+        return key;
+    };
+    // Eight workers outnumber both the four cold chunks at 64 and the two
+    // warm chunks at 512. The partial cache leaves gaps throughout the input.
+    for (unsigned threads : {1, 4, 8}) {
+        set_threads(threads);
+        Shared partial;
+        ensure(aggregate(partial, warm) == expected(warm), "sparse signer cache");
+        for (usize count : {63, 64, 65, 511, 512, 513}) {
+            // The last three cases also have exactly 63, 64 and 65 cold keys.
+            Shared cache = count < 511 ? Shared{} : partial;
+            auto ids = std::span<const u64>(indices).first(count);
+            auto run = [&] { return aggregate(cache, ids); };
+            const auto answer = expected(ids);
+            if (count == 513) {
+                auto last = ids.back();
+                auto saved = vals[last].pubkey;
+                vals.edit(last).pubkey[0] &= 0x7f; // missing compression flag
+                rejects(run);
+                rejects(run);
+                ensure(aggregate(cache, warm) == expected(warm), "damaged cache after worker failure");
+                vals.edit(last).pubkey = saved;
+            }
+            ensure(run() == answer, "cold or mixed signer reduction");
+            ensure(run() == answer, "warm signer reduction");
+            if (count == 512) {
+                auto index = ids[256];
+                auto saved = vals[index].pubkey;
+                Pubkey infinity{};
+                infinity[0] = 0xc0;
+                vals.edit(index).pubkey = infinity;
+                rejects(run);
+                vals.edit(index).pubkey = vals[0].pubkey;
+                ensure(run() == expected(ids), "replaced cached signer after worker failure");
+                vals.edit(index).pubkey = saved;
+                ensure(run() == answer, "restored cached signer");
+            }
+        }
+    }
+}
 void check_pages() {
     for (auto fork : {Fork::Phase0, Fork::Gloas, Fork::Heze, Fork::Izar}) {
         Spec s(false, fork);
@@ -332,6 +400,7 @@ int main() {
         check_workers();
         check_pages();
         check_signer_cache();
+        check_signer_reduction();
         std::cout << "Execution headers, SSZ, hashing, workers, shuffle and rejection checks passed\n";
     } catch (const std::exception &ex) {
         std::cerr << ex.what() << "\n";
