@@ -82,6 +82,35 @@ Root latest_root(const Spec &s, const BeaconState &state, const Root &root) {
         header.state_root = root;
     return hash_tree_root(s, header);
 }
+// The trusted state's latest header commits to the post-block state root
+// once an empty slot has passed. Check both that commitment and the full
+// forward transition before using the parent state for envelope validation.
+Root restore_post_block(Spec &s, BeaconState &state, const Root &trusted, const fs::path &file,
+                        u64 max_gap) {
+    ensure(hash_tree_root(s, state) == trusted, "trusted state root mismatch");
+    const auto &header = state.latest_block_header;
+    ensure(s.has(Fork::Gloas) && header.slot && state.slot > header.slot &&
+               state.slot - header.slot <= max_gap &&
+               state.latest_execution_payload_bid.block_hash != state.latest_block_hash,
+           "expected a pending bid after missed slots");
+    auto post_spec = s;
+    auto post = load_state(post_spec, read_file(file));
+    auto root = hash_tree_root(post_spec, post);
+    ensure(post_spec.has(Fork::Gloas) && post.slot == header.slot &&
+               post.slot == post.latest_block_header.slot &&
+               post.slot == post.latest_execution_payload_bid.slot &&
+               post.latest_block_header.state_root == Root{} && root == header.state_root &&
+               latest_root(post_spec, post, root) == hash_tree_root(s, header),
+           "wrong post-block state");
+    auto copy = post;
+    Shared cache;
+    Step step(post_spec, copy, cache);
+    step.process_slots(state.slot);
+    ensure(step.state_root() == trusted, "post-block state does not reproduce checkpoint");
+    s = post_spec;
+    state = std::move(post);
+    return root;
+}
 NewPayloadRequest verify_envelope(Step &step, const SignedExecutionPayloadEnvelope &signed_payload,
                                   const Root &head) {
     const auto &e = signed_payload.message;
@@ -122,8 +151,11 @@ Chain::Chain(const Spec &s, BeaconState &st, const Options &o) : opts(o), step(s
     // already checked its envelope. The synthetic upgrade bid and genesis
     // have no outstanding payload.
     if (!opts.source.empty() && s.has(Fork::Gloas) && st.latest_block_header.slot &&
-        st.latest_execution_payload_bid.block_hash != st.latest_block_hash)
+        st.latest_execution_payload_bid.block_hash != st.latest_block_hash) {
+        ensure(st.latest_block_header.slot == st.slot && st.latest_execution_payload_bid.slot == st.slot,
+               "pending bid after missed slots requires --post-block-state");
         envelope = Envelope::Deferred;
+    }
     if (!opts.envelopes.empty())
         fetch = [&o](u64 slot, const Root &) {
             return read_file(o.envelopes / (std::to_string(slot) + ".ssz"));
@@ -211,6 +243,7 @@ void Chain::apply(View data, std::optional<u64> expected_slot) {
     usable = false;
     const auto offset = offset_at(data, 0);
     auto slot = read_slot(data, offset);
+    ensure(slot > opts.resume_after, "block conflicts with trusted missed slots");
     ensure(!expected_slot || slot == *expected_slot, "unexpected slot from node");
     ensure(slot > step.state.slot && slot - step.state.slot <= opts.max_gap,
            "block slot out of replay range");

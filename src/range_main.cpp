@@ -351,6 +351,7 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --config FILE            network config.yaml (default mainnet)
   --out FILE               atomically save the checked SSZ state
   --archive-dir DIR        save the received branch in a separate archive
+  --post-block-state FILE  verify the bid before missed slots in the checkpoint
   --by-head                download ancestry backwards from the trusted head
   --slots-per-request N    block window (1..128, default 16)
   --max-gap N              maximum gap from the latest block (default 8192)
@@ -417,6 +418,8 @@ int main(int argc, char *argv[]) {
                 timeout = number(value());
             else if (flag == "--max-gap")
                 opts.max_gap = number(value());
+            else if (flag == "--post-block-state")
+                opts.post_block_state = value();
             else if (flag == "--by-head")
                 opts.by_head = true;
             else if (flag == "--slots-per-request")
@@ -485,7 +488,12 @@ int main(int argc, char *argv[]) {
             return 0;
         }
         if (endpoint.empty()) {
-            peer.emplace(spec, std::move(state), *trusted, *head, ranges);
+            auto source_spec = spec;
+            auto source_root = *trusted;
+            if (!opts.post_block_state.empty())
+                source_root = restore_post_block(source_spec, state, *trusted, opts.post_block_state,
+                                                 opts.max_gap);
+            peer.emplace(source_spec, std::move(state), source_root, *head, ranges);
             state = load_state(spec, initial);
         }
         Buffer{}.swap(initial);

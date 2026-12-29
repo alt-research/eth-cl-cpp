@@ -13,6 +13,7 @@ beacon engine --execution-endpoint URL --execution-jwt-secret FILE
   --config FILE         network config.yaml (default mainnet)
   --hegota-devnet-0     legacy Heze v1.7.0-beta.6 registration format
   --state-root HASH     require a specific starting state root
+  --post-block-state FILE  verify pending bid before missed slots in follow
   --target-root HASH    require this final block root before publishing a blocks replay
   --threads N           cryptography and state hashing workers
   --max-gap N           maximum slots per advance (default 8192)
@@ -53,7 +54,7 @@ int main(int argc, char *argv[]) {
         }
         Options opts;
         bool hegota = false;
-        fs::path config;
+        fs::path config, post_block;
         std::vector<std::string> files;
         std::optional<Root> expected, target_root;
         for (int i = 2; i < argc; ++i) {
@@ -75,6 +76,11 @@ int main(int argc, char *argv[]) {
                 auto b = unhex(value());
                 ensure(b.size() == 32, "invalid state root");
                 expected = chunk(b);
+            } else if (flag == "--post-block-state") {
+                ensure(mode == "follow" && post_block.empty(),
+                       "expected one --post-block-state in follow");
+                post_block = value();
+                ensure(!post_block.empty(), "empty post-block state path");
             } else if (flag == "--target-root") {
                 ensure(mode == "blocks" && !target_root, "expected one --target-root in blocks");
                 auto b = unhex(value());
@@ -159,6 +165,11 @@ int main(int argc, char *argv[]) {
         where = files[0];
         auto start = std::chrono::steady_clock::now();
         auto state = load_state(s, read_file(where));
+        if (!post_block.empty()) {
+            ensure(expected.has_value(), "--post-block-state requires --state-root");
+            opts.resume_after = state.slot;
+            expected = restore_post_block(s, state, *expected, post_block, opts.max_gap);
+        }
         Chain chain(s, state, opts);
         if (expected)
             ensure(chain.root == *expected, "trusted state root mismatch");

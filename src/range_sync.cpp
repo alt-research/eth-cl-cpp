@@ -49,8 +49,15 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     opts.output = settings.output;
     opts.archive_dir = settings.archive_dir;
     opts.update_forkchoice = bool(settings.notify);
-    Chain chain(spec, state, opts);
-    ensure(chain.root == trusted_state, "range trusted state root mismatch");
+    auto anchor_spec = spec;
+    auto anchor_root = trusted_state;
+    if (!settings.post_block_state.empty()) {
+        opts.resume_after = state.slot;
+        anchor_root = restore_post_block(anchor_spec, state, trusted_state, settings.post_block_state,
+                                         settings.max_gap);
+    }
+    Chain chain(anchor_spec, state, opts);
+    ensure(chain.root == anchor_root, "range trusted state root mismatch");
     chain.execute = settings.execute;
     chain.notify = settings.notify;
 
@@ -120,7 +127,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                             ensure(b.slot <= state.latest_block_header.slot, "invalid anchor overlap");
                             return;
                         }
-                        ensure(b.slot > state.slot &&
+                        ensure(b.slot > std::max(state.slot, opts.resume_after) &&
                                    (history.empty() ? b.slot == target.slot : b.slot < child),
                                "disconnected head response");
                         ensure(child - b.slot <= settings.max_gap, "range gap exceeds limit");
@@ -139,7 +146,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         }
         ensure(child - state.slot <= settings.max_gap, "range gap exceeds limit");
     }
-    u64 cursor = state.slot;
+    u64 cursor = std::max(state.slot, opts.resume_after);
     while (cursor < target.slot) {
         // Empty replies only advance the search cursor. A subsequent parent
         // link and the trusted target must still account for all missed slots.

@@ -14,6 +14,9 @@ struct Options {
     std::optional<u64> bogota_time, prefetch;
     static constexpr u64 max_prefetch = 8;
     u64 max_gap = 8192;
+    // After authenticating an earlier post-block state, the new branch must
+    // still exclude all slots known to be empty in the trusted checkpoint.
+    u64 resume_after = 0;
 };
 using FetchEnvelope = std::function<Buffer(u64, const Root &)>;
 struct ForkchoiceUpdate {
@@ -24,6 +27,7 @@ using NotifyForkchoice = std::function<void(const Spec &, const ForkchoiceUpdate
 using Execution = std::function<void(const Spec &, const NewPayloadRequest &)>;
 u64 read_slot(View data, usize offset);
 BeaconState load_state(Spec &, View);
+Root restore_post_block(Spec &, BeaconState &, const Root &trusted, const fs::path &, u64 max_gap);
 void save_state(const fs::path &, const Spec &, const BeaconState &);
 Root latest_root(const Spec &, const BeaconState &, const Root &);
 NewPayloadRequest verify_envelope(Step &, const SignedExecutionPayloadEnvelope &, const Root &);

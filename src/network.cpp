@@ -401,8 +401,9 @@ void follow_roots(Chain &chain, const Options &opts, Http &http, const std::stri
         auto raw = http.request(blocks + hex(root), true);
         ensure(!raw.empty(), "missing block by root");
         auto [slot, parent] = block_link(chain.step.s, raw);
-        ensure(slot > anchor && (history.empty() ? slot == end : slot < child) &&
-                   child - slot <= opts.max_gap && parent != root,
+        ensure(slot > std::max(anchor, opts.resume_after) &&
+                   (history.empty() ? slot == end : slot < child) && child - slot <= opts.max_gap &&
+                   parent != root,
                "invalid finalized ancestry");
         history.push(root, slot, raw);
         child = slot;
@@ -448,8 +449,8 @@ void follow(Chain &chain, const Options &opts) {
         ensure(parsed.ec == std::errc{} && parsed.ptr == slot.data() + slot.size(),
                "invalid finalized slot");
         const auto &state = chain.step.state;
-        if (end >= state.slot) {
-            u64 consumed = state.slot, requested = consumed;
+        if (end >= state.slot && (!opts.resume_after || end > opts.resume_after)) {
+            u64 consumed = std::max(state.slot, opts.resume_after), requested = consumed;
             if (opts.by_root)
                 follow_roots(chain, opts, *http, blocks, end, target.at("root").get<std::string>());
             while (!opts.by_root && consumed < end) {

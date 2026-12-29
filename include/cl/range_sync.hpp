@@ -21,6 +21,7 @@ struct RangeSyncOptions {
     bool check_status = false;
     // Resolve the selected ancestry first via descending BlocksByHead responses.
     bool by_head = false;
+    fs::path post_block_state;
 };
 struct RangeSyncResult {
     BeaconState state;
