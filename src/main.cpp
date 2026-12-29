@@ -17,6 +17,7 @@ beacon engine --execution-endpoint URL --execution-jwt-secret FILE
   --max-gap N           maximum slots per advance (default 8192)
   --payload-dir DIR     verify signed Gloas envelopes DIR/SLOT.ssz
   --execution-endpoint URL --execution-jwt-secret FILE
+  --update-forkchoice   set EL head after checked replay, safe follows finality
   --out FILE            atomically save the verified SSZ state
   --trace-payloads      print slot, EL height, hash, parent, state, tx count and gas
   --quiet               omit per-block output
@@ -82,6 +83,8 @@ int main(int argc, char *argv[]) {
                 opts.engine = value();
             else if (flag == "--execution-jwt-secret")
                 opts.secret = value();
+            else if (flag == "--update-forkchoice")
+                opts.update_forkchoice = true;
             else if (flag == "--trace-payloads")
                 opts.trace_payloads = true;
             else if (flag == "--quiet")
@@ -92,6 +95,9 @@ int main(int argc, char *argv[]) {
                 files.push_back(flag);
         }
 #ifdef CL_NETWORK
+        ensure(!opts.update_forkchoice || ((mode == "blocks" || mode == "follow") &&
+                                           !opts.engine.empty() && expected.has_value()),
+               "fork choice updates require blocks or follow, an Engine endpoint and --state-root");
         if (mode == "engine") {
             ensure(files.empty() && !opts.engine.empty() && !opts.secret.empty() &&
                        opts.source.empty() && opts.output.empty() && opts.envelopes.empty() &&
@@ -132,7 +138,7 @@ int main(int argc, char *argv[]) {
         auto loaded = std::chrono::steady_clock::now();
 #ifdef CL_NETWORK
         if (!opts.engine.empty())
-            chain.execute = engine_client(opts);
+            chain.execute = engine_client(opts, false, opts.update_forkchoice ? &chain.notify : nullptr);
         if (mode == "follow")
             follow(chain, opts);
 #else

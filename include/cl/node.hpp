@@ -8,10 +8,14 @@ namespace cl {
 struct Options {
     std::string source, engine;
     fs::path secret, output, envelopes;
-    bool quiet = false, watch = false, trace_payloads = false;
+    bool quiet = false, watch = false, trace_payloads = false, update_forkchoice = false;
     u64 max_gap = 8192;
 };
 using FetchEnvelope = std::function<Buffer(u64, const Root &)>;
+struct ForkchoiceUpdate {
+    Root head, safe, finalized;
+};
+using NotifyForkchoice = std::function<void(const Spec &, const ForkchoiceUpdate &)>;
 using Execution = std::function<void(const Spec &, const NewPayloadRequest &)>;
 u64 read_slot(View data, usize offset);
 BeaconState load_state(Spec &, View);
@@ -25,6 +29,12 @@ class Chain {
     const Options &opts;
     bool usable = true;
     bool needs_envelope = false;
+    // Keep checkpoint candidates for one historical window. A checkpoint
+    // from before our anchor may have an unknown execution ancestor.
+    std::deque<std::pair<Root, Root>> checkpoints;
+    Root execution_head{}, finalized_execution{}, last_finalized{};
+    bool pending_update = false;
+    void remember_checkpoint();
     void check_parent_payload(const BeaconBlock *);
     void validate_execution(const NewPayloadRequest &);
 
@@ -33,6 +43,7 @@ class Chain {
     Root head, root;
     FetchEnvelope fetch;
     Execution execute;
+    NotifyForkchoice notify;
     usize blocks = 0, verified_envelopes = 0;
     Chain(const Spec &, BeaconState &, const Options &);
     void apply(View data, std::optional<u64> expected_slot = {});
@@ -40,5 +51,5 @@ class Chain {
     void persist();
 };
 void follow(Chain &, const Options &);
-Execution engine_client(const Options &, bool report = false);
+Execution engine_client(const Options &, bool report = false, NotifyForkchoice *notify = nullptr);
 } // namespace cl

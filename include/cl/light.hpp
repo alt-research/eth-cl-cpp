@@ -4,16 +4,17 @@
 #include "transition.hpp"
 
 namespace cl {
-using Branch = std::vector<Root>;
+using MerkleBranch = std::vector<Root>;
 struct Proof {
     Root leaf;
     u64 index;
-    Branch branch;
+    MerkleBranch branch;
     bool verifies(const Root &root) const;
 };
 // Generate state and body proofs from SSZ objects, independently of the
 // indices and branches that a light client receives over the wire.
 Proof state_proof(const Spec &, const BeaconState &, usize field);
+Proof block_hash_proof(const Spec &, const ExecutionPayloadHeader &);
 Proof execution_proof(const Spec &, const BeaconBlockBody &);
 Proof commitments_proof(const Spec &, const BeaconBlockBody &, std::optional<usize> commitment);
 Bytes<4> fork_digest(const Spec &, u64 epoch, const Root &genesis);

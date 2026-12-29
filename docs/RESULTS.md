@@ -76,17 +76,4 @@ build/differential fulu state_before.ssz block_partial.ssz \
 
 ## Official cases
 
-Both machines passed all 79,589 selected [v1.7.3](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.3) fixtures. The Orbit replay, restart, malformed input checks and authenticated loopback tests passed with macOS AddressSanitizer and UndefinedBehaviorSanitizer. In the earlier build the standalone tests, 520 representative official cases, the loopback tests and the 972-block Hegota replay also passed a macOS AddressSanitizer and UndefinedBehaviorSanitizer build of the C++ code. The separately built native dependency libraries are outside that instrumentation.
-
-| Fork | Minimal | Mainnet |
-| --- | ---: | ---: |
-| Phase0 | 3,946 | 740 |
-| Altair | 5,111 | 596 |
-| Bellatrix | 5,640 | 650 |
-| Capella | 6,092 | 747 |
-| Deneb | 6,369 | 785 |
-| Electra | 7,577 | 1,009 |
-| Fulu | 8,148 | 989 |
-| Gloas | 9,967 | 1,263 |
-| Heze | 10,170 | 1,348 |
-| Izar | 7,381 | 1,061 |
+[Consensus and client fixtures](CONFORMANCE.md) lists the 96,365 release cases, client-specific checks, known differences and reproduction commands. The earlier timing runs in this document used smaller test selections. Instrumented builds cover the C++ translation units. The separately built C dependencies are outside that instrumentation.

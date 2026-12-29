@@ -62,7 +62,7 @@ void Step::process_execution_payload(const BeaconBlockBody &body) {
     this->state.latest_execution_payload_header = this->header_of(payload);
 }
 
-ExecutionPayloadHeader Step::header_of(const ExecutionPayload &payload) {
+ExecutionPayloadHeader execution_header(const Spec &s, const ExecutionPayload &payload) {
     return ExecutionPayloadHeader{
         .parent_hash = payload.parent_hash,
         .fee_recipient = payload.fee_recipient,
@@ -77,11 +77,14 @@ ExecutionPayloadHeader Step::header_of(const ExecutionPayload &payload) {
         .extra_data = payload.extra_data,
         .base_fee_per_gas = payload.base_fee_per_gas,
         .block_hash = payload.block_hash,
-        .transactions_root = hash_tree_root(this->s, payload.transactions),
+        .transactions_root = hash_tree_root(s, payload.transactions),
         .withdrawals_root =
-            (this->s.has(Fork::Capella) ? hash_tree_root(this->s, payload.withdrawals) : Bytes<32>{}),
+            (s.has(Fork::Capella) ? hash_tree_root(s, payload.withdrawals) : Bytes<32>{}),
         .blob_gas_used = payload.blob_gas_used,
         .excess_blob_gas = payload.excess_blob_gas};
+}
+ExecutionPayloadHeader Step::header_of(const ExecutionPayload &payload) {
+    return execution_header(s, payload);
 }
 
 void Step::process_parent_execution_payload(const BeaconBlock &block) {

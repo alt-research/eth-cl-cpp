@@ -2,11 +2,11 @@
 
 A C++20 Ethereum consensus client for replaying signed beacon blocks and following one chain from a trusted checkpoint. The current release is experimental. Use it for testing and independent state comparisons. Keep validator keys and production duties on a mature client. See [measured results and limitations](docs/RESULTS.md).
 
-The implementation covers Phase 0 through Izar for the selected [consensus-specs v1.7.3](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.3) fixtures. It uses blst, hashtree, OpenSSL SHAKE256 and the C Keccak library from ethash. No Rust or Rattle toolchain is required.
+The implementation covers Phase 0 through Izar for the [consensus-specs v1.7.3](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.3) fixtures. It uses blst, hashtree, OpenSSL SHAKE256 and the C Keccak library from ethash. No Rust or Rattle toolchain is required.
 
 ## Build
 
-Use a 64-bit little-endian machine, GCC 13 or Apple Clang with C++20, GNU Make, Git, curl, shasum, libcurl headers and OpenSSL 3. The first build fetches pinned versions of blst, hashtree, ethash and the nlohmann JSON header into `.deps`.
+Use a 64-bit little-endian machine, GCC 13 or Apple Clang with C++20, GNU Make, Git, curl, shasum, libcurl headers and OpenSSL 3. The first build fetches pinned versions of blst, hashtree, ethash, c-kzg-4844, libyaml and the nlohmann JSON header into `.deps`.
 
 ```sh
 # Ubuntu
@@ -47,21 +47,22 @@ Use `--payload-dir envelopes` with `blocks` to check signed envelopes from Gloas
 
 The node independently derives the execution block hash for included payloads and checked envelopes. This covers the transactions and withdrawals tries, EIP-7685 requests and the fork-specific RLP header. Execution validity and state changes still require an execution client.
 
-Add `--execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret /path/to/jwt.hex` to submit payloads to an execution client. The client exchanges capabilities at startup and requires the appropriate `engine_newPayload` version for each payload. Only `VALID` with the expected block hash is accepted. Use `build/beacon engine` with the same two flags to check authentication and list methods without submitting a payload. Without this option the summary reports `engine unchecked`. The replay benchmark uses this consensus-only mode. No execution fork-choice updates are sent.
+Add `--execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret /path/to/jwt.hex` to submit payloads to an execution client. The client exchanges capabilities at startup and requires the appropriate `engine_newPayload` version for each payload. Only `VALID` with the expected block hash is accepted. Use `build/beacon engine` with the same two flags to check authentication and list methods without submitting a payload. Without this option the summary reports `engine unchecked`. The replay benchmark uses this consensus-only mode.
 
-This version has no peer discovery, gossip, multi-branch fork choice, blob or data-column availability verification, validator duties or slashing protection. The local API tests use loopback servers. Production interoperability and resource limits under hostile network traffic remain unverified.
+With a trusted `--state-root` and an execution endpoint, `--update-forkchoice` opts into sending one Engine fork-choice update after checking the complete range or new source target. This changes the execution client's canonical head. Use an isolated execution database. Safe follows locally established finality. If the checkpoint is outside the retained history, the last known finalized execution hash is retained, initially zero. A failed Engine response prevents checkpoint publication. An execution update and a local file rename are separate operations.
+
+The fork-choice store, gossip validation, KZG checks and light-client data collector are available as C++ components and in the test runners. The replay and follow commands still consume a single source and do not run a peer network or establish data availability. Peer discovery, live gossip transport, independent branch sync and validator duties are outstanding.
 
 ## Replay Orbit with eth-cpp
 
-The [orb-devnet-1 test](docs/ORBIT.md) compares signed beacon blocks and their envelopes with independently executed blocks. Build [eth-cpp](https://github.com/jiayaoqijia/eth-cpp/tree/330108f8ceb96b09094b6ac0c923bea8e18b43d9) in the sibling checkout first. Python 3.9 or later and curl are required.
+The [orb-devnet-1 test](docs/ORBIT.md) checks a captured finalized prefix through beacon slot 192. Build [eth-cpp with Orbit support](https://github.com/jiayaoqijia/eth-cpp/tree/442fe2544b7eeb82bfc03a1a47f07df913a71bf5) and use Python 3.9 or later and curl.
 
 ```sh
-python3 tests/orbit.py build/beacon ../eth-c++ --jobs 6
-python3 tests/orbit.py build/beacon ../eth-c++ --jobs 6 --offline
-python3 tests/engine_peer.py build/beacon ../eth-c++
+python3 tests/orbit_engine.py build/beacon ../eth-c++/build/eth-cpp --jobs 6
+python3 tests/orbit_engine.py build/beacon ../eth-c++/build/eth-cpp --jobs 6 --offline
 ```
 
-The first two commands use the execution client's isolated `orbit` command. Its normal Engine server rejects Bogota at genesis. The third command tests JWT authentication separately on the execution client's local development chain.
+The runner starts a disposable authenticated Engine, replays the chain, updates fork choice, restarts eth-cpp and checks every canonical execution header. The older `tests/orbit.py` compares independent replays. The separate `tests/engine_peer.py` checks JWT negotiation on the bundled development chain.
 
 Use `--trace-payloads` with `blocks` or `follow` to print one line per locally checked payload. The fields after `payload` are beacon slot, execution height, block hash, parent hash, execution state root, transaction count and gas used. A complete replay also needs a successful exit status.
 
@@ -88,12 +89,12 @@ Set `START` and `END` to the zero-padded slot and block root used as the file st
 
 ```sh
 tools/vectors.sh ../vectors
-JOBS=8 tools/run-suites.sh build/conformance ../vectors/tests build/results
+JOBS=8 tools/check-release.sh build ../vectors/tests build/results
 build/conformance ../vectors/tests minimal/gloas/operations
 ```
 
 Choose a new results directory per run. Each invocation reports successes and failures. The runner rejects zero matching tests. It recognizes fixture-specific signature overrides and mock execution results. The beacon executable always requires the signatures specified by the active fork.
 
-The macOS ARM64 and Linux x86-64 runs each passed 79,589 cases. They include 79,445 across both presets in `ssz_static`, `epoch_processing`, `sanity`, `random`, `finality`, `operations`, `fork`, `transition`, `rewards`, `shuffling` and `genesis`. The other 144 cover Merkle branches, light-client sync and update ranking. Fork choice, fast confirmation, optimistic sync, networking, light-client data collection and general vectors are outside this run. Use `make -j4 sanitize` for a separate AddressSanitizer and UndefinedBehaviorSanitizer build and standalone test run.
+See [consensus and cross-client results](docs/CONFORMANCE.md) for all 96,365 cases in the pinned release, client-specific fixture commands, signature settings and legacy compatibility limits. Use `make -j4 sanitize` to build the C++ runners with AddressSanitizer and UndefinedBehaviorSanitizer and run the standalone tests.
 
 See [design and references](docs/DESIGN.md) for the implementation and test strategy. [NOTICE](NOTICE) describes the port from eth-cl-rattle. The source is licensed under [GPL-3.0-only](LICENSE).

@@ -116,6 +116,7 @@ u64 max_effective_balance(const Spec &s, const Root &credentials);
 u64 effective_balance(const Spec &s, const Root &credentials, u64 balance);
 Validator new_validator(const Spec &s, const Pubkey &pubkey, const Root &credentials, u64 amount);
 Root versioned_hash(const Pubkey &commitment);
+ExecutionPayloadHeader execution_header(const Spec &, const ExecutionPayload &);
 bool has_whole_transactions(const ExecutionPayload &payload);
 BeaconState genesis(const Spec &, const Root &, u64, std::span<const Deposit>);
 bool valid_genesis(const Spec &, const BeaconState &);

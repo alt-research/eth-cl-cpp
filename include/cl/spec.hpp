@@ -130,6 +130,12 @@ struct Spec {
     u64 max_builders_per_withdrawals_sweep = 16384ULL;
     u64 max_validator_pq_registration_requests_per_payload = 1024ULL;
     u64 max_builder_pq_registration_requests_per_payload = 1024ULL;
+    Root terminal_block_hash{};
+    Root terminal_total_difficulty{0, 0, 0x38, 0xd7, 0x28, 0xa1, 0x08, 0xd8, 0x70, 0x0c};
+    bool permits_attester_slashings(u64 slot) const {
+        auto epoch = slot / slots_per_epoch;
+        return epoch < attester_slashings_disabled_epoch || epoch >= start_of(Fork::Izar);
+    }
     u64 terminal_block_hash_activation_epoch = UINT64_MAX;
     u64 min_genesis_active_validator_count = 16384ULL;
     u64 min_genesis_time = 1606824000ULL;
@@ -210,6 +216,9 @@ struct Spec {
         for (usize i = 0; i < FORKS.size(); ++i)
             versions[i] = {u8(i), 0, 0, u8(minimal)};
         if (minimal) {
+            terminal_total_difficulty.fill(0xff);
+            terminal_total_difficulty[0] = 0;
+            terminal_total_difficulty[1] = 0xfc;
             ptc_size_izar = 8ULL;
             max_attestation_signatures_per_block = 128ULL;
             max_attester_slashing_signatures_per_block = 64ULL;

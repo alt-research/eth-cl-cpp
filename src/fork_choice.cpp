@@ -1,0 +1,536 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Based on ethereum/consensus-specs and eth-cl-rattle crates/fork_choice. See NOTICE.
+#include "cl/fork_choice.hpp"
+namespace cl {
+namespace {
+void advance(Checkpoint &dest, const Checkpoint &from) {
+    if (from.epoch > dest.epoch)
+        dest = from;
+}
+} // namespace
+ForkChoice::ForkChoice(const Spec &s, BeaconState state, const BeaconBlock &anchor) : spec(s) {
+    ensure(s.slots_per_epoch && s.slot_duration_ms && anchor.slot <= state.slot,
+           "invalid fork-choice anchor");
+    auto root = hash_tree_root(s, anchor);
+    ensure(anchor.slot == state.slot ? anchor.state_root == hash_tree_root(s, state)
+                                     : hash_tree_root(s, state.latest_block_header) == root,
+           "anchor state mismatch");
+    origin = multiply(state.genesis_time, 1000);
+    now = add(origin, multiply(state.slot, s.slot_duration_ms));
+    justified_ = finalized_ = future_j = future_f = {epoch(state.slot), root};
+    entries.emplace_back();
+    auto &entry = entries.back();
+    entry.state = std::move(state);
+    entry.slot = anchor.slot;
+    if (split())
+        entry.votes.resize(spec.ptc_seats());
+    entry.root = root;
+    entry.justified = entry.unrealized = justified_;
+    entry.timely = entry.ptc_timely = true;
+    entry.payload = !split();
+    const auto &bid = anchor.body.signed_execution_payload_bid.message;
+    entry.execution = split() ? bid.block_hash : anchor.body.execution_payload.block_hash;
+    entry.execution_parent = split() ? bid.parent_block_hash : anchor.body.execution_payload.parent_hash;
+    index.emplace(root, 0);
+    confirmation_ = {finalized_, finalized_, finalized_, root, root, root, {}};
+}
+usize ForkChoice::find(const Root &root) const {
+    auto it = index.find(root);
+    ensure(it != index.end(), "unknown beacon block");
+    return it->second;
+}
+usize ForkChoice::ancestor(usize i, u64 target) const {
+    while (i != none && entries[i].slot > target)
+        i = entries[i].parent;
+    return i;
+}
+bool ForkChoice::descends(usize i, const Checkpoint &cp) const {
+    auto found = ancestor(i, first(cp.epoch));
+    return found != none && entries[found].root == cp.root;
+}
+BeaconState &ForkChoice::checkpoint(const Checkpoint &cp) {
+    auto &st = entries[find(cp.root)].state;
+    const auto start = first(cp.epoch);
+    if (st.slot >= start)
+        return st;
+    auto key = std::pair(cp.root, cp.epoch);
+    auto it = checkpoints.find(key);
+    if (it == checkpoints.end()) {
+        auto copy = st;
+        Shared shared;
+        Step(spec, copy, shared).process_slots(start);
+        it = checkpoints.emplace(key, std::move(copy)).first;
+    }
+    return it->second;
+}
+void ForkChoice::update(Checkpoint j, Checkpoint f) {
+    advance(justified_, j);
+    advance(finalized_, f);
+    dirty = true;
+}
+void ForkChoice::tick(u64 ms) {
+    if (ms < now)
+        return;
+    const auto old = slot();
+    now = ms;
+    if (slot() != old) {
+        boosted = none;
+        dirty = true;
+        if (epoch(old) != epoch(slot()))
+            update(future_j, future_f);
+    }
+}
+void ForkChoice::stop(const AttesterSlashing &slashing) {
+    const auto &a = slashing.attestation_1.attesting_indices.items();
+    const auto &b = slashing.attestation_2.attesting_indices.items();
+    for (auto id : a)
+        if (std::binary_search(b.begin(), b.end(), id)) {
+            if (id >= messages.size())
+                messages.resize(id + 1);
+            messages[id].equivocating = true;
+        }
+    dirty = true;
+}
+void ForkChoice::slash(const AttesterSlashing &slashing) {
+    auto &a = slashing.attestation_1;
+    auto &b = slashing.attestation_2;
+    ensure(is_slashable_data(a.data, b.data), "not conflicting votes");
+    Shared shared;
+    Step st(spec, entries[find(justified_.root)].state, shared);
+    st.check_indexed_attestation(a);
+    st.check_indexed_attestation(b);
+    st.settle();
+    stop(slashing);
+}
+void ForkChoice::vote(const Attestation &a, BeaconState *included) {
+    const auto &d = a.data;
+    auto e = epoch(slot());
+    ensure(included || d.target.epoch == e || d.target.epoch == saturating_sub(e, 1),
+           "attestation epoch outside window");
+    ensure(d.target.epoch == epoch(d.slot) && contains(d.target.root), "invalid attestation target");
+    auto i = find(d.beacon_block_root);
+    const auto &b = entries[i];
+    ensure(b.slot <= d.slot && slot() > d.slot && descends(i, d.target),
+           "vote does not match branch or clock");
+    if (split())
+        ensure(!d.index || (d.index == 1 && b.slot < d.slot && b.payload), "unknown voted payload");
+    Shared shared;
+    std::vector<u64> ids;
+    if (included) {
+        ids = Step(spec, *included, shared).attesters(a);
+    } else {
+        Step st(spec, checkpoint(d.target), shared);
+        auto indexed = st.index_attestation(a);
+        st.check_indexed_attestation(indexed);
+        st.settle();
+        ids = indexed.attesting_indices.items();
+    }
+    for (auto id : ids) {
+        if (id >= messages.size())
+            messages.resize(id + 1);
+        auto &m = messages[id];
+        if (!m.equivocating &&
+            (m.place == none || (split() ? m.slot < d.slot : epoch(m.slot) < d.target.epoch)))
+            m = {i, d.slot, d.index == 1, false};
+    }
+    dirty = true;
+}
+void ForkChoice::merge(const BeaconBlock &b) const {
+    auto &hash = b.body.execution_payload.parent_hash;
+    if (spec.terminal_block_hash != Root{}) {
+        ensure(epoch(b.slot) >= spec.terminal_block_hash_activation_epoch &&
+                   hash == spec.terminal_block_hash,
+               "wrong terminal block");
+        return;
+    }
+    auto reached = [&](const Root &id) -> bool {
+        ensure(work.contains(id), "missing proof of work ancestor");
+        auto difficulty = work.at(id).total_difficulty, limit = spec.terminal_total_difficulty;
+        return !std::lexicographical_compare(difficulty.rbegin(), difficulty.rend(), limit.rbegin(),
+                                             limit.rend());
+    };
+    ensure(reached(hash), "terminal difficulty not reached");
+    auto &prev = work.at(hash).parent_hash;
+    ensure(prev == Root{} || !reached(prev), "passed terminal block");
+}
+void ForkChoice::block(const SignedBeaconBlock &signed_block, bool available,
+                       const ValidatePayload &execute) {
+    const auto &b = signed_block.message;
+    auto root = hash_tree_root(spec, b);
+    if (contains(root)) {
+        // A previously unknown vote target may now be present.
+        auto &known = entries[find(root)].state;
+        for (auto &a : b.body.attestations.items()) {
+            try {
+                vote(a, &known);
+            } catch (const Invalid &) {
+            }
+        }
+        return;
+    }
+    auto parent = find(b.parent_root);
+    const auto &prev = entries[parent];
+    ensure(!prev.invalid && b.slot <= slot() && b.slot > prev.slot && b.slot > first(finalized_.epoch) &&
+               descends(parent, finalized_),
+           "block outside finalized branch or clock");
+    ensure(spec.permits_attester_slashings(b.slot) || b.body.attester_slashings.empty(),
+           "disabled attester slashing");
+    ensure(available, "block data missing");
+    if (spec.fork == Fork::Bellatrix &&
+        prev.state.latest_execution_payload_header == zero<ExecutionPayloadHeader>(spec) &&
+        b.body.execution_payload != zero<ExecutionPayload>(spec))
+        merge(b);
+    usize kind = pending;
+    if (split()) {
+        kind = b.body.signed_execution_payload_bid.message.parent_block_hash == prev.execution ? 1 : 0;
+        ensure(!kind || prev.payload, "missing parent payload");
+    }
+    Shared cache;
+    auto state = prev.state;
+    Step transition(spec, state, cache);
+    transition.apply(signed_block);
+    bool syncing = false;
+    if (transition.payload_request) {
+        ensure(has_whole_transactions(transition.payload_request->execution_payload),
+               "empty transaction");
+        ensure(bool(execute), "no Engine verdict");
+        auto answer = execute(spec, *transition.payload_request);
+        if (answer.status == Verdict::Rejected) {
+            if (answer.latest_valid && prev.execution != *answer.latest_valid)
+                verdict(prev.root, answer);
+            throw Invalid("execution payload invalid");
+        }
+        syncing = answer.status == Verdict::Syncing;
+    }
+    const bool timely = b.slot == slot() && into_slot() < due(split() ? spec.attestation_due_bps_gloas
+                                                                      : spec.attestation_due_bps);
+    bool boost = timely && boosted == none;
+    if (boost) {
+        auto duty = saturating_sub(first(saturating_sub(epoch(slot()), spec.min_seed_lookahead)), 1);
+        boost = ancestor(best(), duty) == ancestor(parent, duty);
+    }
+    remember(root, b, std::move(state), parent, kind, timely);
+    entries.back().optimistic = syncing;
+    if (!syncing && !split() && prev.optimistic)
+        verdict(prev.root, {Verdict::Valid});
+    if (boost)
+        boosted = entries.size() - 1;
+    for (const auto &a : b.body.payload_attestations.items()) {
+        if (!contains(a.data.beacon_block_root))
+            continue;
+        auto &target = entries[find(a.data.beacon_block_root)];
+        if (a.data.slot != target.state.slot)
+            continue;
+        Step st(spec, entries.back().state, cache);
+        for (auto member : st.payload_attesters(a))
+            record(target, member, a.data);
+    }
+    for (auto &slashing : b.body.attester_slashings.items())
+        stop(slashing);
+    for (auto &a : b.body.attestations.items()) {
+        try {
+            vote(a, &entries.back().state);
+        } catch (const Invalid &) { /* Valid in a block, but its branch may be unknown locally. */
+        }
+    }
+}
+void ForkChoice::remember(const Root &root, const BeaconBlock &block, BeaconState &&state, usize parent,
+                          usize kind, bool timely) {
+    auto j = state.current_justified_checkpoint, f = state.finalized_checkpoint;
+    auto prev = state.previous_justified_checkpoint;
+    auto bits = state.justification_bits;
+    Shared shared;
+    Step(spec, state, shared).process_justification_and_finalization();
+    auto uj = state.current_justified_checkpoint, uf = state.finalized_checkpoint;
+    state.current_justified_checkpoint = j;
+    state.previous_justified_checkpoint = prev;
+    state.finalized_checkpoint = f;
+    state.justification_bits = std::move(bits);
+    auto place = entries.size();
+    auto &entry = entries.emplace_back();
+    if (split())
+        entry.votes.resize(spec.ptc_seats());
+    entry.root = root;
+    entry.parent = parent;
+    entry.kind = kind;
+    entry.state = std::move(state);
+    entry.justified = j;
+    entry.unrealized = uj;
+    entry.slot = block.slot;
+    entry.proposer = block.proposer_index;
+    entry.timely = timely;
+    entry.ptc_timely = slot() == block.slot && into_slot() < due(spec.payload_attestation_due_bps);
+    entry.payload = !split();
+    const auto &bid = block.body.signed_execution_payload_bid.message;
+    entry.execution = split() ? bid.block_hash : block.body.execution_payload.block_hash;
+    entry.execution_parent = split() ? bid.parent_block_hash : block.body.execution_payload.parent_hash;
+    index.emplace(root, place);
+    update(j, f);
+    advance(future_j, uj);
+    advance(future_f, uf);
+    if (epoch(entry.slot) < epoch(slot()))
+        update(uj, uf);
+}
+void ForkChoice::record(Entry &e, u64 id, const PayloadAttestationData &data) {
+    Shared cache;
+    Step st(spec, e.state, cache);
+    auto &ptc = st.ptc(data.slot);
+    ensure(ptc.size() == e.votes.size(), "invalid payload committee");
+    for (usize i = 0; i < ptc.size(); ++i)
+        if (ptc[i] == id)
+            e.votes[i] = {{data.payload_present, data.blob_data_available}};
+    dirty = true;
+}
+void ForkChoice::payload_vote(const PayloadAttestationMessage &m) {
+    ensure(split(), "unexpected payload vote");
+    auto &e = entries[find(m.data.beacon_block_root)];
+    if (m.data.slot != e.state.slot)
+        return;
+    ensure(m.data.slot == slot(), "late payload vote");
+    Shared cache;
+    Step st(spec, e.state, cache);
+    auto &members = st.ptc(m.data.slot).items();
+    ensure(std::find(members.begin(), members.end(), m.validator_index) != members.end(),
+           "not a payload committee member");
+    if (spec.has(Fork::Izar))
+        st.expect_pq(st.validator(m.validator_index).pq().pq_pubkey,
+                     st.message(m.data, DOMAIN_PTC_ATTESTER, epoch(m.data.slot)), m.pq_signature);
+    else
+        st.expect_payload_attesters(std::span(&m.validator_index, 1), m.data, m.signature);
+    st.settle();
+    record(e, m.validator_index, m.data);
+}
+void ForkChoice::envelope(const SignedExecutionPayloadEnvelope &signed_payload, bool available,
+                          const ValidatePayload &execute) {
+    ensure(split() && available && bool(execute), "payload missing or unsupported");
+    auto root = signed_payload.message.beacon_block_root;
+    auto &e = entries[find(root)];
+    Shared shared;
+    Step st(spec, e.state, shared);
+    auto request = verify_envelope(st, signed_payload, root);
+    ensure(!e.invalid && !e.bad_payload, "invalid payload branch");
+    auto answer = execute(spec, request);
+    ensure(answer.status != Verdict::Rejected, "invalid payload envelope");
+    e.builder_exits = signed_payload.message.execution_requests.builder_exits.to_vec();
+    e.payload = true;
+    e.optimistic = true;
+    verdict(root, answer);
+    dirty = true;
+}
+usize ForkChoice::prior_payload(usize i) const {
+    while (i != none && entries[i].kind == usize(Branch::Empty))
+        i = entries[i].parent;
+    return i == none ? none : entries[i].parent;
+}
+bool ForkChoice::optimistic(const Root &r) const {
+    auto i = find(r);
+    auto p = prior_payload(i);
+    return entries[i].optimistic || (p != none && entries[p].optimistic);
+}
+void ForkChoice::verdict(const Root &r, Verdict answer) {
+    auto place = find(r);
+    if (answer.status == Verdict::Syncing)
+        return;
+    if (answer.status == Verdict::Valid) {
+        while (place != none && entries[place].optimistic) {
+            entries[place].optimistic = false;
+            place = prior_payload(place);
+        }
+        return;
+    }
+    // An INVALID reply may invalidate several optimistic ancestors. A hash
+    // outside this history supplies no evidence against earlier ancestors.
+    auto first = place;
+    if (answer.latest_valid) {
+        while (true) {
+            auto parent = prior_payload(first);
+            if (parent == none || !entries[parent].optimistic ||
+                entries[parent].execution == *answer.latest_valid) {
+                if (*answer.latest_valid != Root{} &&
+                    (parent == none || entries[parent].execution != *answer.latest_valid))
+                    first = place;
+                break;
+            }
+            first = parent;
+        }
+    }
+    if (!entries[first].optimistic)
+        return;
+    for (usize i = first; i < entries.size(); ++i) {
+        auto &e = entries[i];
+        if (i > first) {
+            const auto &p = entries[e.parent];
+            if (!p.invalid && !(p.bad_payload && e.kind == usize(Branch::Full)))
+                continue;
+        }
+        e.invalid = i != first || !split();
+        e.bad_payload = true;
+        e.payload = false;
+        e.optimistic = false;
+        if (e.invalid && boosted == i)
+            boosted = none;
+    }
+    dirty = true;
+}
+bool ForkChoice::equivocation(usize i, bool timely_only) const {
+    auto &e = entries[i];
+    for (auto &other : entries)
+        if (&other != &e && other.proposer == e.proposer && other.slot == e.slot &&
+            (!timely_only || other.ptc_timely))
+            return true;
+    return false;
+}
+void ForkChoice::tally() {
+    if (!dirty)
+        return;
+    scores.assign(entries.size(), {});
+    auto &st = checkpoint(justified_);
+    const auto &validators = st.validators;
+    std::vector<bool> core;
+    if (spec.has(Fork::Izar)) {
+        Shared cache;
+        auto &set = Step(spec, st, cache).attesting_set(epoch(st.slot));
+        core.resize(validators.size());
+        for (auto i : set.core.items())
+            if (i < core.size())
+                core[i] = true;
+    }
+    u64 total = 0;
+    for (usize i = 0; i < validators.size(); ++i) {
+        const auto &v = validators[i];
+        if (v.slashed || (spec.has(Fork::Izar) ? !core[i] : !is_active(v, justified_.epoch)))
+            continue;
+        auto balance = v.effective_balance;
+        total = add(total, balance);
+        if (i >= messages.size())
+            continue;
+        auto &m = messages[i];
+        if (m.place == none || m.equivocating)
+            continue;
+        auto &w = scores[m.place].weight;
+        w[pending] += balance;
+        if (split() && m.slot > entries[m.place].slot)
+            w[m.full] += balance;
+    }
+    per_slot = std::max(total, spec.effective_balance_increment) / spec.slots_per_epoch;
+    for (usize i = entries.size(); i-- > 0;) {
+        const auto &entry = entries[i];
+        auto &score = scores[i];
+        if (entry.invalid)
+            continue;
+        auto source = epoch(slot()) > epoch(entry.slot) ? entry.unrealized.epoch : entry.justified.epoch;
+        bool viable = (!finalized_.epoch || descends(i, finalized_)) &&
+                      (!justified_.epoch || source == justified_.epoch || source + 2 >= epoch(slot()));
+        if (split()) {
+            score.viable[0] |= !score.children[0] && viable;
+            score.viable[1] |= !score.children[1] && viable;
+            score.viable[1] &= entry.payload;
+            score.viable[pending] = score.viable[0] || score.viable[1];
+        } else
+            score.viable[pending] |= !score.children[pending] && viable;
+        if (entry.parent == none)
+            continue;
+        auto &up = scores[entry.parent];
+        up.children[entry.kind] = true;
+        up.viable[entry.kind] |= score.viable[pending];
+        up.weight[pending] += score.weight[pending];
+        if (split())
+            up.weight[entry.kind] += score.weight[pending];
+    }
+    if (boosted != none) {
+        auto parent = entries[boosted].parent;
+        bool suppressed =
+            split() && entries[parent].slot + 1 == entries[boosted].slot &&
+            scores[parent].weight[pending] < per_slot * spec.reorg_head_weight_threshold / 100 &&
+            equivocation(parent, true);
+        if (!suppressed) {
+            auto bonus = per_slot * spec.proposer_score_boost / 100;
+            for (usize i = boosted; i != none; i = entries[i].parent) {
+                scores[i].weight[pending] += bonus;
+                if (split() && entries[i].parent != none)
+                    scores[entries[i].parent].weight[entries[i].kind] += bonus;
+            }
+        }
+    }
+    for (usize i = 1; i < entries.size(); ++i)
+        if (scores[i].viable[pending]) {
+            auto &e = entries[i];
+            auto &winner = scores[e.parent].best[e.kind];
+            if (winner == none || std::tie(scores[i].weight[pending], e.root) >
+                                      std::tie(scores[winner].weight[pending], entries[winner].root))
+                winner = i;
+        }
+    dirty = false;
+}
+u64 ForkChoice::weight(usize i, usize status) const {
+    if (status != pending && entries[i].slot + 1 == slot())
+        return 0;
+    return scores[i].weight[status];
+}
+usize ForkChoice::status(usize i) const {
+    if (!split())
+        return pending;
+    auto &w = scores[i];
+    if (!w.viable[1])
+        return 0;
+    if (!w.viable[0] || weight(i, 1) > weight(i, 0))
+        return 1;
+    if (weight(i, 0) > weight(i, 1))
+        return 0;
+    usize present = 0, available = 0, cast = 0;
+    auto &votes = entries[i].votes;
+    for (auto &vote : votes)
+        if (vote) {
+            ++cast;
+            present += vote->first;
+            available += vote->second;
+        }
+    auto margin = votes.size() * spec.proposer_score_boost / 100;
+    bool clear = !spec.has(Fork::Izar) || (2 * present > cast + margin && 2 * available > cast + margin);
+    if (clear && present > votes.size() / 2 && available > votes.size() / 2)
+        return 1;
+    return !(entries[i].slot + 1 == slot() && boosted != none && entries[boosted].parent == i &&
+             entries[boosted].kind == 0);
+}
+usize ForkChoice::best() {
+    tally();
+    auto i = find(justified_.root);
+    while (true) {
+        auto child = scores[i].best[status(i)];
+        if (child == none)
+            return i;
+        i = child;
+    }
+}
+Tip ForkChoice::head() {
+    auto i = best(), kind = status(i);
+    return {entries[i].root, Branch(kind), weight(i, kind)};
+}
+Root ForkChoice::proposer_head() {
+    auto i = best();
+    auto &e = entries[i];
+    if (e.parent == none || i == boosted || e.slot + 1 != slot())
+        return e.root;
+    auto &p = entries[e.parent];
+    const bool weak = scores[i].weight[pending] < per_slot * spec.reorg_head_weight_threshold / 100;
+    bool late = !e.timely && (spec.has(Fork::Fulu) || slot() % spec.slots_per_epoch != 0) &&
+                e.unrealized == p.unrealized &&
+                epoch(slot()) <= finalized_.epoch + spec.reorg_max_epochs_since_finalization &&
+                p.slot + 1 == e.slot && into_slot() <= due(spec.proposer_reorg_cutoff_bps) &&
+                scores[e.parent].weight[pending] > per_slot * spec.reorg_parent_weight_threshold / 100;
+    return weak && (late || equivocation(i)) ? p.root : e.root;
+}
+std::vector<Tip> ForkChoice::leaves() {
+    tally();
+    std::vector<Tip> tips;
+    auto j = find(justified_.root);
+    for (usize i = j; i < entries.size(); ++i) {
+        if (ancestor(i, entries[j].slot) != j)
+            continue;
+        for (auto k : split() ? std::vector<usize>{0, 1} : std::vector<usize>{pending})
+            if (scores[i].viable[k] && !scores[i].children[k])
+                tips.push_back({entries[i].root, Branch(k), weight(i, k)});
+    }
+    return tips;
+}
+} // namespace cl

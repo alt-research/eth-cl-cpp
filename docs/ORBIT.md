@@ -2,9 +2,18 @@
 
 On December 29, 2026, the two C++ clients agreed on **all 176 execution payloads** in the finalized prefix through beacon slot 192. The consensus client checked the signed chain from genesis. The execution client ran the transactions from its own genesis allocation. Each client used the corresponding published ethPandaOps data.
 
-**The normal Engine API server still rejects Orbit.** Starting `eth-cpp serve` with the published genesis exited with code 2 and `Bogota not supported`. The [execution client's isolated replay](https://github.com/jiayaoqijia/eth-cpp/blob/330108f8ceb96b09094b6ac0c923bea8e18b43d9/docs/orbit.md) implements part of Bogota. This test covers a fixed prefix. It establishes neither live Engine interoperability on Orbit nor coverage of all Bogota rules.
+## Authenticated execution replay
 
-## Reproduce
+The C++ client pair passed on the Apple Silicon Mac and the Linux x86-64 development VM. The VM used [eth-cpp at 442fe25](https://github.com/jiayaoqijia/eth-cpp/tree/442fe2544b7eeb82bfc03a1a47f07df913a71bf5) built with `-DBOGOTA=ON`. Its `serve --orbit` mode handles this genesis. Use a disposable database as in [the runner](../tests/orbit_engine.py).
+
+```sh
+python3 tests/orbit_engine.py build/beacon ../eth-c++/build/eth-cpp --jobs 6
+python3 tests/orbit_engine.py build/beacon ../eth-c++/build/eth-cpp --jobs 6 --offline
+```
+
+All 176 `engine_newPayloadV5` calls received VALID and the expected hash. After `engine_forkchoiceUpdatedV4`, latest was execution height 176 and safe and finalized were 117. The finalized epoch-4 block at beacon slot 128 commits to its bid's parent hash. The runner checked the labels again after restarting eth-cpp and verified every canonical execution block against the CL trace. This measures interoperability on the pinned prefix. Live peer sync, later Engine versions and the full Bogota draft are outside the test.
+
+## Independent replay
 
 Build this repository and [eth-cpp at 330108f](https://github.com/jiayaoqijia/eth-cpp/tree/330108f8ceb96b09094b6ac0c923bea8e18b43d9). The second argument is the execution repo containing `build/eth-cpp` and `tools/orbit.py`.
 

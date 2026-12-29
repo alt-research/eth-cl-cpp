@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/io.hpp"
 #include "cl/transition.hpp"
+#include "cl/sidecars.hpp"
 #include <charconv>
 #include <numeric>
 namespace cl {
@@ -15,6 +16,33 @@ static u64 number(std::string_view input, std::string key = "", u64 fallback = 0
     if (std::from_chars(input.data() + p, input.data() + input.size(), value).ec != std::errc{})
         throw std::runtime_error("fixture integer overflow");
     return value;
+}
+static void check_custody(const Spec &s, const std::string &meta, const std::string &name) {
+    std::vector<u64> got;
+    if (name == "get_custody_groups") {
+        Root id{};
+        auto pos = meta.find_first_of("0123456789", meta.find("node_id:"));
+        ensure(pos != meta.npos, "missing node id");
+        for (; pos < meta.size() && meta[pos] >= '0' && meta[pos] <= '9'; ++pos) {
+            unsigned carry = meta[pos] - '0';
+            for (auto &b : id) {
+                carry += 10 * b;
+                b = static_cast<u8>(carry);
+                carry >>= 8;
+            }
+            ensure(!carry, "node id exceeds 256 bits");
+        }
+        got = custody_groups(s, id, number(meta, "custody_group_count", UINT64_MAX));
+    } else
+        got = custody_columns(s, number(meta, "custody_group", UINT64_MAX));
+    auto pos = meta.find("result:");
+    ensure(pos != meta.npos, "missing expected custody result");
+    std::vector<u64> expected;
+    while ((pos = meta.find_first_of("0123456789", pos)) != meta.npos) {
+        expected.push_back(number(std::string_view(meta).substr(pos)));
+        pos = meta.find_first_not_of("0123456789", pos);
+    }
+    ensure(got == expected, "custody assignment mismatch");
 }
 static void run_epoch(Step &step, const std::string &name) {
 #define PART(k)                                                                                         \
@@ -130,6 +158,7 @@ static void rewards(Step &step, const fs::path &dir) {
     }
 }
 void check_state_case(Spec s, const fs::path &dir, const std::string &suite, const std::string &name) {
+    const bool teku = suite == "teku_fuzz";
     auto target = s.fork;
     bool has_config = fs::exists(dir / "config.yaml");
     if (has_config)
@@ -139,7 +168,9 @@ void check_state_case(Spec s, const fs::path &dir, const std::string &suite, con
             if (fork <= target)
                 s.epochs[usize(fork)] = 0;
     auto meta = fs::exists(dir / "meta.yaml") ? text(dir / "meta.yaml") : "";
-    s.checks_signatures = number(meta, "bls_setting") != 2;
+    s.checks_signatures = !teku && number(meta, "bls_setting") != 2;
+    if (suite == "networking")
+        return check_custody(s, meta, name);
     if (suite == "shuffling")
         return check_shuffle(s, dir);
     if (suite == "fork" || suite == "transition")
@@ -172,7 +203,10 @@ void check_state_case(Spec s, const fs::path &dir, const std::string &suite, con
         if (suite == "rewards")
             return rewards(step, dir);
         std::function<void(Step &)> apply;
-        if (suite == "operations")
+        if (teku && name == "execution_payload") {
+            auto body = decode<BeaconBlockBody>(s, get("body"));
+            apply = [body = std::move(body)](Step &st) { st.process_execution_payload(body); };
+        } else if (suite == "operations" || (teku && name != "blocks"))
             apply = operation(s, dir, name, meta);
         else if (suite == "fork")
             apply = [&](Step &st) { st.upgrade(target); };
@@ -188,7 +222,7 @@ void check_state_case(Spec s, const fs::path &dir, const std::string &suite, con
             apply = [&state, count](Step &st) { st.process_slots(add(state.slot, count)); };
         } else {
             std::vector<SignedBeaconBlock> blocks;
-            auto count = number(meta, "blocks_count", UINT64_MAX);
+            auto count = teku ? 2 : number(meta, "blocks_count", UINT64_MAX);
             ensure(count < 100000, "missing or excessive block count");
             for (usize i = 0; i < count; ++i) {
                 auto before = meta.find("fork_block:") != meta.npos && i <= number(meta, "fork_block");

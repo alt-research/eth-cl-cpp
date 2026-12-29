@@ -190,6 +190,9 @@ struct Engine {
         Json ours = Json::array();
         for (int version = 1; version <= 5; ++version)
             ours.push_back("engine_newPayloadV" + std::to_string(version));
+        if (opts.update_forkchoice)
+            for (int version = 1; version <= 4; ++version)
+                ours.push_back("engine_forkchoiceUpdatedV" + std::to_string(version));
         const auto their = call("engine_exchangeCapabilities", Json::array({ours}));
         ensure(their.is_array(), "expected Engine API capabilities array");
         for (const auto &item : their) {
@@ -199,11 +202,30 @@ struct Engine {
     }
 };
 } // namespace
-Execution engine_client(const Options &opts, bool report) {
+Execution engine_client(const Options &opts, bool report, NotifyForkchoice *notify) {
     auto client = std::make_shared<Engine>(opts);
     if (report)
         for (const auto &method : client->methods)
             std::cout << method << "\n";
+    if (notify)
+        *notify = [client](const Spec &s, const ForkchoiceUpdate &choice) {
+            int version = s.has(Fork::Gloas) ? 4 : s.has(Fork::Deneb) ? 3 : s.has(Fork::Capella) ? 2 : 1;
+            auto method = "engine_forkchoiceUpdatedV" + std::to_string(version);
+            ensure(std::find(client->methods.begin(), client->methods.end(), method) !=
+                       client->methods.end(),
+                   "execution client lacks required forkchoice version");
+            Json state = {{"headBlockHash", hex(choice.head)},
+                          {"safeBlockHash", hex(choice.safe)},
+                          {"finalizedBlockHash", hex(choice.finalized)}};
+            auto params = Json::array({std::move(state), nullptr});
+            if (version == 4)
+                params.push_back(nullptr);
+            const auto reply = client->call(method, std::move(params));
+            const auto &status = reply.at("payloadStatus");
+            ensure(reply.at("payloadId").is_null() && status.at("status") == "VALID",
+                   "execution engine rejected fork choice");
+            ensure(status.at("latestValidHash") == hex(choice.head), "fork choice hash mismatch");
+        };
     return [client](const Spec &s, const NewPayloadRequest &req) {
         int v = s.has(Fork::Gloas)     ? 5
                 : s.has(Fork::Electra) ? 4

@@ -232,6 +232,8 @@ IndexedAttestation Step::index_attestation(const Attestation &attestation) {
     if (attesters.empty()) {
         throw Invalid("an attestation has no attesters");
     }
-    return IndexedAttestation{
-        .attesting_indices = attesters, .data = attestation.data, .signature = attestation.signature};
+    return IndexedAttestation{.attesting_indices = attesters,
+                              .data = attestation.data,
+                              .signature = attestation.signature,
+                              .pq_signatures = attestation.pq_signatures};
 }

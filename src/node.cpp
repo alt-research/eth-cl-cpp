@@ -87,16 +87,44 @@ Chain::Chain(const Spec &s, BeaconState &st, const Options &o) : opts(o), step(s
     ensure(s.checks_signatures, "chain requires signature verification");
     root = step.state_root();
     head = latest_root(s, st, root);
+    remember_checkpoint();
     if (!opts.envelopes.empty())
         fetch = [&o](u64 slot, const Root &) {
             return read_file(o.envelopes / (std::to_string(slot) + ".ssz"));
         };
 }
+void Chain::remember_checkpoint() {
+    if (!opts.update_forkchoice)
+        return;
+    const auto &st = step.state;
+    // Before Gloas a checkpoint commits to its own payload. With ePBS it
+    // commits to the parent's execution block, even following a skipped bid.
+    auto hash = step.s.has(Fork::Gloas) ? st.latest_execution_payload_bid.parent_block_hash
+                                        : st.latest_execution_payload_header.block_hash;
+    checkpoints.emplace_back(head, hash);
+    if (checkpoints.size() > step.s.slots_per_historical_root)
+        checkpoints.pop_front();
+    auto finalized = st.finalized_checkpoint.root;
+    if (finalized == Root{})
+        return;
+    if (finalized == last_finalized)
+        return;
+    last_finalized = finalized;
+    auto it = std::find_if(checkpoints.rbegin(), checkpoints.rend(),
+                           [&](const auto &entry) { return entry.first == finalized; });
+    if (it != checkpoints.rend()) {
+        finalized_execution = it->second;
+        checkpoints.erase(checkpoints.begin(), std::prev(it.base()));
+    }
+}
 void Chain::validate_execution(const NewPayloadRequest &req) {
     const auto &p = req.execution_payload;
     ensure(execution_hash(step.s, req) == p.block_hash, "execution block hash mismatch");
-    if (execute)
+    if (execute) {
         execute(step.s, req);
+        execution_head = p.block_hash;
+        pending_update = true;
+    }
     if (opts.trace_payloads)
         std::cout << "payload " << step.state.slot << " " << p.block_number << " " << hex(p.block_hash)
                   << " " << hex(p.parent_hash) << " " << hex(p.state_root) << " "
@@ -133,6 +161,8 @@ void Chain::apply(View data, std::optional<u64> expected_slot) {
            "noncanonical signed block offset");
     auto block = decode<SignedBeaconBlock>(spec, data);
     ensure(block.message.parent_root == head, "block does not extend checkpoint");
+    ensure(spec.permits_attester_slashings(slot) || block.message.body.attester_slashings.empty(),
+           "block contains disabled attester slashing");
     check_parent_payload(&block.message);
     step.payload_request.reset();
     step.apply(block);
@@ -142,6 +172,7 @@ void Chain::apply(View data, std::optional<u64> expected_slot) {
     needs_envelope = step.s.has(Fork::Gloas);
     root = block.message.state_root;
     head = latest_root(step.s, step.state, root);
+    remember_checkpoint();
     ++blocks;
     usable = true;
     if (!opts.quiet)
@@ -155,6 +186,17 @@ void Chain::finish() {
 }
 void Chain::persist() {
     ensure(usable && !needs_envelope, "unverified checkpoint");
+    if (opts.update_forkchoice && pending_update) {
+        ensure(bool(notify) && execution_head != Root{}, "missing verified execution head");
+        // Single-branch replay cannot infer fast confirmation from gossip.
+        // Limit the safe label to locally established finality.
+        usable = false;
+        notify(step.s, {execution_head, finalized_execution, finalized_execution});
+        usable = true;
+        pending_update = false;
+        std::cout << "execution_head " << hex(execution_head) << " safe " << hex(finalized_execution)
+                  << " finalized " << hex(finalized_execution) << "\n";
+    }
     if (!opts.output.empty())
         save_state(opts.output, step.s, step.state);
 }

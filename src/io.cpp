@@ -160,6 +160,28 @@ void configure(Spec &s, const fs::path &path) {
             ensure(v == (s.slots_per_epoch == 8 ? "minimal" : "mainnet"), "preset mismatch");
             continue;
         }
+        if (key == "terminal_block_hash") {
+            auto bytes = unhex(v);
+            ensure(bytes.size() == 32, "bad terminal hash");
+            s.terminal_block_hash = chunk(bytes);
+            continue;
+        }
+        if (key == "terminal_total_difficulty") {
+            s.terminal_total_difficulty = {};
+            v.erase(std::remove(v.begin(), v.end(), '_'), v.end());
+            ensure(!v.empty(), "missing terminal difficulty");
+            for (auto digit : v) {
+                ensure(digit >= '0' && digit <= '9', "nondecimal terminal difficulty");
+                unsigned carry = digit - '0';
+                for (auto &byte : s.terminal_total_difficulty) {
+                    carry += byte * 10;
+                    byte = u8(carry);
+                    carry >>= 8;
+                }
+                ensure(!carry, "terminal difficulty exceeds 256 bits");
+            }
+            continue;
+        }
         if (key.ends_with("_fork_version") || key.ends_with("_fork_epoch")) {
             auto name = key.substr(0, key.find("_fork_"));
             if (name == "genesis")
@@ -179,8 +201,7 @@ void configure(Spec &s, const fs::path &path) {
                 s.epochs[i] = number(v);
         } else if (key == "attester_slashings_disabled_epoch")
             s.attester_slashings_disabled_epoch = number(v);
-        else if (!v.empty() && std::isdigit(static_cast<unsigned char>(v[0])) && !v.starts_with("0x") &&
-                 key != "terminal_total_difficulty") {
+        else if (!v.empty() && std::isdigit(static_cast<unsigned char>(v[0])) && !v.starts_with("0x")) {
             s.set(key, number(v));
         }
     }

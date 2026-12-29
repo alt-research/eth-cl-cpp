@@ -28,6 +28,8 @@ class Server(BaseHTTPRequestHandler):
     verdict = "VALID"
     methods = []
     fault = ""
+    update = False
+    heads = []
     def log_message(self, *_):
         pass
 
@@ -40,7 +42,7 @@ class Server(BaseHTTPRequestHandler):
     def do_GET(self):
         key = self.path.rsplit("/", 1)[-1]
         if self.path == "/eth/v1/beacon/headers/finalized":
-            obj = dict(canonical=True, root=head, header={"message": {"slot": "39"}})
+            obj = dict(canonical=True, root=("0x" + "00" * 32 if self.fault == "target" else head), header={"message": {"slot": "39"}})
             self.answer(json.dumps(dict(data=obj)).encode())
         elif self.path.startswith("/eth/v2/beacon/blocks/"):
             if self.fault == "missing" and key == "3":
@@ -67,7 +69,11 @@ class Server(BaseHTTPRequestHandler):
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if req["method"] == "engine_exchangeCapabilities":
             methods = [f"engine_newPayloadV{i}" for i in range(1, 6)]
+            if self.update:
+                methods += [f"engine_forkchoiceUpdatedV{i}" for i in range(1, 5)]
             assert req["params"] == [methods]
+            if self.fault == "no-fcu":
+                methods.pop()
             self.methods.append(req["method"])
             if self.fault == "no-v5":
                 methods.pop()
@@ -76,10 +82,24 @@ class Server(BaseHTTPRequestHandler):
             response_id = req["id"] + (1 if self.fault == "bad-id" else 0)
             self.answer(json.dumps(dict(jsonrpc="2.0", id=response_id, result=methods)).encode())
             return
+        if req["method"].startswith("engine_forkchoiceUpdated"):
+            self.methods.append(req["method"])
+            assert self.update and req["method"] == "engine_forkchoiceUpdatedV4"
+            state, attributes, custody = req["params"]
+            assert attributes is None and custody is None
+            assert len(self.heads) == 39 and state["headBlockHash"] == self.heads[-1]
+            assert state["safeBlockHash"] == state["finalizedBlockHash"]
+            assert state["safeBlockHash"] in self.heads + ["0x" + "00" * 32]
+            status = dict(status="INVALID" if self.fault == "fcu-invalid" else "VALID",
+                          latestValidHash=self.heads[0 if self.fault == "fcu-hash" else -1])
+            result = dict(payloadStatus=status, payloadId="0x1234" if self.fault == "fcu-id" else None)
+            self.answer(json.dumps(dict(jsonrpc="2.0", id=req["id"], result=result)).encode())
+            return
         assert len(req["params"]) == 4
         block = req["params"][0]
         assert ("slotNumber" in block) == (req["method"] == "engine_newPayloadV5")
         self.methods.append(req["method"])
+        self.heads.append(block["blockHash"])
         latest = "0x" + "00" * 32 if self.fault == "wrong-hash" else block["blockHash"]
         result = dict(status=self.verdict, latestValidHash=latest)
         self.answer(json.dumps(dict(jsonrpc="2.0", id=req["id"], result=result)).encode())
@@ -106,4 +126,20 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Server) 
         result = subprocess.run(cmd, capture_output=True, timeout=30)
         assert result.returncode == 1 and out.read_bytes() == b"last-good", fault
         print(fault, result.stderr.decode().strip())
+    Server.update = True
+    trusted = "0x1ceb10e6edb3d765b73433d0c88ab43b96096fbbe6b37d10e9622a6c546a6778"
+    update = cmd[:2] + ["--update-forkchoice"] + cmd[2:]
+    assert subprocess.run(update, capture_output=True, timeout=30).returncode != 0
+    update[2:2] = ["--state-root", trusted]
+    for fault in ("", "no-fcu", "fcu-invalid", "fcu-hash", "fcu-id", "target", "signature"):
+        Server.fault = fault
+        Server.methods.clear()
+        Server.heads.clear()
+        out.write_bytes(b"last-good")
+        result = subprocess.run(update, capture_output=True, timeout=30)
+        sent = Server.methods.count("engine_forkchoiceUpdatedV4")
+        assert sent == int(fault not in {"no-fcu", "target", "signature"}), (fault, result.stderr)
+        assert result.returncode == int(bool(fault)), (fault, result.stderr)
+        assert out.read_bytes() == (b"last-good" if fault else expected), fault
+        print("forkchoice", fault or "valid", result.stderr.decode().strip())
     server.shutdown()

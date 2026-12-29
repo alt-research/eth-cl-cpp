@@ -33,3 +33,10 @@ OffchainLabs/hashtree v0.2.6 (MIT, Copyright 2021 Prysmatic Labs)
 chfast/ethash 1.1.0, Keccak library (Apache-2.0, Pawel Bylica)
 nlohmann/json v3.11.3 (MIT, Copyright 2013-2023 Niels Lohmann)
 OpenSSL 3 (Apache-2.0) and libcurl (curl license) from the system
+
+Fork choice, confirmation, gossip checks, light data collection and fixture
+adapters draw on eth-cl-rattle 32df904 crates/fork_choice, crates/gossip,
+crates/sidecars, crates/light, tests/conformance and tests/others_chain.
+The test sources identify upstream client fixture paths. The sidecar tests
+use the Ethereum trusted setup shipped with ethereum/c-kzg-4844 v2.1.8
+(Apache-2.0). The YAML fixture reader uses yaml/libyaml 0.2.5 (MIT).

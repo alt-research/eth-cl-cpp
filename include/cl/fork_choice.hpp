@@ -1,0 +1,114 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Ethereum consensus-specs fork choice, using eth-cl-rattle as a reference.
+#pragma once
+#include "node.hpp"
+#include <map>
+#include <set>
+
+namespace cl {
+enum class Branch : u8 { Empty, Full, Pending };
+struct Verdict {
+    enum Status { Valid, Syncing, Rejected };
+    Status status;
+    std::optional<Root> latest_valid{};
+};
+using ValidatePayload = std::function<Verdict(const Spec &, const NewPayloadRequest &)>;
+struct Confirmation {
+    Checkpoint previous, current, greatest;
+    Root previous_head, current_head, confirmed, safe;
+};
+struct Tip {
+    Root root;
+    Branch status;
+    u64 weight;
+    auto operator<=>(const Tip &) const = default;
+};
+// Branches own state snapshots. A block can be visited first as Pending,
+// then as one of its Empty/Full children in the ePBS tree.
+class ForkChoice {
+    friend class Gossip;
+    friend struct FixtureStore;
+    static constexpr usize none = SIZE_MAX;
+    static constexpr usize pending = usize(Branch::Pending);
+    struct Entry {
+        std::vector<std::optional<std::pair<bool, bool>>> votes;
+        Root root;
+        usize parent = none, kind = pending;
+        BeaconState state;
+        Checkpoint justified, unrealized;
+        u64 slot = 0, proposer = 0;
+        bool optimistic = false, bad_payload = false, timely = false, ptc_timely = false,
+             payload = false, invalid = false;
+        Root execution{}, execution_parent{};
+        std::vector<BuilderExitRequest> builder_exits;
+    };
+    struct Message {
+        usize place = none;
+        u64 slot = 0;
+        bool full = false, equivocating = false;
+    };
+    struct Scores {
+        std::array<u64, 3> weight{};
+        std::array<bool, 3> viable{}, children{};
+        std::array<usize, 3> best{none, none, none};
+    };
+    Spec spec;
+    Confirmation confirmation_;
+    std::map<Root, PowBlock> work;
+    void merge(const BeaconBlock &) const;
+    std::map<Root, usize> index;
+    std::deque<Entry> entries;
+    std::map<std::pair<Root, u64>, BeaconState> checkpoints;
+    std::vector<Message> messages;
+    std::vector<Scores> scores;
+    Checkpoint future_j{}, future_f{}, justified_{}, finalized_{};
+    u64 origin, now, per_slot = 0;
+    usize boosted = none;
+    bool dirty = true;
+    usize find(const Root &) const;
+    usize ancestor(usize, u64 slot) const;
+    u64 epoch(u64 slot) const { return slot / spec.slots_per_epoch; }
+    u64 first(u64 e) const { return multiply(e, spec.slots_per_epoch); }
+    u64 due(u64 bps) const { return (multiply(spec.slot_duration_ms, bps) + 5000) / 10000; }
+    u64 into_slot() const { return (now - origin) % spec.slot_duration_ms; }
+    bool split() const { return spec.has(Fork::Gloas); }
+    bool descends(usize, const Checkpoint &) const;
+    BeaconState &checkpoint(const Checkpoint &);
+    void update(Checkpoint, Checkpoint);
+    void record(Entry &, u64, const PayloadAttestationData &);
+    void stop(const AttesterSlashing &);
+    void vote(const Attestation &, BeaconState *included);
+    usize prior_payload(usize) const;
+    void tally();
+    bool equivocation(usize, bool timely_only = false) const;
+    usize status(usize) const;
+    usize best();
+    u64 weight(usize, usize) const;
+    void remember(const Root &, const BeaconBlock &, BeaconState &&, usize, usize, bool);
+
+  public:
+    ForkChoice(const Spec &, BeaconState, const BeaconBlock &);
+    u64 slot() const { return (now - origin) / spec.slot_duration_ms; }
+    u64 time_ms() const { return now; }
+    u64 genesis_ms() const { return origin; }
+    const Checkpoint &justified() const { return justified_; }
+    const Checkpoint &finalized() const { return finalized_; }
+    Root boost_root() const { return boosted == none ? Root{} : entries[boosted].root; }
+    bool contains(const Root &r) const { return index.contains(r); }
+    const BeaconState &state(const Root &r) const { return entries[find(r)].state; }
+    void pow_block(const PowBlock &b) { work.insert_or_assign(b.block_hash, b); }
+    void tick(u64 ms);
+    void verdict(const Root &, Verdict);
+    bool optimistic(const Root &) const;
+    void block(const SignedBeaconBlock &, bool available, const ValidatePayload &);
+    void attest(const Attestation &a) { vote(a, nullptr); }
+    void slash(const AttesterSlashing &);
+    void envelope(const SignedExecutionPayloadEnvelope &, bool available, const ValidatePayload &);
+    void payload_vote(const PayloadAttestationMessage &);
+    const auto &votes(const Root &root) const { return entries[find(root)].votes; }
+    Tip head();
+    const Confirmation &confirm_slot();
+    Root proposer_head();
+    std::vector<Tip> leaves();
+};
+} // namespace cl

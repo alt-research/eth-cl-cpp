@@ -54,7 +54,7 @@ template <class T> Proof field(const Spec &s, const T &value, usize index) {
     }
     auto p = binary(leaves.subspan(start, std::min(width, f.n - start)), index - start, depth);
     Root suffix{};
-    Branch later;
+    MerkleBranch later;
     for (usize i = start + width, w = 4 * width; i < f.n; i += w, w *= 4) {
         later.push_back(merkleize(leaves.subspan(i, std::min(w, f.n - i)), w));
     }
@@ -75,6 +75,9 @@ Proof state_proof(const Spec &s, const BeaconState &st, usize index) {
         return join(field(s, st.finalized_checkpoint, 1), outer);
     return outer;
 }
+Proof block_hash_proof(const Spec &s, const ExecutionPayloadHeader &h) {
+    return field(s, h, 12);
+}
 Proof execution_proof(const Spec &s, const BeaconBlockBody &body) {
     ensure(s.has(Fork::Capella), "no execution header proof before Capella");
     if (!s.has(Fork::Gloas))
@@ -88,7 +91,7 @@ Proof commitments_proof(const Spec &s, const BeaconBlockBody &body, std::optiona
     auto list = field(s, body, 11);
     if (!commitment)
         return list;
-    Branch leaves;
+    MerkleBranch leaves;
     for (const auto &key : body.blob_kzg_commitments)
         leaves.push_back(hash_tree_root(s, key));
     auto depth = std::bit_width(s.max_blob_commitments_per_block - 1);

@@ -1,0 +1,132 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Consensus-specs networking/gossip_* timelines. Only the fixture builder
+// can load a history with an artificial clock or finality checkpoint.
+} // namespace
+namespace cl {
+struct FixtureStore {
+    static void clock(ForkChoice &fc, u64 ms) {
+        fc.tick(ms);
+        fc.now = ms;
+    }
+    static void restore(ForkChoice &fc, const Spec &s) { fc.spec.epochs = s.epochs; }
+    static void finalized(ForkChoice &fc, const Checkpoint &cp) {
+        fc.finalized_ = cp;
+        for (auto &e : fc.entries)
+            e.state.finalized_checkpoint = cp;
+        fc.dirty = true;
+    }
+};
+} // namespace cl
+namespace {
+void gossip_case(const Spec &planned, const fs::path &dir, const J &meta) {
+    auto s = planned;
+    for (auto f : FORKS)
+        if (s.has(f))
+            s.epochs[usize(f)] = 0;
+    auto &blocks = meta.at("blocks");
+    auto anchor = load<SignedBeaconBlock>(s, dir, blocks.at(0).at("block"));
+    ForkChoice fc(s, load<BeaconState>(s, dir, "state"), anchor.message);
+    Gossip gate(fc);
+    auto syncing = [](const Spec &, const NewPayloadRequest &) { return Verdict{Verdict::Syncing}; };
+    for (auto &item : blocks) {
+        auto b = load<SignedBeaconBlock>(s, dir, item.at("block"));
+        auto root = hash_tree_root(s, b.message);
+        auto status = item.value("payload_status", string{});
+        if (item.value("pending", "") == "true")
+            continue;
+        if (item.value("failed", "") == "true") {
+            gate.failed_block(root, status == "VALID" || status == "INVALIDATED");
+            continue;
+        }
+        if (!fc.contains(root)) {
+            u64 start = add(fc.genesis_ms(), multiply(b.message.slot, s.slot_duration_ms));
+            FixtureStore::clock(fc,
+                                start + (item.value("late", "") == "true" ? s.slot_duration_ms - 1 : 0));
+            fc.block(b, true, syncing);
+        }
+        if (item.contains("payload"))
+            fc.envelope(load<SignedExecutionPayloadEnvelope>(s, dir, item.at("payload")), true, syncing);
+        if (status == "VALID")
+            fc.verdict(root, {Verdict::Valid});
+        if (status == "INVALIDATED")
+            fc.verdict(root, {Verdict::Rejected});
+    }
+    if (meta.contains("finalized_checkpoint")) {
+        auto &cp = meta.at("finalized_checkpoint");
+        auto root = cp.contains("root")
+                        ? fixed(cp.at("root"))
+                        : hash_tree_root(s, load<SignedBeaconBlock>(s, dir, cp.at("block")).message);
+        FixtureStore::finalized(fc, {num(cp.at("epoch")), root});
+    }
+    if (meta.contains("seen_partial_data_column_headers"))
+        for (auto &h : meta.at("seen_partial_data_column_headers"))
+            gate.partial_header(fixed(h.at("block_root")),
+                                load<PartialDataColumnHeader>(s, dir, h.at("header")));
+    FixtureStore::restore(fc, planned);
+    auto &messages = meta.at("messages");
+    ensure(messages.is_array() && !messages.empty(), "missing gossip messages");
+    usize i = 0;
+    for (auto &item : messages) {
+        auto name = item.at("message").get<string>();
+        auto kind = name.substr(0, name.find("_0x"));
+        auto subnet = item.contains("subnet_id") ? num(item.at("subnet_id")) : 0;
+        gate.time_ms(item.contains("current_time_ms") ? num(item.at("current_time_ms")) : fc.time_ms());
+        string outcome = "valid", why;
+        // Bad inputs to this adapter (including SSZ decoding failures) must
+        // never count as an expected rejection by the gossip validator.
+        auto apply = [&](const auto &value, const auto &...args) {
+            try {
+                gate.check(value, args...);
+            } catch (const Ignore &e) {
+                outcome = "ignore";
+                why = e.what();
+            } catch (const Invalid &e) {
+                outcome = "reject";
+                why = e.what();
+            }
+        };
+        if (kind == "block")
+            apply(load<SignedBeaconBlock>(s, dir, name));
+        else if (kind == "attestation")
+            apply(load<Attestation>(s, dir, name), subnet);
+        else if (kind == "single_attestation")
+            apply(load<SingleAttestation>(s, dir, name), subnet);
+        else if (kind == "aggregate")
+            apply(load<SignedAggregateAndProof>(s, dir, name));
+        else if (kind == "voluntary_exit")
+            apply(load<SignedVoluntaryExit>(s, dir, name));
+        else if (kind == "proposer_slashing")
+            apply(load<ProposerSlashing>(s, dir, name));
+        else if (kind == "attester_slashing")
+            apply(load<AttesterSlashing>(s, dir, name));
+        else if (kind == "bls_to_execution_change")
+            apply(load<SignedBlsToExecutionChange>(s, dir, name));
+        else if (kind == "sync_committee_message")
+            apply(load<SyncCommitteeMessage>(s, dir, name), subnet);
+        else if (kind == "contribution")
+            apply(load<SignedContributionAndProof>(s, dir, name));
+        else if (kind == "blob_sidecar")
+            apply(load<BlobSidecar>(s, dir, name), subnet, kzg());
+        else if (kind == "data_column_sidecar")
+            apply(load<DataColumnSidecar>(s, dir, name), subnet, kzg());
+        else if (kind == "partial_data_column_sidecar")
+            apply(load<PartialDataColumnSidecar>(s, dir, name),
+                  load<PartialDataColumnGroupId>(s, dir, item.at("group_id")),
+                  num(item.at("column_index")), kzg());
+        else if (kind == "execution_payload_envelope")
+            apply(load<SignedExecutionPayloadEnvelope>(s, dir, name));
+        else if (kind == "execution_payload_bid")
+            apply(load<SignedExecutionPayloadBid>(s, dir, name));
+        else if (kind == "proposer_preferences")
+            apply(load<SignedProposerPreferences>(s, dir, name));
+        else if (kind == "payload_attestation_message")
+            apply(load<PayloadAttestationMessage>(s, dir, name));
+        else
+            throw std::runtime_error("unsupported gossip type " + kind);
+        if (outcome != item.at("expected").get<string>())
+            throw std::runtime_error("message " + std::to_string(i) + " got " + outcome + " (" + why +
+                                     "), expected " + item.at("expected").get<string>() + " " +
+                                     item.value("reason", ""));
+        ++i;
+    }
+}

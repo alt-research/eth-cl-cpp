@@ -17,7 +17,7 @@ bool proved(const Root &leaf, std::span<const Root> branch, u64 index, const Roo
     if (branch.size() < depth || !absent(branch.first(branch.size() - depth)))
         return false;
     auto path = branch.last(depth);
-    return Proof{leaf, index, Branch(path.begin(), path.end())}.verifies(root);
+    return Proof{leaf, index, MerkleBranch(path.begin(), path.end())}.verifies(root);
 }
 bool has_next(const Update &u) {
     return !absent(u.next_sync_committee_branch.items());
