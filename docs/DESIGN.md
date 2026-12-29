@@ -23,7 +23,7 @@ Run `tools/references.sh ../refs` to fetch the exact commits listed in [referenc
 | --- | --- | --- |
 | consensus-specs | `specs/`, `tests/formats/` | Fork-specific validity rules and expected fixture outputs |
 | beacon-APIs, execution-apis | `apis/`, `src/engine/` | Header and binary block routes, payload versions and status checks |
-| eth-cl-rattle | `crates/types`, `crates/transition`, `docs/CLIENTS.md` | Porting basis, rule decomposition and differential replay |
+| rattle-base and rattle | `crates/types`, `crates/transition`, `docs/CLIENTS.md` | Porting basis, rule decomposition and differential replay |
 | lighthouse | `consensus/state_processing/src/block_replayer.rs`, `testing/ef_tests/src/cases/transition.rs` | Slot advancement and state verification during replay |
 | prysm | `beacon-chain/core/transition/transition.go`, `beacon-chain/core/fulu/transition_test.go` | Separating state updates from signature checks |
 | nimbus-eth2 | `beacon_chain/spec/state_transition.nim`, `tests/test_gossip_transition.nim` | Fork dispatch and validation boundaries |
