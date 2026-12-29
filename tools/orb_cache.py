@@ -12,10 +12,12 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 STORE = ".orb-passes-v1.json"
 COLUMN_VECTORS = ("column_responder", "build_columns", "availability", "recover_columns", "column_subset")
+EXTENDED_COLUMNS = ("parent", "block", "envelope", "columns", "parent-envelope", "parent-columns")
 COLUMN_FILES = {
     "column_sync": ("parent", "block", "envelope", "first", "second", "blobs", "columns"),
     "deposit_check": ("parent", "block", "envelope", "child"),
-    "orbit_availability": ("parent", "block", "envelope", "columns", "parent-envelope", "parent-columns"),
+    "orbit_availability": EXTENDED_COLUMNS,
+    "range_columns": EXTENDED_COLUMNS,
 }
 
 

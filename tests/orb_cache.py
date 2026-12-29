@@ -21,6 +21,11 @@ with (root / "runs").open("a") as trace:
 if name == "orbit_availability":
     assert sys.argv[1:] == [str(root / "bin/beacon"), "--cache", str(root / "capture"),
                            "--columns", str(root / "columns"), "--setup", str(root / "setup")]
+if name == "range_columns":
+    assert sys.argv[1:9] == [str(root / "bin/beacon"), str(root / "bin/range-sync"),
+                            "--cache", str(root / "capture"), "--columns", str(root / "columns"),
+                            "--setup", str(root / "setup")]
+    (root / "range-args").write_text("\\n".join(sys.argv[9:]))
 if name == "build_columns":
     assert sys.argv[1:] == [str(root / "bin/column-subset-test"), "--vectors", str(root / "vectors"),
                            "--setup", str(root / "setup"), "--threads", "1"]
@@ -46,7 +51,7 @@ class OrbCache(unittest.TestCase):
             shutil.copyfile(SOURCE / name, self.root / "tools" / name)
         for name in ("network", "range_engine", "orbit_engine", "orb_missed_anchor", "column_sync",
                      "deposit_check", "orbit_availability", "build_columns", "build_blob",
-                     "range_light", "availability_engine"):
+                     "range_light", "range_columns", "availability_engine"):
             (self.root / "tests" / (name + ".py")).write_text(DRIVER)
         for name in ("beacon", "range-sync", "eth-cpp", "libp2p-peer", "build-blob-test",
                      "availability-engine-test", "column-sync", "deposit-check", "column-subset-test"):
@@ -153,8 +158,10 @@ class OrbCache(unittest.TestCase):
             (columns / (stem + ".ssz")).write_text("data")
         flags = ["--columns", "columns", "--deposit", "columns"]
         self.invoke("column_sync", options=flags, executed=["column_sync"])
-        message = self.invoke("orbit_availability", options=flags, executed=[], code=2)
-        self.assertIn("parent-envelope.ssz", message)
+        extended = ("orbit_availability", "range_columns")
+        for suite in extended:
+            message = self.invoke(suite, options=flags, executed=[], code=2)
+            self.assertIn("parent-envelope.ssz", message)
         (columns / "parent-envelope.ssz").touch()
         # A parent envelope opts a full run into the new suite, including strict preflight.
         proc = subprocess.run([*self.command, *flags], cwd=self.root, capture_output=True, text=True, timeout=10)
@@ -162,19 +169,21 @@ class OrbCache(unittest.TestCase):
         self.assertIn("orbit_availability needs file", proc.stderr)
         self.assertIn("parent-columns.ssz", proc.stderr)
         (columns / "parent-columns.ssz").touch()
-        names = ("column_sync", "orbit_availability", "deposit_check")
-        self.invoke(*names, options=flags, executed=["orbit_availability", "deposit_check"])
+        names = ("column_sync", *extended, "deposit_check")
+        self.invoke(*names, options=flags, executed=[*extended, "deposit_check"])
         self.invoke(*names, options=flags, executed=[])
         for file, affected in (
-                ("columns/parent-envelope.ssz", ["orbit_availability"]),
-                ("columns/parent-columns.ssz", ["orbit_availability"]),
+                ("columns/parent-envelope.ssz", extended),
+                ("columns/parent-columns.ssz", extended),
                 ("capture/blocks/1.ssz", ["orbit_availability"]),
                 ("capture/envelopes/1.ssz", ["orbit_availability"]),
                 ("columns/child.ssz", ["deposit_check"]),
                 ("columns/first.ssz", ["column_sync"]),
-                ("columns/columns.ssz", ["column_sync", "orbit_availability"]),
-                ("setup", ["column_sync", "orbit_availability"]),
-                ("bin/beacon", ["orbit_availability", "deposit_check"]),
+                ("columns/columns.ssz", ["column_sync", *extended]),
+                ("setup", ["column_sync", *extended]),
+                ("bin/beacon", [*extended, "deposit_check"]),
+                ("bin/range-sync", ["range_columns"]),
+                ("bin/libp2p-peer", ["range_columns"]),
                 ("capture/cl/config.yaml", names),
                 ("capture/blocks/2.ssz", [])):
             with self.subTest(file=file):
@@ -192,6 +201,45 @@ class OrbCache(unittest.TestCase):
         self.invoke("orbit_availability", executed=[])
         (self.root / "capture/blocks/1.ssz").unlink()
         self.invoke("orbit_availability", executed=[], code=2)
+
+    def test_range_columns_bridge(self):
+        self.command = [sys.executable, "-E", "-B", "tools/check-orb.py", "--build", "bin",
+                        "--cache", "capture", "--columns", "columns", "--setup", "setup"]
+        columns = self.root / "columns"
+        columns.mkdir()
+        for stem in ("parent", "block", "envelope", "columns", "parent-envelope", "parent-columns"):
+            (columns / (stem + ".ssz")).write_text("data")
+        for path in ("bin/eth-cpp", "capture/cl/genesis.ssz", "capture/blocks/1.ssz",
+                     "capture/envelopes/1.ssz", "capture/execution/genesis-spec.json"):
+            (self.root / path).unlink()
+        peer, alias = self.build / "libp2p-peer", self.build / "bridge"
+        os.link(peer, alias)
+        suite = "range_columns"
+        args = self.root / "range-args"
+        self.invoke(suite, executed=[suite])
+        self.assertEqual(args.read_text(), "")
+        self.invoke(suite, executed=[])
+        (self.root / "tests/range_peer.py").write_text("# changed transport helper")
+        self.invoke(suite, executed=[suite])
+        # The same executable at a different path must invalidate the saved command.
+        for path in (peer, alias):
+            flags = ["--libp2p", path]
+            self.invoke(suite, options=flags, executed=[suite])
+            self.assertEqual(args.read_text().splitlines(), ["--libp2p", str(path.resolve())])
+            self.invoke(suite, options=flags, executed=[])
+        alias.chmod(0o644)
+        message = self.invoke(suite, options=["--libp2p", alias], executed=[], code=2)
+        self.assertIn("needs executable", message)
+        self.invoke(suite, executed=[suite])
+        self.assertEqual(args.read_text(), "")
+        peer.write_text("unused bridge changed")
+        self.invoke(suite, executed=[])
+        for name in ("beacon", "range-sync"):
+            binary = self.build / name
+            binary.chmod(0o644)
+            message = self.invoke(suite, executed=[], code=2)
+            self.assertIn("needs executable", message)
+            binary.chmod(0o755)
 
     def test_stale_python_bytecode(self):
         def edit(path, old, new):

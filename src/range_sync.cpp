@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/range_sync.hpp"
+#include "cl/column_subset.hpp"
 #include "cl/light.hpp"
 #include "block_spool.hpp"
 
@@ -60,8 +61,11 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     ensure(chain.root == anchor_root, "range trusted state root mismatch");
     chain.execute = settings.execute;
     chain.notify = settings.notify;
+    ensure(!settings.require_columns ||
+               (anchor_spec.has(Fork::Gloas) && anchor_spec.number_of_columns == 128),
+           "column retrieval needs a Gloas or later checkpoint with 128 columns");
 
-    usize calls = 0, peak = 0;
+    usize calls = 0, peak = 0, buffered = 0, verified_columns = 0, column_requests = 0;
     auto request = [&](rpc::Request q, auto consume) {
         auto bytes = q.write(network);
         rpc::Response response(network, state.genesis_validators_root, q);
@@ -77,6 +81,40 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         });
         response.finish();
     };
+    if (settings.require_columns) {
+        // Chain invokes this after checking the signed envelope, outside any
+        // active block or envelope exchange. A pending anchor follows the
+        // same path as a new bid. Never accept a prefix after an early EOF.
+        chain.check_columns = [&](const Spec &s, const Root &root, u64 slot,
+                                  std::span<const Pubkey> keys) {
+            const auto width = column_sidecar_width(s, root, slot, keys);
+            const auto capacity = (settings.max_buffered_bytes - buffered) / width;
+            ensure(capacity, "column exceeds range sync buffer limit");
+            constexpr usize needed = 64;
+            for (usize start = 0; start < needed;) {
+                auto count = std::min(needed - start, capacity);
+                DataColumnsByRootIdentifier id;
+                id.block_root = root;
+                for (usize i = 0; i < count; ++i)
+                    id.columns.push_back(start + i);
+                std::vector<DataColumnSidecar> columns;
+                columns.reserve(count);
+                ++column_requests;
+                request({ColumnsByRoot, rpc::Columns{id}}, [&](rpc::Chunk &reply) {
+                    auto &c = std::get<DataColumnSidecar>(reply);
+                    ensure(c.slot == slot && c.beacon_block_root == root && columns.size() < count &&
+                               column_dimensions(s, c, keys.size()),
+                           "invalid range column response");
+                    columns.push_back(std::move(c));
+                    peak = std::max(peak, buffered + columns.size() * width);
+                });
+                verify_column_subset(s, root, slot, keys, id.columns.items(), columns,
+                                     *settings.require_columns);
+                verified_columns += count;
+                start += count;
+            }
+        };
+    }
 
     std::optional<wire::Status> advertised;
     if (settings.check_status) {
@@ -154,7 +192,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         ensure(gap < settings.max_gap, "range gap exceeds limit");
         auto count =
             std::min({limit, settings.slots_per_request, settings.max_gap - gap, target.slot - cursor});
-        usize buffered = 0;
+        buffered = 0;
         auto account = [&](Buffer data) {
             ensure(data.size() <= settings.max_buffered_bytes - buffered,
                    "range sync buffer limit exceeded");
@@ -265,6 +303,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                    state.finalized_checkpoint.root == advertised->finalized_root,
                "advertised finality disagrees with replay");
     chain.persist();
-    return {std::move(state), chain.blocks, chain.verified_envelopes, calls, peak};
+    return {std::move(state), chain.blocks,   chain.verified_envelopes, calls, peak,
+            verified_columns, column_requests};
 }
 } // namespace cl

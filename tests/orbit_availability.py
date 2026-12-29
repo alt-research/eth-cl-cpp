@@ -86,7 +86,7 @@ def response(columns, fault):
     return body[:-1] if fault == "truncated" else body
 
 
-def trial(args, columns, mode, bad_slot=None, fault=None):
+def trial(args, columns, mode, bad_slot=None, fault=None, *, archive=None):
     empty = mode == "empty"
     by_root = mode in ("by-root", "empty")
     enabled = mode != "disabled"
@@ -133,7 +133,9 @@ def trial(args, columns, mode, bad_slot=None, fault=None):
     with tempfile.TemporaryDirectory() as folder, HTTPServer(("127.0.0.1", 0), Source) as server:
         worker = Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         worker.start()
-        out, archive = Path(folder) / "checkpoint.ssz", Path(folder) / "archive"
+        out = Path(folder) / "checkpoint.ssz"
+        if archive is None:
+            archive = Path(folder) / "archive"
         previous = state.read_bytes()
         out.write_bytes(previous)
         cmd = [args.binary, "follow", "--config", args.cache / "cl/config.yaml",
@@ -187,11 +189,17 @@ def trial(args, columns, mode, bad_slot=None, fault=None):
             return sha256(out.read_bytes()).digest()
 
 
+def public_columns(args):
+    require(sha256((args.cache / "cl/config.yaml").read_bytes()).hexdigest() == CONFIG_SHA,
+            "wrong Orb config")
+    return {7813: sidecars(args.columns / "parent-columns.ssz", 7813),
+            7814: sidecars(args.columns / "columns.ssz", 7814)}
+
+
 def run(args):
-    for file, digest in (("cl/config.yaml", CONFIG_SHA), ("cl/genesis.ssz", GENESIS_SHA)):
-        require(sha256((args.cache / file).read_bytes()).hexdigest() == digest, f"wrong {file}")
-    columns = {7813: sidecars(args.columns / "parent-columns.ssz", 7813),
-               7814: sidecars(args.columns / "columns.ssz", 7814)}
+    require(sha256((args.cache / "cl/genesis.ssz").read_bytes()).hexdigest() == GENESIS_SHA,
+            "wrong Orb genesis")
+    columns = public_columns(args)
     cases = [("disabled",), ("empty",), ("numeric",), ("by-root",), ("reordered",)]
     cases.extend([("numeric", 7813, "404"), ("by-root", 7813, "proof")])
     for i, fault in enumerate(ERRORS):

@@ -39,7 +39,8 @@ def suites(args):
     snapshot = [validator, args.snapshot and args.snapshot / "config.yaml", args.snapshot]
     # Start the slowest replays first. Each execution test launches an
     # isolated eth-cpp with a disposable database and a loopback port.
-    transport = ["--libp2p", args.libp2p] if args.libp2p else ["--separate"]
+    bridge = ["--libp2p", args.libp2p] if args.libp2p else []
+    transport = bridge or ["--separate"]
     tasks = [
         ("range_engine", [beacon, args.build / "range-sync", args.execution, *cache, *transport]),
         ("head_engine", [beacon, args.build / "range-sync", args.execution, *cache, *transport,
@@ -94,8 +95,11 @@ def suites(args):
     columns = ["--cache", args.cache, "--columns", args.columns, "--setup", args.setup]
     if args.columns or "column_sync" in selected:
         tasks.insert(2, ("column_sync", [args.build / "column-sync", *columns]))
-    if "orbit_availability" in selected or (args.columns and (args.columns / "parent-envelope.ssz").exists()):
+    extended = args.columns and (args.columns / "parent-envelope.ssz").exists()
+    if extended or "orbit_availability" in selected:
         tasks.insert(3, ("orbit_availability", [beacon, *columns]))
+    if extended or "range_columns" in selected:
+        tasks.insert(4, ("range_columns", [beacon, args.build / "range-sync", *columns, *bridge]))
     if args.deposit or "deposit_check" in selected:
         tasks.append(("deposit_check", [args.build / "deposit-check", "--capture", args.deposit,
                                         "--config", args.cache and args.cache / "cl/config.yaml"]))
@@ -138,7 +142,7 @@ def suites(args):
             bins = argv[:2]
         elif name == "build_payload":
             bins = [*argv[:2], args.build / "izar-proposal"]
-        elif name in COLUMN_VECTORS or name in ("column_sync", "orbit_availability"):
+        elif name in COLUMN_VECTORS or name in COLUMN_FILES:
             bins = [argv[0]]
             if not args.setup.is_file():
                 raise ValueError(f"{name} needs file {args.setup}")
@@ -153,7 +157,7 @@ def suites(args):
             bins = [argv[0]]
         if args.execution is not None and args.execution in argv:
             bins.append(args.execution)
-        if name in ("range_engine", "head_engine", "resume_engine"):
+        if name in ("range_engine", "head_engine", "resume_engine", "range_columns"):
             bins.append(args.build / "range-sync")
             if args.libp2p:
                 bins.append(args.libp2p)

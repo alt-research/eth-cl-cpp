@@ -22,12 +22,19 @@ class ColumnResponder {
     std::map<Root, u64> roots;
     usize stored = 0, used = 0;
 
+    void admit(const Spec &, u64 slot, const Root &parent, const Root &root,
+               std::span<const Pubkey> commitments, std::span<const DataColumnSidecar>, const Kzg &);
+
   public:
     ColumnResponder(Spec network, const Root &genesis, usize max_columns = 1024,
                     usize max_bytes = 64u << 20, usize max_blocks = 1024);
     // New blocks must extend the last admitted root. Empty additions preserve
     // ancestry. Existing blocks may gain more columns. Each batch is atomic.
     void add(const BeaconBlock &, const Root &verified_block_root, std::span<const DataColumnSidecar>,
+             const Kzg &);
+    // A trusted post-block state or the immediate result of a verified
+    // transition authenticates the bid even when its envelope is pending.
+    void add(const BeaconState &, const Root &verified_block_root, std::span<const DataColumnSidecar>,
              const Kzg &);
     // The send callback consumes each complete response frame synchronously.
     void respond(rpc::Protocol, View, const std::function<void(View)> &send) const;

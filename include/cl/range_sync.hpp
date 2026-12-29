@@ -4,6 +4,7 @@
 #include "reqresp.hpp"
 
 namespace cl {
+class Kzg;
 // One negotiated request and zero or more complete response chunks. The
 // exchange returns on clean EOF and propagates all I/O and callback errors.
 using RangeExchange = std::function<void(rpc::Protocol, View, const std::function<void(View)> &receive)>;
@@ -22,10 +23,14 @@ struct RangeSyncOptions {
     // Resolve the selected ancestry first via descending BlocksByHead responses.
     bool by_head = false;
     fs::path post_block_state;
+    // A borrowed setup enables mandatory column requests for nonempty
+    // envelope bids. It must outlive the synchronous sync_range call.
+    const Kzg *require_columns = nullptr;
 };
 struct RangeSyncResult {
     BeaconState state;
     usize blocks, envelopes, requests, peak_buffered_bytes;
+    usize verified_columns = 0, column_requests = 0;
 };
 // Replay a branch into a private state. Publish only after checking the
 // requested slot and both independently supplied target roots.

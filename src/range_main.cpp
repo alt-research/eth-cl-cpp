@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/light_req.hpp"
+#include "cl/archive_columns.hpp"
 #include "cl/range_sync.hpp"
 #include "cl/multistream.hpp"
 #include <sys/un.h>
@@ -195,6 +196,7 @@ struct ArchivePeer {
     const Spec &network;
     Root genesis;
     const LightResponder *light = nullptr;
+    const ArchiveColumns *columns = nullptr;
 
     Buffer control(rpc::Protocol method, const Stream &server) const {
         using enum rpc::Protocol;
@@ -225,21 +227,29 @@ struct ArchivePeer {
         using enum rpc::Protocol;
         // Keep optional protocols together so a normal archive peer rejects them
         // during negotiation and the requester can offer a different method.
-        constexpr std::array supported{
+        constexpr std::array base{
             StatusV1,        StatusV2,       Ping,         Goodbye,         MetadataV2,
             MetadataV3,      BlocksByRange,  BlocksByRoot, PayloadsByRange, PayloadsByRoot,
-            BlocksByRangeV1, BlocksByRootV1, BlocksByHead, LightBootstrap,  LightUpdates,
-            LightFinality,   LightOptimistic};
-        auto first_light = std::ranges::find(supported, LightBootstrap);
-        auto methods = std::span(supported.begin(), light ? supported.end() : first_light);
-        auto method = rpc::multistream::negotiate(server, methods);
+            BlocksByRangeV1, BlocksByRootV1, BlocksByHead};
+        constexpr std::array updates{LightBootstrap, LightUpdates, LightFinality, LightOptimistic};
+        std::array<rpc::Protocol, base.size() + updates.size() + 2> methods;
+        auto end = std::copy(base.begin(), base.end(), methods.begin());
+        if (light)
+            end = std::copy(updates.begin(), updates.end(), end);
+        if (columns) {
+            *end++ = ColumnsByRoot;
+            *end++ = ColumnsByRange;
+        }
+        auto method = rpc::multistream::negotiate(server, std::span(methods.begin(), end));
         if (method == Ping || method == Goodbye || method == MetadataV2 || method == MetadataV3) {
             server.write(control(method, server));
             return;
         }
         auto input = server.request();
         auto send = [&](View chunk) { server.write(chunk); };
-        if (light && std::find(first_light, supported.end(), method) != supported.end())
+        if (columns && (method == ColumnsByRoot || method == ColumnsByRange))
+            columns->respond(method, input, send);
+        else if (light && std::ranges::find(updates, method) != updates.end())
             light->respond(method, input, send);
         else
             blocks.respond(method, input, send);
@@ -344,6 +354,8 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --stream-socket PATH     open each negotiated stream at this Unix socket
   --serve-fd FD            serve a checked branch on an inherited Unix listener
   --archive-light          also serve verified light client updates and bootstraps (server only)
+  --archive-columns DIR    serve checked data column lists from DIR/SLOT.ssz
+  --require-columns FILE   require 64 verified columns per blob bid using KZG setup
   --state-root HASH        trusted starting state root
   --target-slot N          required final block slot
   --target-root HASH       required final block root
@@ -373,7 +385,7 @@ int main(int argc, char *argv[]) {
         }
         RangeSyncOptions opts;
         Options engine;
-        fs::path config, endpoint;
+        fs::path config, endpoint, column_dir, setup;
         std::optional<int> listener;
         bool collect_light = false;
         std::vector<fs::path> files;
@@ -398,6 +410,10 @@ int main(int argc, char *argv[]) {
                 endpoint = value();
             else if (flag == "--archive-light")
                 collect_light = true;
+            else if (flag == "--archive-columns")
+                column_dir = value();
+            else if (flag == "--require-columns")
+                setup = value();
             else if (flag == "--serve-fd") {
                 auto fd = number(value());
                 ensure(fd >= 3 && fd <= INT_MAX, "invalid Unix listener");
@@ -444,10 +460,14 @@ int main(int argc, char *argv[]) {
         ensure(trusted && head && (endpoint.empty() ? files.size() >= 2 : files.size() == 1),
                "see range-sync --help");
         ensure(!collect_light || listener, "--archive-light requires --serve-fd");
+        ensure(column_dir.empty() || endpoint.empty(), "--archive-columns requires local ranges");
+        ensure(!endpoint.empty() || column_dir.empty() == setup.empty(),
+               "local ranges require --archive-columns and --require-columns together");
         if (listener) {
             ensure(endpoint.empty(), "conflicting stream modes");
             for (auto flag : seen)
                 ensure(flag == "--config" || flag == "--serve-fd" || flag == "--archive-light" ||
+                           flag == "--archive-columns" || flag == "--require-columns" ||
                            flag == "--threads" || flag == "--target-root" || flag == "--state-root" ||
                            flag == "--timeout-ms",
                        "invalid option for archive server");
@@ -462,8 +482,7 @@ int main(int argc, char *argv[]) {
         auto state = load_state(spec, initial);
         ensure(listener || *slot > state.slot, "target must be after the checkpoint");
         auto ranges = std::span(files).subspan(1);
-        for (const auto &range : ranges) {
-            auto source = fs::canonical(range).parent_path();
+        auto protect = [&](const fs::path &source) {
             for (const auto &path : {opts.output, opts.archive_dir}) {
                 if (path.empty())
                     continue;
@@ -472,18 +491,39 @@ int main(int argc, char *argv[]) {
                 auto relative = dest.lexically_normal().lexically_relative(source);
                 ensure(!relative.empty() && *relative.begin() == "..", "output inside source ranges");
             }
-        }
+        };
+        for (const auto &range : ranges)
+            protect(fs::canonical(range).parent_path());
+        if (!column_dir.empty())
+            protect(fs::canonical(column_dir));
         const auto genesis = state.genesis_validators_root;
+        std::optional<Kzg> kzg;
+        if (!setup.empty())
+            opts.require_columns = &kzg.emplace(setup);
+        std::optional<ArchiveColumns> columns;
+        ArchiveResponder::Replay observe;
+        auto prepare_columns = [&](const Spec &s, const Root &anchor) {
+            if (column_dir.empty())
+                return;
+            ensure(hash_tree_root(s, state) == anchor, "archive trusted state root mismatch");
+            columns.emplace(s, genesis, column_dir, *kzg);
+            columns->add(s, state, latest_root(s, state, anchor));
+            observe = [&](const Spec &fork, const BeaconState &post, const Root &root, View) {
+                columns->add(fork, post, root);
+            };
+        };
         std::optional<ArchiveResponder> peer;
         if (listener) {
             Buffer{}.swap(initial);
+            prepare_columns(spec, *trusted);
+            auto *sidecars = columns ? &*columns : nullptr;
             if (collect_light) {
                 auto [archive, light] =
-                    LightResponder::open(spec, std::move(state), *trusted, *head, ranges);
-                serve(*listener, {archive, spec, genesis, &light}, timeout);
+                    LightResponder::open(spec, std::move(state), *trusted, *head, ranges, observe);
+                serve(*listener, {archive, spec, genesis, &light, sidecars}, timeout);
             } else {
-                ArchiveResponder archive(spec, std::move(state), *trusted, *head, ranges);
-                serve(*listener, {archive, spec, genesis}, timeout);
+                ArchiveResponder archive(spec, std::move(state), *trusted, *head, ranges, observe);
+                serve(*listener, {archive, spec, genesis, nullptr, sidecars}, timeout);
             }
             return 0;
         }
@@ -493,15 +533,16 @@ int main(int argc, char *argv[]) {
             if (!opts.post_block_state.empty())
                 source_root = restore_post_block(source_spec, state, *trusted, opts.post_block_state,
                                                  opts.max_gap);
-            peer.emplace(source_spec, std::move(state), source_root, *head, ranges);
+            prepare_columns(source_spec, source_root);
+            peer.emplace(source_spec, std::move(state), source_root, *head, ranges, observe);
             state = load_state(spec, initial);
         }
         Buffer{}.swap(initial);
         auto exchange = [&](rpc::Protocol method, View request,
                             const std::function<void(View)> &receive) {
             if (peer)
-                transfer({*peer, spec, genesis}, method, request, receive, spec.max_payload_size,
-                         timeout);
+                transfer({*peer, spec, genesis, nullptr, columns ? &*columns : nullptr}, method, request,
+                         receive, spec.max_payload_size, timeout);
             else
                 remote(endpoint, method, request, receive, spec.max_payload_size, timeout);
         };
@@ -516,6 +557,9 @@ int main(int argc, char *argv[]) {
                   << result.envelopes << " engine " << (opts.execute ? "enabled" : "unchecked")
                   << "\nexchanges " << result.requests << " peak_buffered_bytes "
                   << result.peak_buffered_bytes << "\n";
+        if (opts.require_columns)
+            std::cout << "verified_columns " << result.verified_columns << " column_requests "
+                      << result.column_requests << "\n";
     } catch (const std::exception &e) {
         std::cerr << "range-sync " << e.what() << "\n";
         return 1;

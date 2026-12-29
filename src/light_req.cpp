@@ -3,10 +3,9 @@
 #include "cl/node.hpp"
 
 namespace cl {
-std::pair<ArchiveResponder, LightResponder> LightResponder::open(Spec network, BeaconState initial,
-                                                                 const Root &trusted,
-                                                                 const Root &terminal,
-                                                                 std::span<const fs::path> ranges) {
+std::pair<ArchiveResponder, LightResponder>
+LightResponder::open(Spec network, BeaconState initial, const Root &trusted, const Root &terminal,
+                     std::span<const fs::path> ranges, const ArchiveResponder::Replay &observe) {
     LightResponder result(network, initial.genesis_validators_root);
     std::optional<LightCollector> light;
     std::map<u64, Forked<LightClientBootstrap>> seeds;
@@ -28,6 +27,8 @@ std::pair<ArchiveResponder, LightResponder> LightResponder::open(Spec network, B
     // link and state transition. Nothing escapes until it checks the final head.
     auto replay = [&](const Spec &s, const BeaconState &post, const Root &root, View raw) {
         ensure(!s.has(Fork::Izar), "Izar has no sync committees");
+        if (observe)
+            observe(s, post, root, raw);
         if (root == terminal)
             result.network = s;
         if (!s.has(Fork::Altair))

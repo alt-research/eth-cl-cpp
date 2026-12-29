@@ -2,7 +2,6 @@
 // Fulu DataColumnSidecarsByRange/ByRoot with Gloas block-bound sidecars.
 #include "cl/column_responder.hpp"
 #include "cl/build_columns.hpp"
-#include <atomic>
 
 namespace cl {
 ColumnResponder::ColumnResponder(Spec spec, const Root &genesis_root, usize max_columns, usize max_bytes,
@@ -33,11 +32,40 @@ void ColumnResponder::add(const BeaconBlock &block, const Root &root,
     const auto s = network.at(network.fork_at(epoch));
     const auto &keys = block.body.signed_execution_payload_bid.message.blob_kzg_commitments.items();
     check_column_block(s, block, root, keys.size());
+    admit(s, block.slot, block.parent_root, root, keys, supplied, kzg);
+}
+
+void ColumnResponder::add(const BeaconState &state, const Root &root,
+                          std::span<const DataColumnSidecar> supplied, const Kzg &kzg) {
+    const auto epoch = state.slot / network.slots_per_epoch;
+    ensure(epoch < network.unsupported_epoch, "unsupported column fork");
+    const auto s = network.at(network.fork_at(epoch));
+    const auto &header = state.latest_block_header;
+    const auto &bid = state.latest_execution_payload_bid;
+    ensure(s.has(Fork::Gloas) && state.genesis_validators_root == genesis &&
+               state.fork.current_version == s.version(s.fork) && root != Root{} && state.slot &&
+               header.slot == state.slot && header.state_root == Root{} && bid.slot == state.slot &&
+               bid.parent_block_root == header.parent_root &&
+               bid.parent_block_hash == state.latest_block_hash &&
+               bid.block_hash != bid.parent_block_hash,
+           "expected a verified Gloas or later column post-state");
+    ensure(s.cells_per_ext_blob == 128 && s.field_elements_per_blob == 4096 &&
+               s.field_elements_per_ext_blob == 8192 && s.field_elements_per_cell == 64,
+           "unsupported KZG column dimensions");
+    const auto &keys = bid.blob_kzg_commitments.items();
+    ensure(keys.size() <= s.max_blob_commitments_per_block && keys.size() <= s.max_blobs(epoch),
+           "wrong column blob count");
+    admit(s, state.slot, header.parent_root, root, keys, supplied, kzg);
+}
+
+void ColumnResponder::admit(const Spec &s, u64 block_slot, const Root &parent, const Root &root,
+                            std::span<const Pubkey> keys, std::span<const DataColumnSidecar> supplied,
+                            const Kzg &kzg) {
     std::map<u64, Buffer> staged;
     usize amount = 0;
     std::vector<const DataColumnSidecar *> distinct;
     for (const auto &column : supplied) {
-        ensure(column.slot == block.slot && column.beacon_block_root == root,
+        ensure(column.slot == block_slot && column.beacon_block_root == root,
                "column belongs to another block");
         ensure(column_dimensions(s, column, keys.size()), "wrong responder column dimensions");
         ensure(column.kzg_commitments.empty() &&
@@ -58,25 +86,24 @@ void ColumnResponder::add(const BeaconBlock &block, const Root &root,
     }
     // Keep expensive verification outside the lock. The stored SSZ is owned
     // by this batch and becomes visible only once every proof has passed.
-    std::atomic<bool> invalid = false;
     parallel_for(distinct.size(), [&](usize lo, usize hi) {
-        for (usize i = lo; i < hi; ++i) {
-            if (invalid.load(std::memory_order_relaxed))
-                return;
-            if (!kzg.column(s, *distinct[i], keys)) {
-                invalid.store(true, std::memory_order_relaxed);
-                return;
-            }
+        if (lo == hi)
+            return;
+        if (distinct.size() == supplied.size()) {
+            ensure(kzg.columns(s, supplied.subspan(lo, hi - lo), keys),
+                   "invalid responder column proof");
+        } else {
+            for (usize i = lo; i < hi; ++i)
+                ensure(kzg.column(s, *distinct[i], keys), "invalid responder column proof");
         }
     });
-    ensure(!invalid.load(), "invalid responder column proof");
 
     std::lock_guard lock(mutex);
-    auto slot = slots.find(block.slot);
+    auto slot = slots.find(block_slot);
     if (slot == slots.end()) {
         ensure(slots.size() < block_limit, "column block limit exceeded");
-        ensure(slots.empty() || (block.slot > slots.rbegin()->first &&
-                                 block.parent_root == slots.rbegin()->second.root),
+        ensure(slots.empty() ||
+                   (block_slot > slots.rbegin()->first && parent == slots.rbegin()->second.root),
                "column block does not extend selected branch");
         ensure(!roots.contains(root), "repeated column block root");
     } else {
@@ -95,9 +122,9 @@ void ColumnResponder::add(const BeaconBlock &block, const Root &root,
     ensure(staged.size() <= column_limit - stored && amount <= byte_limit - used,
            "column responder capacity exceeded");
     if (slot == slots.end()) {
-        auto inserted = roots.emplace(root, block.slot).first;
+        auto inserted = roots.emplace(root, block_slot).first;
         try {
-            slot = slots.emplace(block.slot, Entry{root, {}}).first;
+            slot = slots.emplace(block_slot, Entry{root, {}}).first;
         } catch (...) {
             roots.erase(inserted);
             throw;

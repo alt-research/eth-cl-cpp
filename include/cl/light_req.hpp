@@ -16,9 +16,9 @@ class LightResponder {
     LightResponder(const Spec &spec, const Root &validators) : network(spec), genesis(validators) {}
 
   public:
-    static std::pair<ArchiveResponder, LightResponder> open(Spec, BeaconState, const Root &trusted_state,
-                                                            const Root &selected_head,
-                                                            std::span<const fs::path> ranges);
+    static std::pair<ArchiveResponder, LightResponder>
+    open(Spec, BeaconState, const Root &trusted_state, const Root &selected_head,
+         std::span<const fs::path> ranges, const ArchiveResponder::Replay &observe = {});
     bool available() const { return !bootstraps.empty(); }
     // Borrowed pointers remain valid for the lifetime of this responder.
     const Forked<LightClientBootstrap> *bootstrap(const Root &) const;
