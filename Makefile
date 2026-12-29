@@ -5,8 +5,8 @@ TREE := .deps/hashtree
 CPPFLAGS += -Iinclude -I$(BLST)/bindings
 CXXFLAGS ?= -O3 -g0
 CXXFLAGS += -Wall -Wextra
-BASE := $(addprefix $(BUILD)/src/,hash.o io.o transition.o consensus.o genesis.o)
-EXECUTION := $(BUILD)/src/execution.o $(BUILD)/src/keccak.o
+BASE := $(addprefix $(BUILD)/src/,hash.o io.o transition.o consensus.o genesis.o izar.o keccak.o)
+EXECUTION := $(BUILD)/src/execution.o
 LIBS := $(BLST)/libblst.a $(TREE)/build/lib/libhashtree.a
 
 .PHONY: all test clean sanitize
@@ -19,13 +19,13 @@ test: $(BUILD)/unit
 $(BUILD)/beacon: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o main.o network.o) $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(NET_LIBS) -o $@
 $(BUILD)/light: $(BASE) $(addprefix $(BUILD)/src/,light_main.o light.o proof.o) $(LIBS)
-	$(CXX) $(LDFLAGS) -pthread $^ -o $@
+	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 $(BUILD)/conformance: $(BASE) $(addprefix $(BUILD)/tests/,states.o static.o runner.o proofs.o) $(BUILD)/src/light.o $(BUILD)/src/proof.o $(LIBS)
-	$(CXX) $(LDFLAGS) -pthread $^ -o $@
+	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 $(BUILD)/differential: $(BASE) $(BUILD)/tests/differential.o $(LIBS)
-	$(CXX) $(LDFLAGS) -pthread $^ -o $@
+	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 $(BUILD)/unit: $(BASE) $(EXECUTION) $(BUILD)/src/node.o $(BUILD)/tests/unit.o $(LIBS)
-	$(CXX) $(LDFLAGS) -pthread $^ -o $@
+	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 $(BUILD)/%.o: %.cpp | .deps/blst.ready
 	@mkdir -p $(@D)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -pthread -MMD -MP -c $< -o $@
@@ -49,17 +49,19 @@ $(TREE)/build/lib/libhashtree.a: | .deps/hashtree.ready
 $(BUILD)/src/keccak.o: .deps/ethash.ready
 	@mkdir -p $(@D)
 	$(CC) -O3 -std=c11 -I.deps/ethash/include -c .deps/ethash/lib/keccak/keccak.c -o $@
-$(BUILD)/src/execution.o: CPPFLAGS += -I.deps/ethash/include
-$(BUILD)/src/execution.o: | .deps/ethash.ready
+$(BUILD)/src/izar.o: CPPFLAGS += $(NET_INCLUDES)
+$(BUILD)/src/izar.o $(BUILD)/src/execution.o: CPPFLAGS += -I.deps/ethash/include
+$(BUILD)/src/izar.o $(BUILD)/src/execution.o: | .deps/ethash.ready
 
-# Only the node target needs HTTP, OpenSSL and JSON.
+# The Izar VRF uses SHAKE256 from OpenSSL. Only the node needs HTTP and JSON.
 ifeq ($(shell uname),Darwin)
 OPENSSL_PREFIX ?= $(shell brew --prefix openssl@3)
 NET_INCLUDES ?= -I$(OPENSSL_PREFIX)/include
-NET_LIBS ?= -L$(OPENSSL_PREFIX)/lib -lcurl -lcrypto
+CRYPTO_LIBS ?= -L$(OPENSSL_PREFIX)/lib -lcrypto
 else
-NET_LIBS ?= -lcurl -lcrypto
+CRYPTO_LIBS ?= -lcrypto
 endif
+NET_LIBS ?= -lcurl $(CRYPTO_LIBS)
 $(BUILD)/src/main.o: CPPFLAGS += -DCL_NETWORK
 $(BUILD)/src/network.o: CPPFLAGS += -I.deps $(NET_INCLUDES)
 $(BUILD)/src/network.o: .deps/json.hpp

@@ -2,7 +2,7 @@
 
 ## Importing a block
 
-1. Read the slot at the canonical offset of a signed SSZ block. Pick its schema from the configured fork schedule. Check the outer offset, the gap and the parent before advancing state.
+1. Read the message offset of a signed SSZ block and bounds-check the slot there. Pick its schema from the fork schedule. The canonical offset is 100 bytes through Heze and 2,268 bytes in Izar. Check the outer offset, the gap and the parent before advancing state.
 2. Resolve the previous Gloas bid against the child when envelopes are enabled. Switch the state through each intervening slot, epoch and upgrade in order.
 3. Apply the block to a private mutable state. The block header already stores the body root. Restoring the advertised state root in a copy of that header gives the signing root without another pass over the transactions.
 4. Check signatures and the computed SSZ root. Where enabled, ask the Engine API to validate the payload. No failed session can be reused. The checkpoint file is replaced only after the complete input or the remote target passes.
@@ -11,9 +11,17 @@
 
 The shared type visitors describe the active fields, fixed sizes, dynamic offsets, encoding and Merkle leaves for each fork. A progressive container also commits to its active fields. Tracked SSZ sequences retain 64-chunk roots. For progressive lists the first three subtrees have 1, 4 and 16 chunks, so page zero starts at chunk 21. Each edit invalidates the corresponding page and top root. Appends and pops invalidate partial pages, too. Changing forks discards old pages. The unit tests compare each cache with the uncached generic tree.
 
-A validator page hashes all public keys in one batch, then the eight fields per validator one level at a time. Hashtree chooses the CPU implementation. Ordinary SHA-256 and BLS verification use blst. Public keys are decoded and subgroup checked once per validator index. This cache is private to one append-only branch. Sharing it across competing branches would require a different key. A separate open-addressed table resolves validator indices by their full keys.
+Through Heze a validator page hashes all public keys in one batch, then the eight fields per validator one level at a time. Hashtree chooses the CPU implementation. Ordinary SHA-256 and BLS verification use blst. Public keys are decoded and subgroup checked once per validator index. This cache is private to one append-only branch. Sharing it across competing branches would require a different key. A separate open-addressed table resolves validator indices by their full keys.
 
 A pool owned by the calling thread divides large page ranges and disjoint shuffle pairs. Each shuffle round finishes before the next begins. Sorted unique attesting indices allow independent public-key cache writes, followed by reduction of the partial sums. Verification checks each signature separately. Exceptions are forwarded after workers finish. The pool size includes the caller. The transition itself stays ordered.
+
+## Izar
+
+The validator registry keeps the replacement fields in immutable shared objects so earlier states carry no duplicate keys. The progressive SSZ layout commits to the public key, VRF root, execution address and maximum effective balance. A separate representation of the key with an eight-byte zero prefix lets execution requests use their existing 48-byte fields. The key index is rebuilt when the representation changes.
+
+The upgrade applies finalized registrations, resolves pending payments and consolidations, and recalculates proposer, payload and attestation duties. The core and orbit share a committee shuffle. Only core participation can justify a checkpoint. A sampling adjustment scales the orbit's rewards. The rolling attesting sets cover the previous, current and next epochs.
+
+The signature verifier checks each attester's leanXMSS signature against the sorted validator indices. It also checks proposers, slashings, external bids and signed envelopes. A SHAKE256 proof binds a RANDAO reveal to its validator and slot. No validator signing keys are needed for this workflow.
 
 ## Reference checkouts
 
@@ -34,6 +42,9 @@ Run `tools/references.sh ../refs` to fetch the exact commits listed in [referenc
 | ream | `crates/common/consensus/beacon/src/electra/beacon_state.rs`, `testing/ef-tests/src/macros/ssz_static.rs` | Type dispatch in the static vector runner |
 | lambda_ethereum_consensus | `lib/lambda_ethereum_consensus/state_transition/cache.ex`, `test/unit/state_transition/misc_test.exs` | Cache keys and consensus helper tests |
 | ethlambda | `crates/blockchain/state_transition/src/beacon/stf/fulu.rs` | Reuse of the block body hash and signature collection |
+| ethlambda | `crates/net/engine/src/client.rs`, `tests/wire_smoke.rs` | Capability negotiation and V5 argument order |
+| ethrex | `crates/networking/rpc/engine/{mod,payload}.rs` | Capability list format, payload-version checks and Engine status handling |
+| eth-cpp | `src/orbit.cpp`, `tools/orbit.py`, `tests/orbit.py` | Separate execution replay, ancestry and commitment checks against Orbit RPC |
 
 The remaining checkouts supply network presets, SSZ and API references, execution-side context and build dependencies. Reading a client's tests does not establish its performance. The paired benchmark requires a matching workload and byte-identical post-states.
 
@@ -41,8 +52,9 @@ The remaining checkouts supply network presets, SSZ and API references, executio
 
 State cases compare serialized SSZ byte for byte, then compare the cached root with the root of a freshly decoded expected state. Invalid cases must reject. Static cases also check the reference root and exact encoding. The harness is separate from the CLI, so test-only execution and signature settings cannot be selected by a node operator.
 
-`python3 tests/network.py build/beacon CAPTURE` uses a saved 39-block Fulu to Gloas devnet fixture containing `config.yaml`, `states/start.ssz`, `states/before.ssz`, `blocks/` and `envelopes/`. The test checks JWT authentication, 15 V4 calls, 24 V5 calls, the resulting SSZ, and preservation of an existing checkpoint after malformed input or a negative Engine response. The capture is external.
+`python3 tests/network.py build/beacon CAPTURE` uses a saved 39-block Fulu to Gloas devnet fixture containing `config.yaml`, `states/start.ssz`, `states/before.ssz`, `blocks/` and `envelopes/`. The test checks JWT authentication, method negotiation, 15 V4 calls, 24 V5 calls, the resulting SSZ, and preservation of an existing checkpoint after malformed input or a negative Engine response. The capture is external. It also checks a missing payload method, a malformed capability entry, a mismatched JSON-RPC id and a wrong latest valid hash.
 
+The [Orbit test](ORBIT.md) uses the published eth-cpp replay interface and compares each execution commitment. `tests/engine_peer.py` starts a disposable eth-cpp server on a loopback port and checks capability negotiation with valid and invalid JWT keys.
 
 ## Payload and header checks
 

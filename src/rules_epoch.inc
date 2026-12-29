@@ -27,7 +27,8 @@ void Step::process_epoch() {
     this->process_historical_update();
     if (s.has(Fork::Altair)) {
         this->process_participation_flag_updates();
-        this->process_sync_committee_updates();
+        if (!s.has(Fork::Izar))
+            this->process_sync_committee_updates();
     } else {
         this->process_participation_record_updates();
     }
@@ -35,6 +36,8 @@ void Step::process_epoch() {
         this->process_proposer_lookahead();
     }
     if (s.has(Fork::Gloas)) {
+        if (s.has(Fork::Izar))
+            process_attesting_set_update();
         this->process_ptc_window();
     }
 }

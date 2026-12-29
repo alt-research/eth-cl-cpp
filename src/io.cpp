@@ -189,5 +189,9 @@ void configure(Spec &s, const fs::path &path) {
                s.epochs_per_sync_committee_period && s.effective_balance_increment &&
                s.hysteresis_quotient && s.slots_per_epoch <= 1024 && s.shuffle_round_count <= 256,
            "invalid preset");
+    if (s.start_of(Fork::Izar) != FAR_FUTURE)
+        ensure(s.attesting_set_epochs == 3 && s.min_seed_lookahead == 1 && s.ptc_size_izar &&
+                   s.core_size <= s.attesting_set_limit && s.orbit_size <= s.attesting_set_limit,
+               "invalid Izar preset");
 }
 } // namespace cl

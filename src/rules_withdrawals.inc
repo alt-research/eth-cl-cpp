@@ -78,7 +78,8 @@ void Step::add_partial_withdrawals(Expected &expected) {
         auto least = this->s.min_activation_balance;
         if (((validator.exit_epoch == FAR_FUTURE) && (validator.effective_balance >= least)) &&
             (balance > least)) {
-            auto address = address_of(validator.withdrawal_credentials);
+            auto address = s.has(Fork::Izar) ? validator.pq().execution_address
+                                             : address_of(validator.withdrawal_credentials);
             expected.push(index, address, min(request.amount, balance - least));
         }
         done += 1;
@@ -119,11 +120,14 @@ void Step::sweep_validators(Expected &expected) {
         balance = subtract(balance, expected.withdrawn(index));
         if (has_execution_credentials(this->s, validator)) {
             const auto &credentials = validator.withdrawal_credentials;
-            auto most = max_effective_balance(this->s, credentials);
+            auto address =
+                s.has(Fork::Izar) ? validator.pq().execution_address : address_of(credentials);
+            auto most = s.has(Fork::Izar) ? validator.pq().max_effective_balance
+                                          : max_effective_balance(this->s, credentials);
             if ((validator.withdrawable_epoch <= epoch) && (balance > 0)) {
-                expected.push(index, address_of(credentials), balance);
+                expected.push(index, address, balance);
             } else if ((validator.effective_balance == most) && (balance > most)) {
-                expected.push(index, address_of(credentials), balance - most);
+                expected.push(index, address, balance - most);
             }
         }
         index = remainder(saturating_add(index, 1), count);

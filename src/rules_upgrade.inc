@@ -2,6 +2,11 @@
 // C++ port of eth-cl-rattle consensus rules. See NOTICE.
 void Step::upgrade(Fork fork) {
     ensure(usize(this->s.fork) + 1 == usize(fork), "forks can't be left out");
+    u64 quorum = 0;
+    if (fork == Fork::Izar) {
+        const auto [part, whole] = BUILDER_PAYMENT_THRESHOLD;
+        quorum = scale(divide(active().balance, s.slots_per_epoch), part, whole);
+    }
     this->s = this->s.at(fork);
     this->forget();
     this->state.fork = ForkRecord{.previous_version = this->state.fork.current_version,
@@ -30,6 +35,9 @@ void Step::upgrade(Fork fork) {
         this->upgrade_to_gloas();
         break;
     }
+    case Fork::Izar:
+        upgrade_to_izar(quorum);
+        break;
     case Fork::Heze: {
         {
             auto empty = zero<BeaconState>(this->s);

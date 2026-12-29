@@ -94,6 +94,9 @@ LightStore::LightStore(const Spec &s, const Root &genesis_root, const Root &trus
                        const LightClientBootstrap &bootstrap)
     : network(s), genesis(genesis_root), current(bootstrap.current_sync_committee) {
     ensure(s.checks_signatures && s.has(Fork::Altair), "signed Altair or later bootstrap required");
+    ensure(!s.has(Fork::Izar) &&
+               s.fork_at(bootstrap.header.beacon.slot / s.slots_per_epoch) < Fork::Izar,
+           "Izar has no sync committee bootstrap");
     final_head = optimistic_head = verify_header(s, bootstrap.header);
     auto &h = final_head.beacon;
     ensure(hash_tree_root(s, h) == trusted, "bootstrap differs from trusted block");
@@ -104,6 +107,9 @@ LightStore::LightStore(const Spec &s, const Root &genesis_root, const Root &trus
            "invalid bootstrap committee proof");
 }
 LightStore::Candidate LightStore::verify(Fork schema, const Update &u, u64 now) {
+    ensure(schema < Fork::Izar &&
+               network.fork_at(u.signature_slot / network.slots_per_epoch) < Fork::Izar,
+           "Izar has no sync committee updates");
     const auto s = network.at(schema);
     const auto &a = u.attested_header.beacon;
     const auto &f = u.finalized_header.beacon;

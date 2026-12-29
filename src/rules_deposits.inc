@@ -15,6 +15,9 @@ bool Step::is_deposit_signed(const Pubkey &pubkey, const Root &credentials, u64 
 
 void Step::add_validator(const Pubkey &pubkey, const Root &credentials, u64 amount) {
     auto validator = new_validator(this->s, pubkey, credentials, amount);
+    register_validator(validator, amount);
+}
+void Step::register_validator(const Validator &validator, u64 amount) {
     this->state.validators.push_back(validator);
     this->state.balances.push_back(amount);
     if (this->s.has(Fork::Altair)) {
@@ -53,13 +56,42 @@ void Step::process_deposit(const Deposit &deposit) {
     }
 }
 
+std::optional<usize> Step::find_depositor(const PendingDeposit &deposit) {
+    if (!s.has(Fork::Izar))
+        return find(deposit.pubkey);
+    return find(as_pubkey(deposit_key(deposit.pubkey, deposit.withdrawal_credentials)));
+}
 void Step::apply_pending_deposit(const PendingDeposit &deposit) {
-    if (auto opt = this->find(deposit.pubkey); opt.has_value()) {
+    if (auto opt = find_depositor(deposit); opt.has_value()) {
         auto place = *opt;
         return this->increase_balance(place, deposit.amount);
     }
     if (this->s.has(Fork::Heze) && (deposit.withdrawal_credentials[0] == BLS_WITHDRAWAL)) {
         return;
+    }
+    if (s.has(Fork::Izar)) {
+        const auto &c = deposit.withdrawal_credentials;
+        const auto wanted = saturating_mul(u64(c[1]) + (u64(c[2]) << 8), s.effective_balance_increment);
+        const auto most = wanted < s.min_activation_balance ? s.max_effective_balance_izar
+                                                            : min(wanted, s.max_effective_balance_izar);
+        IzarValidator fields;
+        fields.pq_pubkey = deposit_key(deposit.pubkey, c);
+        fields.max_effective_balance = most;
+        fields.execution_address = address_of(c);
+        Validator v{};
+        v.activation_eligibility_epoch = v.activation_epoch = v.exit_epoch = v.withdrawable_epoch =
+            FAR_FUTURE;
+        if (is_pq_key(deposit.pubkey))
+            std::copy_n(deposit.signature.begin(), 40, fields.vrf_root.begin());
+        else {
+            fields.vrf_root = legacy_key(deposit.pubkey, 1);
+            v.exit_epoch = current_epoch();
+            v.withdrawable_epoch = add(v.exit_epoch, s.min_validator_withdrawability_delay);
+        }
+        v.izar.data = std::make_shared<IzarValidator>(fields);
+        v.effective_balance =
+            min(most, deposit.amount - remainder(deposit.amount, s.effective_balance_increment));
+        return register_validator(v, deposit.amount);
     }
     if (this->is_deposit_signed(deposit.pubkey, deposit.withdrawal_credentials, deposit.amount,
                                 deposit.signature, false)) {
@@ -85,7 +117,7 @@ void Step::process_pending_deposits() {
             break;
         }
         auto [is_exited, is_withdrawn] = ([&]() {
-            if (auto opt = this->find(deposit.pubkey); opt.has_value()) {
+            if (auto opt = find_depositor(deposit); opt.has_value()) {
                 auto place = *opt;
                 {
                     const auto &validator = this->state.validators.at(place);

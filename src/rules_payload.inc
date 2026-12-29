@@ -146,6 +146,8 @@ void Step::process_requests(const ExecutionRequests &requests) {
     for (const auto &request : requests.builder_exits) {
         this->process_builder_exit_request(request);
     }
+    if (s.has(Fork::Izar))
+        return;
     for (const auto &request : requests.validator_pq_registrations) {
         this->process_validator_pq_registration(request);
     }

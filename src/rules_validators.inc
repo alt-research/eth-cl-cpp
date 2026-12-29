@@ -25,6 +25,8 @@ bool is_compounding(const Root &credentials) {
 }
 
 bool has_execution_credentials(const Spec &s, const Validator &validator) {
+    if (s.has(Fork::Izar))
+        return validator.pq().execution_address != Address{};
     return (has_eth1_credentials(validator) ||
             (s.has(Fork::Electra) && is_compounding(validator.withdrawal_credentials)));
 }

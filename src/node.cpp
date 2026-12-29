@@ -84,13 +84,23 @@ NewPayloadRequest verify_envelope(Step &step, const SignedExecutionPayloadEnvelo
     return r;
 }
 Chain::Chain(const Spec &s, BeaconState &st, const Options &o) : opts(o), step(s, st, cache) {
-    ensure(s.checks_signatures, "chain requires BLS verification");
+    ensure(s.checks_signatures, "chain requires signature verification");
     root = step.state_root();
     head = latest_root(s, st, root);
     if (!opts.envelopes.empty())
         fetch = [&o](u64 slot, const Root &) {
             return read_file(o.envelopes / (std::to_string(slot) + ".ssz"));
         };
+}
+void Chain::validate_execution(const NewPayloadRequest &req) {
+    const auto &p = req.execution_payload;
+    ensure(execution_hash(step.s, req) == p.block_hash, "execution block hash mismatch");
+    if (execute)
+        execute(step.s, req);
+    if (opts.trace_payloads)
+        std::cout << "payload " << step.state.slot << " " << p.block_number << " " << hex(p.block_hash)
+                  << " " << hex(p.parent_hash) << " " << hex(p.state_root) << " "
+                  << p.transactions.size() << " " << p.gas_used << "\n";
 }
 void Chain::check_parent_payload(const BeaconBlock *next) {
     if (!needs_envelope)
@@ -105,10 +115,7 @@ void Chain::check_parent_payload(const BeaconBlock *next) {
         auto data = fetch(step.state.slot, head);
         auto payload = decode<SignedExecutionPayloadEnvelope>(step.s, data);
         auto req = verify_envelope(step, payload, head);
-        ensure(execution_hash(step.s, req) == req.execution_payload.block_hash,
-               "envelope execution hash mismatch");
-        if (execute)
-            execute(step.s, req);
+        validate_execution(req);
         ++verified_envelopes;
     }
     needs_envelope = false;
@@ -116,25 +123,22 @@ void Chain::check_parent_payload(const BeaconBlock *next) {
 void Chain::apply(View data, std::optional<u64> expected_slot) {
     ensure(usable, "discard failed replay session");
     usable = false;
-    ensure(offset_at(data, 0) == 100, "noncanonical signed block offset");
-    auto slot = read_slot(data, 100);
+    const auto offset = offset_at(data, 0);
+    auto slot = read_slot(data, offset);
     ensure(!expected_slot || slot == *expected_slot, "unexpected slot from node");
     ensure(slot > step.state.slot && slot - step.state.slot <= opts.max_gap,
            "block slot out of replay range");
     auto spec = step.s.at(step.s.fork_at(slot / step.s.slots_per_epoch));
+    ensure(offset == 4 + (spec.has(Fork::Izar) ? sizeof(PqSignature) : sizeof(Signature)),
+           "noncanonical signed block offset");
     auto block = decode<SignedBeaconBlock>(spec, data);
     ensure(block.message.parent_root == head, "block does not extend checkpoint");
     check_parent_payload(&block.message);
     step.payload_request.reset();
     step.apply(block);
     ensure(spec.fork == step.s.fork, "unexpected fork transition");
-    if (step.payload_request) {
-        const auto &req = *step.payload_request;
-        ensure(execution_hash(step.s, req) == req.execution_payload.block_hash,
-               "execution block hash mismatch");
-        if (execute)
-            execute(step.s, req);
-    }
+    if (step.payload_request)
+        validate_execution(*step.payload_request);
     needs_envelope = step.s.has(Fork::Gloas);
     root = block.message.state_root;
     head = latest_root(step.s, step.state, root);

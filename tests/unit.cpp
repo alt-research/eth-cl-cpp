@@ -15,7 +15,7 @@ template <class F> void rejects(F f) {
 }
 
 void check_pages() {
-    for (auto fork : {Fork::Phase0, Fork::Gloas, Fork::Heze}) {
+    for (auto fork : {Fork::Phase0, Fork::Gloas, Fork::Heze, Fork::Izar}) {
         Spec s(false, fork);
         Validators registry;
         auto compare = [&] {
@@ -24,7 +24,12 @@ void check_pages() {
         };
         for (usize i = 0; i < 10257; ++i) {
             Validator v{};
-            v.pubkey[12] = u8(i);
+            if (s.has(Fork::Izar)) {
+                auto pq = std::make_shared<IzarValidator>();
+                pq->pq_pubkey[11] = u8(i);
+                v.izar.data = pq;
+            } else
+                v.pubkey[12] = u8(i);
             v.slashed = i % 2;
             v.effective_balance = i * 1000;
             registry.push_back(v);
@@ -39,7 +44,12 @@ void check_pages() {
             registry.pop();
         compare();
         auto clone = registry;
-        clone.edit(55).pubkey[20] = 3;
+        if (s.has(Fork::Izar)) {
+            auto pq = std::make_shared<IzarValidator>(clone[55].pq());
+            pq->pq_pubkey[20] = 3;
+            clone.edit(55).izar.data = pq;
+        } else
+            clone.edit(55).pubkey[20] = 3;
         ensure(hash_tree_root(s, clone) != hash_tree_root(s, registry), "stale clone");
         compare();
         Tracked<u64, Shape::Registry> balances;
@@ -137,6 +147,33 @@ void check_execution() {
     r.builder_pq_registrations.push_back({});
     check(Fork::Heze, "0x7e9eec301ec9ace56b872927044e9736ac6f90ca45b4a0fc82c53d292b16585e");
 }
+void check_izar() {
+    Spec s(true, Fork::Izar);
+    Shared shared;
+    auto state = zero<BeaconState>(s);
+    Step step(s, state, shared);
+    for (usize i = 0; i < 128; ++i) {
+        auto pq = std::make_shared<IzarValidator>();
+        pq->pq_pubkey[39] = u8(i);
+        Validator v;
+        v.izar.data = pq;
+        state.validators.push_back(v);
+    }
+    for (usize i = 0; i < 128; ++i) {
+        auto key = as_pubkey(state.validators[i].pq().pq_pubkey);
+        ensure(step.find(key) == i, "Izar validator lookup");
+        key[0] = 1;
+        ensure(!step.find(key), "legacy validator key after Izar");
+    }
+    ensure(!PqCheck{}.valid(), "zero XMSS signature");
+    rejects([&] { verified_mix({}, 0, VrfProof{}, {}); });
+    rejects([&] { verified_mix({}, 0, zero<VrfProof>(s), {}); });
+    rejects([&] { step.expect_pq_attesters(std::array<u64, 1>{0}, AttestationData{}, {}); });
+    auto signed_block = zero<SignedBeaconBlock>(s);
+    ensure(offset_at(encode(s, signed_block), 0) == 2268, "wrong Izar signed block offset");
+    ensure(offset_at(encode(s.at(Fork::Heze), zero<SignedBeaconBlock>(s.at(Fork::Heze))), 0) == 100,
+           "wrong Heze offset");
+}
 void check_wire() {
     Spec s(true, Fork::Deneb);
     ensure(hex(sha256({})) == "0xe3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
@@ -170,6 +207,7 @@ int main() {
     try {
         check_execution();
         check_wire();
+        check_izar();
         check_workers();
         check_pages();
         std::cout << "Execution headers, SSZ, hashing, workers, shuffle and rejection checks passed\n";

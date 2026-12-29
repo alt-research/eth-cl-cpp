@@ -31,11 +31,11 @@ inline void ensure(bool ok, const char *why) {
     if (!ok)
         throw Invalid(why);
 }
-enum class Fork { Phase0, Altair, Bellatrix, Capella, Deneb, Electra, Fulu, Gloas, Heze };
+enum class Fork { Phase0, Altair, Bellatrix, Capella, Deneb, Electra, Fulu, Gloas, Heze, Izar };
 constexpr std::array FORKS = {Fork::Phase0,  Fork::Altair, Fork::Bellatrix, Fork::Capella, Fork::Deneb,
-                              Fork::Electra, Fork::Fulu,   Fork::Gloas,     Fork::Heze};
-constexpr std::array<std::string_view, 9> names = {"phase0",  "altair", "bellatrix", "capella", "deneb",
-                                                   "electra", "fulu",   "gloas",     "heze"};
+                              Fork::Electra, Fork::Fulu,   Fork::Gloas,     Fork::Heze,    Fork::Izar};
+constexpr std::array<std::string_view, FORKS.size()> names = {
+    "phase0", "altair", "bellatrix", "capella", "deneb", "electra", "fulu", "gloas", "heze", "izar"};
 inline Fork parse_fork(std::string_view name) {
     for (auto f : FORKS)
         if (names[usize(f)] == name)
@@ -44,8 +44,9 @@ inline Fork parse_fork(std::string_view name) {
 }
 struct Spec {
     Fork fork{};
-    std::array<Bytes<4>, 9> versions{};
-    std::array<u64, 9> epochs{0, 74240, 144896, 194048, 269568, 364032, 411392, 505600, FAR_FUTURE};
+    std::array<Bytes<4>, FORKS.size()> versions{};
+    std::array<u64, FORKS.size()> epochs{0,      74240,  144896, 194048,     269568,
+                                         364032, 411392, 505600, FAR_FUTURE, FAR_FUTURE};
     std::vector<std::pair<u64, u64>> blob_schedule{{412672, 15}, {419072, 21}};
     u64 attester_slashings_disabled_epoch = FAR_FUTURE;
     u64 unsupported_epoch = FAR_FUTURE;
@@ -190,10 +191,30 @@ struct Spec {
     u64 min_epochs_for_data_column_sidecars_requests = 4096ULL;
     u64 max_request_payloads = 128ULL;
     u64 min_transaction_gas = 4096ULL;
+    u64 ptc_size_izar = 32ULL;
+    u64 attesting_set_epochs = 3ULL;
+    u64 attesting_set_limit = 16384ULL;
+    u64 max_effective_balance_izar = 8192000000000ULL;
+    u64 max_attestations_izar = 16ULL;
+    u64 max_attestation_signatures_per_block = 1024ULL;
+    u64 max_attester_slashing_signatures_per_block = 128ULL;
+    u64 max_orbit_attestation_signatures_per_block = 128ULL;
+    u64 max_attester_slashings_izar = 64ULL;
+    u64 unregistered_validator_withdrawability_delay = 16384ULL;
+    u64 core_size = 7168ULL;
+    u64 orbit_size = 1024ULL;
+    u64 attestation_subnet_count_izar = 1ULL;
+    u64 subnets_per_node_izar = 1ULL;
+    u64 ptc_seats() const { return has(Fork::Izar) ? ptc_size_izar : ptc_size; }
     explicit Spec(bool minimal = false, Fork f = Fork::Phase0) : fork(f) {
-        for (usize i = 0; i < 9; ++i)
+        for (usize i = 0; i < FORKS.size(); ++i)
             versions[i] = {u8(i), 0, 0, u8(minimal)};
         if (minimal) {
+            ptc_size_izar = 8ULL;
+            max_attestation_signatures_per_block = 128ULL;
+            max_attester_slashing_signatures_per_block = 64ULL;
+            max_orbit_attestation_signatures_per_block = 16ULL;
+            max_attester_slashings_izar = 32ULL;
             epochs.fill(FAR_FUTURE);
             epochs[0] = 0;
             blob_schedule.clear();
@@ -271,6 +292,63 @@ struct Spec {
         return blob_parameters(epoch).second;
     }
     bool set(std::string_view name, u64 value) {
+        if (name == "ptc_size_izar") {
+            ptc_size_izar = value;
+            return true;
+        }
+        if (name == "attesting_set_epochs") {
+            attesting_set_epochs = value;
+            return true;
+        }
+        if (name == "attesting_set_limit") {
+            attesting_set_limit = value;
+            return true;
+        }
+        if (name == "max_effective_balance_izar") {
+            max_effective_balance_izar = value;
+            return true;
+        }
+        if (name == "max_attestations_izar") {
+            max_attestations_izar = value;
+            return true;
+        }
+        if (name == "max_attestation_signatures_per_block") {
+            max_attestation_signatures_per_block = value;
+            return true;
+        }
+        if (name == "max_attester_slashing_signatures_per_block") {
+            max_attester_slashing_signatures_per_block = value;
+            return true;
+        }
+        if (name == "max_orbit_attestation_signatures_per_block") {
+            max_orbit_attestation_signatures_per_block = value;
+            return true;
+        }
+        if (name == "max_attester_slashings_izar") {
+            max_attester_slashings_izar = value;
+            return true;
+        }
+        if (name == "unregistered_validator_withdrawability_delay") {
+            unregistered_validator_withdrawability_delay = value;
+            return true;
+        }
+        if (name == "core_size") {
+            core_size = value;
+            return true;
+        }
+        if (name == "orbit_size") {
+            orbit_size = value;
+            return true;
+        }
+        if (name == "attestation_subnet_count_izar") {
+            attestation_subnet_count_izar = value;
+            return true;
+        }
+        if (name == "subnets_per_node_izar") {
+            subnets_per_node_izar = value;
+            return true;
+        }
+
         if (name == "max_committees_per_slot") {
             max_committees_per_slot = value;
             return true;

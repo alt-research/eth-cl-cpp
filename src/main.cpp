@@ -9,6 +9,7 @@ static void usage() {
 beacon blocks [options] STATE BLOCK [BLOCK ...]
 beacon slots [options] STATE TARGET_SLOT
 beacon follow [options] STATE --source URL [--watch]
+beacon engine --execution-endpoint URL --execution-jwt-secret FILE
   --config FILE         network config.yaml (default mainnet)
   --hegota-devnet-0     legacy Heze v1.7.0-beta.6 registration format
   --state-root HASH     require a specific starting state root
@@ -17,6 +18,7 @@ beacon follow [options] STATE --source URL [--watch]
   --payload-dir DIR     verify signed Gloas envelopes DIR/SLOT.ssz
   --execution-endpoint URL --execution-jwt-secret FILE
   --out FILE            atomically save the verified SSZ state
+  --trace-payloads      print slot, EL height, hash, parent, state, tx count and gas
   --quiet               omit per-block output
 )";
 }
@@ -80,6 +82,8 @@ int main(int argc, char *argv[]) {
                 opts.engine = value();
             else if (flag == "--execution-jwt-secret")
                 opts.secret = value();
+            else if (flag == "--trace-payloads")
+                opts.trace_payloads = true;
             else if (flag == "--quiet")
                 opts.quiet = true;
             else if (flag.starts_with("-"))
@@ -87,6 +91,18 @@ int main(int argc, char *argv[]) {
             else
                 files.push_back(flag);
         }
+#ifdef CL_NETWORK
+        if (mode == "engine") {
+            ensure(files.empty() && !opts.engine.empty() && !opts.secret.empty() &&
+                       opts.source.empty() && opts.output.empty() && opts.envelopes.empty() &&
+                       config.empty() && !expected && !opts.watch && !opts.trace_payloads && !hegota,
+                   "engine requires an endpoint and a JWT secret");
+            engine_client(opts, true);
+            return 0;
+        }
+#endif
+        ensure(!opts.trace_payloads || mode == "blocks" || mode == "follow",
+               "payload tracing requires blocks or follow");
         ensure((mode == "state" && files.size() == 1) || (mode == "slots" && files.size() == 2) ||
                    (mode == "blocks" && files.size() > 1) || (mode == "follow" && files.size() == 1),
                "see beacon --help for usage");

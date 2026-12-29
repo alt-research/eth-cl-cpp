@@ -6,6 +6,8 @@ namespace cl {
 #include "rules_validators.inc"
 #include "rules_slots.inc"
 #include "rules_upgrade.inc"
+#include "rules_orbit.inc"
+#include "rules_izar_upgrade.inc"
 #include "rules_epoch.inc"
 #include "rules_rewards.inc"
 #include "rules_justification.inc"

@@ -14,9 +14,15 @@ usize Step::check_proposer_slashing(const ProposerSlashing &slashing) {
     auto epoch = this->epoch_of(first.message.slot);
     auto domain = this->domain(DOMAIN_BEACON_PROPOSER, epoch);
     auto message = signing_root(this->s, first.message, domain);
-    this->expect_signature(pubkey, message, first.signature);
+    if (s.has(Fork::Izar))
+        expect_pq(validator.pq().pq_pubkey, message, first.pq_signature);
+    else
+        this->expect_signature(pubkey, message, first.signature);
     message = signing_root(this->s, second.message, domain);
-    this->expect_signature(pubkey, message, second.signature);
+    if (s.has(Fork::Izar))
+        expect_pq(validator.pq().pq_pubkey, message, second.pq_signature);
+    else
+        this->expect_signature(pubkey, message, second.signature);
     return place;
 }
 

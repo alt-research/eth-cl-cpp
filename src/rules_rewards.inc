@@ -65,7 +65,28 @@ Brief Step::brief() {
             effective_balances.push_back(validator.effective_balance);
         }
     }
-    return Brief{.kinds = std::move(kinds),
+    u64 previous_balance = 0;
+    if (s.has(Fork::Izar)) {
+        const auto &set = attesting_set(previous);
+        for (usize i = 0; i < count; ++i) {
+            const auto &v = state.validators[i];
+            kinds[i] = v.slashed && saturating_add(previous, 1) < v.withdrawable_epoch ? ELIGIBLE : 0;
+        }
+        auto mark = [&](u64 i, u8 flag) {
+            auto index = place(i);
+            kinds[index] |= ELIGIBLE;
+            if (!state.validators[index].slashed)
+                kinds[index] |= IN_PREVIOUS | flag;
+            previous_balance = add(previous_balance, effective_balances[index]);
+        };
+        for (auto i : set.core)
+            mark(i, 0);
+        for (auto i : set.orbit)
+            mark(i, IN_ORBIT);
+        previous_balance = at_least_one_increment(previous_balance);
+    }
+    return Brief{.previous_balance = previous_balance,
+                 .kinds = std::move(kinds),
                  .effective_balances = std::move(effective_balances),
                  .previous = this->state.previous_epoch_participation.to_vec(),
                  .current = this->state.current_epoch_participation.to_vec()};
@@ -230,8 +251,9 @@ Deltas Step::leak_deltas(const Attesters &attesters) {
 
 Duty Step::duty(const Brief &brief, u32 flag) {
     auto increment = this->s.effective_balance_increment;
-    auto active = divide(this->active().balance, increment);
-    return Duty{.weight = at(FLAG_WEIGHTS, static_cast<usize>(flag)),
+    auto active = divide(s.has(Fork::Izar) ? brief.previous_balance : this->active().balance, increment);
+    return Duty{.weight =
+                    at(s.has(Fork::Izar) ? FLAG_WEIGHTS_IZAR : FLAG_WEIGHTS, static_cast<usize>(flag)),
                 .participating = divide(this->participating_balance(brief, flag, true), increment),
                 .most = multiply(active, WEIGHT_DENOMINATOR),
                 .is_leaking = this->is_leaking()};
@@ -254,6 +276,13 @@ Deltas Step::flag_deltas(const Brief &brief, u32 flag) {
                 put(deltas.rewards, i, duty.reward(share));
             } else if (static_cast<usize>(flag) != TIMELY_HEAD) {
                 put(deltas.penalties, i, share / WEIGHT_DENOMINATOR);
+            }
+            if ((brief.kinds[i] & IN_ORBIT) != 0) {
+                const auto &set = attesting_set(previous_epoch());
+                deltas.rewards[i] =
+                    scale(deltas.rewards[i], set.orbit_candidate_count, set.orbit.size());
+                deltas.penalties[i] =
+                    scale(deltas.penalties[i], set.orbit_candidate_count, set.orbit.size());
             }
         }
         i += 1;

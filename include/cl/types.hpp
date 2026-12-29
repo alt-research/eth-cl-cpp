@@ -2,7 +2,29 @@
 // Adapted from eth-cl-rattle. See NOTICE.
 #pragma once
 #include "ssz.hpp"
+#include <memory>
 namespace cl {
+using PqPubkey = Bytes<40>;
+using PqSignature = Bytes<2264>;
+using VrfProof = Seq<Bytes<40>, Shape::VrfProofLength>;
+struct IzarValidator {
+    u8 version{};
+    PqPubkey pq_pubkey{}, vrf_root{};
+    Address execution_address{};
+    u64 max_effective_balance{};
+    bool operator==(const IzarValidator &) const = default;
+};
+struct IzarFields {
+    // A pre-Izar state can have millions of validators. Allocate the
+    // replacement fields only for an Izar state, and share immutable copies.
+    std::shared_ptr<const IzarValidator> data;
+    const IzarValidator &get() const {
+        static const IzarValidator empty{};
+        return data ? *data : empty;
+    }
+    bool operator==(const IzarFields &rhs) const { return get() == rhs.get(); }
+};
+
 struct ForkRecord {
     Bytes<4> previous_version{};
     Bytes<4> current_version{};
@@ -58,12 +80,25 @@ struct Validator {
     u64 activation_epoch{};
     u64 exit_epoch{};
     u64 withdrawable_epoch{};
+    IzarFields izar{};
+    const IzarValidator &pq() const { return izar.get(); }
     bool operator==(const Validator &) const = default;
     static constexpr bool progressive = false;
     template <class Self, class Visitor>
     static void visit([[maybe_unused]] const Spec &s, Self &x, Visitor &v) {
-        v(x.pubkey, "pubkey");
-        v(x.withdrawal_credentials, "withdrawal_credentials");
+        if (s.has(Fork::Izar)) {
+            IzarValidator fields = x.pq();
+            v(fields.version, "version");
+            v(fields.pq_pubkey, "pq_pubkey");
+            v(fields.vrf_root, "vrf_root");
+            v(fields.execution_address, "execution_address");
+            v(fields.max_effective_balance, "max_effective_balance");
+            if constexpr (!std::is_const_v<Self>)
+                x.izar.data = std::make_shared<IzarValidator>(fields);
+        } else {
+            v(x.pubkey, "pubkey");
+            v(x.withdrawal_credentials, "withdrawal_credentials");
+        }
         v(x.effective_balance, "effective_balance");
         v(x.slashed, "slashed");
         v(x.activation_eligibility_epoch, "activation_eligibility_epoch");
@@ -93,13 +128,17 @@ struct IndexedAttestation {
     Seq<u64, Shape::AttestingIndices> attesting_indices{};
     AttestationData data{};
     Signature signature{};
+    Seq<PqSignature, Shape::PqSignatures> pq_signatures{};
     bool operator==(const IndexedAttestation &) const = default;
     static constexpr bool progressive = true;
     template <class Self, class Visitor>
     static void visit([[maybe_unused]] const Spec &s, Self &x, Visitor &v) {
         v(x.attesting_indices, "attesting_indices");
         v(x.data, "data");
-        v(x.signature, "signature");
+        if (s.has(Fork::Izar))
+            v(x.pq_signatures, "pq_signatures");
+        else
+            v(x.signature, "signature");
     }
 };
 struct PendingAttestation {
@@ -122,13 +161,17 @@ struct Attestation {
     AttestationData data{};
     Signature signature{};
     Bits<Shape::CommitteeBits> committee_bits{};
+    Seq<PqSignature, Shape::PqSignatures> pq_signatures{};
     bool operator==(const Attestation &) const = default;
     static constexpr bool progressive = true;
     template <class Self, class Visitor>
     static void visit([[maybe_unused]] const Spec &s, Self &x, Visitor &v) {
         v(x.aggregation_bits, "aggregation_bits");
         v(x.data, "data");
-        v(x.signature, "signature");
+        if (s.has(Fork::Izar))
+            v(x.pq_signatures, "pq_signatures");
+        else
+            v(x.signature, "signature");
         if (s.has(Fork::Electra)) {
             v(x.committee_bits, "committee_bits");
         }
@@ -228,12 +271,16 @@ struct BeaconBlockHeader {
 struct SignedBeaconBlockHeader {
     BeaconBlockHeader message{};
     Signature signature{};
+    PqSignature pq_signature{};
     bool operator==(const SignedBeaconBlockHeader &) const = default;
     static constexpr bool progressive = false;
     template <class Self, class Visitor>
     static void visit([[maybe_unused]] const Spec &s, Self &x, Visitor &v) {
         v(x.message, "message");
-        v(x.signature, "signature");
+        if (s.has(Fork::Izar))
+            v(x.pq_signature, "pq_signature");
+        else
+            v(x.signature, "signature");
     }
 };
 struct ProposerSlashing {
@@ -645,12 +692,16 @@ struct ExecutionPayloadBid {
 struct SignedExecutionPayloadBid {
     ExecutionPayloadBid message{};
     Signature signature{};
+    PqSignature pq_signature{};
     bool operator==(const SignedExecutionPayloadBid &) const = default;
     static constexpr bool progressive = false;
     template <class Self, class Visitor>
     static void visit([[maybe_unused]] const Spec &s, Self &x, Visitor &v) {
         v(x.message, "message");
-        v(x.signature, "signature");
+        if (s.has(Fork::Izar))
+            v(x.pq_signature, "pq_signature");
+        else
+            v(x.signature, "signature");
     }
 };
 struct ExecutionPayloadEnvelope {
@@ -673,12 +724,16 @@ struct ExecutionPayloadEnvelope {
 struct SignedExecutionPayloadEnvelope {
     ExecutionPayloadEnvelope message{};
     Signature signature{};
+    PqSignature pq_signature{};
     bool operator==(const SignedExecutionPayloadEnvelope &) const = default;
     static constexpr bool progressive = false;
     template <class Self, class Visitor>
     static void visit([[maybe_unused]] const Spec &s, Self &x, Visitor &v) {
         v(x.message, "message");
-        v(x.signature, "signature");
+        if (s.has(Fork::Izar))
+            v(x.pq_signature, "pq_signature");
+        else
+            v(x.signature, "signature");
     }
 };
 struct PayloadAttestationData {
@@ -739,11 +794,15 @@ struct BeaconBlockBody {
     SignedExecutionPayloadBid signed_execution_payload_bid{};
     Seq<PayloadAttestation, Shape::PayloadAttestations> payload_attestations{};
     ExecutionRequests parent_execution_requests{};
+    VrfProof vrf_reveal{};
     bool operator==(const BeaconBlockBody &) const = default;
     static constexpr bool progressive = true;
     template <class Self, class Visitor>
     static void visit([[maybe_unused]] const Spec &s, Self &x, Visitor &v) {
-        v(x.randao_reveal, "randao_reveal");
+        if (s.has(Fork::Izar))
+            v(x.vrf_reveal, "vrf_reveal");
+        else
+            v(x.randao_reveal, "randao_reveal");
         if (!s.has(Fork::Heze)) {
             v(x.eth1_data, "eth1_data");
         } else
@@ -756,9 +815,15 @@ struct BeaconBlockBody {
             v(x.deposits, "deposits");
         } else
             v.gap();
-        v(x.voluntary_exits, "voluntary_exits");
+        if (s.has(Fork::Izar))
+            v.gap();
+        else
+            v(x.voluntary_exits, "voluntary_exits");
         if (s.has(Fork::Altair)) {
-            v(x.sync_aggregate, "sync_aggregate");
+            if (s.has(Fork::Izar))
+                v.gap();
+            else
+                v(x.sync_aggregate, "sync_aggregate");
         }
         if (s.has(Fork::Bellatrix)) {
             if (!s.has(Fork::Gloas)) {
@@ -766,7 +831,10 @@ struct BeaconBlockBody {
             }
         }
         if (s.has(Fork::Capella)) {
-            v(x.bls_to_execution_changes, "bls_to_execution_changes");
+            if (s.has(Fork::Izar))
+                v.gap();
+            else
+                v(x.bls_to_execution_changes, "bls_to_execution_changes");
         }
         if (s.has(Fork::Deneb)) {
             if (!s.has(Fork::Gloas)) {
@@ -782,7 +850,10 @@ struct BeaconBlockBody {
             v(x.signed_execution_payload_bid, "signed_execution_payload_bid");
         }
         if (s.has(Fork::Gloas)) {
-            v(x.payload_attestations, "payload_attestations");
+            if (s.has(Fork::Izar))
+                v.gap();
+            else
+                v(x.payload_attestations, "payload_attestations");
         }
         if (s.has(Fork::Gloas)) {
             v(x.parent_execution_requests, "parent_execution_requests");
@@ -809,12 +880,16 @@ struct BeaconBlock {
 struct SignedBeaconBlock {
     BeaconBlock message{};
     Signature signature{};
+    PqSignature pq_signature{};
     bool operator==(const SignedBeaconBlock &) const = default;
     static constexpr bool progressive = false;
     template <class Self, class Visitor>
     static void visit([[maybe_unused]] const Spec &s, Self &x, Visitor &v) {
         v(x.message, "message");
-        v(x.signature, "signature");
+        if (s.has(Fork::Izar))
+            v(x.pq_signature, "pq_signature");
+        else
+            v(x.signature, "signature");
     }
 };
 struct PendingDeposit {
@@ -865,11 +940,15 @@ struct Builder {
     u64 balance{};
     u64 deposit_epoch{};
     u64 withdrawable_epoch{};
+    PqPubkey pq_pubkey{};
     bool operator==(const Builder &) const = default;
     static constexpr bool progressive = false;
     template <class Self, class Visitor>
     static void visit([[maybe_unused]] const Spec &s, Self &x, Visitor &v) {
-        v(x.pubkey, "pubkey");
+        if (s.has(Fork::Izar))
+            v(x.pq_pubkey, "pq_pubkey");
+        else
+            v(x.pubkey, "pubkey");
         v(x.version, "version");
         v(x.execution_address, "execution_address");
         v(x.balance, "balance");
@@ -938,6 +1017,19 @@ struct BuilderPqRegistration {
 };
 using Validators = Tracked<Validator, Shape::Registry>;
 using Ptc = Seq<u64, Shape::PtcSize>;
+struct AttestingSet {
+    u64 epoch{};
+    Seq<u64, Shape::AttestingSetIndices> core{}, orbit{};
+    u64 orbit_candidate_count{};
+    bool operator==(const AttestingSet &) const = default;
+    static constexpr bool progressive = false;
+    template <class Self, class Visitor> static void visit(const Spec &, Self &x, Visitor &v) {
+        v(x.epoch, "epoch");
+        v(x.core, "core");
+        v(x.orbit, "orbit");
+        v(x.orbit_candidate_count, "orbit_candidate_count");
+    }
+};
 struct BeaconState {
     u64 genesis_time{};
     Root genesis_validators_root{};
@@ -990,6 +1082,8 @@ struct BeaconState {
     Tracked<Ptc, Shape::PtcWindow> ptc_window{};
     Tracked<ValidatorPqRegistration, Shape::Unlimited> validator_pq_registrations{};
     Tracked<BuilderPqRegistration, Shape::Unlimited> builder_pq_registrations{};
+    Seq<AttestingSet, Shape::AttestingSets> attesting_sets{};
+    u64 core_entry_balance{};
     bool operator==(const BeaconState &) const = default;
     static constexpr bool progressive = true;
     template <class Self, class Visitor>
@@ -1038,10 +1132,16 @@ struct BeaconState {
             v(x.inactivity_scores, "inactivity_scores");
         }
         if (s.has(Fork::Altair)) {
-            v(x.current_sync_committee, "current_sync_committee");
+            if (s.has(Fork::Izar))
+                v.gap();
+            else
+                v(x.current_sync_committee, "current_sync_committee");
         }
         if (s.has(Fork::Altair)) {
-            v(x.next_sync_committee, "next_sync_committee");
+            if (s.has(Fork::Izar))
+                v.gap();
+            else
+                v(x.next_sync_committee, "next_sync_committee");
         }
         if (s.has(Fork::Bellatrix)) {
             if (!s.has(Fork::Gloas)) {
@@ -1118,10 +1218,20 @@ struct BeaconState {
             v(x.ptc_window, "ptc_window");
         }
         if (s.has(Fork::Heze)) {
-            v(x.validator_pq_registrations, "validator_pq_registrations");
+            if (s.has(Fork::Izar))
+                v.gap();
+            else
+                v(x.validator_pq_registrations, "validator_pq_registrations");
         }
         if (s.has(Fork::Heze)) {
-            v(x.builder_pq_registrations, "builder_pq_registrations");
+            if (s.has(Fork::Izar))
+                v.gap();
+            else
+                v(x.builder_pq_registrations, "builder_pq_registrations");
+        }
+        if (s.has(Fork::Izar)) {
+            v(x.attesting_sets, "attesting_sets");
+            v(x.core_entry_balance, "core_entry_balance");
         }
     }
 };
@@ -1180,6 +1290,7 @@ struct SingleAttestation {
     u64 attester_index{};
     AttestationData data{};
     Signature signature{};
+    PqSignature pq_signature{};
     bool operator==(const SingleAttestation &) const = default;
     static constexpr bool progressive = false;
     template <class Self, class Visitor>
@@ -1187,7 +1298,10 @@ struct SingleAttestation {
         v(x.committee_index, "committee_index");
         v(x.attester_index, "attester_index");
         v(x.data, "data");
-        v(x.signature, "signature");
+        if (s.has(Fork::Izar))
+            v(x.pq_signature, "pq_signature");
+        else
+            v(x.signature, "signature");
     }
 };
 struct SyncCommitteeMessage {
@@ -1405,13 +1519,17 @@ struct PayloadAttestationMessage {
     u64 validator_index{};
     PayloadAttestationData data{};
     Signature signature{};
+    PqSignature pq_signature{};
     bool operator==(const PayloadAttestationMessage &) const = default;
     static constexpr bool progressive = false;
     template <class Self, class Visitor>
     static void visit([[maybe_unused]] const Spec &s, Self &x, Visitor &v) {
         v(x.validator_index, "validator_index");
         v(x.data, "data");
-        v(x.signature, "signature");
+        if (s.has(Fork::Izar))
+            v(x.pq_signature, "pq_signature");
+        else
+            v(x.signature, "signature");
     }
 };
 struct ProposerPreferences {
@@ -1434,12 +1552,16 @@ struct ProposerPreferences {
 struct SignedProposerPreferences {
     ProposerPreferences message{};
     Signature signature{};
+    PqSignature pq_signature{};
     bool operator==(const SignedProposerPreferences &) const = default;
     static constexpr bool progressive = false;
     template <class Self, class Visitor>
     static void visit([[maybe_unused]] const Spec &s, Self &x, Visitor &v) {
         v(x.message, "message");
-        v(x.signature, "signature");
+        if (s.has(Fork::Izar))
+            v(x.pq_signature, "pq_signature");
+        else
+            v(x.signature, "signature");
     }
 };
 struct LightClientHeader {

@@ -5,7 +5,7 @@ bool Step::knows_committees(u64 epoch) {
 }
 
 Committees Step::shuffle_committees(u64 epoch, Root decision) {
-    auto members = this->active_indices(epoch);
+    auto members = attesters_in(epoch);
     auto count = static_cast<u64>(members.size());
     if (count > 0) {
         auto seed = this->seed(epoch, DOMAIN_BEACON_ATTESTER);
@@ -38,7 +38,8 @@ std::vector<u64> Step::select(std::span<const u64> candidates, const Root &seed,
         auto balance = this->validator(candidate).effective_balance;
         auto is_selected = ([&]() {
             if (is_fine) {
-                auto most = this->s.max_effective_balance_electra;
+                auto most = s.has(Fork::Izar) ? s.max_effective_balance_izar
+                                              : this->s.max_effective_balance_electra;
                 return (multiply(balance, 0xffff) >= multiply(most, randomness.pair(i)));
             } else {
                 auto most = this->s.max_effective_balance;
@@ -118,7 +119,7 @@ std::vector<Ptc> Step::find_ptcs(u64 epoch) {
             index += 1;
         }
         auto seed = this->slot_seed(epoch_seed, slot);
-        auto members = this->select(candidates, seed, this->s.ptc_size, false);
+        auto members = this->select(candidates, seed, this->s.ptc_seats(), false);
         ptcs.push_back(members);
         i += 1;
     }

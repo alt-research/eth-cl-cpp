@@ -13,6 +13,8 @@ u64 Step::pending_withdrawal(u64 index) {
 }
 
 void Step::process_deposit_request(const DepositRequest &request) {
+    if (s.has(Fork::Izar) && !is_pq_key(request.pubkey))
+        return;
     if (!this->s.has(Fork::Fulu) &&
         (this->state.deposit_requests_start_index == UNSET_DEPOSIT_REQUESTS_START)) {
         this->state.deposit_requests_start_index = request.index;
@@ -49,10 +51,11 @@ void Step::process_withdrawal_request(const WithdrawalRequest &request) {
     }
     auto place = *maybe_place;
     const auto &validator = this->state.validators.at(place);
-    if (((!has_execution_credentials(this->s, validator) ||
-          (address_of(validator.withdrawal_credentials) != request.source_address)) ||
-         !this->is_staying(place)) ||
-        !this->has_served(place)) {
+    bool owner = s.has(Fork::Izar)
+                     ? validator.pq().execution_address == request.source_address
+                     : has_execution_credentials(s, validator) &&
+                           address_of(validator.withdrawal_credentials) == request.source_address;
+    if (!owner || !is_staying(place) || !has_served(place)) {
         return;
     }
     auto pending = this->pending_withdrawal(static_cast<u64>(place));
@@ -65,7 +68,8 @@ void Step::process_withdrawal_request(const WithdrawalRequest &request) {
     auto balance = this->state.balances.at(place);
     auto least = this->s.min_activation_balance;
     auto bound = add(least, pending);
-    if ((is_compounding(validator.withdrawal_credentials) && (validator.effective_balance >= least)) &&
+    if (((s.has(Fork::Izar) || is_compounding(validator.withdrawal_credentials)) &&
+         (validator.effective_balance >= least)) &&
         (balance > bound)) {
         auto amount = min(saturating_sub(balance, bound), request.amount);
         auto epoch = this->queue_exit(amount);
@@ -103,6 +107,21 @@ void Step::process_consolidation_request(const ConsolidationRequest &request) {
     }
     auto source = *maybe_source;
     const auto &validator = this->state.validators.at(source);
+    if (s.has(Fork::Izar)) {
+        if (request.source_pubkey == request.target_pubkey ||
+            state.pending_consolidations.size() == s.pending_consolidations_limit ||
+            consolidation_churn() <= s.min_activation_balance ||
+            validator.pq().execution_address != request.source_address)
+            return;
+        auto target = find(request.target_pubkey);
+        if (!target || !is_staying(*target) || !is_staying(source) || !has_served(source) ||
+            pending_withdrawal(source))
+            return;
+        if (add(state.balances[source], state.balances[*target]) >
+            add(state.validators[*target].pq().max_effective_balance, s.effective_balance_increment))
+            return;
+        return initiate_consolidation(source, *target);
+    }
     auto is_owner = (address_of(validator.withdrawal_credentials) == request.source_address);
     if (request.source_pubkey == request.target_pubkey) {
         if ((is_owner && has_eth1_credentials(validator)) && this->is_staying(source)) {

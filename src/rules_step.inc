@@ -99,7 +99,9 @@ std::vector<Pubkey> Step::pubkeys(std::span<const u64> indices) {
 }
 
 std::optional<usize> Step::find(const Pubkey &pubkey) {
-    return this->shared.place(this->state.validators, pubkey);
+    if (s.has(Fork::Izar) && !is_pq_key(pubkey))
+        return std::nullopt;
+    return shared.place(state.validators, pubkey, s.has(Fork::Izar));
 }
 
 void Step::increase_balance(usize place, u64 amount) {
@@ -130,6 +132,14 @@ Active Step::active() {
     }
     balance = this->at_least_one_increment(balance);
     auto active = Active{.balance = balance, .root = square_root(balance), .count = count};
+    if (s.has(Fork::Izar)) {
+        auto members = attesters_in(epoch);
+        u64 stake = 0;
+        for (auto index : members)
+            stake = add(stake, validator(index).effective_balance);
+        active.count = members.size();
+        active.balance = at_least_one_increment(stake);
+    }
     this->cached_active = active;
     return active;
 }
@@ -142,6 +152,15 @@ u64 Step::at_least_one_increment(u64 balance) {
     return max(balance, this->s.effective_balance_increment);
 }
 
+std::vector<u64> Step::attesters_in(u64 epoch) {
+    if (!s.has(Fork::Izar))
+        return active_indices(epoch);
+    const auto &set = attesting_set(epoch);
+    auto who = set.core.to_vec();
+    who.insert(who.end(), set.orbit.begin(), set.orbit.end());
+    std::sort(who.begin(), who.end());
+    return who;
+}
 std::vector<u64> Step::active_indices(u64 epoch) {
     std::vector<u64> indices;
     indices.reserve(state.validators.size());

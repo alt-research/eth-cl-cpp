@@ -29,6 +29,7 @@ constexpr std::array<u8, 4> DOMAIN_BUILDER_DEPOSIT = {0x0e, 0, 0, 0};
 constexpr usize TIMELY_SOURCE = 0;
 constexpr usize TIMELY_TARGET = 1;
 constexpr usize TIMELY_HEAD = 2;
+constexpr std::array<u64, 3> FLAG_WEIGHTS_IZAR = {15, 26, 15};
 constexpr std::array<u64, 3> FLAG_WEIGHTS = {14, 26, 14};
 constexpr u64 SYNC_REWARD_WEIGHT = 2;
 constexpr u64 PROPOSER_WEIGHT = 8;
@@ -47,6 +48,8 @@ constexpr Signature INFINITY_SIGNATURE = {0xc0};
 constexpr u8 ELIGIBLE = 1;
 constexpr u8 IN_PREVIOUS = 2;
 constexpr u8 IN_CURRENT = 4;
+constexpr u8 IN_ORBIT = 8;
+constexpr std::array<u8, 4> DOMAIN_ORBIT = {0x12, 0, 0, 0};
 constexpr u64 MOST_IDEALS = (1ULL << 12);
 constexpr u64 TRIES = (1ULL << 20);
 struct Active {
@@ -66,6 +69,7 @@ struct Attesters {
     std::vector<std::optional<std::pair<u64, u64>>> inclusion{};
 };
 struct Brief {
+    u64 previous_balance = 0;
     std::vector<u8> kinds{};
     std::vector<u64> effective_balances{};
     std::vector<u8> previous{};
@@ -116,7 +120,25 @@ bool has_whole_transactions(const ExecutionPayload &payload);
 BeaconState genesis(const Spec &, const Root &, u64, std::span<const Deposit>);
 bool valid_genesis(const Spec &, const BeaconState &);
 void check_state(const Spec &s, const BeaconState &state);
+bool is_pq_key(const Pubkey &);
+Pubkey as_pubkey(const PqPubkey &);
+PqPubkey legacy_key(const Pubkey &, u8);
+PqPubkey deposit_key(const Pubkey &, const Root &);
+struct PqCheck {
+    PqPubkey key;
+    Root message;
+    PqSignature signature;
+    bool valid() const;
+};
+Root verified_mix(const PqPubkey &, u64, const VrfProof &, const Root &);
 struct Step {
+    std::vector<PqCheck> pq_checks;
+    void expect_pq(const PqPubkey &, const Root &, const PqSignature &);
+    void expect_pq_attesters(std::span<const u64>, const AttestationData &,
+                             std::span<const PqSignature>);
+    const AttestingSet &attesting_set(u64) const;
+    std::vector<u64> attesters_in(u64);
+    u64 attester_reward(u64, u64, u64);
     Spec s{};
     BeaconState &state;
     Shared &shared;
@@ -184,6 +206,13 @@ struct Step {
     void process_participation_record_updates();
     void process_participation_flag_updates();
     void process_sync_committee_updates();
+    std::vector<u64> rank_core(u64, const std::vector<u8> &);
+    std::vector<u64> next_core(u64);
+    void assign_orbit(u64, const std::vector<u64> &);
+    void process_attesting_set_update();
+    void upgrade_to_izar(u64);
+    void register_validator(const Validator &, u64);
+    std::optional<usize> find_depositor(const PendingDeposit &);
     u64 epoch_to_fix();
     void process_proposer_lookahead();
     void process_ptc_window();
@@ -248,7 +277,8 @@ struct Step {
     bool is_active_builder(const Builder &builder);
     u64 builder_debt(u64 index);
     bool can_cover(u64 index, u64 amount);
-    void add_builder(const Pubkey &pubkey, const Address &execution_address, u64 amount, u64 slot);
+    usize add_builder(const Pubkey &pubkey, const Address &execution_address, u64 amount, u64 slot,
+                      const PqPubkey &pq_key = {});
     void process_builder_deposit_request(const BuilderDepositRequest &request);
     void process_builder_exit_request(const BuilderExitRequest &request);
     void settle_payment(usize place);

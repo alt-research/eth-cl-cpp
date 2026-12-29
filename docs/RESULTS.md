@@ -10,6 +10,7 @@ Each pair starts two new processes in alternating order. Both clients use the sa
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | [Mainnet, 33](results/mainnet-arm.jsonl) | M3 Pro | 6 | 3 | 6.537 s | 5.234 s | 0.80× |
 | [Hegota devnet 0, 972](results/hegota-arm.jsonl) | M3 Pro | 6 | 5 | 3.600 s | 5.487 s | 1.52× |
+| [Orbit devnet 1, 177](results/orbit-arm.jsonl) | M3 Pro | 6 | 5 | 0.748 s | 1.390 s | 1.86× |
 | [Hoodi, 403](results/release-hoodi.jsonl) | Xeon VM | 24 | 3 | 53.387 s | 45.182 s | 0.85× |
 | [Sepolia, 423](results/release-sepolia.jsonl) | Xeon VM | 24 | 3 | 8.505 s | 9.688 s | 1.14× |
 | [Hoodi, first 48](results/short-hoodi.jsonl) | Xeon VM | 12 | 3 | 26.191 s | 26.397 s | 1.01× |
@@ -17,7 +18,7 @@ Each pair starts two new processes in alternating order. Both clients use the sa
 
 The Mac used Apple Silicon and macOS ARM64. The reference was a Cargo release build of [eth-cl-rattle 32df904](https://github.com/jiayaoqijia/eth-cl-rattle/tree/32df904beb911d11afec18de716c78ba67abca05) with the upstream revision unchanged for mainnet. The Hegota build applied its two upstream devnet patches. The Hegota run checks signed envelopes and execution hashes. All ten output files matched the independently saved checkpoint digest. The profile is specific to that devnet.
 
-On the 33-block mainnet run, sampling showed most CPU time in first-use public key decoding and subgroup checks. This implementation checks each key individually through blst. The reference also has a batch path in `crates/bls/src/signatures.rs`. An experiment distributing small groups of keys dynamically saved about 0.2 seconds in two local runs. The release keeps the simpler partitioning and individual key checks. Both Mac timings use C++ commit `700d56e`.
+On the 33-block mainnet run, sampling showed most CPU time in first-use public key decoding and subgroup checks. This implementation checks each key individually through blst. The reference also has a batch path in `crates/bls/src/signatures.rs`. An experiment distributing small groups of keys dynamically saved about 0.2 seconds in two local runs. The release keeps the simpler partitioning and individual key checks. The mainnet and Hegota timings use C++ commit `700d56e`. The later [Orbit run](ORBIT.md) includes Izar signature checks and 176 envelopes. The timing excludes the separate execution replay.
 
 The shared Linux machine reported 32 vCPUs, Intel Xeon at 2.20 GHz and GCC 13.3. The Linux reference binary identified itself as eth-cl-rattle v0.5.3. The Linux measurements used the transition build from the initial port before the envelope hash verifier landed. Both programs processed Gloas blocks without separate envelopes. Other workloads were active. C++ Hoodi runs ranged from 41.7 to 73.1 seconds. That spread precludes a reliable ranking from this sample. The Mac and VM workloads are different and should be compared only within a row.
 
@@ -47,6 +48,7 @@ python3 tools/compare.py --runs 5 --threads 6 --hegota-devnet-0 \
 | Hoodi | 4,627,200–4,627,629 | 403 | 0 | Exact saved SSZ |
 | Hoodi, separate branch capture | 4,637,632–4,637,823 | 177 | 177 | Stored target block root and execution hashes |
 | Sepolia | 11,833,824–11,834,279 | 423 | 0 | Exact saved SSZ |
+| [Orbit devnet 1](ORBIT.md) | 0–192 | 177 | 176 | Finalized public header, byte-identical reference state and all 176 eth-cpp execution hashes |
 | Fulu to Gloas devnet | 0–39 | 39 | 24 | Exact saved SSZ, loopback Beacon and mock Engine responses |
 
 The mainnet run started from a 341,337,317-byte [Sigma Prime checkpoint](https://mainnet.checkpoint.sigp.io) with 2,428,004 validators. The start state root was pinned to [PublicNode slot 15,976,032](https://ethereum-beacon-api.publicnode.com/eth/v1/beacon/headers/15976032). Blocks 15,976,033 through 15,976,065 came from that Beacon API. Both roots agreed with its [ending header](https://ethereum-beacon-api.publicnode.com/eth/v1/beacon/headers/15976065). A separate `follow` invocation reached the [source-finalized slot 15,976,064](https://ethereum-beacon-api.publicnode.com/eth/v1/beacon/headers/15976064) over HTTPS. Reloading its saved state and applying block 15,976,065 produced byte-identical SSZ to the uninterrupted replay. These checks used public data with no local execution engine. The endpoints advance and may prune old data.
@@ -74,7 +76,7 @@ build/differential fulu state_before.ssz block_partial.ssz \
 
 ## Official cases
 
-Both machines passed all 71,147 selected [v1.7.3](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.3) fixtures. The standalone tests, 520 representative official cases, the loopback tests and the 972-block Hegota replay also passed a macOS AddressSanitizer and UndefinedBehaviorSanitizer build of the C++ code. The separately built native dependency libraries are outside that instrumentation.
+Both machines passed all 79,589 selected [v1.7.3](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.3) fixtures. The Orbit replay, restart, malformed input checks and authenticated loopback tests passed with macOS AddressSanitizer and UndefinedBehaviorSanitizer. In the earlier build the standalone tests, 520 representative official cases, the loopback tests and the 972-block Hegota replay also passed a macOS AddressSanitizer and UndefinedBehaviorSanitizer build of the C++ code. The separately built native dependency libraries are outside that instrumentation.
 
 | Fork | Minimal | Mainnet |
 | --- | ---: | ---: |
@@ -87,3 +89,4 @@ Both machines passed all 71,147 selected [v1.7.3](https://github.com/ethereum/co
 | Fulu | 8,148 | 989 |
 | Gloas | 9,967 | 1,263 |
 | Heze | 10,170 | 1,348 |
+| Izar | 7,381 | 1,061 |

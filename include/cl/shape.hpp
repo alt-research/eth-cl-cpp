@@ -4,6 +4,10 @@
 #include "spec.hpp"
 namespace cl {
 enum class Shape {
+    VrfProofLength,
+    PqSignatures,
+    AttestingSetIndices,
+    AttestingSets,
     AggregationBits,
     AttestingIndices,
     CommitteeBits,
@@ -73,6 +77,13 @@ inline Bounds bounds(Shape shape, const Spec &s) {
     auto list = [g](u64 n) { return Bounds{n, false, g}; };
     auto open = [g, list](u64 n) { return list(g ? UINT64_MAX : n); };
     switch (shape) {
+    case VrfProofLength:
+        return vec(33);
+    case AttestingSetIndices:
+        return {s.attesting_set_limit, false, true};
+    case AttestingSets:
+        return vec(s.attesting_set_epochs);
+    case PqSignatures:
     case AggregationBits:
     case AttestingIndices:
         return list(s.max_validators_per_committee * (e ? s.max_committees_per_slot : 1));
@@ -81,9 +92,13 @@ inline Bounds bounds(Shape shape, const Spec &s) {
     case ProposerSlashings:
         return list(s.max_proposer_slashings);
     case AttesterSlashings:
-        return list(e ? s.max_attester_slashings_electra : s.max_attester_slashings);
+        return list(s.has(Fork::Izar) ? s.max_attester_slashings_izar
+                    : e               ? s.max_attester_slashings_electra
+                                      : s.max_attester_slashings);
     case Attestations:
-        return list(e ? s.max_attestations_electra : s.max_attestations);
+        return list(s.has(Fork::Izar) ? s.max_attestations_izar
+                    : e               ? s.max_attestations_electra
+                                      : s.max_attestations);
     case Deposits:
         return list(g ? 0 : s.max_deposits);
     case DepositProof:
@@ -102,9 +117,9 @@ inline Bounds bounds(Shape shape, const Spec &s) {
     case PayloadAttestations:
         return list(s.max_payload_attestations);
     case PtcSize:
-        return vec(s.ptc_size);
+        return vec(s.ptc_seats());
     case PtcIndices:
-        return {s.ptc_size};
+        return {s.ptc_seats()};
     case ExtraData:
         return {s.max_extra_data_bytes};
     case Transaction:

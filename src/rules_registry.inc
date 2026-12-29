@@ -137,7 +137,11 @@ void Step::process_effective_balance_updates() {
             auto balance = at(balances, i);
             auto old = validator.effective_balance;
             if ((add(balance, down) < old) || (add(old, up) < balance)) {
-                auto next_value = effective_balance(this->s, validator.withdrawal_credentials, balance);
+                auto next_value =
+                    s.has(Fork::Izar)
+                        ? min(balance - remainder(balance, s.effective_balance_increment),
+                              validator.pq().max_effective_balance)
+                        : effective_balance(this->s, validator.withdrawal_credentials, balance);
                 if (next_value != old) {
                     changes.push_back(std::pair{i, next_value});
                 }

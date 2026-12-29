@@ -20,6 +20,7 @@ static void run_epoch(Step &step, const std::string &name) {
 #define PART(k)                                                                                         \
     if (name == #k)                                                                                     \
     return step.process_##k()
+    PART(attesting_set_update);
     PART(builder_pending_payments);
     PART(effective_balance_updates);
     PART(eth1_data_reset);
@@ -63,6 +64,7 @@ static std::function<void(Step &)> operation(const Spec &s, const fs::path &dir,
     SIMPLE(builder_exit_request, BuilderExitRequest);
     SIMPLE(execution_payload_bid, SignedExecutionPayloadBid);
     SIMPLE(payload_attestation, PayloadAttestation);
+    OP(randao, BeaconBlockBody, "body", randao);
     OP(block_header, BeaconBlock, "block", block_header);
     OP(bls_to_execution_change, SignedBlsToExecutionChange, "address_change", bls_to_execution_change);
     OP(voluntary_exit_churn, SignedVoluntaryExit, "voluntary_exit", voluntary_exit);

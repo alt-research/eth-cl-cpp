@@ -268,7 +268,11 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
         if constexpr (Track) {
             auto batch = [&](Page &page, usize first, usize len) {
                 if constexpr (std::is_same_v<T, Validator>) {
-                    validator_leaves({x.data() + first, len}, page);
+                    if (s.has(Fork::Izar)) {
+                        for (usize j = 0; j < len; ++j)
+                            page[j] = leaf(first + j);
+                    } else
+                        validator_leaves({x.data() + first, len}, page);
                 } else if constexpr (L::basic || std::is_same_v<T, Root>) {
                     page[len - 1] = {};
                     std::memcpy(page.data(), reinterpret_cast<const u8 *>(x.data()) + first * 32,
@@ -398,7 +402,8 @@ template <class T> struct Codec {
     static Root root(const Spec &s, const T &x) {
         Leaves f(s);
         T::visit(s, x, f);
-        bool progressive = T::progressive && s.has(Fork::Gloas);
+        bool progressive =
+            std::is_same_v<T, Validator> ? s.has(Fork::Izar) : T::progressive && s.has(Fork::Gloas);
         auto r = merkleize({f.roots.data(), f.n}, f.n, progressive);
         return progressive ? pair_hash(r, f.active) : r;
     }

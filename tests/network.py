@@ -65,11 +65,23 @@ class Server(BaseHTTPRequestHandler):
         if not hmac.compare_digest(base64.urlsafe_b64encode(mac).decode().rstrip("="), sig):
             return self.send_error(401)
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        if req["method"] == "engine_exchangeCapabilities":
+            methods = [f"engine_newPayloadV{i}" for i in range(1, 6)]
+            assert req["params"] == [methods]
+            self.methods.append(req["method"])
+            if self.fault == "no-v5":
+                methods.pop()
+            if self.fault == "bad-method":
+                methods.append(None)
+            response_id = req["id"] + (1 if self.fault == "bad-id" else 0)
+            self.answer(json.dumps(dict(jsonrpc="2.0", id=response_id, result=methods)).encode())
+            return
         assert len(req["params"]) == 4
         block = req["params"][0]
         assert ("slotNumber" in block) == (req["method"] == "engine_newPayloadV5")
         self.methods.append(req["method"])
-        result = dict(status=self.verdict, latestValidHash=block["blockHash"])
+        latest = "0x" + "00" * 32 if self.fault == "wrong-hash" else block["blockHash"]
+        result = dict(status=self.verdict, latestValidHash=latest)
         self.answer(json.dumps(dict(jsonrpc="2.0", id=req["id"], result=result)).encode())
 
 with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Server) as server:
@@ -83,9 +95,11 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Server) 
            "--quiet", data / "states/start.ssz"]
     subprocess.run(cmd, check=True, timeout=30)
     assert out.read_bytes() == expected
+    assert Server.methods[0] == "engine_exchangeCapabilities"
+    assert Server.methods.count("engine_exchangeCapabilities") == 1
     assert Server.methods.count("engine_newPayloadV4") == 15
     assert Server.methods.count("engine_newPayloadV5") == 24
-    for fault in ("SYNCING", "INVALID", "signature", "envelope", "missing"):
+    for fault in ("SYNCING", "INVALID", "signature", "envelope", "missing", "no-v5", "bad-method", "bad-id", "wrong-hash"):
         Server.fault = fault
         Server.verdict = fault if fault.isupper() else "VALID"
         out.write_bytes(b"last-good")

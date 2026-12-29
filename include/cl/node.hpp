@@ -8,7 +8,7 @@ namespace cl {
 struct Options {
     std::string source, engine;
     fs::path secret, output, envelopes;
-    bool quiet = false, watch = false;
+    bool quiet = false, watch = false, trace_payloads = false;
     u64 max_gap = 8192;
 };
 using FetchEnvelope = std::function<Buffer(u64, const Root &)>;
@@ -26,6 +26,7 @@ class Chain {
     bool usable = true;
     bool needs_envelope = false;
     void check_parent_payload(const BeaconBlock *);
+    void validate_execution(const NewPayloadRequest &);
 
   public:
     Step step;
@@ -39,5 +40,5 @@ class Chain {
     void persist();
 };
 void follow(Chain &, const Options &);
-Execution engine_client(const Options &);
+Execution engine_client(const Options &, bool report = false);
 } // namespace cl

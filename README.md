@@ -2,7 +2,7 @@
 
 A C++20 Ethereum consensus client for replaying signed beacon blocks and following one chain from a trusted checkpoint. The current release is experimental. Use it for testing and independent state comparisons. Keep validator keys and production duties on a mature client. See [measured results and limitations](docs/RESULTS.md).
 
-The implementation covers Phase 0 through Heze for the selected [consensus-specs v1.7.3](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.3) fixtures. It runs natively with blst, hashtree and the C Keccak library from ethash. No Rust or Rattle toolchain is required.
+The implementation covers Phase 0 through Izar for the selected [consensus-specs v1.7.3](https://github.com/ethereum/consensus-specs/releases/tag/v1.7.3) fixtures. It uses blst, hashtree, OpenSSL SHAKE256 and the C Keccak library from ethash. No Rust or Rattle toolchain is required.
 
 ## Build
 
@@ -43,13 +43,27 @@ build/beacon follow --config config.yaml --source http://127.0.0.1:5052 \
 
 The checkpoint and network config are trusted local inputs. The operator chooses the chain source. The source supplies the canonical branch and the assertion that its target is finalized. A correct state transition alone cannot establish either of those facts. A checkpoint can have a finalized epoch behind the source target.
 
-Use `--payload-dir envelopes` with `blocks` to check signed Gloas envelopes named by unpadded decimal slot, such as `envelopes/16.ssz`. The follower requests envelopes by block root. It requires one for a full parent payload and the terminal Gloas block. A terminal empty payload can therefore stall following.
+Use `--payload-dir envelopes` with `blocks` to check signed envelopes from Gloas onward named by unpadded decimal slot, such as `envelopes/16.ssz`. The follower requests envelopes by block root. It requires one for a full parent payload and the terminal block from Gloas onward. A terminal empty payload can therefore stall following.
 
 The node independently derives the execution block hash for included payloads and checked envelopes. This covers the transactions and withdrawals tries, EIP-7685 requests and the fork-specific RLP header. Execution validity and state changes still require an execution client.
 
-Add `--execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret /path/to/jwt.hex` to submit payloads to an execution client. Only `VALID` with the expected block hash is accepted. Without this option the summary reports `engine unchecked`. The replay benchmark uses this consensus-only mode. No execution fork-choice updates are sent.
+Add `--execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret /path/to/jwt.hex` to submit payloads to an execution client. The client exchanges capabilities at startup and requires the appropriate `engine_newPayload` version for each payload. Only `VALID` with the expected block hash is accepted. Use `build/beacon engine` with the same two flags to check authentication and list methods without submitting a payload. Without this option the summary reports `engine unchecked`. The replay benchmark uses this consensus-only mode. No execution fork-choice updates are sent.
 
-This version has no peer discovery, gossip, multi-branch fork choice, blob or data-column availability verification, validator duties or slashing protection. It does not implement Izar. The local API tests use loopback servers. Production interoperability and resource limits under hostile network traffic remain unverified.
+This version has no peer discovery, gossip, multi-branch fork choice, blob or data-column availability verification, validator duties or slashing protection. The local API tests use loopback servers. Production interoperability and resource limits under hostile network traffic remain unverified.
+
+## Replay Orbit with eth-cpp
+
+The [orb-devnet-1 test](docs/ORBIT.md) compares signed beacon blocks and their envelopes with independently executed blocks. Build [eth-cpp](https://github.com/jiayaoqijia/eth-cpp/tree/330108f8ceb96b09094b6ac0c923bea8e18b43d9) in the sibling checkout first. Python 3.9 or later and curl are required.
+
+```sh
+python3 tests/orbit.py build/beacon ../eth-c++ --jobs 6
+python3 tests/orbit.py build/beacon ../eth-c++ --jobs 6 --offline
+python3 tests/engine_peer.py build/beacon ../eth-c++
+```
+
+The first two commands use the execution client's isolated `orbit` command. Its normal Engine server rejects Bogota at genesis. The third command tests JWT authentication separately on the execution client's local development chain.
+
+Use `--trace-payloads` with `blocks` or `follow` to print one line per locally checked payload. The fields after `payload` are beacon slot, execution height, block hash, parent hash, execution state root, transaction count and gas used. A complete replay also needs a successful exit status.
 
 ## Verify light-client updates
 
@@ -58,7 +72,7 @@ build/light config.yaml "$GENESIS_VALIDATORS_ROOT" "$TRUSTED_BLOCK_ROOT" "$CURRE
   fulu:bootstrap.ssz fulu:update-1.ssz fulu:update-2.ssz
 ```
 
-Supply the wire fork of each SSZ `LightClientBootstrap` or full `LightClientUpdate` and a current slot from a trusted clock. The program checks the bootstrap against the trusted block root, verifies committee proofs and signatures, and prints separate finalized and optimistic heads. When a checkpoint corresponds to that finalized block, its printed state root can be used with `beacon --state-root`. The light client does not switch to forced finalization on timeout. Its inputs and trust anchor are independent of `beacon follow`.
+Izar removes sync committees. This program rejects Izar bootstraps and updates. Supply the wire fork of each SSZ `LightClientBootstrap` or full `LightClientUpdate` and a current slot from a trusted clock. The program checks the bootstrap against the trusted block root, verifies committee proofs and signatures, and prints separate finalized and optimistic heads. When a checkpoint corresponds to that finalized block, its printed state root can be used with `beacon --state-root`. The light client does not switch to forced finalization on timeout. Its inputs and trust anchor are independent of `beacon follow`.
 
 ## Replay a saved Rattle branch
 
@@ -78,8 +92,8 @@ JOBS=8 tools/run-suites.sh build/conformance ../vectors/tests build/results
 build/conformance ../vectors/tests minimal/gloas/operations
 ```
 
-Choose a new results directory per run. Each invocation reports successes and failures. The runner rejects zero matching tests. It recognizes fixture-specific BLS overrides and mock execution results. The beacon executable always requires BLS validation.
+Choose a new results directory per run. Each invocation reports successes and failures. The runner rejects zero matching tests. It recognizes fixture-specific signature overrides and mock execution results. The beacon executable always requires the signatures specified by the active fork.
 
-The macOS ARM64 and Linux x86-64 runs each passed 71,147 cases. They include 71,003 across both presets in `ssz_static`, `epoch_processing`, `sanity`, `random`, `finality`, `operations`, `fork`, `transition`, `rewards`, `shuffling` and `genesis`. The other 144 cover Merkle branches, light-client sync and update ranking. Fork choice, fast confirmation, optimistic sync, networking, light-client data collection, general vectors and Izar are outside this run. Use `make -j4 sanitize` for a separate AddressSanitizer and UndefinedBehaviorSanitizer build and standalone test run.
+The macOS ARM64 and Linux x86-64 runs each passed 79,589 cases. They include 79,445 across both presets in `ssz_static`, `epoch_processing`, `sanity`, `random`, `finality`, `operations`, `fork`, `transition`, `rewards`, `shuffling` and `genesis`. The other 144 cover Merkle branches, light-client sync and update ranking. Fork choice, fast confirmation, optimistic sync, networking, light-client data collection and general vectors are outside this run. Use `make -j4 sanitize` for a separate AddressSanitizer and UndefinedBehaviorSanitizer build and standalone test run.
 
 See [design and references](docs/DESIGN.md) for the implementation and test strategy. [NOTICE](NOTICE) describes the port from eth-cl-rattle. The source is licensed under [GPL-3.0-only](LICENSE).

@@ -14,6 +14,9 @@ crates/light, crates/ssz, crates/payload_hash and their tests. Execution
 header known answers are from tests/others_chain/tests/hashes.rs, which
 credits Lodestar's root_test.zig. The Hegota profile follows the upstream
 devnet/heze-1.7.0.patch and devnet/heze-beta6.patch.
+Izar uses the types, transition and leanXMSS verification rules from
+crates/types, crates/transition and crates/xmss at 32df904. The C++
+verifier uses ethash Keccak-256, OpenSSL SHAKE256 and the replay worker pool.
 Changes include the C++ container and error model, fork rules for the
 v1.7.3 fixtures, SSZ implementation, parallel hashing, signature validation,
 committee computation, checkpoint handling, API clients and test runners.

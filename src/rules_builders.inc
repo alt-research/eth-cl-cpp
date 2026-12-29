@@ -4,7 +4,7 @@ std::optional<usize> Step::find_builder(const Pubkey &pubkey) {
     u64 i = 0;
     {
         for (const auto &builder : this->state.builders) {
-            if (builder.pubkey == pubkey) {
+            if ((s.has(Fork::Izar) ? as_pubkey(builder.pq_pubkey) : builder.pubkey) == pubkey) {
                 return i;
             }
             i = saturating_add(i, 1);
@@ -46,31 +46,41 @@ bool Step::can_cover(u64 index, u64 amount) {
     return (this->builder(index).balance >= add(bound, amount));
 }
 
-void Step::add_builder(const Pubkey &pubkey, const Address &execution_address, u64 amount, u64 slot) {
+usize Step::add_builder(const Pubkey &pubkey, const Address &execution_address, u64 amount, u64 slot,
+                        const PqPubkey &pq_key) {
     auto epoch = this->current_epoch();
     auto builder = Builder{.pubkey = pubkey,
                            .version = PAYLOAD_BUILDER_VERSION,
                            .execution_address = execution_address,
                            .balance = amount,
                            .deposit_epoch = this->epoch_of(slot),
-                           .withdrawable_epoch = FAR_FUTURE};
+                           .withdrawable_epoch = FAR_FUTURE,
+                           .pq_pubkey = pq_key};
     auto count = this->state.builders.size();
     u64 i = 0;
     while (i < count) {
         const auto &old = this->state.builders.at(i);
         if ((old.withdrawable_epoch <= epoch) && (old.balance == 0)) {
-            return this->state.builders.set(i, builder);
+            this->state.builders.set(i, builder);
+            return i;
         }
         i += 1;
     }
     this->state.builders.push_back(builder);
+    return count;
 }
 
 void Step::process_builder_deposit_request(const BuilderDepositRequest &request) {
     if (request.withdrawal_credentials[0] != BUILDER_WITHDRAWAL) {
         return;
     }
-    if (auto opt = this->find_builder(request.pubkey); opt.has_value()) {
+    const bool pq = s.has(Fork::Izar);
+    const bool legacy = pq && !is_pq_key(request.pubkey);
+    auto key = pq ? deposit_key(request.pubkey, request.withdrawal_credentials) : PqPubkey{};
+    auto address = address_of(request.withdrawal_credentials);
+    if (auto opt = find_builder(pq ? as_pubkey(key) : request.pubkey); opt.has_value()) {
+        if (legacy && state.builders[*opt].execution_address != address)
+            return;
         auto place = *opt;
         auto epoch = add(this->current_epoch(), this->s.min_builder_withdrawability_delay);
         auto &builder = this->state.builders.edit(place);
@@ -80,9 +90,15 @@ void Step::process_builder_deposit_request(const BuilderDepositRequest &request)
         builder.balance = add(builder.balance, request.amount);
         return;
     }
+    if (pq) {
+        auto index = add_builder({}, address, request.amount, state.slot, key);
+        if (legacy)
+            state.builders.edit(index).withdrawable_epoch =
+                add(current_epoch(), s.min_builder_withdrawability_delay);
+        return;
+    }
     if (this->is_deposit_signed(request.pubkey, request.withdrawal_credentials, request.amount,
                                 request.signature, true)) {
-        auto address = address_of(request.withdrawal_credentials);
         this->add_builder(request.pubkey, address, request.amount, this->state.slot);
     }
 }
@@ -128,6 +144,10 @@ void Step::clear_payment(usize place) {
 }
 
 void Step::expect_bid_signature(const SignedExecutionPayloadBid &signed_block) {
+    if (s.has(Fork::Izar))
+        return expect_pq(builder(signed_block.message.builder_index).pq_pubkey,
+                         message(signed_block.message, DOMAIN_BEACON_BUILDER, current_epoch()),
+                         signed_block.pq_signature);
     auto pubkey = this->builder(signed_block.message.builder_index).pubkey;
     auto message = this->message(signed_block.message, DOMAIN_BEACON_BUILDER, this->current_epoch());
     this->expect_signature(std::array<Pubkey, 1>{pubkey}, message, signed_block.signature);
@@ -135,6 +155,13 @@ void Step::expect_bid_signature(const SignedExecutionPayloadBid &signed_block) {
 
 void Step::expect_envelope_signature(const SignedExecutionPayloadEnvelope &signed_block) {
     auto index = signed_block.message.builder_index;
+    if (s.has(Fork::Izar)) {
+        const auto &key = index == SELF_BUILD
+                              ? validator(state.latest_block_header.proposer_index).pq().pq_pubkey
+                              : builder(index).pq_pubkey;
+        return expect_pq(key, message(signed_block.message, DOMAIN_BEACON_BUILDER, current_epoch()),
+                         signed_block.pq_signature);
+    }
     auto pubkey =
         ((index == SELF_BUILD) ? this->validator(this->state.latest_block_header.proposer_index).pubkey
                                : this->builder(index).pubkey);
@@ -146,7 +173,9 @@ void Step::process_execution_payload_bid(const SignedExecutionPayloadBid &signed
     const auto &bid = signed_block.message;
     if (bid.builder_index == SELF_BUILD) {
         ensure(bid.value == 0, "a proposer can't pay itself");
-        ensure(signed_block.signature == INFINITY_SIGNATURE, "a proposer's own bid isn't signed");
+        ensure(s.has(Fork::Izar) ? signed_block.pq_signature == PqSignature{}
+                                 : signed_block.signature == INFINITY_SIGNATURE,
+               "a proposer's own bid isn't signed");
     } else {
         auto builder = this->builder(bid.builder_index);
         ensure(this->is_active_builder(builder), "a builder isn't active");

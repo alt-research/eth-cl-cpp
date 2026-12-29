@@ -172,7 +172,8 @@ struct Committees {
 struct KeyHash {
     usize operator()(const Pubkey &k) const noexcept {
         usize h;
-        std::memcpy(&h, k.data(), sizeof h);
+        // A padded Izar key always starts with eight zeros.
+        std::memcpy(&h, k.data() + 8, sizeof h);
         return h;
     }
 };
@@ -189,12 +190,13 @@ class Shared {
     std::vector<blst_p1_affine> points;
     std::vector<u8> available;
     usize scanned = 0;
+    bool pq_registry = false;
     blst_p1_affine sum(std::span<const Pubkey>);
 
   public:
     std::deque<Committees> cache;
     blst_p1_affine sum_indices(const Validators &, std::span<const u64>);
-    std::optional<usize> place(const Validators &, const Pubkey &);
+    std::optional<usize> place(const Validators &, const Pubkey &, bool pq = false);
     std::vector<usize> places(const Validators &, std::span<const Pubkey>);
     bool is_signed(const Pubkey &, const Root &, const Signature &);
     Pubkey aggregate_key(std::span<const Pubkey>);

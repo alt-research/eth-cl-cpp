@@ -60,6 +60,8 @@ void Step::check_indexed_attestation(const IndexedAttestation &attestation) {
         i += 1;
     }
     ensure(!indices.empty(), "an attestation has no attesters");
+    if (s.has(Fork::Izar))
+        return expect_pq_attesters(indices, attestation.data, attestation.pq_signatures.items());
     this->expect_attesters(indices, attestation.data, attestation.signature);
 }
 
@@ -152,7 +154,8 @@ void Step::count_attestation(const AttestationData &data, std::span<const u64> a
         while (flag < 3) {
             if (flags[flag] && (((old >> flag) & 1) == 0)) {
                 next_value |= (1ULL << flag);
-                weight = saturating_add(weight, FLAG_WEIGHTS[flag]);
+                weight =
+                    saturating_add(weight, (s.has(Fork::Izar) ? FLAG_WEIGHTS_IZAR : FLAG_WEIGHTS)[flag]);
             }
             flag += 1;
         }
@@ -160,7 +163,7 @@ void Step::count_attestation(const AttestationData &data, std::span<const u64> a
             continue;
         }
         auto balance = this->state.validators.at(place).effective_balance;
-        auto reward = multiply(this->base_reward(balance), weight);
+        auto reward = multiply(attester_reward(data.target.epoch, attester, balance), weight);
         numerator = add(numerator, reward);
         if (old == 0) {
             builder_weight = add(builder_weight, balance);

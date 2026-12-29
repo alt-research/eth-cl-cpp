@@ -19,6 +19,10 @@ if (name == "AttesterSlashing") {
 if (name == "AttesterSlashings") {
     return check<Seq<AttesterSlashing, Shape::AttesterSlashings>>(s, dir);
 }
+if (name == "AttestingSet")
+    return check<AttestingSet>(s, dir);
+if (name == "AttestingSetIndices")
+    return check<Seq<u64, Shape::AttestingSetIndices>>(s, dir);
 if (name == "AttestingIndices") {
     return check<Seq<u64, Shape::AttestingIndices>>(s, dir);
 }

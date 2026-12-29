@@ -164,29 +164,57 @@ Json request_params(const Spec &s, const NewPayloadRequest &req) {
     }
     return params;
 }
+struct Engine {
+    Http http;
+    std::string url;
+    Buffer secret;
+    u64 id = 0;
+    std::vector<std::string> methods;
+    Json call(const std::string &method, Json params) {
+        ++id;
+        auto body =
+            Json{{"id", id}, {"jsonrpc", "2.0"}, {"method", method}, {"params", std::move(params)}}
+                .dump();
+        auto reply = Json::parse(http.request(url, false, body, authorization(secret)));
+        ensure(!reply.contains("error") && reply.at("jsonrpc") == "2.0" &&
+                   reply.at("id").is_number_unsigned() && reply.at("id") == id,
+               "unexpected Engine API response");
+        return std::move(reply.at("result"));
+    }
+    explicit Engine(const Options &opts) : url(opts.engine) {
+        auto input = text(opts.secret);
+        while (!input.empty() && std::isspace(static_cast<unsigned char>(input.back())))
+            input.pop_back();
+        secret = unhex(input);
+        ensure(secret.size() == 32, "expected 32-byte Engine API secret");
+        Json ours = Json::array();
+        for (int version = 1; version <= 5; ++version)
+            ours.push_back("engine_newPayloadV" + std::to_string(version));
+        const auto their = call("engine_exchangeCapabilities", Json::array({ours}));
+        ensure(their.is_array(), "expected Engine API capabilities array");
+        for (const auto &item : their) {
+            ensure(item.is_string(), "expected Engine API method name");
+            methods.push_back(item.get<std::string>());
+        }
+    }
+};
 } // namespace
-Execution engine_client(const Options &opts) {
-    auto input = text(opts.secret);
-    while (!input.empty() && std::isspace(static_cast<unsigned char>(input.back())))
-        input.pop_back();
-    auto secret = unhex(input);
-    ensure(secret.size() == 32, "expected 32-byte Engine API secret");
-    return [http = std::make_shared<Http>(), url = opts.engine, secret = std::move(secret),
-            id = u64(0)](const Spec &s, const NewPayloadRequest &req) mutable {
+Execution engine_client(const Options &opts, bool report) {
+    auto client = std::make_shared<Engine>(opts);
+    if (report)
+        for (const auto &method : client->methods)
+            std::cout << method << "\n";
+    return [client](const Spec &s, const NewPayloadRequest &req) {
         int v = s.has(Fork::Gloas)     ? 5
                 : s.has(Fork::Electra) ? 4
                 : s.has(Fork::Deneb)   ? 3
                 : s.has(Fork::Capella) ? 2
                                        : 1;
-        auto body = Json{{"id", ++id},
-                         {"jsonrpc", "2.0"},
-                         {"method", "engine_newPayloadV" + std::to_string(v)},
-                         {"params", request_params(s, req)}}
-                        .dump();
-        auto reply = Json::parse(http->request(url, false, body, authorization(secret)));
-        ensure(!reply.contains("error") && reply.at("jsonrpc") == "2.0" && reply.at("id") == id,
-               "unexpected Engine API response");
-        const auto &status = reply.at("result");
+        auto method = "engine_newPayloadV" + std::to_string(v);
+        ensure(std::find(client->methods.begin(), client->methods.end(), method) !=
+                   client->methods.end(),
+               "execution client did not advertise required payload version");
+        auto status = client->call(method, request_params(s, req));
         ensure(status.at("status") == "VALID", "execution engine did not return VALID");
         ensure(status.at("latestValidHash") == hex(req.execution_payload.block_hash),
                "engine hash mismatch");

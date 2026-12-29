@@ -76,7 +76,8 @@ std::span<const u64> Committees::get(const Spec &s, u64 slot, u64 index) const {
     return std::span(members).subspan(first, end - first);
 }
 std::optional<Root> Step::decision_root(u64 epoch) {
-    const auto slot = start_of(saturating_sub(epoch, s.min_seed_lookahead));
+    const auto late = s.has(Fork::Izar) && epoch == s.start_of(Fork::Izar);
+    const auto slot = start_of(saturating_sub(epoch, late ? 0 : s.min_seed_lookahead));
     if (!slot)
         return state.genesis_validators_root;
     if (slot > state.slot || state.slot - slot >= s.slots_per_historical_root)
@@ -104,7 +105,13 @@ std::vector<u64> Step::slot_committee(u64 slot) {
         extend(indices, group.get(s, slot, i));
     return indices;
 }
-std::optional<usize> Shared::place(const Validators &vals, const Pubkey &key) {
+std::optional<usize> Shared::place(const Validators &vals, const Pubkey &key, bool pq) {
+    if (pq_registry != pq) {
+        registry.clear();
+        scanned = 0;
+        pq_registry = pq;
+    }
+    auto key_at = [&](usize i) { return pq ? as_pubkey(vals[i].pq().pq_pubkey) : vals[i].pubkey; };
     ensure(vals.size() < UINT32_MAX, "validator index capacity");
     if (scanned > vals.size() || vals.size() * 3 > registry.size() * 2 || registry.empty()) {
         scanned = 0;
@@ -113,12 +120,12 @@ std::optional<usize> Shared::place(const Validators &vals, const Pubkey &key) {
     auto mask = registry.size() - 1;
     auto locate = [&](const Pubkey &k) {
         auto j = KeyHash{}(k)&mask;
-        while (registry[j] != 0 && vals[registry[j] - 1].pubkey != k)
+        while (registry[j] != 0 && key_at(registry[j] - 1) != k)
             j = (j + 1) & mask;
         return j;
     };
     while (scanned < vals.size()) {
-        auto j = locate(vals[scanned].pubkey);
+        auto j = locate(key_at(scanned));
         if (!registry[j])
             registry[j] = u32(scanned + 1);
         ++scanned;
@@ -246,6 +253,8 @@ void Step::expect_signature(std::span<const Pubkey> pubs, const Root &msg, const
         signatures.push_back(shared.signature_set(pubs, msg, sig));
 }
 void Step::expect_attestation(const Attestation &att, std::span<const u64> indices) {
+    if (s.has(Fork::Izar))
+        return expect_pq_attesters(indices, att.data, att.pq_signatures.items());
     if (!s.checks_signatures)
         return;
     auto key = shared.sum_indices(state.validators, indices);
@@ -253,6 +262,12 @@ void Step::expect_attestation(const Attestation &att, std::span<const u64> indic
     signatures.push_back({key, msg, att.signature});
 }
 void Step::settle() {
+    auto pq = std::exchange(pq_checks, {});
+    if (!pq.empty())
+        parallel_for(pq.size(), [&](usize lo, usize hi) {
+            for (usize i = lo; i < hi; ++i)
+                ensure(pq[i].valid(), "invalid XMSS signature");
+        });
     auto pending = std::exchange(signatures, {});
     parallel_for(pending.size(), [&](usize lo, usize hi) {
         for (usize i = lo; i < hi; ++i)

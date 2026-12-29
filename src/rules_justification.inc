@@ -6,6 +6,18 @@ std::pair<u64, u64> Step::target_balances(const Brief &brief) {
         auto current = this->attesters_of(this->current_epoch());
         return std::pair{this->balance_of(previous.target), this->balance_of(current.target)};
     }
+    if (s.has(Fork::Izar)) {
+        auto target = [&](u64 epoch, const auto &votes) {
+            u64 balance = 0;
+            for (auto i : attesting_set(epoch).core) {
+                const auto &v = validator(i);
+                if (!v.slashed && ((at(votes, i) >> TIMELY_TARGET) & 1))
+                    balance = add(balance, v.effective_balance);
+            }
+            return at_least_one_increment(balance);
+        };
+        return {target(previous_epoch(), brief.previous), target(current_epoch(), brief.current)};
+    }
     auto flag = static_cast<u32>(TIMELY_TARGET);
     return std::pair{this->participating_balance(brief, flag, true),
                      this->participating_balance(brief, flag, false)};
@@ -21,6 +33,12 @@ void Step::justify(const Brief &brief) {
         return;
     }
     auto total = this->active().balance;
+    if (s.has(Fork::Izar)) {
+        total = 0;
+        for (auto i : attesting_set(current_epoch()).core)
+            total = add(total, validator(i).effective_balance);
+        total = at_least_one_increment(total);
+    }
     auto [previous_balance, current_balance] = this->target_balances(brief);
     auto previous = this->previous_epoch();
     auto current = this->current_epoch();

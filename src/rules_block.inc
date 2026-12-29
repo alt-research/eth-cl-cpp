@@ -8,6 +8,9 @@ void Step::expect_block_signature(const SignedBeaconBlock &signed_block) {
     auto header = state.latest_block_header;
     header.state_root = signed_block.message.state_root;
     auto message = this->message(header, DOMAIN_BEACON_PROPOSER, epoch);
+    if (s.has(Fork::Izar))
+        return expect_pq(validator(signed_block.message.proposer_index).pq().pq_pubkey, message,
+                         signed_block.pq_signature);
     this->expect_signature(std::array<Pubkey, 1>{pubkey}, message, signed_block.signature);
 }
 
@@ -32,7 +35,7 @@ void Step::process_block(const BeaconBlock &block) {
         this->process_eth1_data(body.eth1_data);
     }
     this->process_operations(body, parent_slot);
-    if (this->s.has(Fork::Altair)) {
+    if (this->s.has(Fork::Altair) && !s.has(Fork::Izar)) {
         this->process_sync_aggregate(body.sync_aggregate);
     }
 }
@@ -55,6 +58,11 @@ void Step::process_block_header(const BeaconBlock &block) {
 void Step::process_randao(const BeaconBlockBody &body) {
     auto epoch = this->current_epoch();
     auto proposer = this->proposer();
+    if (s.has(Fork::Izar)) {
+        auto mix = verified_mix(validator(proposer).pq().vrf_root, state.slot, body.vrf_reveal,
+                                randao_mix(epoch));
+        return state.randao_mixes.set(remainder(epoch, s.epochs_per_historical_vector), mix);
+    }
     auto pubkey = this->validator(proposer).pubkey;
     auto message = this->message(epoch, DOMAIN_RANDAO, epoch);
     this->expect_signature(std::array<Pubkey, 1>{pubkey}, message, body.randao_reveal);
@@ -100,6 +108,23 @@ u64 Step::expected_deposits() {
 void Step::process_operations(const BeaconBlockBody &body, u64 parent_slot) {
     ensure(static_cast<u64>(body.deposits.size()) == this->expected_deposits(),
            "a block has the wrong number of deposits");
+    if (s.has(Fork::Izar)) {
+        u64 count = 0, orbit_votes = 0;
+        for (const auto &it : body.attester_slashings)
+            count +=
+                it.attestation_1.attesting_indices.size() + it.attestation_2.attesting_indices.size();
+        ensure(count <= s.max_attester_slashing_signatures_per_block, "too many slashing signatures");
+        for (const auto &att : body.attestations) {
+            count += att.aggregation_bits.count();
+            ensure(count <= s.max_attestation_signatures_per_block, "too many attestation signatures");
+            const auto &orbit = attesting_set(att.data.target.epoch).orbit;
+            for (auto index : attesters(att))
+                orbit_votes += std::binary_search(orbit.begin(), orbit.end(), index);
+        }
+        ensure(count <= s.max_attestation_signatures_per_block &&
+                   orbit_votes <= s.max_orbit_attestation_signatures_per_block,
+               "too many Izar votes");
+    }
     for (const auto &slashing : body.proposer_slashings) {
         this->process_proposer_slashing(slashing);
     }

@@ -40,7 +40,13 @@ def export(start, end, out):
     while cursor != anchor:
         path = blocks[cursor]
         slot, root, parent, payload = read_record(path, 2)
-        if not first < slot < ceiling or payload[116:148].hex() != parent:
+        # SignedBeaconBlock has a variable message after its fixed signature.
+        # The message moved when Izar replaced BLS with XMSS.
+        offset = int.from_bytes(payload[:4], "little")
+        if offset not in (4 + 96, 4 + 2264) or len(payload) < offset + 84:
+            raise ValueError(f"malformed signed block at {slot}")
+        message_slot = int.from_bytes(payload[offset:offset + 8], "little")
+        if not first < slot < ceiling or message_slot != slot or payload[offset + 16:offset + 48].hex() != parent:
             raise ValueError(f"broken parent link at {slot}")
         ceiling = slot
         (out / "blocks" / f"{slot:012d}.ssz").write_bytes(payload)
