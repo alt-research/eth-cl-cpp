@@ -7,11 +7,13 @@ from http.client import HTTPConnection
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import signal
 import subprocess
 import tempfile
 from threading import Barrier, BrokenBarrierError, Event, Lock, Thread
+from time import monotonic
 
-from orbit import GENESIS, HEAD, PAYLOADS, STATE, STATE_SHA, capture, require
+from orbit import EL_GENESIS, GENESIS, HEAD, PAYLOADS, STATE, STATE_SHA, capture, require
 from orbit_engine import GENESIS_SHA, server
 from orbit_pending import TARGETS
 
@@ -88,6 +90,119 @@ class EnvelopeProbe:
         finally:
             if upstream is None:
                 conn.close()
+
+
+class RetryProbe(EnvelopeProbe):
+    def get(self, handler, file):
+        slot = int(file.stem) if file else -1
+        with self.lock:
+            self.requested.append(slot)
+            attempt = self.requested.count(slot)
+        if not file or (slot == 3 and self.fault == "terminal"):
+            return handler.reply(b"", 404)
+        raw = file.read_bytes()
+        if slot == 2:
+            if self.fault == "missing" or (self.fault in ("once", "late-invalid") and attempt == 1):
+                return handler.reply(b"", 404)
+            if self.fault == "503":
+                return handler.reply(b"", 503)
+            if self.fault in ("invalid", "late-invalid"):
+                raw = raw[:4] + bytes([raw[4] ^ 1]) + raw[5:]
+        handler.reply(raw)
+
+
+def watch_once(cmd, marker):
+    # A watch continues polling after publishing a range. Stop it only once
+    # its flushed source_finalized line confirms the checkpoint is durable.
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+        try:
+            deadline = monotonic() + 30
+            while monotonic() < deadline:
+                try:
+                    stdout, stderr = proc.communicate(timeout=0.1)
+                    raise ValueError(f"watch exited before next poll: {stdout!r} {stderr!r}")
+                except subprocess.TimeoutExpired as partial:
+                    if marker.encode() not in (partial.stdout or b"").splitlines():
+                        continue
+                    proc.terminate()
+                    stdout, stderr = proc.communicate(timeout=5)
+                    require(proc.returncode == -signal.SIGTERM, "watch exited unexpectedly")
+                    return stdout.decode(), stderr.decode()
+            raise ValueError("watch publication timed out")
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+                proc.communicate()
+
+
+def watch_retry(args, tmp, source, url, config, state, genesis, parent, head, post):
+    marker = f"source_finalized 3 {head}"
+    missing = "required payload envelope unavailable"
+    prefetch = ["--by-root", "--prefetch-envelopes", "2"]
+    checkpoints = set()
+    with server(args, tmp / "watch-db", genesis) as (engine, read):
+        require(read("latest")["hash"] == EL_GENESIS, "expected fresh execution genesis")
+        port = int(engine[1].rsplit(":", 1)[1])
+        engine[1] = url
+
+        def trial(name, fault, flags, delays, error=None, watch=True):
+            out, archive = tmp / f"{name}.ssz", tmp / f"{name}-archive"
+            out.write_bytes(b"prior checkpoint")
+            cmd = [args.beacon, "follow", "--config", config, "--state-root", GENESIS,
+                   "--source", url, "--out", out, "--archive-dir", archive, "--quiet",
+                   "--threads", str(args.jobs), "--update-forkchoice", *engine, *flags,
+                   *(["--watch"] if watch else []), state]
+            probe = source.probe = RetryProbe(1, port, fault)
+            try:
+                if error:
+                    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                    stdout, stderr = result.stdout, result.stderr
+                    require(result.returncode == 1 and error in stderr, f"{name}: {stderr}")
+                else:
+                    stdout, stderr = watch_once(cmd, marker)
+            finally:
+                source.probe = None
+            require("Sanitizer" not in stderr and "runtime error:" not in stderr, stderr)
+            retries = [line for line in stderr.splitlines() if line.startswith("retry_envelope ")]
+            require(retries == [f"retry_envelope 2 {parent} after {ms}ms" for ms in delays],
+                    f"{name}: unexpected retry log {stderr}")
+            expected = [1] + [2] * (1 + len(delays))
+            if not error or prefetch == flags:
+                expected.append(3)
+            require(sorted(probe.requested) == expected, f"{name}: unexpected GETs {probe.requested}")
+            if error:
+                require(probe.submitted == [1] and not probe.updates and read("latest")["hash"] == EL_GENESIS
+                        and "source_finalized " not in stdout and out.read_bytes() == b"prior checkpoint"
+                        and not list(archive.glob("ranges/*")) and not list(archive.glob(".stage-*")),
+                        f"{name}: failed retry published a range or advanced execution")
+                return
+            pending = fault == "terminal"
+            require(stdout.splitlines().count(marker) == 1 and
+                    (f"pending_envelope 3 {head}" in stdout.splitlines()) == pending and
+                    probe.submitted == ([1, 2] if pending else [1, 2, 3]) and
+                    probe.updates == [probe.payload_hashes[1]] and
+                    read("latest")["hash"] == probe.payload_hashes[1], f"{name}: wrong Engine trace")
+            branch, = (archive / "ranges").iterdir()
+            row = (branch / "manifest.tsv").read_text().splitlines()[-1].split("\t")
+            require(row == ["3", head, parent, post, "pending" if pending else "verified"] and
+                    (branch / "envelopes/2.ssz").is_file() and
+                    (branch / "envelopes/3.ssz").is_file() != pending, f"{name}: wrong archived bid")
+            checkpoints.add(sha256(out.read_bytes()).digest())
+            return out
+
+        trial("single", "once", [], [], missing, watch=False)
+        trial("exhausted", "missing", [], [250, 750, 2000], missing)
+        trial("invalid", "invalid", [], [], "invalid XMSS signature")
+        trial("http-error", "503", [], [], "HTTP 503")
+        trial("late-invalid", "late-invalid", prefetch, [250], "invalid XMSS signature")
+        trial("numeric", "once", [], [250])
+        trial("prefetched", "once", prefetch, [250])
+        out = trial("deferred", "terminal", prefetch, [])
+        report = subprocess.check_output([args.beacon, "state", "--config", config, "--quiet", out],
+                                         text=True, timeout=30).splitlines()
+        require(len(checkpoints) == 1 and f"state_root {post}" in report and f"block_root {head}" in report,
+                "watch retry changed the independently committed checkpoint")
+    print("Watch recovered a required 404 in numeric and prefetched replay, bounded failures and deferred the tip")
 
 
 def check_prefetch(source, cmd, read, tmp):
@@ -233,6 +348,18 @@ def run(args, tmp):
         worker.start()
         url = f"http://127.0.0.1:{source.server_port}"
         try:
+            if args.watch_retry:
+                # Signed block 3 commits to its parent and post-state. Its
+                # own block root is independently named by signed child 4.
+                end = 3
+                raw = blocks[2].read_bytes()
+                pos = int.from_bytes(raw[:4], "little")
+                parent = "0x" + raw[pos + 16:pos + 48].hex()
+                expected = "0x" + raw[pos + 48:pos + 80].hex()
+                child = blocks[3].read_bytes()
+                pos = int.from_bytes(child[:4], "little")
+                head = "0x" + child[pos + 16:pos + 48].hex()
+                return watch_retry(args, tmp, source, url, config, state, genesis, parent, head, expected)
             for start, end, anchor, expected, head in ((0, 96, GENESIS, MID, MID_HEAD),
                                                        (96, 135, MID, TARGETS[135][1], TARGETS[135][0]),
                                                        (135, 192, TARGETS[135][1], STATE, HEAD)):
@@ -304,5 +431,6 @@ if __name__ == "__main__":
     parser.add_argument("execution", type=Path)
     parser.add_argument("--cache", type=Path, default=Path("build/orb-devnet-1"))
     parser.add_argument("--jobs", type=int, default=6, choices=range(1, 65))
+    parser.add_argument("--watch-retry", action="store_true", help="run the focused envelope retry regression")
     with tempfile.TemporaryDirectory() as folder:
         run(parser.parse_args(), Path(folder))

@@ -365,6 +365,29 @@ class OrderedDownloads {
 struct Prefetch {
     std::shared_ptr<OrderedDownloads> envelopes, columns;
 };
+// Chain asks for a nonterminal envelope only after the child selected that
+// bid. At the target itself a 404 must still defer the decision to a later
+// child. Only binary HTTP 404 returns an empty buffer; every other error throws.
+FetchEnvelope envelope_reader(FetchEnvelope direct, bool watch, u64 end,
+                              std::shared_ptr<OrderedDownloads> queue = {}) {
+    return
+        [direct = std::move(direct), watch, end, queue = std::move(queue)](u64 slot, const Root &root) {
+            // Consume each planned read once. Its worker may already be handling
+            // the next ring entry, so use the synchronous handle for all retries.
+            auto data = queue ? queue->receive(slot, root) : direct(slot, root);
+            if (watch && slot < end && data.empty()) {
+                for (auto delay : {250, 750, 2000}) {
+                    std::cerr << "retry_envelope " << slot << " " << hex(root) << " after " << delay
+                              << "ms\n";
+                    std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+                    data = direct(slot, root);
+                    if (!data.empty())
+                        break;
+                }
+            }
+            return data;
+        };
+}
 // Resolve the advertised root's ancestry before applying any blocks. Spool
 // transient bytes to an anonymous file so a long range has bounded memory.
 Prefetch follow_roots(Chain &chain, const Options &opts, Http &http, const std::string &blocks, u64 end,
@@ -417,13 +440,10 @@ Prefetch follow_roots(Chain &chain, const Options &opts, Http &http, const std::
     if (chain.needs_envelope() && selected == anchor_bid.block_hash)
         plan(anchor, chain.head, anchor_bid);
     Prefetch downloads;
-    if (envelope_window > 1) {
+    if (envelope_window > 1)
         downloads.envelopes =
             std::make_shared<OrderedDownloads>(std::move(envelope_plan), envelope_window, envelopes);
-        chain.fetch = [queue = downloads.envelopes](u64 slot, const Root &root) {
-            return queue->receive(slot, root);
-        };
-    }
+    chain.fetch = envelope_reader(chain.fetch, opts.watch, end, downloads.envelopes);
     if (column_window > 1) {
         downloads.columns =
             std::make_shared<OrderedDownloads>(std::move(column_plan), column_window, columns);
@@ -488,6 +508,8 @@ void follow(Chain &chain, const Options &opts) {
             if (opts.by_root)
                 downloads = follow_roots(chain, opts, *http, blocks, end,
                                          target.at("root").get<std::string>(), envelopes, columns);
+            else if (opts.watch)
+                chain.fetch = envelope_reader(direct, true, end);
             while (!opts.by_root && consumed < end) {
                 ensure(consumed - state.slot < opts.max_gap, "gap exceeds limit");
                 // Workers only download SSZ. Never speculate past this target
@@ -526,10 +548,9 @@ void follow(Chain &chain, const Options &opts) {
                        hex(chain.root),
                    "finalized state root mismatch");
             chain.finish();
-            if (downloads.envelopes) {
+            if (downloads.envelopes)
                 ensure(downloads.envelopes->done(), "unconsumed envelope plan");
-                chain.fetch = direct;
-            }
+            chain.fetch = direct;
             if (downloads.columns) {
                 // A terminal 404 defers the bid. Discard its speculative columns
                 // (or download error) without checking or publishing them.

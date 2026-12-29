@@ -1,6 +1,6 @@
 # Offline Orb integration checks
 
-Run the 33 core suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Each execution test launches a disposable local `eth-cpp` with its own database and temporary Engine authentication file.
+Run the 34 core suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Each execution test launches a disposable local `eth-cpp` with its own database and temporary Engine authentication file.
 
 ```sh
 make -j6 orb-tests
@@ -28,6 +28,7 @@ Use only public fixture directories. Paths are relative to the directory where y
 ## What runs
 
 - `orbit_engine`, `orbit_follow` and `orbit_pending` check authenticated imports, persisted execution labels, restarts and missing envelopes.
+- `watch_retry` tests a transient HTTP 404 for a payload selected by its child. In watch mode the client retries the same root after delays of 250, 750 and 2,000 ms. A missing terminal envelope stays pending. A persistent failure, invalid envelope or HTTP 503 stops the range before checkpoint publication or an Engine fork-choice update.
 - `network`, `bogota_engine` and `rest` cover HTTP behavior, malformed inputs, checkpoint preservation, Engine version boundaries and read-only Beacon responses.
 - `orb_attester`, `orb_probe`, `orb_schedule`, `orb_next` and `orb_ptc` verify duties, unsigned vote preparation and altered public fixtures.
 - `attestation_data` exercises [unsigned fork-choice votes](ORB-VALIDATOR.md#unsigned-votes-for-skipped-slots) with scripted execution verdicts. `attestation_engine` repeats the signed prefix with a real Engine and checks all 32 execution hashes after restarting it.
@@ -45,7 +46,7 @@ Use only public fixture directories. Paths are relative to the directory where y
 - `izar_envelope` [assembles execution payload envelopes](IZAR-ENVELOPE.md) from checked blocks and execution requests and verifies the archived signatures.
 - `inclusion` checks signed Izar votes, participant bits and branch anchors.
 
-The full run has 51 suites. Add the following options to the command above with the extended column capture to enable all 18 optional suites.
+The full run has 52 suites. Add the following options to the command above with the extended column capture to enable all 18 optional suites.
 
 | Option | Additional checks |
 | --- | --- |

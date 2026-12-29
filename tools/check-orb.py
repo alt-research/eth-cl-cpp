@@ -25,7 +25,7 @@ TESTS = Path(__file__).resolve().parents[1] / "tests"
 CPUS = os.cpu_count() or 1
 BLOB_SUITES = ("build_blob", "get_blobs", "availability_engine")
 DRIVERS = {"head_engine": "range_engine", "resume_engine": "range_engine",
-           "column_subset": "build_columns"}
+           "column_subset": "build_columns", "watch_retry": "orbit_follow"}
 NATIVE = {"backfill": "backfill-test", "archive_req": "archive-req-test", "range_sync": "range-sync-test",
           "light_req": "light-req-test", "attestation_data": "attestation-data-test",
           "prune": "prune-test"}
@@ -49,6 +49,7 @@ def suites(args):
         ("resume_engine", [beacon, args.build / "range-sync", args.execution, *cache, *transport,
                            "--resume-130"]),
         ("orbit_follow", engine),
+        ("watch_retry", [*engine, "--watch-retry"]),
         ("orb_missed_anchor", [args.build, "--cache", args.cache]),
         ("izar_proposal", [args.build / "izar-proposal-test", "--cache", args.cache]),
         ("orbit_engine", [*engine, "--offline"]),
