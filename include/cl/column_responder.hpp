@@ -1,0 +1,37 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include "kzg.hpp"
+#include "reqresp.hpp"
+#include <functional>
+#include <map>
+#include <mutex>
+
+namespace cl {
+// Bounded, append-only custody for a single verified Gloas-or-later branch.
+// Callers select and verify the signed block and root before admitting columns.
+class ColumnResponder {
+    struct Entry {
+        Root root;
+        std::map<u64, Buffer> columns;
+    };
+    Spec network;
+    Root genesis;
+    usize column_limit, byte_limit, block_limit;
+    mutable std::mutex mutex;
+    std::map<u64, Entry> slots;
+    std::map<Root, u64> roots;
+    usize stored = 0, used = 0;
+
+  public:
+    ColumnResponder(Spec network, const Root &genesis, usize max_columns = 1024,
+                    usize max_bytes = 64u << 20, usize max_blocks = 1024);
+    // New blocks must extend the last admitted root. Empty additions preserve
+    // ancestry. Existing blocks may gain more columns. Each batch is atomic.
+    void add(const BeaconBlock &, const Root &verified_block_root, std::span<const DataColumnSidecar>,
+             const Kzg &);
+    // The send callback consumes each complete response frame synchronously.
+    void respond(rpc::Protocol, View, const std::function<void(View)> &send) const;
+    usize size() const;
+    usize bytes() const;
+};
+} // namespace cl
