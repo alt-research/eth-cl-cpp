@@ -17,7 +17,7 @@ curl -fsS -H 'Accept: application/octet-stream' \
     http://127.0.0.1:5052/eth/v2/debug/beacon/states/head -o snapshot.ssz
 ```
 
-The supported operations follow the [pinned Beacon APIs](https://github.com/ethereum/beacon-APIs/tree/21bc2c853978ec286b85a98e0eaf07546048d4d5). Requests use one HTTP/1.1 connection per response. The server supports four concurrent requests with a 16 KiB request-header limit. Routes support GET and HEAD except for attester, sync and PTC duties, validator identities and builders, which require POST. Validator and balance collections also support POST. It does not enable CORS.
+The supported operations follow the [pinned Beacon APIs](https://github.com/ethereum/beacon-APIs/tree/21bc2c853978ec286b85a98e0eaf07546048d4d5). Requests use one HTTP/1.1 connection per response. The server supports four concurrent requests with a 16 KiB request-header limit. Routes support GET and HEAD except for attester, sync and PTC duties, sync committee rewards, validator identities and builders, which require POST. Validator and balance collections also support POST. It does not enable CORS.
 
 | Path under `/eth/` | Behavior |
 | --- | --- |
@@ -42,6 +42,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/validator/duties/attester/{epoch}` | POST decimal validator index strings for current or next epoch duties in slot, committee and position order. |
 | `v1/validator/duties/sync/{epoch}` | POST decimal validator index strings for all positions assigned to each participating validator in the current or following sync period. |
 | `v1/validator/duties/ptc/{epoch}` | POST unique validator index strings for payload timeliness duties in the previous, current or next epoch. |
+| `v1/beacon/rewards/sync_committee/{block_id}` | POST for signed rewards and penalties by validator for a block in the checkpoint epoch. |
 | `v1/beacon/blocks/{block_id}/root` | Latest block root or a verified historical block root. The latest block can precede the state slot after skipped slots. |
 | `v1/beacon/headers`, `v1/beacon/headers/{block_id}` | Verified signed header. Query the collection by `slot` and `parent_root`. |
 | `v2/beacon/blocks/{block_id}` | Full signed block in JSON or SSZ. With no `Accept` header the server retains its SSZ default. |
@@ -174,6 +175,18 @@ curl -fsS -H 'Content-Type: application/json' --data '["10","27"]' \
 
 Attester POST requests require `Content-Length` and `application/json`. They accept 1–2,048 indices and at most 65,536 bytes. Duplicate indices return one assignment. Validators without a duty are omitted. Invalid indices and unavailable epochs return 400. The service never signs, updates the checkpoint or publishes data.
 
+### Sync committee rewards
+
+[Sync committee rewards](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/rewards/sync_committee.yaml) are available from Altair through Heze. Supply a signed block with `--block` or use a verified archive. The standalone loader checks both the proposer signature and the sync aggregate against the previous slot's block root. The archive path uses replay verification. An unavailable block or a block outside the checkpoint epoch returns 404 because the reward calculation requires that epoch's active effective balance and sync committee. Phase 0 and Izar lack sync committees and return 400.
+
+```sh
+curl -fsS -X POST http://127.0.0.1:5052/eth/v1/beacon/rewards/sync_committee/head
+curl -fsS -H 'Content-Type: application/json' --data '["10","27"]' \
+    http://127.0.0.1:5052/eth/v1/beacon/rewards/sync_committee/38
+```
+
+Omit the body or POST an empty JSON array for every committee member. Otherwise send up to 2,048 unique decimal index strings or 48-byte public keys in at most 256 KiB. Unknown and nonmember IDs yield no rows. Responses contain one row per validator in ascending index order. Following [Rattle's calculation](https://github.com/jiayaoqijia/eth-cl-rattle/blob/32df904beb911d11afec18de716c78ba67abca05/crates/transition/src/income.rs), each signed seat earns the participant reward and each missed seat incurs the same penalty. The signed `reward` in gwei sums those amounts across repeated seats. It excludes the separate proposer bonus and reports the scheduled penalty even if a validator's balance would reach zero.
+
 ### Historical attestation data
 
 The [attestation data endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/validator/attestation_data.yaml) requires `slot` equal to the checkpoint slot. The optional `committee_index` defaults to zero. Unknown, duplicate or invalid parameters and out-of-range committee indices return 400. For a nonoptimistic state, the response uses the checkpoint's latest block root, current justified checkpoint and epoch boundary root. It retains the previous head across skipped slots. Request `application/octet-stream` for the 128-byte SSZ `AttestationData` container.
@@ -201,7 +214,7 @@ curl -fsS -H 'Content-Type: application/json' --data '["10","27"]' \
 
 Run `python3 -B tests/rest.py build CAPTURE` with the same Fulu-to-Gloas fixture as `tests/network.py`. The test verifies independently computed block-header roots, signed data, exact SSZ, validator fields, bulk filters, streamed JSON and SSZ balances and identities, RANDAO, startup rejection of wrong roots or signatures and parallel requests.
 
-Append an optional public [Orb snapshot](ORB-VALIDATOR.md) directory to check both duty roots, all proposers, every ordered committee, sampled duties and every attester's position against the public captures. Add `--refs DIR` to test the ten minimal `slots_1` genesis checkpoints from Phase 0 through Izar plus ten signed blocks, seven attestation fixtures spanning skipped slots, epoch boundaries and the Bellatrix execution transition, five nonempty pending queues, ten Gloas and Izar builder fixtures including nonempty payments and withdrawals, and an Altair checkpoint with distinct current and next sync committees. With mainnet vectors installed, the same command checks duplicate positions on the 512-seat Altair `random_high_participation_with_duplicates` fixture. This directory must contain the pinned `consensus-specs` checkout and the extracted `vectors/tests` tree.
+Append an optional public [Orb snapshot](ORB-VALIDATOR.md) directory to check both duty roots, all proposers, every ordered committee, sampled duties and every attester's position against the public captures. Add `--refs DIR` to test the ten minimal `slots_1` genesis checkpoints from Phase 0 through Izar plus ten signed blocks, seven attestation fixtures spanning skipped slots, epoch boundaries and the Bellatrix execution transition, five nonempty pending queues, ten Gloas and Izar builder fixtures including nonempty payments and withdrawals, and an Altair checkpoint with distinct current and next sync committees. Sync committee reward tests compare all validator balances before and after signed Altair blocks with empty, half and full participation, separating the proposer bonus. With mainnet vectors installed, the same command checks the 512-seat half-participation reward fixture and duplicate positions on the 512-seat Altair `random_high_participation_with_duplicates` fixture. This directory must contain the pinned `consensus-specs` checkout and the extracted `vectors/tests` tree.
 
 ```sh
 python3 -B tests/rest.py build CAPTURE build/public-orb --refs ../eth-cl-refs

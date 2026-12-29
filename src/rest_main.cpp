@@ -60,6 +60,7 @@ string lower(string_view s) {
 constexpr string_view envelope_route = "/eth/v1/beacon/execution_payload_envelopes/";
 constexpr string_view states_route = "/eth/v1/beacon/states/";
 constexpr string_view attester_route = "/eth/v1/validator/duties/attester/";
+constexpr string_view sync_rewards_route = "/eth/v1/beacon/rewards/sync_committee/";
 constexpr string_view sync_route = "/eth/v1/validator/duties/sync/";
 constexpr string_view ptc_route = "/eth/v1/validator/duties/ptc/";
 constexpr string_view proposer_route = "/eth/v1/validator/duties/proposer/";
@@ -325,6 +326,8 @@ struct Snapshot {
     decltype(BeaconState::balances) balances;
     decltype(BeaconState::builders) builders;
     SyncCommittee current_sync, next_sync;
+    std::optional<SyncAggregate> head_aggregate;
+    u64 sync_reward = 0;
     Buffer lookahead_bytes, builder_payment_bytes, builder_withdrawal_bytes;
     Buffer attestation_bytes, blinded_bytes;
     string block_json, attestations_json, blinded_json;
@@ -429,6 +432,8 @@ struct Snapshot {
         Shared cache;
         Step step(spec, state, cache);
         const auto epoch = step.current_epoch(), start = step.start_of(epoch);
+        if (spec.has(Fork::Altair) && !spec.has(Fork::Izar))
+            sync_reward = step.sync_rewards().first;
         // A trusted consensus checkpoint alone cannot establish execution validity.
         // The transition handles Bellatrix's pre-merge states and all later forks.
         optimistic = spec.has(Fork::Bellatrix) && step.is_merge_complete();
@@ -721,6 +726,23 @@ struct Snapshot {
         Shared cache;
         Step step(spec, state, cache);
         step.expect_block_signature(block);
+        if (spec.has(Fork::Altair) && !spec.has(Fork::Izar)) {
+            // A standalone block has not passed archive replay. Verify the sync vote
+            // against the previous slot, including across epoch and fork boundaries.
+            const auto &aggregate = block.message.body.sync_aggregate;
+            const auto &keys = state.current_sync_committee.pubkeys;
+            std::vector<Pubkey> participants;
+            for (usize i = 0; i < keys.size(); ++i)
+                if (aggregate.sync_committee_bits.get(i))
+                    participants.push_back(keys[i]);
+            const auto previous = slot - 1;
+            const auto root = step.block_root_at(previous);
+            ensure(root == header.parent_root, "wrong parent for sync committee vote");
+            const auto domain = step.domain(DOMAIN_SYNC_COMMITTEE, step.epoch_of(previous));
+            step.expect_signature_of_any(participants, signing_root(spec, root, domain),
+                                         aggregate.sync_committee_signature);
+            head_aggregate = aggregate;
+        }
         step.settle();
         header_data = signed_header(spec, header, block, block_root);
         const auto &votes = block.message.body.attestations;
@@ -803,6 +825,73 @@ struct Snapshot {
             positions.erase(entry);
         }
         return Response::json({{"execution_optimistic", optimistic}, {"data", rows}});
+    }
+    static bool block_optimistic(const Spec &network, const BeaconBlock &block) {
+        // A manifest's Engine marker is not execution validation by this server.
+        return network.has(Fork::Capella) ||
+               (network.has(Fork::Bellatrix) &&
+                block.body.execution_payload != zero<ExecutionPayload>(network));
+    }
+    Response sync_committee_rewards(const Request &req, string_view body) const {
+        ensure(req.query.empty(), "unexpected sync rewards query");
+        if (!req.accepts("application/json"))
+            return Response::error(406, "Request application/json");
+        const auto selected = block_slot(req.path.substr(sync_rewards_route.size()));
+        if (!selected)
+            return Response::error(404, "Block unavailable");
+        // The active effective balance and current sync committee used to pay a
+        // seat stay fixed throughout an epoch. Earlier epochs need another state.
+        const auto epoch = slot / spec.slots_per_epoch;
+        if (*selected / spec.slots_per_epoch != epoch)
+            return Response::error(404, "Reward state unavailable");
+        ensure(spec.has(Fork::Altair) && !spec.has(Fork::Izar), "No sync committee on this fork");
+        RegistryFilters filters;
+        filters.post(body, true);
+        if (filters.ids.size() > 2048)
+            return Response::error(413, "At most 2048 validator IDs");
+        std::set<usize> wanted;
+        for (const auto &id : filters.ids)
+            if (auto index = validator_index(id))
+                wanted.insert(*index);
+
+        SyncAggregate aggregate;
+        bool execution_optimistic = optimistic;
+        if (*selected == header.slot && head_aggregate)
+            aggregate = *head_aggregate;
+        else {
+            std::optional<Buffer> raw;
+            try {
+                if (archive)
+                    raw = archive->block_at(*selected);
+            } catch (const std::exception &) {
+                return Response::error(503, "Verified archive block unavailable");
+            }
+            if (!raw)
+                return Response::error(404, "Signed block unavailable");
+            auto block = decode<SignedBeaconBlock>(spec, *raw);
+            execution_optimistic = block_optimistic(spec, block.message);
+            aggregate = std::move(block.message.body.sync_aggregate);
+        }
+
+        // A validator may have several seats, each with an independent vote.
+        // Count only the committee reward. Proposing this block pays separately.
+        auto members = sync_members(epoch);
+        std::map<usize, std::int64_t> net;
+        for (usize i = 0; i < members.size(); ++i)
+            if (filters.ids.empty() || wanted.contains(members[i]))
+                net[members[i]] += aggregate.sync_committee_bits.get(i) ? 1 : -1;
+        auto rows = Json::array();
+        for (const auto &[index, count] : net) {
+            const auto amount = multiply(sync_reward, u64(count < 0 ? -count : count));
+            ensure(amount <= INT64_MAX, "sync committee reward overflow");
+            const auto reward = count < 0 ? -std::int64_t(amount) : std::int64_t(amount);
+            rows.push_back({{"validator_index", to_string(index)}, {"reward", to_string(reward)}});
+        }
+        const bool is_final = *selected == header.slot ? at_checkpoint(finalized, false)
+                                                       : finalized_slot && *selected <= *finalized_slot;
+        return Response::json({{"execution_optimistic", execution_optimistic},
+                               {"finalized", is_final},
+                               {"data", std::move(rows)}});
     }
     Response sync_committees(string_view query) const {
         auto selected = slot / spec.slots_per_epoch;
@@ -1252,11 +1341,7 @@ struct Snapshot {
         const auto &message = block.message;
         if (parent && *parent != message.parent_root)
             return unavailable();
-        // A manifest's Engine marker is not execution validation by this server.
-        const bool execution_optimistic =
-            network.has(Fork::Capella) ||
-            (network.has(Fork::Bellatrix) &&
-             message.body.execution_payload != zero<ExecutionPayload>(network));
+        const bool execution_optimistic = block_optimistic(network, message);
         const bool is_final = finalized_slot && *selected <= *finalized_slot;
         if (part == BlockPart::Root || part == BlockPart::Header || part == BlockPart::Headers) {
             const BeaconBlockHeader h{message.slot, message.proposer_index, message.parent_root,
@@ -1319,6 +1404,8 @@ struct Snapshot {
                 return binary(req, state_bytes);
             return Response::error(404, "State unavailable");
         }
+        if (path.starts_with(sync_rewards_route))
+            return sync_committee_rewards(req, body.value_or(""));
         if (path.starts_with(envelope_route))
             return execution_envelope(req, block_slot(path.substr(envelope_route.size())));
         if (path.starts_with("/eth/v2/beacon/blocks/")) {
@@ -1588,6 +1675,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
     const bool attesters = req.path.starts_with(attester_route);
     const bool ptc = req.path.starts_with(ptc_route);
     const bool sync = req.path.starts_with(sync_route);
+    const bool rewards = req.path.starts_with(sync_rewards_route);
     string_view route;
     if (req.path.starts_with(states_route)) {
         route = req.path.substr(states_route.size());
@@ -1596,7 +1684,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
     const bool ids_only = route == "validator_balances" || route == "validator_identities";
     const bool collection = route == "validators" || ids_only || route == "builders";
     const bool post_only =
-        attesters || ptc || sync || route == "validator_identities" || route == "builders";
+        attesters || ptc || sync || rewards || route == "validator_identities" || route == "builders";
     const bool post = method == "POST";
     if (post_only ? !post : method != "GET" && !head && !(collection && post)) {
         auto error = Response::error(405, "Method not allowed");
@@ -1638,12 +1726,12 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
         ensure(!length.value_or(0) && initial.empty(), "unexpected body");
         return snapshot.get(req);
     }
-    if ((ids_only || route == "builders") && !length.value_or(0)) {
+    if ((ids_only || rewards || route == "builders") && !length.value_or(0)) {
         ensure(initial.empty(), "unexpected body");
         return snapshot.get(req, string_view{});
     }
     ensure(length && *length && initial.size() <= *length, "invalid body length");
-    if (*length > (collection || ptc || sync ? 262144 : 65536))
+    if (*length > (collection || ptc || sync || rewards ? 262144 : 65536))
         return Response::error(413, "Request body too large");
     string body(initial);
     body.resize(*length);

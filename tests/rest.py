@@ -6,6 +6,7 @@ import contextlib
 import hashlib
 import http.client
 import json
+import math
 import pathlib
 import selectors
 import socket
@@ -327,6 +328,70 @@ def lookahead(fork, epoch, state, slots=8):
 sync_duty = "v1/validator/duties/sync/"
 payment_path = "v1/beacon/states/head/builder_pending_payments"
 withdrawal_path = "v1/beacon/states/head/builder_pending_withdrawals"
+
+
+sync_rewards_path = "v1/beacon/rewards/sync_committee/"
+
+
+def sync_rewards(block_id="head", before=None, mainnet=False):
+    route = sync_rewards_path + block_id
+    obj = request(route, method="POST")[0]
+    assert post(route, []) == obj
+    block = request("v2/beacon/blocks/" + block_id, Accept="application/json")[0]
+    msg = block["data"]["message"]
+    root = data("beacon/blocks/" + block_id + "/root")["root"]
+    for alias in (msg["slot"], root):
+        assert post(sync_rewards_path + alias, []) == obj
+    for key in ("execution_optimistic", "finalized"):
+        assert obj[key] == block[key]
+
+    # Independently apply Altair sync committee reward constants, including duplicate seats.
+    members = data("beacon/states/head/sync_committees")["validators"]
+    bits = raw_hex(msg["body"]["sync_aggregate"]["sync_committee_bits"], len(members) // 8)
+    validators = data("beacon/states/head/validators")
+    slots = 32 if mainnet else 8
+    epoch = int(msg["slot"]) // slots
+    active = sum(int(row["validator"]["effective_balance"]) for row in validators
+                 if int(row["validator"]["activation_epoch"]) <= epoch < int(row["validator"]["exit_epoch"]))
+    increment = 10**9
+    base_reward = increment * 64 // math.isqrt(active)
+    reward = base_reward * (active // increment) * 2 // 64 // slots // len(members)
+    expected = {}
+    signers = 0
+    for i, member in enumerate(members):
+        voted = bits[i // 8] >> (i % 8) & 1
+        signers += voted
+        expected[member] = expected.get(member, 0) + (reward if voted else -reward)
+    rows = [{"validator_index": index, "reward": str(expected[index])} for index in sorted(expected, key=int)]
+    assert obj["data"] == rows
+    if before is not None:
+        # A genesis fixture has no other changes. The proposer gets a separate bonus for each signer.
+        bonus = signers * (reward * 8 // 56)
+        assert len(validators) == len(before)
+        for row in validators:
+            index = row["index"]
+            delta = int(row["balance"]) - before[index]
+            assert delta == expected.get(index, 0) + (bonus if index == msg["proposer_index"] else 0)
+    if mainnet:
+        assert len(expected) < len(members)
+
+    first = rows[0]["validator_index"]
+    key = validators[int(first)]["validator"]["pubkey"]
+    assert post(route, [first, key]) == {**obj, "data": rows[:1]}
+    assert post(route, ["0x" + "ff" * 48, str(2**64 - 1)])["data"] == []
+    absent = set(r["index"] for r in validators) - set(members)
+    if absent:
+        assert post(route, [next(iter(absent))])["data"] == []
+    for invalid in (["0", "0"], [1], ["-1"], ["0x14"], {}, None, [["1"]]):
+        post(route, invalid, 400)
+    post(route, list(map(str, range(2049))), 413)
+    post(route, [], 406, Accept=binary_type)
+    post(route, [], 415, **{"Content-Type": "text/plain"})
+    post(route + "?id=0", ["0"], 400)
+    post(sync_rewards_path + "0x1234", [], 400)
+    post(sync_rewards_path + zero, [], 404)
+    assert request(route, 405)[1]["Allow"] == "POST"
+    return signers
 
 
 def sync_committees(epoch, state, distinct=False, heze=False, mainnet=False):
@@ -793,6 +858,7 @@ with serve("--state-root", genesis_root, start) as port:
     lookahead("fulu", 0, start.read_bytes())
     attestation_data(0)
     sync_committees(0, start.read_bytes())
+    post(sync_rewards_path + "head", [], 404)
     request(builders_path, 400, method="POST")
     request(ptc_path, 400)
     post(ptc_duty + "0", ["0"], 400)
@@ -828,6 +894,7 @@ with serve("--state-root", state_root, "--block", signed, before) as port:
     duty_rejections()
     block = signed.read_bytes()
     block_checks("gloas", block)
+    sync_rewards()
     assert data("node/version")["version"].startswith("eth-cl-cpp/")
     sync = data("node/syncing")
     assert sync["head_slot"] == "39" and sync["is_optimistic"] and sync["el_offline"]
@@ -1033,6 +1100,13 @@ if args.replay_fork:
         cached = first / "blocks" / f"{15:020}.ssz"
         with serve(*prefix, *ranges, before) as port:
             block_checks("gloas", signed.read_bytes())
+            sync_rewards("38")
+            post(sync_rewards_path + "31", [], 404)
+            damaged = second / "blocks" / f"{38:020}.ssz"
+            raw = damaged.read_bytes()
+            damaged.write_bytes(b"changed")
+            post(sync_rewards_path + "38", [], 503)
+            damaged.write_bytes(raw)
             for i in (1, 15, 16, 17, 38, 39):
                 archived_block(i, blocks[i - 1].read_bytes(), "fulu" if i < 16 else "gloas", i <= 16)
             assert data("beacon/headers/finalized") == data("beacon/headers/16")
@@ -1390,6 +1464,10 @@ if args.refs:
                        blocks_path / "post.ssz_snappy") as port:
                 # The second block is empty and commits to the first block carrying the attestation.
                 assert block_checks(fork) == 0
+                if fork in ("phase0", "izar"):
+                    post(sync_rewards_path + "head", [], 400)
+                else:
+                    sync_rewards()
                 parent_root = data("beacon/headers/head")["header"]["message"]["parent_root"]
             if args.replay_fork:
                 intermediate = pathlib.Path(tmp) / "intermediate.ssz"
@@ -1431,6 +1509,26 @@ if args.refs:
                     pending_queue(consolidation_route, fork, [
                         {"source_index": str(i), "target_index": str(i+4)} for i in range(4)])
                     assert [r["index"] for r in data("beacon/states/head/validators?status=active_exiting")] == ["2"]
+    reward_cases = [
+        ("minimal", "empty", 0, "0x0f75a76675689301cc6ad31dd9566e9bd9999889e28a1fe2189a9669e8bd52c0"),
+        ("minimal", "half", 16, "0xa3a4adcdb1574f85b1b1547e1b9fd0af191b101d90f41d55ae5085a2a3ad0ba5"),
+        ("minimal", "full", 32, "0x250f09bbbf3437b91223df269177a0e3991a66b82a3c44b564936518a7eb4127"),
+    ]
+    if (args.refs / "vectors/tests/mainnet/altair/sanity/blocks/pyspec_tests").is_dir():
+        reward_cases.append(("mainnet", "half", 256,
+                             "0x8e47ff6826d5a96ff853af096652f2dedf42d7df65e7fcc33d72b3478ae8cf56"))
+    for preset_name, participation, count, post_root in reward_cases:
+        case = (args.refs / "vectors/tests" / preset_name / "altair/sanity/blocks/pyspec_tests" /
+                ("sync_committee_committee_genesis__" + participation))
+        base = [server, "--port", "0", "--config", case / "config.yaml"]
+        pre_root = ("0x9d71adec7757bcfd9950882f2dd6f30287519144a99668ac03a01855d0e2ac05"
+                    if preset_name == "mainnet" else commitments["altair"])
+        with serve("--state-root", pre_root, case / "pre.ssz_snappy") as port:
+            original = {r["index"]: int(r["balance"]) for r in data("beacon/states/head/validator_balances")}
+        with serve("--state-root", post_root, "--block", case / "blocks_0.ssz_snappy",
+                   case / "post.ssz_snappy") as port:
+            assert sync_rewards(before=original, mainnet=preset_name == "mainnet") == count
+    print("REST matched sync committee rewards to", len(reward_cases), "signed pre/post balance fixtures")
     # Actual slots and blocks include a skipped head, a new epoch, and the
     # Bellatrix distinction between an empty payload and execution enabled.
     scenarios = [
