@@ -1,0 +1,331 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "cl/archive_req.hpp"
+#include "cl/range_sync.hpp"
+#include <cerrno>
+#include <charconv>
+#include <chrono>
+#include <fcntl.h>
+#include <iostream>
+#include <poll.h>
+#include <set>
+#include <sys/socket.h>
+#include <thread>
+#include <unistd.h>
+#include <utility>
+
+using namespace cl;
+namespace {
+using Clock = std::chrono::steady_clock;
+struct SocketPair {
+    int fd[2];
+    SocketPair() { ensure(socketpair(AF_UNIX, SOCK_STREAM, 0, fd) == 0, "cannot create local stream"); }
+    SocketPair(const SocketPair &) = delete;
+    ~SocketPair() {
+        close(fd[0]);
+        if (fd[1] >= 0)
+            close(fd[1]);
+    }
+};
+
+// The negotiated protocol is supplied out of band. The socket carries only
+// ordinary req/resp bytes, with one half-closed request per stream.
+class Stream {
+    int fd;
+    Clock::time_point deadline;
+    void ready(short events) const {
+        pollfd p{fd, events, 0};
+        for (;;) {
+            auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
+            ensure(left > 0, "range stream timed out");
+            int n = poll(&p, 1, int(left));
+            if (n < 0 && errno == EINTR)
+                continue;
+            ensure(n >= 0 && !(p.revents & POLLNVAL), "range stream poll failed");
+            ensure(n, "range stream timed out");
+            return;
+        }
+    }
+    static bool retry() { return errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK; }
+    usize read(std::span<u8> dst) const {
+        for (;;) {
+            ensure(Clock::now() < deadline, "range stream timed out");
+            auto n = recv(fd, dst.data(), dst.size(), 0);
+            if (n < 0 && retry()) {
+                ready(POLLIN);
+                continue;
+            }
+            ensure(n >= 0, "range stream receive failed");
+            return usize(n);
+        }
+    }
+    void exact(std::span<u8> dst) const {
+        while (!dst.empty()) {
+            auto n = read(dst);
+            ensure(n, "truncated range stream");
+            dst = dst.subspan(n);
+        }
+    }
+
+  public:
+    Stream(int socket, Clock::time_point end) : fd(socket), deadline(end) {
+        int flags = fcntl(fd, F_GETFL);
+        ensure(flags >= 0 && fcntl(fd, F_SETFL, flags | O_NONBLOCK) == 0, "nonblocking socket failed");
+#ifdef SO_NOSIGPIPE
+        int on = 1;
+        ensure(setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on)) == 0, "socket setup failed");
+#endif
+    }
+    void write(View bytes) const {
+        while (!bytes.empty()) {
+            ensure(Clock::now() < deadline, "range stream timed out");
+#ifdef MSG_NOSIGNAL
+            auto n = send(fd, bytes.data(), bytes.size(), MSG_NOSIGNAL);
+#else
+            auto n = send(fd, bytes.data(), bytes.size(), 0);
+#endif
+            if (n < 0 && retry()) {
+                ready(POLLOUT);
+                continue;
+            }
+            ensure(n > 0, "range stream send failed");
+            bytes = bytes.subspan(usize(n));
+        }
+    }
+    Buffer request() const {
+        Buffer raw(65537);
+        usize size = 0;
+        while (size < raw.size()) {
+            auto n = read(std::span(raw).subspan(size));
+            if (!n)
+                break;
+            size += n;
+        }
+        ensure(size < raw.size(), "oversize range request");
+        raw.resize(size);
+        return raw;
+    }
+    void responses(rpc::Protocol method, usize maximum, const std::function<void(View)> &receive) const {
+        Bytes<1> status;
+        Buffer raw;
+        while (read(status)) {
+            raw.assign(1, status[0]);
+            usize limit = 16; // status, fork context and up to ten varint bytes
+            auto take = [&](usize n) -> View {
+                auto offset = raw.size();
+                ensure(n <= limit - offset, "oversize response frame");
+                raw.resize(offset + n);
+                exact(std::span(raw).subspan(offset));
+                return View(raw).subspan(offset);
+            };
+            if (!status[0] && rpc::has_context(method))
+                take(4);
+            u64 left = 0;
+            for (unsigned i = 0;; ++i) {
+                auto b = take(1)[0];
+                ensure(i < 9 || b <= 1, "response size overflow");
+                left |= u64(b & 127) << (7 * i);
+                if (!(b & 128))
+                    break;
+            }
+            ensure(left <= (status[0] ? std::min<usize>(maximum, 256) : maximum),
+                   "response exceeds payload limit");
+            limit = raw.size() + 32 + left + left / 6;
+            // Locate the end of one Snappy stream without assuming socket
+            // read boundaries. The codec independently checks the frame,
+            // decompression, checksums, context and response association.
+            while (left) {
+                auto header = take(4);
+                auto kind = header[0];
+                usize size = header[1] | (usize(header[2]) << 8) | (usize(header[3]) << 16);
+                auto data = take(size);
+                if (kind >= 128)
+                    continue;
+                ensure(kind <= 1 && size >= 4, "bad Snappy frame");
+                u64 count = size - 4;
+                if (!kind) {
+                    count = 0;
+                    for (unsigned i = 0;; ++i) {
+                        ensure(i < 5 && 4 + i < size, "invalid Snappy chunk length");
+                        auto b = data[4 + i];
+                        count |= u64(b & 127) << (7 * i);
+                        if (!(b & 128))
+                            break;
+                    }
+                }
+                ensure(count <= 65536 && count <= left, "invalid response chunk size");
+                left -= count;
+            }
+            receive(raw);
+        }
+    }
+};
+
+void transfer(const ArchiveResponder &peer, rpc::Protocol method, View request,
+              const std::function<void(View)> &receive, usize maximum, u64 timeout_ms) {
+    SocketPair sockets;
+    auto end = Clock::now() + std::chrono::milliseconds(timeout_ms);
+    Stream client(sockets.fd[0], end), server(sockets.fd[1], end);
+    std::exception_ptr failure;
+    std::thread worker([&] {
+        try {
+            auto input = server.request();
+            peer.respond(method, input, [&](View chunk) { server.write(chunk); });
+        } catch (...) {
+            failure = std::current_exception();
+        }
+        // Close the peer endpoint before joining, including when a
+        // responder throws. The client must observe a real EOF.
+        close(std::exchange(sockets.fd[1], -1));
+    });
+    try {
+        client.write(request);
+        ensure(shutdown(sockets.fd[0], SHUT_WR) == 0, "cannot finish range request");
+        client.responses(method, maximum, receive);
+    } catch (...) {
+        shutdown(sockets.fd[0], SHUT_RDWR);
+        worker.join();
+        throw;
+    }
+    worker.join();
+    if (failure)
+        std::rethrow_exception(failure);
+}
+
+Root parse_root(std::string_view value) {
+    auto data = unhex(value);
+    ensure(data.size() == 32, "expected 32-byte root");
+    return chunk(data);
+}
+u64 number(std::string_view value) {
+    u64 n;
+    auto end = value.data() + value.size();
+    auto result = std::from_chars(value.data(), end, n);
+    ensure(result.ec == std::errc{} && result.ptr == end, "invalid numeric argument");
+    return n;
+}
+void usage() {
+    std::cout << R"(range-sync [options] STATE RANGE [RANGE ...]
+  --state-root HASH        trusted starting state root
+  --target-slot N          required final block slot
+  --target-root HASH       required final block root
+  --target-state-root HASH required final state root
+  --config FILE            network config.yaml (default mainnet)
+  --out FILE               atomically save the checked SSZ state
+  --archive-dir DIR        save the received branch in a separate archive
+  --slots-per-request N    block window (1..128, default 16)
+  --max-gap N              maximum gap from the latest block (default 8192)
+  --max-buffered-bytes N   queued SSZ cap (default 64 MiB)
+  --timeout-ms N           local stream deadline (1..300000, default 30000)
+  --threads N              verification workers
+  --execution-endpoint URL --execution-jwt-secret FILE
+  --bogota-time SEC        require Engine V6 from this execution timestamp
+  --update-forkchoice      update the EL head after checked sync
+)";
+}
+} // namespace
+
+int main(int argc, char *argv[]) {
+    try {
+        if (argc == 2 && std::string_view(argv[1]) == "--help") {
+            usage();
+            return 0;
+        }
+        RangeSyncOptions opts;
+        Options engine;
+        fs::path config;
+        std::vector<fs::path> files;
+        std::optional<Root> trusted, head, state_root;
+        std::optional<u64> slot;
+        u64 timeout = 30000;
+        std::set<std::string_view> seen;
+        for (int i = 1; i < argc; ++i) {
+            std::string_view flag = argv[i];
+            if (!flag.starts_with("-")) {
+                files.emplace_back(flag);
+                continue;
+            }
+            ensure(seen.insert(flag).second, "duplicate option");
+            auto value = [&] {
+                ensure(++i < argc && argv[i][0], "missing option value");
+                return argv[i];
+            };
+            if (flag == "--config")
+                config = value();
+            else if (flag == "--state-root")
+                trusted = parse_root(value());
+            else if (flag == "--target-slot")
+                slot = number(value());
+            else if (flag == "--target-root")
+                head = parse_root(value());
+            else if (flag == "--target-state-root")
+                state_root = parse_root(value());
+            else if (flag == "--out")
+                opts.output = value();
+            else if (flag == "--archive-dir")
+                opts.archive_dir = value();
+            else if (flag == "--timeout-ms")
+                timeout = number(value());
+            else if (flag == "--max-gap")
+                opts.max_gap = number(value());
+            else if (flag == "--slots-per-request")
+                opts.slots_per_request = number(value());
+            else if (flag == "--max-buffered-bytes")
+                opts.max_buffered_bytes = number(value());
+            else if (flag == "--threads") {
+                auto n = number(value());
+                ensure(n <= 256, "too many threads");
+                set_threads(unsigned(n));
+            } else if (flag == "--execution-endpoint")
+                engine.engine = value();
+            else if (flag == "--execution-jwt-secret")
+                engine.secret = value();
+            else if (flag == "--bogota-time")
+                engine.bogota_time = number(value());
+            else if (flag == "--update-forkchoice")
+                engine.update_forkchoice = true;
+            else
+                throw Invalid("unknown option");
+        }
+        ensure(trusted && head && state_root && slot && files.size() >= 2, "see range-sync --help");
+        ensure(timeout && timeout <= 300000, "invalid local stream timeout");
+        ensure(engine.engine.empty() == engine.secret.empty(), "supply both Engine URL and JWT secret");
+        ensure(!engine.engine.empty() || (!engine.update_forkchoice && !engine.bogota_time),
+               "execution options require an Engine endpoint");
+        auto spec = config.empty() ? Spec{} : read_network(text(config));
+        auto initial = read_file(files.front());
+        auto state = load_state(spec, initial);
+        ensure(*slot > state.slot, "target must be after the checkpoint");
+        auto ranges = std::span(files).subspan(1);
+        for (const auto &range : ranges) {
+            auto source = fs::canonical(range).parent_path();
+            for (const auto &path : {opts.output, opts.archive_dir}) {
+                if (path.empty())
+                    continue;
+                auto absolute = fs::absolute(path);
+                auto dest = fs::weakly_canonical(absolute.parent_path()) / absolute.filename();
+                auto relative = dest.lexically_normal().lexically_relative(source);
+                ensure(!relative.empty() && *relative.begin() == "..", "output inside source ranges");
+            }
+        }
+        ArchiveResponder peer(spec, std::move(state), *trusted, *head, ranges);
+        state = load_state(spec, initial);
+        Buffer{}.swap(initial);
+        if (!engine.engine.empty())
+            opts.execute =
+                engine_client(engine, false, engine.update_forkchoice ? &opts.notify : nullptr);
+        auto exchange = [&](rpc::Protocol method, View request,
+                            const std::function<void(View)> &receive) {
+            transfer(peer, method, request, receive, spec.max_payload_size, timeout);
+        };
+        auto result =
+            sync_range(spec, std::move(state), *trusted, {*slot, *head, *state_root}, exchange, opts);
+        std::cout << "slot " << result.state.slot << "\nblock_root " << hex(*head) << "\nstate_root "
+                  << hex(*state_root) << "\nblocks " << result.blocks << " envelopes "
+                  << result.envelopes << " engine " << (opts.execute ? "enabled" : "unchecked")
+                  << "\nexchanges " << result.requests << " peak_buffered_bytes "
+                  << result.peak_buffered_bytes << "\n";
+    } catch (const std::exception &e) {
+        std::cerr << "range-sync " << e.what() << "\n";
+        return 1;
+    }
+}

@@ -21,6 +21,7 @@ def suites(args):
     validator = args.build / "orb-validator"
     for exe in (beacon, validator, args.build / "beacon-rest", args.build / "inclusion",
                 args.build / "ptc-prepare", args.build / "izar-pool-test", args.execution,
+                args.build / "ptc-pool-test", args.build / "range-sync",
                 *(args.build / exe for exe in NATIVE.values())):
         if not exe.is_file() or not os.access(exe, os.X_OK):
             raise ValueError(f"missing executable {exe}")
@@ -35,6 +36,7 @@ def suites(args):
     # Start the slowest replays first. Each execution test launches an
     # isolated eth-cpp with a disposable database and a loopback port.
     tasks = [
+        ("range_engine", [beacon, args.build / "range-sync", args.execution, *cache]),
         ("orbit_follow", engine),
         ("orbit_engine", [*engine, "--offline"]),
         ("network", [beacon, args.devnet]),
@@ -52,6 +54,7 @@ def suites(args):
                   "--orb-ptc", args.ptc, "--replay-fork"]),
         ("inclusion", [args.build / "inclusion", "--cache", args.cache]),
         ("ptc_prepare", [args.build / "ptc-prepare", "--cache", args.cache]),
+        ("ptc_pool", [args.build / "ptc-pool-test", "--cache", args.cache]),
     ]
     if args.only:
         missing = set(args.only).difference(name for name, _ in tasks)
@@ -139,13 +142,13 @@ def main():
     parser.add_argument("--devnet", type=Path, required=True, help="Fulu to Gloas 39-slot capture")
     parser.add_argument("--only", nargs="+", metavar="SUITE", help="run only named suites")
     parser.add_argument("-j", "--jobs", type=int, default=min(4, max(1, CPUS // 3)),
-                        help="maximum simultaneous suites (1–16)")
+                        help="maximum simultaneous suites (1–18)")
     parser.add_argument("--threads", type=int, help="nested replay and fixture jobs (1–32)")
     parser.add_argument("--timeout", type=int, default=900, help="seconds per suite (default 900)")
     parser.add_argument("--logs", type=Path, help="log parent directory (default BUILD/orb-tests)")
     args = parser.parse_args()
-    if not 1 <= args.jobs <= 16 or args.timeout < 1:
-        parser.error("use 1–16 jobs and a positive timeout")
+    if not 1 <= args.jobs <= 18 or args.timeout < 1:
+        parser.error("use 1–18 jobs and a positive timeout")
     if args.threads is None:
         args.threads = min(6, max(1, CPUS // args.jobs))
     if not 1 <= args.threads <= 32:

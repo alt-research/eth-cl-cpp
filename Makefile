@@ -162,4 +162,7 @@ include tools/izar_pool.mk
 include tools/range_sync.mk
 
 .PHONY: orb-tests
-orb-tests: $(addprefix $(BUILD)/,beacon beacon-rest orb-validator inclusion ptc-prepare archive-req-test range-sync-test izar-pool-test)
+orb-tests: $(addprefix $(BUILD)/,beacon beacon-rest orb-validator inclusion ptc-prepare archive-req-test range-sync-test izar-pool-test range-sync ptc-pool-test)
+
+include tools/range_cli.mk
+include tools/ptc_pool.mk
