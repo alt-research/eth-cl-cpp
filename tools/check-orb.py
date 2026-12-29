@@ -77,6 +77,7 @@ def suites(args):
         ("orb_next", [validator, args.next]),
         ("orb_schedule", [validator, args.snapshot, args.next, args.ptc]),
         ("orb_probe", snapshot),
+        ("orb_probe_empty", [validator, beacon, *cache]),
         ("orb_attester", snapshot),
         ("orb_ptc", [validator, args.ptc]),
         ("bogota_engine", [beacon, *cache]),
@@ -93,7 +94,8 @@ def suites(args):
                 argv.extend(["--vectors", args.vectors])
     selected = set(args.only or ())
     minimal = args.vectors and args.vectors / "minimal"
-    for name in ("branch_payload_gossip", "branch_aggregate_gossip", "branch_slashing_gossip"):
+    for name in ("branch_payload_gossip", "branch_aggregate_gossip", "branch_slashing_gossip",
+                 "branch_operations_gossip"):
         if args.vectors or name in selected:
             tasks.append((name, [args.build / "beacon-forks", "--vectors", args.vectors]))
     if args.vectors or "light_req" in selected:
@@ -116,6 +118,8 @@ def suites(args):
         tasks.insert(3, ("orbit_availability", [beacon, *columns]))
     if extended or "range_columns" in selected:
         tasks.insert(4, ("range_columns", [beacon, args.build / "range-sync", *columns, *bridge]))
+    if extended or "rest_blobs" in selected:
+        tasks.insert(5, ("rest_blobs", [args.build, *columns]))
     if args.selection or "range_column_selection" in selected:
         tasks.append(("range_column_selection", [
             "--beacon", beacon, "--client", args.build / "range-sync",
@@ -191,12 +195,17 @@ def suites(args):
                 if args.libp2p:
                     bins.append(args.libp2p)
         elif name in ("proposal_cli", "izar_envelope", "branch_devnet", "branch_missed", "branch_hegota",
-                      "orb_probe_history"):
+                      "orb_probe_history", "orb_probe_empty"):
             bins = argv[:2]
         elif name == "build_payload":
             bins = [*argv[:2], args.build / "izar-proposal"]
         elif name in COLUMN_VECTORS or name in COLUMN_FILES:
-            bins = [beacon, args.build / "range-sync"] if name == "range_column_selection" else [argv[0]]
+            if name == "rest_blobs":
+                bins = [beacon, args.build / "beacon-rest"]
+            elif name == "range_column_selection":
+                bins = [beacon, args.build / "range-sync"]
+            else:
+                bins = [argv[0]]
             if not args.setup.is_file():
                 raise ValueError(f"{name} needs file {args.setup}")
         elif name in BLOB_SUITES:

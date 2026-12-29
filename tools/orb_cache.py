@@ -17,6 +17,7 @@ COLUMN_FILES = {
     "column_sync": ("parent", "block", "envelope", "first", "second", "blobs", "columns"),
     "deposit_check": ("parent", "block", "envelope", "child"),
     "orbit_availability": EXTENDED_COLUMNS,
+    "rest_blobs": ("parent", "parent-envelope", "block", "envelope", "columns", "blobs"),
     "range_columns": EXTENDED_COLUMNS,
     "range_column_selection": ("parent", "block", "envelopes/8033", "columns/8032", "columns/8033"),
 }
@@ -30,7 +31,7 @@ def column_inputs(args, name):
     for stem in COLUMN_FILES[name]:
         yield directory / (stem + ".ssz")
     yield args.cache / "cl/config.yaml"
-    if name == "orbit_availability":
+    if name in ("orbit_availability", "rest_blobs"):
         for control in ("cl/genesis.ssz", "blocks/1.ssz", "envelopes/1.ssz"):
             yield args.cache / control
 
@@ -44,11 +45,17 @@ def vectors(base, name):
         yield fulu / "networking/gossip_beacon_aggregate_and_proof/pyspec_tests"
         yield heads / "shorter_chain_but_heavier_weight"
         return
-    if name == "branch_slashing_gossip":
+    if name in ("branch_slashing_gossip", "branch_operations_gossip"):
+        group = "attester_slashing" if name == "branch_slashing_gossip" else "proposer_slashing"
         for fork in ("fulu", "izar"):
-            yield base / "minimal" / fork / "networking/gossip_attester_slashing/pyspec_tests"
+            yield base / "minimal" / fork / "networking" / ("gossip_" + group) / "pyspec_tests"
         yield heads / "chain_no_attestations"
-        yield heads / "discard_equivocations_on_attester_slashing"
+        if name == "branch_slashing_gossip":
+            yield heads / "discard_equivocations_on_attester_slashing"
+        else:
+            for topic in ("bls_to_execution_change", "sync_committee_message",
+                          "sync_committee_contribution_and_proof"):
+                yield fulu / "networking" / ("gossip_" + topic) / "pyspec_tests"
         yield (base / "minimal/izar/networking/gossip_execution_payload_envelope/pyspec_tests" /
                "gossip_execution_payload_envelope__valid")
         return
@@ -123,7 +130,7 @@ def inputs(args, name, cmd, binaries):
             # These drivers take a directory argument and invoke the
             # explicit binaries validated by suites(), already included above.
             if name not in ("rest", "rest_rewards", "rest_block_rewards", "range_light", "orb_missed_anchor",
-                            "backfill_cli", "backfill_peer"):
+                            "backfill_cli", "backfill_peer", "rest_blobs"):
                 raise ValueError("build directory cannot be a fixture")
         elif name == "branch_hegota" and path == args.hegota:
             for part in ("config.yaml", "start.ssz", "expected.ssz", "blocks", "envelopes"):

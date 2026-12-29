@@ -24,6 +24,12 @@ if name == "orbit_availability":
 if name == "orb_probe_history":
     assert sys.argv[1:] == [str(root / "bin/orb-validator"), str(root / "bin/beacon"),
                            "--config", str(root / "capture/cl/config.yaml"), "--fixture", str(root / "missed")]
+if name == "rest_blobs":
+    assert sys.argv[1:] == [str(root / "bin"), "--cache", str(root / "capture"),
+                           "--columns", str(root / "columns"), "--setup", str(root / "setup")]
+if name == "orb_probe_empty":
+    assert sys.argv[1:5] == [str(root / "bin/orb-validator"), str(root / "bin/beacon"),
+                             "--cache", str(root / "capture")]
 if name == "range_columns":
     assert sys.argv[1:9] == [str(root / "bin/beacon"), str(root / "bin/range-sync"),
                             "--cache", str(root / "capture"), "--columns", str(root / "columns"),
@@ -59,12 +65,13 @@ class OrbCache(unittest.TestCase):
         for name in ("network", "range_engine", "orbit_engine", "orb_missed_anchor", "column_sync",
                      "backfill_cli", "backfill_peer", "branch_missed", "branch_hegota", "branch_payload_gossip",
                      "branch_aggregate_gossip", "branch_slashing_gossip", "orb_probe_history",
+                     "orb_probe_empty", "rest_blobs", "branch_operations_gossip",
                      "deposit_check", "orbit_availability", "build_columns", "build_blob",
                      "range_light", "range_columns", "range_column_selection", "availability_engine"):
             (self.root / "tests" / (name + ".py")).write_text(DRIVER)
         for name in ("beacon", "range-sync", "light", "backfill", "eth-cpp", "libp2p-peer", "build-blob-test",
                      "availability-engine-test", "column-sync", "deposit-check", "column-subset-test",
-                     "beacon-forks", "orb-validator"):
+                     "beacon-forks", "orb-validator", "beacon-rest"):
             binary = self.build / name
             binary.write_text("test")
             binary.chmod(0o755)
@@ -165,6 +172,28 @@ class OrbCache(unittest.TestCase):
         (folder / "columns/8417.ssz").unlink()
         (self.root / "setup").unlink()
         self.invoke("orb_probe_history", options=options, changed=False, executed=["orb_probe_history"])
+
+    def test_blob_archive_and_historical_probe(self):
+        folder = self.root / "columns"
+        folder.mkdir()
+        flags = ("--columns", "columns")
+        names = ("rest_blobs", "orb_probe_empty")
+        for stem in ("parent", "parent-envelope", "block", "envelope", "columns", "blobs"):
+            (folder / (stem + ".ssz")).touch()
+        self.invoke(*names, options=flags, executed=names)
+        for path in (folder / "parent-columns.ssz", self.build / "unrelated"):
+            path.touch()
+        self.invoke(*names, options=flags, executed=[])
+        for file, affected in (
+                ("capture/cl/config.yaml", names), ("capture/cl/genesis.ssz", names),
+                ("capture/blocks/1.ssz", names), ("capture/envelopes/1.ssz", names), ("bin/beacon", names),
+                ("capture/blocks/134.ssz", ["orb_probe_empty"]), ("bin/orb-validator", ["orb_probe_empty"]),
+                ("columns/blobs.ssz", ["rest_blobs"]), ("bin/beacon-rest", ["rest_blobs"]),
+                ("columns/columns.ssz", ["rest_blobs"]), ("setup", ["rest_blobs"])):
+            (self.root / file).write_text("updated")
+            self.invoke(*names, options=flags, executed=affected)
+        (folder / "blobs.ssz").unlink()
+        self.assertIn("blobs.ssz", self.invoke("rest_blobs", options=flags, code=2))
 
     def test_indirect_binaries_and_paths(self):
         names = ("head_engine", "orbit_engine", "build_blob", "availability_engine")
@@ -407,17 +436,23 @@ class OrbCache(unittest.TestCase):
                  heads / "chain_no_attestations", heads / "discard_equivocations_on_attester_slashing",
                  root / "izar/networking/gossip_execution_payload_envelope/pyspec_tests" /
                  "gossip_execution_payload_envelope__valid")
-        names = ("branch_aggregate_gossip", "branch_slashing_gossip")
-        for path in (*aggregate, *slash):
+        operations = (root / "fulu/networking/gossip_proposer_slashing/pyspec_tests",
+                      root / "izar/networking/gossip_proposer_slashing/pyspec_tests",
+                      root / "fulu/networking/gossip_bls_to_execution_change/pyspec_tests",
+                      root / "fulu/networking/gossip_sync_committee_message/pyspec_tests",
+                      root / "fulu/networking/gossip_sync_committee_contribution_and_proof/pyspec_tests",
+                      heads / "chain_no_attestations", slash[-1])
+        names = ("branch_aggregate_gossip", "branch_slashing_gossip", "branch_operations_gossip")
+        for path in set(aggregate + slash + operations):
             path.mkdir(parents=True)
         flags = ["--vectors", "vectors"]
         self.invoke(*names, options=flags, executed=names)
         (heads / "unrelated").touch()
         self.invoke(*names, options=flags, executed=[])
-        for group, name in zip((aggregate, slash), names):
-            for path in group:
-                (path / "packet.ssz_snappy").touch()
-                self.invoke(*names, options=flags, executed=[name])
+        for path in sorted(set(aggregate + slash + operations)):
+            (path / "packet.ssz_snappy").touch()
+            affected = [name for group, name in zip((aggregate, slash, operations), names) if path in group]
+            self.invoke(*names, options=flags, executed=affected)
 
     def test_column_subset(self):
         fixtures = []

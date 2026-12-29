@@ -1,6 +1,6 @@
 # Offline Orb integration checks
 
-Run the 37 core suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Tests that execute transactions use a disposable local `eth-cpp` with its own database and temporary Engine authentication file. Protocol tests also use mock Engines.
+Run the 39 core suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Tests that execute transactions use a disposable local `eth-cpp` with its own database and temporary Engine authentication file. Protocol tests also use mock Engines.
 
 ```sh
 make -j6 orb-tests
@@ -27,11 +27,12 @@ Use only public fixture directories. Paths are relative to the directory where y
 
 ## What runs
 
-The `branch_gossip` suite compares [gossip packet replay](BRANCH-REPLAY.md#replaying-gossip-packets) with direct SSZ import and a real disposable eth-cpp chain. It also checks a synthetic digest rotation, malformed packets, duplicate handling and the delivery time of individual votes. Pass `--vectors` to add `branch_payload_gossip`, `branch_aggregate_gossip` and `branch_slashing_gossip`. The latter two also check head changes between signed Fulu siblings.
+The `branch_gossip` suite compares [gossip packet replay](BRANCH-REPLAY.md#replaying-gossip-packets) with direct SSZ import and a real disposable eth-cpp chain. It also checks a synthetic digest rotation, malformed packets, duplicate handling and the delivery time of individual votes. Pass `--vectors` to add `branch_payload_gossip`, `branch_aggregate_gossip` and `branch_slashing_gossip`. The latter two also check head changes between signed Fulu siblings. The same flag adds `branch_operations_gossip` for signed proposer slashings, withdrawal credential changes, sync messages and contributions.
 
 - `orbit_engine`, `orbit_follow` and `orbit_pending` check authenticated imports, persisted execution labels, restarts and missing envelopes.
 - `watch_retry` tests a transient HTTP 404 for a payload selected by its child. In watch mode the client retries the same root after delays of 250, 750 and 2,000 ms. A missing terminal envelope stays pending. A persistent failure, invalid envelope or HTTP 503 stops the range before checkpoint publication or an Engine fork-choice update.
 - `network`, `bogota_engine` and `rest` cover HTTP behavior, malformed inputs, checkpoint preservation, Engine version boundaries and read-only Beacon responses.
+- `orb_probe_empty` checks [historical data roots](ORB-VALIDATOR.md#offline-historical-vote-checks) through the missed slots at 131 and 132, the Empty parent at 133 and the Full parent at 134.
 - `orb_attester`, `orb_probe`, `orb_schedule`, `orb_next` and `orb_ptc` verify duties, unsigned vote preparation and altered public fixtures.
 - `attestation_data` exercises [unsigned fork-choice votes](ORB-VALIDATOR.md#unsigned-votes-for-skipped-slots) with scripted execution verdicts. `attestation_engine` repeats the signed prefix with a real Engine and checks all 32 execution hashes after restarting it.
 - `prune` compares [full and compacted stores](PRUNING.md). `branch_replay` compares all 192 [fork-choice observations](BRANCH-REPLAY.md) with the signed Orb history and checks the persisted execution branch on a disposable eth-cpp instance.
@@ -50,14 +51,14 @@ The `branch_gossip` suite compares [gossip packet replay](BRANCH-REPLAY.md#repla
 - `izar_envelope` [assembles execution payload envelopes](IZAR-ENVELOPE.md) from checked blocks and execution requests and verifies the archived signatures.
 - `inclusion` checks signed Izar votes, participant bits and branch anchors.
 
-The full run has 55 suites. Add the following options to the command above with the extended column capture to enable all 18 optional suites.
+The full run has 65 suites. Add the following options to the command above with the extended column capture to enable all 26 optional suites.
 
 | Option | Additional checks |
 | --- | --- |
 | `--bogota` | `build_payload` checks V6 payload construction with a Bogota-capable eth-cpp. |
 | `--blob-fixture ../eth-c++/tests/blob.json` | `build_blob` checks the [complete bundle](BUILD-PAYLOAD.md#blob-fixture) for a pinned transaction on disposable chain 31337. `get_blobs` checks [Engine retrieval](GET-BLOBS.md). `availability_engine` checks [availability recovery](AVAILABILITY-ENGINE.md) against two disposable execution clients. |
 | `--vectors ../eth-cl-refs/vectors/tests` | `build_columns`, `recover_columns` and `column_responder` cover [production](BUILD-COLUMNS.md), [recovery](RECOVER-COLUMNS.md) and [serving](COLUMN-RESPONDER.md). `column_subset` verifies requested subsets using the minimal Gloas and Izar vectors. `light_req` and `range_light` check the four [light client protocols](LIGHT-REQ.md) and stream negotiation. `availability` combines [Engine cells and peer columns](AVAILABILITY.md). This also enables signed proposer and PTC vectors. |
-| `--columns build/columns-7814` | `column_sync` uses the [public sidecars and parent state](COLUMN-SYNC.md#public-orb-check) to reconstruct Orb blobs. An extended capture with `parent-envelope.ssz` also enables `orbit_availability` and `range_columns` for the signed blocks at slots 7813 and 7814. |
+| `--columns build/columns-7814` | `column_sync` uses the [public sidecars and parent state](COLUMN-SYNC.md#public-orb-check) to reconstruct Orb blobs. An extended capture with `parent-envelope.ssz` also enables `orbit_availability` and `range_columns` for the signed blocks at slots 7813 and 7814. `rest_blobs` recovers the [eight archived blobs](REST.md#blobs-from-archive-columns) from the 64 parity columns and from all 128 columns, and compares the response with `blobs.ssz`. |
 | `--selection build/columns-8033` | `range_column_selection` checks [by-range and by-root column replies](../tests/range_column_selection.py) for a skipped bid at slot 8032 and a checked or pending envelope at 8033. |
 | `--deposit build/columns-7814` | `deposit_check` verifies [pending deposit inclusion](DEPOSIT-CHECK.md) against the same public capture and the signed child at slot 7815. |
 | `--hegota ../eth-cl-refs/hegota` | `branch_hegota` replays two [Heze checkpoints](BRANCH-REPLAY.md#heze-on-hegota-devnet-0) from the public devnet 0 history through slot 60371. |
