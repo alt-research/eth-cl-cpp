@@ -10,6 +10,7 @@
 #include <chrono>
 #include <csignal>
 #include <iostream>
+#include <map>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -56,6 +57,7 @@ string lower(string_view s) {
 
 constexpr string_view states_route = "/eth/v1/beacon/states/";
 constexpr string_view attester_route = "/eth/v1/validator/duties/attester/";
+constexpr string_view sync_route = "/eth/v1/validator/duties/sync/";
 constexpr string_view ptc_route = "/eth/v1/validator/duties/ptc/";
 constexpr string_view proposer_route = "/eth/v1/validator/duties/proposer/";
 constexpr string_view proposer_v2_route = "/eth/v2/validator/duties/proposer/";
@@ -258,7 +260,7 @@ struct Snapshot {
     decltype(BeaconState::balances) balances;
     decltype(BeaconState::builders) builders;
     SyncCommittee current_sync, next_sync;
-    Buffer lookahead_bytes;
+    Buffer lookahead_bytes, builder_payment_bytes, builder_withdrawal_bytes;
     decltype(BeaconState::randao_mixes) mixes;
     Buffer state_bytes, block_bytes, deposit_bytes, partial_withdrawal_bytes, consolidation_bytes;
     Root state_root, block_root;
@@ -325,7 +327,11 @@ struct Snapshot {
             current_sync = std::move(state.current_sync_committee);
             next_sync = std::move(state.next_sync_committee);
         }
-        builders = std::move(state.builders);
+        if (spec.has(Fork::Gloas)) {
+            builders = std::move(state.builders);
+            builder_payment_bytes = encode(spec, state.builder_pending_payments);
+            builder_withdrawal_bytes = encode(spec, state.builder_pending_withdrawals);
+        }
         mixes = std::move(state.randao_mixes);
     }
     string public_key(const Validator &v) const {
@@ -586,25 +592,46 @@ struct Snapshot {
         prefix += R"(,"data":[)";
         return prefix;
     }
+    std::vector<usize> sync_members(u64 selected) const {
+        ensure(spec.has(Fork::Altair) && !spec.has(Fork::Izar) &&
+                   selected >= spec.start_of(Fork::Altair) && selected < spec.start_of(Fork::Izar),
+               "sync committees exist from Altair through Heze");
+        const auto period = divide(slot / spec.slots_per_epoch, spec.epochs_per_sync_committee_period);
+        const auto requested = divide(selected, spec.epochs_per_sync_committee_period);
+        ensure(requested == period || requested == period + 1, "unknown sync committee period");
+        const auto &committee = requested == period ? current_sync : next_sync;
+        std::lock_guard lock(key_mutex);
+        return key_index.places(validators, committee.pubkeys.items());
+    }
+    Response sync_duties(const Request &req, string_view body) const {
+        ensure(req.query.empty(), "unexpected sync duties query");
+        const auto epoch = decimal(req.path.substr(sync_route.size()));
+        if (!req.accepts("application/json"))
+            return Response::error(406, "Request application/json");
+        const auto ids = duty_indices(body, 8192);
+        const auto members = sync_members(epoch);
+        std::map<usize, std::vector<string>> positions;
+        for (usize seat = 0; seat < members.size(); ++seat)
+            positions[members[seat]].push_back(to_string(seat));
+        auto rows = Json::array();
+        for (auto id : ids) {
+            auto entry = positions.find(id);
+            if (entry == positions.end())
+                continue;
+            rows.push_back({{"pubkey", public_key(validators[id])},
+                            {"validator_index", to_string(id)},
+                            {"validator_sync_committee_indices", entry->second}});
+            positions.erase(entry);
+        }
+        return Response::json({{"execution_optimistic", optimistic}, {"data", rows}});
+    }
     Response sync_committees(string_view query) const {
-        const auto epoch = slot / spec.slots_per_epoch;
-        auto selected = epoch;
+        auto selected = slot / spec.slots_per_epoch;
         if (!query.empty()) {
             ensure(split(query, "=") == "epoch", "invalid sync committee filter");
             selected = decimal(query);
         }
-        if (!spec.has(Fork::Altair) || spec.has(Fork::Izar) || selected < spec.start_of(Fork::Altair) ||
-            selected >= spec.start_of(Fork::Izar))
-            return Response::error(400, "Sync committees exist from Altair through Heze");
-        const auto period = divide(epoch, spec.epochs_per_sync_committee_period);
-        const auto requested = divide(selected, spec.epochs_per_sync_committee_period);
-        ensure(requested == period || requested == period + 1, "unknown sync committee period");
-        const auto &committee = requested == period ? current_sync : next_sync;
-        std::vector<usize> members;
-        {
-            std::lock_guard lock(key_mutex);
-            members = key_index.places(validators, committee.pubkeys.items());
-        }
+        const auto members = sync_members(selected);
         // Membership can repeat. Every position must stay in its original subnet.
         ensure(!members.empty() && members.size() % 4 == 0, "invalid sync committee size");
         auto indices = Json::array(), aggregates = Json::array();
@@ -876,6 +903,16 @@ struct Snapshot {
         return {{"source_index", to_string(item.source_index)},
                 {"target_index", to_string(item.target_index)}};
     }
+    static Json list_item(const BuilderPendingWithdrawal &item) {
+        return {{"fee_recipient", hex(item.fee_recipient)},
+                {"amount", to_string(item.amount)},
+                {"builder_index", to_string(item.builder_index)}};
+    }
+    static Json list_item(const BuilderPendingPayment &item) {
+        return {{"weight", to_string(item.weight)},
+                {"withdrawal", list_item(item.withdrawal)},
+                {"proposer_index", to_string(item.proposer_index)}};
+    }
     static Json list_item(u64 index) { return to_string(index); }
     template <typename T>
     Response versioned_list(const Request &req, const Buffer &queue, Fork first) const {
@@ -965,6 +1002,11 @@ struct Snapshot {
                                                                 Fork::Electra);
             if (path == "pending_consolidations")
                 return versioned_list<PendingConsolidation>(req, consolidation_bytes, Fork::Electra);
+            if (path == "builder_pending_payments")
+                return versioned_list<BuilderPendingPayment>(req, builder_payment_bytes, Fork::Gloas);
+            if (path == "builder_pending_withdrawals")
+                return versioned_list<BuilderPendingWithdrawal>(req, builder_withdrawal_bytes,
+                                                                Fork::Gloas);
             if (path == "proposer_lookahead")
                 return versioned_list<u64>(req, lookahead_bytes, Fork::Fulu);
             if (!req.accepts("application/json"))
@@ -1191,6 +1233,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
     ensure(req.path.find("//") == req.path.npos, "empty path component");
     const bool attesters = req.path.starts_with(attester_route);
     const bool ptc = req.path.starts_with(ptc_route);
+    const bool sync = req.path.starts_with(sync_route);
     string_view route;
     if (req.path.starts_with(states_route)) {
         route = req.path.substr(states_route.size());
@@ -1198,7 +1241,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
     }
     const bool ids_only = route == "validator_balances" || route == "validator_identities";
     const bool collection = route == "validators" || ids_only || route == "builders";
-    const bool post_only = attesters || ptc || route == "validator_identities" || route == "builders";
+    const bool post_only =
+        attesters || ptc || sync || route == "validator_identities" || route == "builders";
     const bool post = method == "POST";
     if (post_only ? !post : method != "GET" && !head && !(collection && post)) {
         auto error = Response::error(405, "Method not allowed");
@@ -1245,7 +1289,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
         return snapshot.get(req, string_view{});
     }
     ensure(length && *length && initial.size() <= *length, "invalid body length");
-    if (*length > (collection || ptc ? 262144 : 65536))
+    if (*length > (collection || ptc || sync ? 262144 : 65536))
         return Response::error(413, "Request body too large");
     string body(initial);
     body.resize(*length);
@@ -1264,6 +1308,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
         return Response::error(415, "Expected application/json");
     if (ptc)
         return snapshot.ptc_duties(req, body);
+    if (sync)
+        return snapshot.sync_duties(req, body);
     return attesters ? snapshot.attesters(req, body) : snapshot.get(req, body);
 }
 

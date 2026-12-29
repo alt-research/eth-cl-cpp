@@ -323,36 +323,104 @@ def lookahead(fork, epoch, state, slots=8):
     request(lookahead_path.replace("head", zero, 1), 404)
 
 
-def sync_committees(epoch, state, distinct=False, heze=False):
-    # Read both fixed 32-member committees from the minimal state, including any repeats.
-    # Heze removes eth1_data, its votes offset and the deposit index from the fixed section.
-    delta = 84 if heze else 0
-    registry = int.from_bytes(state[4360-delta:4364-delta], "little")
-    end = int.from_bytes(state[4364-delta:4368-delta], "little")
+sync_duty = "v1/validator/duties/sync/"
+payment_path = "v1/beacon/states/head/builder_pending_payments"
+withdrawal_path = "v1/beacon/states/head/builder_pending_withdrawals"
+
+
+def sync_committees(epoch, state, distinct=False, heze=False, mainnet=False):
+    # Parse fixed sections independently from the REST output. The historical roots
+    # and slashings vector both have length 64 (minimal) or 8192 (mainnet).
+    history, mixes, seats, epochs = (8192, 65536, 512, 256) if mainnet else (64, 64, 32, 8)
+    registry_offset = 176 + history*64 + 4 + (0 if heze else 84)
+    first_sync = registry_offset + 8 + mixes*32 + history*8 + 8 + 1 + 3*40 + 4
+    registry = int.from_bytes(state[registry_offset:registry_offset+4], "little")
+    end = int.from_bytes(state[registry_offset+4:registry_offset+8], "little")
     indices = {state[pos:pos+48]: str(i) for i, pos in enumerate(range(registry, end, 121))}
-    period = epoch // 8
+    keys = {i: hexstr(key) for key, i in indices.items()}
+    period = epoch // epochs
     metadata = request("v1/beacon/states/head/root")[0]
     committees = []
     for number in range(2):
-        first = (period + number) * 8
-        offset = 7061 - delta + number * 33 * 48
-        members = [indices[state[pos:pos+48]] for pos in range(offset, offset + 32*48, 48)]
+        first = (period + number) * epochs
+        offset = first_sync + number * (seats + 1) * 48
+        members = [indices[state[pos:pos+48]] for pos in range(offset, offset + seats*48, 48)]
         committees.append(members)
-        expected = {"validators": members, "validator_aggregates": [members[i:i+8] for i in range(0, 32, 8)]}
+        width = seats // 4
+        expected = {"validators": members,
+                    "validator_aggregates": [members[i:i+width] for i in range(0, seats, width)]}
         result = request(f"{sync_path}?epoch={first}")[0]
         assert result["data"] == expected
         for key in ("execution_optimistic", "finalized"):
             assert result[key] == metadata[key]
-        assert request(f"{sync_path}?epoch={first + 7}")[0] == result
+        assert request(f"{sync_path}?epoch={first + epochs - 1}")[0] == result
         if number == 0:
             assert request(sync_path)[0] == result
+        positions = {}
+        for i, member in enumerate(members):
+            positions.setdefault(member, []).append(str(i))
+        if mainnet:
+            assert len(positions) < seats
+        ids = list(reversed(keys))
+        expected_duties = [{"pubkey": keys[i], "validator_index": i,
+                            "validator_sync_committee_indices": positions[i]} for i in ids if i in positions]
+        duties = post(sync_duty + str(first), ids + [members[0]])
+        assert duties == {"data": expected_duties, "execution_optimistic": metadata["execution_optimistic"]}
+        assert post(sync_duty + str(first + epochs - 1), ids) == duties
+        missing = set(ids) - set(members)
+        if missing:
+            assert post(sync_duty + str(first), list(missing))["data"] == []
     if distinct:
         assert committees[0] != committees[1]
-    for bad in (str(period*8 - 1), str((period+2)*8), "-1", "0&epoch=0", "18446744073709551616", ""):
+    for bad in (str(period*epochs - 1), str((period+2)*epochs), "-1", "0&epoch=0", "18446744073709551616", ""):
         request(sync_path + "?epoch=" + bad, 400)
+        post(sync_duty + bad, ["0"], 400)
     request(sync_path + "?slot=0", 400)
     request(sync_path.replace("head", zero), 404)
     request(sync_path, 406, Accept=binary_type)
+    duty = sync_duty + str(epoch)
+    for invalid in ([], [0], ["-1"], [str(len(keys))], ["0"] * 8193):
+        post(duty, invalid, 400)
+    post(duty + "?id=0", ["0"], 400)
+    post(duty, ["0"], 406, Accept=binary_type)
+    post(duty, ["0"], 415, **{"Content-Type": "text/plain"})
+    assert request(duty, 405)[1]["Allow"] == "POST"
+
+
+def builder_queues(fork, state, slots=8, case=None):
+    def withdrawal_bytes(row):
+        return raw_hex(row["fee_recipient"], 20) + uint64(row["amount"]) + uint64(row["builder_index"])
+
+    meta = request("v1/beacon/states/head/root")[0]
+    for route in (payment_path, withdrawal_path):
+        result, headers = request(route)
+        assert result["version"] == headers["Eth-Consensus-Version"] == fork
+        for key in ("execution_optimistic", "finalized"):
+            assert result[key] == meta[key]
+        rows = result["data"]
+        if route == payment_path:
+            assert len(rows) == 2 * slots
+            raw = b"".join(uint64(r["weight"]) + withdrawal_bytes(r["withdrawal"]) +
+                           uint64(r["proposer_index"]) for r in rows)
+            if case == "pending_payment":
+                assert rows[0] == {"weight": "153600000001", "proposer_index": "0",
+                                   "withdrawal": {"fee_recipient": "0x" + "60"*20,
+                                                  "amount": "32000000000", "builder_index": "0"}}
+                assert raw[52:] == bytes(52 * (2*slots-1))
+        else:
+            raw = b"".join(withdrawal_bytes(r) for r in rows)
+            if case == "pending_withdrawal":
+                assert rows == [{"fee_recipient": "0x" + "70"*20, "amount": "32000000000",
+                                 "builder_index": "0"}]
+        body, headers = request(route, Accept=binary_type)
+        assert raw in state and body == raw and headers.get_content_type() == binary_type
+        assert headers["Eth-Consensus-Version"] == fork
+        assert int(request(route, method="HEAD", Accept=binary_type)[1]["Content-Length"]) == len(raw)
+        assert request(route.replace("head", meta["data"]["root"]))[0] == result
+        request(route.replace("head", zero), 404)
+        request(route + "?index=0", 400)
+        request(route, 406, Accept="text/plain")
+        request(route, 405, method="POST")
 
 
 def builder_checks(fork, state, expected=None):
@@ -582,6 +650,7 @@ with serve("--state-root", state_root, "--block", signed, before) as port:
     lookahead("gloas", 4, state)
     sync_committees(4, state)
     builder_checks("gloas", state)
+    builder_queues("gloas", state)
     ptc_window(state, 39, 2)
     registry_checks(256)
     registry_limits(state)
@@ -687,6 +756,8 @@ if orb:
         lookahead("izar", epoch, (orb / "state.ssz").read_bytes(), 32)
         request(sync_path, 400)
         builder_checks("izar", (orb / "state.ssz").read_bytes())
+        builder_queues("izar", (orb / "state.ssz").read_bytes(), slots=32)
+        post(sync_duty + str(epoch), ["0"], 400)
         # Full binary list spans many chunks. Check every index and the sampled balances.
         full = request(balances_path, Accept=binary_type)[0]
         assert len(full) > 65536 and len(full) % 16 == 0
@@ -801,11 +872,15 @@ if args.refs:
     }
     builder_roots = {
         "gloas": {
+            "pending_payment": "0x2581409d31d416a7e97c2afbe0ab0e6641949426a2f6bf0e2ed3fb01ba4f9908",
+            "pending_withdrawal": "0x8bf005f07f499887354eedc7ab8f36223c1229e2dc5d93bd9087bb3cdc7af5f0",
             "success": "0x7de8883113a6aba2bc885a33d80b698d4a69faf5ba0383bead4891149939f4b1",
             "already_exited": "0x913124f8f8e5d1194ca776204416692f53fda9033f041dca249657dfb921da69",
             "inactive_deposit_epoch": "0xd8fdf50dcbb41b1ceffb5e635a9a4585685fc80d1747b4e137b716963a3962d7",
         },
         "izar": {
+            "pending_payment": "0x5e07d35fffe5ccfae066f78d9141ca64cf4b4a3d39dcfc556e8d074876c3fb0c",
+            "pending_withdrawal": "0xf530c3c671512a34591727531128280ceaeb51fadfb05ef4380525f63a8c181d",
             "success": "0xfbfb3ba763bd047a03b2e961ebb0a5171b0c6b95d56e4c0fccb2896eeeb89e33",
             "already_exited": "0x8ef3f30b0a8e7330597a13f4dc26f711269e0e94f8831c2d532f84b968260cdd",
             "inactive_deposit_epoch": "0xa50af07c9e0c924d385abbfe3846701c9fa87cff086491e0e04918706e2b5d1b",
@@ -842,6 +917,7 @@ if args.refs:
                 raw = request("v2/debug/beacon/states/head", Accept=binary_type)[0]
                 if fork in ("phase0", "izar"):
                     request(sync_path, 400)
+                    post(sync_duty + "0", ["0"], 400)
                 else:
                     sync_committees(0, raw, heze=fork == "heze")
                 if fork in ("fulu", "gloas", "heze", "izar"):
@@ -850,12 +926,15 @@ if args.refs:
                     request(lookahead_path, 400)
                 if fork in ("gloas", "heze", "izar"):
                     builder_checks(fork, raw)
+                    builder_queues(fork, raw)
                     expected_seats = 16 if fork != "izar" else 8
                     check_ptc(0, raw, expected_seats)
                     assert post(ptc_duty + "0", ["0"])["dependent_root"] == root
                 else:
                     request(builders_path, 400, method="POST")
                     request(ptc_path, 400)
+                    request(payment_path, 400)
+                    request(withdrawal_path, 400, Accept=binary_type)
                 rows = data("beacon/states/genesis/committees")
                 assert [v for row in rows for v in row["validators"]] == [
                     d["validator_index"] for d in votes["data"]]
@@ -879,7 +958,8 @@ if args.refs:
                                     ("process_builder_exit_request__" + case) / "pre.ssz_snappy")
                     with serve("--state-root", root, fixture_path) as port:
                         raw = request("v2/debug/beacon/states/head", Accept=binary_type)[0]
-                        builder_checks(fork, raw, statuses[case])
+                        builder_checks(fork, raw, statuses.get(case, "active"))
+                        builder_queues(fork, raw, case=case)
             if fork in withdrawal_roots:
                 fixture_path = path / "operations/withdrawals/pyspec_tests/pending_withdrawals_at_max"
                 with serve("--state-root", withdrawal_roots[fork], fixture_path / "pre.ssz_snappy") as port:
@@ -893,4 +973,13 @@ if args.refs:
                     pending_queue(consolidation_route, fork, [
                         {"source_index": str(i), "target_index": str(i+4)} for i in range(4)])
                     assert [r["index"] for r in data("beacon/states/head/validators?status=active_exiting")] == ["2"]
-    print("REST passed on 10 minimal forks, 5 queue, 6 builder and 1 sync period fixtures")
+    print("REST passed on 10 minimal forks, 5 queue, 10 builder and 1 sync rotation fixtures")
+    mainnet = (args.refs / "vectors/tests/mainnet/altair/operations/sync_aggregate/pyspec_tests" /
+               "random_high_participation_with_duplicates")
+    if mainnet.is_dir():
+        base = [server, "--port", "0", "--config", mainnet / "config.yaml"]
+        root = "0xdf515170151609e6ec3c86cff0a8d2fca6f1e9a554d7a0245a416034159aa06f"
+        with serve("--state-root", root, mainnet / "pre.ssz_snappy") as port:
+            raw = request("v2/debug/beacon/states/head", Accept=binary_type)[0]
+            sync_committees(0, raw, mainnet=True)
+        print("REST passed 512-seat mainnet preset sync committees with duplicate members")
