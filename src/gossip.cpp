@@ -222,15 +222,28 @@ void Gossip::check(const AttesterSlashing &x) {
     require(active || future(start(s.attester_slashings_disabled_epoch)), "attester slashings disabled");
     ensure(!active || witnesses(x) <= s.max_attester_slashing_signatures_per_block,
            "too many signatures");
-    auto &a = x.attestation_1.attesting_indices;
-    auto &b = x.attestation_2.attesting_indices;
-    for (auto *ids : {&a, &b})
-        ensure(std::adjacent_find(ids->begin(), ids->end(), std::greater_equal<>()) == ids->end(),
-               "unordered indices");
-    std::vector<u64> both;
+    // Gossip checks for an unseen common index before rejecting malformed
+    // indices. Sort a temporary view only if needed. The signed lists must
+    // reach the indexed-attestation checks in their original order.
+    auto sorted = [](std::span<const u64> ids, std::vector<u64> &scratch) {
+        if (std::ranges::is_sorted(ids))
+            return ids;
+        scratch.assign(ids.begin(), ids.end());
+        std::ranges::sort(scratch);
+        return std::span<const u64>(scratch);
+    };
+    std::vector<u64> left, right, both;
+    const auto a = sorted(x.attestation_1.attesting_indices.items(), left);
+    const auto b = sorted(x.attestation_2.attesting_indices.items(), right);
     std::set_intersection(a.begin(), a.end(), b.begin(), b.end(), std::back_inserter(both));
     fresh(std::ranges::any_of(both, [&](u64 id) { return !attester_slashings.contains(id); }));
-    at(head(), [&](Step &st) { ensure(!st.check_attester_slashing(x).empty(), "nobody slashable"); });
+    ensure(is_slashable_data(x.attestation_1.data, x.attestation_2.data), "not conflicting votes");
+    at(head(), [&](Step &st) {
+        if (active)
+            ensure(a.back() < st.state.validators.size() && b.back() < st.state.validators.size(),
+                   "attester slashing index out of range");
+        st.check_attester_slashing(x);
+    });
     attester_slashings.insert(both.begin(), both.end());
 }
 
@@ -265,9 +278,8 @@ void Gossip::individual(const AttestationData &d, u64 committee, u64 subnet, con
                         const PqSignature &pq, const Attestation *legacy, u64 id) {
     vote(d);
     auto e = epoch(d.slot);
-    duties(e, [&](Step &st) {
-        auto members = st.committee(d.slot, committee);
-        auto before = st.committees(e).per_slot * (d.slot % s.slots_per_epoch);
+    duties(d.slot, committee, [&](Step &st, std::span<const u64> members) {
+        auto before = head_committees.members.size() * (d.slot % s.slots_per_epoch);
         auto n = izar(e) ? s.attestation_subnet_count_izar : s.attestation_subnet_count;
         ensure(n && (before + committee) % n == subnet, "wrong attestation subnet");
         if (legacy) {
@@ -308,8 +320,7 @@ void Gossip::check(const SignedAggregateAndProof &x) {
     uncovered(aggregates, key, a.aggregation_bits);
     fresh(!aggregators.contains(signer));
     vote(d);
-    duties(e, [&](Step &st) {
-        auto members = st.committee(d.slot, c);
+    duties(d.slot, c, [&](Step &st, std::span<const u64> members) {
         auto ids = chosen(members, a.aggregation_bits);
         ensure(contains(members, p.aggregator_index) && !ids.empty() &&
                    picked(p.selection_proof, members.size(), TARGET_AGGREGATORS_PER_COMMITTEE),

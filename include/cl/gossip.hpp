@@ -19,6 +19,7 @@ class Gossip {
     ForkChoice &fc;
     const Spec &s;
     u64 time;
+    ForkChoice::VoteCommittees head_committees;
     std::map<Root, bool> failed;
     std::set<u64> exits, changes, proposer_slashings, attester_slashings;
     std::set<Pair> blocks, voters, aggregators, payload_voters;
@@ -81,7 +82,8 @@ class Gossip {
         f(st);
         st.settle();
     }
-    template <class F> void duties(u64 e, F &&f) {
+    template <class F> void duties(u64 vote_slot, u64 committee, F &&f) {
+        const auto e = epoch(vote_slot);
         auto place = head();
         bool knows = false;
         at(place, [&](Step &st) { knows = st.knows_committees(e); });
@@ -89,7 +91,7 @@ class Gossip {
         later(place, knows ? 0 : start(izar(e) ? e : epoch(slot)), [&](Step &st) {
             if (!st.knows_committees(e))
                 throw Ignore("unavailable committee");
-            f(st);
+            f(st, head_committees.get(st, fc.entries[place].root, vote_slot, committee));
         });
     }
 

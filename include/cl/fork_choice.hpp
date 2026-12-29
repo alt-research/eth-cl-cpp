@@ -58,6 +58,20 @@ class ForkChoice {
         std::array<bool, 3> viable{}, children{};
         std::array<usize, 3> best{none, none, none};
     };
+    // One slot per lookup context. Gossip uses the current head, whereas
+    // fork choice authenticates votes against the target checkpoint.
+    struct VoteCommittees {
+        struct Key {
+            Root block, decision;
+            u64 state_slot, vote_slot, epoch;
+            Fork fork;
+            bool operator==(const Key &) const = default;
+        };
+        std::optional<Key> source;
+        std::vector<std::vector<u64>> members;
+        std::span<const u64> get(Step &, const Root &, u64 slot, u64 committee);
+    };
+    VoteCommittees target_committees;
     Spec spec;
     Confirmation confirmation_;
     std::optional<std::pair<u64, Branch>> observed_tip;

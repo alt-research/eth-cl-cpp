@@ -72,13 +72,21 @@ Fork choice checks the target branch and indexed signatures again when applying 
 python3 -B tests/branch_gossip.py build/beacon-forks --cache ../eth-cl-refs/orb-devnet-1 \
   --execution "$ETH_CPP"
 python3 -B tests/branch_payload_gossip.py build/beacon-forks --vectors ../eth-cl-refs/vectors/tests
+python3 -B tests/branch_aggregate_gossip.py build/beacon-forks --vectors ../eth-cl-refs/vectors/tests
+python3 -B tests/branch_slashing_gossip.py build/beacon-forks --vectors ../eth-cl-refs/vectors/tests
 ```
 
 The [Orb driver](../tests/branch_gossip.py) builds topic names and raw Snappy packets independently from the saved signed inputs. It compares 192 observations with direct replay of 177 blocks and 176 envelopes. The optional eth-cpp run checks every canonical execution header after restart. The Fulu and Gloas tests compare the exact calls to a mock Engine.
 
 In a separate test the driver derives the first two slots' committees from Orb genesis and recovers 451 individual votes from signed blocks. It withholds block 3 to check whether those votes advance confirmation from genesis to block 1. Queuing all 451 votes or delivering the 223 slot-2 votes one slot late has the same effect as applying the slot-2 aggregate directly.
 
-The [payload test](../tests/branch_payload_gossip.py) replays 95 occurrences of 17 distinct signed messages in 17 minimal Izar scenarios. All slot-1 prefixes pass. Seven two-slot runs match direct input. The other ten select an empty branch whose genesis execution timestamp is unknown, so the runner withholds the report. These tests use saved packets. Live GossipSub and successful aggregate-and-proof and slashing ingestion through the CLI remain untested.
+The [payload test](../tests/branch_payload_gossip.py) replays 95 occurrences of 17 distinct signed messages in 17 minimal Izar scenarios. All slot-1 prefixes pass. Seven two-slot runs match direct input. The other ten select an empty branch whose genesis execution timestamp is unknown, so the runner withholds the report.
+
+The [aggregate test](../tests/branch_aggregate_gossip.py) checks 32 messages across 26 Fulu scenarios. In a separate two-branch replay the aggregate changes the selected block, post-state and execution hash at slot 3. A packet queued at slot 2, a delayed packet and its unwrapped attestation produce identical observations.
+
+The [slashing test](../tests/branch_slashing_gossip.py) checks 39 messages across 14 Fulu and 23 Izar scenarios. It moves the slot-zero packets to slot 1, the first receipt slot after genesis. In a separate Fulu replay an attestation changes the head. Evidence of equivocation removes that weight whether it arrives before or after the vote. Eight additional cases cover malformed index lists and overlapping evidence. The [Izar gossip rules](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/izar/p2p-interface.md#attester_slashing) check for an unseen common index before rejecting unordered indices. The validator preserves the original order for signature checks.
+
+All six supported topics use saved input packets. The tests do not establish live GossipSub connections.
 
 ## Trust and output
 

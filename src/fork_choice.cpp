@@ -272,6 +272,29 @@ void ForkChoice::slash(const AttesterSlashing &slashing) {
     st.settle();
     stop(slashing);
 }
+std::span<const u64> ForkChoice::VoteCommittees::get(Step &st, const Root &block, u64 slot,
+                                                     u64 committee) {
+    const auto epoch = st.epoch_of(slot);
+    const auto decision = st.decision_root(epoch);
+    ensure(decision.has_value(), "unknown committee epoch");
+    const Key key{block, *decision, st.state.slot, slot, epoch, st.s.fork};
+    if (source != key) {
+        const auto &all = st.committees(epoch);
+        ensure(committee < all.per_slot, "there is no such committee");
+        // Retain only the slot's indices. The shuffle, validator caches and
+        // state references belong to this call and cannot survive pruning.
+        std::vector<std::vector<u64>> next;
+        next.reserve(all.per_slot);
+        for (u64 i = 0; i < all.per_slot; ++i) {
+            const auto group = all.get(st.s, slot, i);
+            next.emplace_back(group.begin(), group.end());
+        }
+        members = std::move(next);
+        source = key;
+    }
+    ensure(committee < members.size(), "there is no such committee");
+    return members[committee];
+}
 usize ForkChoice::vote_head(const AttestationData &d, bool included) const {
     auto e = epoch(slot());
     ensure(included || d.target.epoch == e || d.target.epoch == saturating_sub(e, 1),
@@ -293,7 +316,7 @@ void ForkChoice::attest(const SingleAttestation &a) {
     Step st(spec, checkpoint(d.target), shared);
     // The subnet check used the gossip head. Independently establish that
     // this validator belongs to the named committee on the target branch.
-    const auto members = st.committee(d.slot, a.committee_index);
+    const auto members = target_committees.get(st, d.target.root, d.slot, a.committee_index);
     ensure(std::find(members.begin(), members.end(), a.attester_index) != members.end(),
            "single attester outside target committee");
     IndexedAttestation indexed;
