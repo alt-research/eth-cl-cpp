@@ -121,6 +121,8 @@ build/light config.yaml "$GENESIS_VALIDATORS_ROOT" "$TRUSTED_BLOCK_ROOT" "$CURRE
 
 Izar removes sync committees. This program rejects Izar bootstraps and updates. Supply the wire fork of each SSZ `LightClientBootstrap` or full `LightClientUpdate` and a current slot from a trusted clock. The program checks the bootstrap against the trusted block root, verifies committee proofs and signatures, and prints separate finalized and optimistic heads. When a checkpoint corresponds to that finalized block, its printed state root can be used with `beacon --state-root`. The light client does not switch to forced finalization on timeout. Its inputs and trust anchor are independent of `beacon follow`.
 
+Use [`light --beacon-json`](docs/LIGHT-JSON.md) for saved Beacon API responses. It accepts versioned bootstrap, full, finality and optimistic updates, including an array of consecutive full updates. The [Ethrex Sepolia test](tests/ethrex_light.py) verifies a Gloas checkpoint and both heads against pinned public fixtures.
+
 ## Replay a saved Rattle branch
 
 ```sh

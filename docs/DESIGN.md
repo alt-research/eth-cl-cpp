@@ -43,7 +43,7 @@ Run `tools/references.sh ../refs` to fetch the exact commits listed in [referenc
 | lambda_ethereum_consensus | `lib/lambda_ethereum_consensus/state_transition/cache.ex`, `test/unit/state_transition/misc_test.exs` | Cache keys and consensus helper tests |
 | ethlambda | `crates/blockchain/state_transition/src/beacon/stf/fulu.rs` | Reuse of the block body hash and signature collection |
 | ethlambda | `crates/net/engine/src/client.rs`, `tests/wire_smoke.rs` | Capability negotiation and V5 argument order |
-| ethrex | `crates/networking/rpc/engine/{mod,payload}.rs` | Capability list format, payload-version checks and Engine status handling |
+| ethrex | `crates/networking/rpc/engine/{mod,payload}.rs`, `tooling/partial/src/light_client/sync.rs` | Capability list format, payload-version checks, Engine status handling and [Sepolia light client verification](LIGHT-JSON.md) |
 | eth-cpp | `src/orbit.cpp`, `tools/orbit.py`, `tests/orbit.py` | Separate execution replay, ancestry and commitment checks against Orbit RPC |
 
 The remaining checkouts supply network presets, SSZ and API references, execution-side context and build dependencies. Reading a client's tests does not establish its performance. The paired benchmark requires a matching workload and byte-identical post-states.

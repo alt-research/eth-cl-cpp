@@ -58,6 +58,8 @@ The [reference manifest](../tools/references.tsv) pins 28 checkouts, including t
 
 These checks exercise C++ code using upstream inputs and assertions. They cover only part of the clients' native unit, integration, database, validator, networking and fuzz suites. Many of those tests require a client-specific process, API, storage engine or language runtime.
 
+The [Beacon API light client checks](LIGHT-JSON.md#test-coverage) replay seven pinned Ethrex Sepolia JSON files in 43 CLI runs. They also cross-check the JSON decoder against 4,096 existing SSZ cases from Altair to Heze. The Ethrex files are separate from the SSZ inventory and the 4,096 cases already count toward the release total.
+
 The [validator shuffle adapter](UPSTREAM-EXTRA.md) adds 214 expected permutations from Caplin, Prysm and Lodestar, 30 empty-list checks and 60 list-versus-index comparisons from Lighthouse. These checks are separate from the SSZ inventory and official release totals.
 
 ### Reproduce the audit
