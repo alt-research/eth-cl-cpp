@@ -553,7 +553,7 @@ void probe(const Beacon &node, Spec s) {
 // Historical witnesses only. The signed child fixes the branch retrospectively.
 // Neither a missing block response nor an available envelope selects that branch.
 void probe_history(Spec s, u64 slot, const Root &post, const fs::path &snapshot, const Root &tip,
-                   const fs::path &file, const char *envelope) {
+                   const fs::path &file, const char *envelope, const std::optional<Root> &expected) {
     ensure(s.checks_signatures && s.deposit_chain_id == chain_id && s.slots_per_epoch == 32 &&
                s.slot_duration_ms == 12000 && s.start_of(Fork::Izar) == 0 &&
                s.version(Fork::Izar) == Bytes<4>{0xa0, 0x88, 0x22, 0x95},
@@ -616,13 +616,15 @@ void probe_history(Spec s, u64 slot, const Root &post, const fs::path &snapshot,
         }
     }
     ensure(!matches.empty(), "no matching signed attestation in child");
+    const auto data_root = hash_tree_root(s, data);
+    ensure(!expected || *expected == data_root, "attestation data root mismatch");
     J result{{"slot", slot},
              {"head_slot", parent},
              {"index", data.index},
              {"beacon_block_root", hex(head)},
              {"child_root", hex(tip)},
              {"branch", full ? "full" : "empty"},
-             {"data_root", hex(hash_tree_root(s, data))},
+             {"data_root", hex(data_root)},
              {"source", {{"epoch", data.source.epoch}, {"root", hex(data.source.root)}}},
              {"target", {{"epoch", epoch}, {"root", hex(data.target.root)}}},
              {"dependent_root", hex(cs.decision)},
@@ -738,11 +740,24 @@ int main(int argc, char **argv) {
         set_threads(4);
         const string mode = argv[1];
         if (mode == "probe-history") {
-            ensure(argc == 8 || argc == 9,
-                   "expected probe-history CONFIG SLOT POST_ROOT POST.ssz CHILD_ROOT CHILD.ssz "
-                   "[PARENT_ENVELOPE.ssz]");
+            constexpr auto usage =
+                "expected probe-history CONFIG SLOT POST_ROOT POST.ssz CHILD_ROOT CHILD.ssz "
+                "[PARENT_ENVELOPE.ssz] [--expect-data-root ROOT]";
+            ensure(argc >= 8, usage);
+            const char *envelope = nullptr;
+            std::optional<Root> expected;
+            for (int i = 8; i < argc; ++i) {
+                const std::string_view arg = argv[i];
+                if (arg == "--expect-data-root") {
+                    ensure(!expected && ++i < argc, "missing or repeated --expect-data-root");
+                    expected = root(argv[i]);
+                } else {
+                    ensure(!envelope && !arg.empty() && !arg.starts_with("--"), usage);
+                    envelope = argv[i];
+                }
+            }
             probe_history(s, number(J(string(argv[3]))), root(argv[4]), argv[5], root(argv[6]), argv[7],
-                          argc == 9 ? argv[8] : nullptr);
+                          envelope, expected);
             return 0;
         }
         if (mode == "schedule") {

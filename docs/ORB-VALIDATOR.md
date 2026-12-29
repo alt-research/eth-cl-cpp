@@ -154,12 +154,17 @@ An earlier process stopped on a rejected same-slot check before signing. The old
 ## Offline historical vote checks
 
 ```sh
-build/orb-validator probe-history CONFIG SLOT POST_ROOT POST.ssz CHILD_ROOT CHILD.ssz [PARENT_ENVELOPE.ssz]
+build/orb-validator probe-history CONFIG SLOT POST_ROOT POST.ssz CHILD_ROOT CHILD.ssz [PARENT_ENVELOPE.ssz] [--expect-data-root ROOT]
 python3 -B tests/orb_probe_history.py build/orb-validator build/beacon --config CONFIG --fixture PUBLIC_8416
+python3 -B tests/orb_probe_empty.py build/orb-validator build/beacon --cache ORB_CACHE --jobs 3
 ```
 
 Supply independently trusted roots for the parent post-block state and its signed direct child. The vote slot must be at or after the parent and before the child, with at most one epoch between blocks. The child's bid identifies the execution branch retrospectively. Supply the signed parent envelope exactly when the child selects its payload. The probe checks the envelope and execution block hash, replays the signed consensus transition and requires a matching signed attestation in the child. It returns JSON with the unsigned data, its SSZ root, the duty dependency and the matching committee positions and validator indices.
 
+Use `--expect-data-root` to compare a specific claim with the SSZ hash tree root of the reconstructed `AttestationData`. A mismatch in any field, including the beacon head or payload index, fails with no JSON output. The comparison also rejects a genuine signed vote for a competing view.
+
 The [Gloas attestation rule](https://ethereum.github.io/consensus-specs/specs/gloas/validator/#attestation) applies to Izar. A same-slot head gets index zero. An older head gets one only on the Full branch. The public regression checks 276 matching seats across slots 8415–8417. At the missed epoch boundary 8416 the source advances to epoch 262 and the target for epoch 263 repeats block 8415. At 8417 just seven seats supported the checked same-slot head in block 8418. The probe selects by authenticated ancestry, regardless of vote counts.
 
-This fixture covers Full parents only. The offline command makes no network requests, performs no Engine or data availability checks and cannot establish what a live node knew at the deadline. It has no signing or publication path. Live duties still require a same-slot block.
+The [Orb prefix regression](../tests/orb_probe_empty.py) replays from genesis and checks 934 signed committee positions across slots 130–134. Missed slots 131 and 132 both retain Full head 130 with index one. Block 134 extends beacon block 133 while building on the execution payload of 130, selecting the Empty branch of 133. Its signed votes for slot 133 include eight for head 133 with index zero and 225 for head 130 with index one. This capture has no missed slot with an Empty parent.
+
+These checks reconstruct one historical branch. They cannot establish which blocks or payloads an individual node had at the attestation deadline. The offline command makes no network requests, performs no Engine or data availability checks and has no signing or publication path. Live duties still require a same-slot block.
