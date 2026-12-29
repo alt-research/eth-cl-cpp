@@ -183,3 +183,4 @@ include tools/column_responder.mk
 include tools/column_sync.mk
 include tools/deposit_check.mk
 include tools/availability.mk
+include tools/upstream_extra.mk

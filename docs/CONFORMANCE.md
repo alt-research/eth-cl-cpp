@@ -58,6 +58,8 @@ The [reference manifest](../tools/references.tsv) pins 28 checkouts, including t
 
 These checks exercise C++ code using upstream inputs and assertions. They cover only part of the clients' native unit, integration, database, validator, networking and fuzz suites. Many of those tests require a client-specific process, API, storage engine or language runtime.
 
+The [validator shuffle adapter](UPSTREAM-EXTRA.md) adds 214 expected permutations from Caplin, Prysm and Lodestar, 30 empty-list checks and 60 list-versus-index comparisons from Lighthouse. These checks are separate from the SSZ inventory and official release totals.
+
 ### Reproduce the audit
 
 Build with zlib development headers (`zlib1g-dev` on Ubuntu). The audit needs Python 3.9 or later, Git and the `zstd` command.
@@ -67,6 +69,7 @@ make -j6 all test
 tools/references.sh ../refs
 python3 tools/check-clients.py build ../refs --save-inventory build/fixtures.json
 build/reqresp ../refs
+make test-upstream-extra UPSTREAM_EXTRA_REFS=../refs
 ```
 
 The [audit script](../tools/check-clients.py) checks repository revisions, reads each selected file's Git blob ID from the pinned tree and verifies the bytes on disk. It compares the inventory against successful file reads recorded by `build/clients ../refs --trace` and the compressed genesis checks below. It fails on an unread file, a content mismatch or a changed number of grouped checks or Teku scenarios. The recorded inventory SHA-256 is `6b0a7db527c83db5890270c29a5f9510dd87c39f5fd00f6a3db9da9cab9dadad`.
