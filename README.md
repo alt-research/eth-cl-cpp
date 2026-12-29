@@ -73,7 +73,7 @@ build/beacon-rest --config config.yaml --state-root "$TRUSTED_STATE_ROOT" --port
 
 The [read-only Beacon API](docs/REST.md) serves one immutable checkpoint on IPv4 loopback, including attester and proposer duties for that epoch. Pass `--block signed-block.ssz` for the matching signed header and block. Other local users can read the snapshot. Restart the server to load a new state.
 
-See the [archive guide](docs/ARCHIVE.md) to retain verified blocks and envelopes with `--archive-dir`. The [responder](docs/ARCHIVE-REQ.md) and [range sync client](docs/RANGE-SYNC.md) exercise the protocol locally.
+See the [archive guide](docs/ARCHIVE.md) to retain verified blocks and envelopes with `--archive-dir`. The [responder](docs/ARCHIVE-REQ.md) and [range sync client](docs/RANGE-SYNC.md) exercise the protocol locally. The [range CLI](docs/RANGE-CLI.md) negotiates multistream-select, with optional tests over a loopback Go libp2p connection.
 
 ## Replay Orbit with eth-cpp
 
@@ -100,7 +100,7 @@ build/orb-validator probe build/public-orb/config.yaml
 
 The [attester guide](docs/ORB-VALIDATOR.md) covers read-only checks, repeatable fixture tests, prerequisites for the separate signing process and limitations. The snapshot command needs a new directory. The probe checks a future slot and can miss a block if the public node falls behind.
 
-Use the [parallel offline checks](docs/ORB-TESTS.md) for repeated testing with saved public inputs and a local eth-cpp. The [inclusion check](docs/ORB-VALIDATOR.md#verify-inclusion-without-a-key) verifies an Izar vote against a public key, parent state and branch tip. Offline tests also cover [PTC voting](docs/PTC.md), [proposer attestation selection](docs/IZAR-POOL.md), [unsigned block assembly](docs/IZAR-PROPOSAL.md) and [Bogota execution payload construction](docs/BUILD-PAYLOAD.md).
+Use the [parallel offline checks](docs/ORB-TESTS.md) for repeated testing with saved public inputs and a local eth-cpp. The [inclusion check](docs/ORB-VALIDATOR.md#verify-inclusion-without-a-key) verifies an Izar vote against a public key, parent state and branch tip. Offline tests also cover [PTC voting](docs/PTC.md), [proposer attestation selection](docs/IZAR-POOL.md), [unsigned block assembly](docs/IZAR-PROPOSAL.md) and [Bogota execution payload construction](docs/BUILD-PAYLOAD.md). The [self-build path](docs/SELF-BUILD.md) connects the Engine to the [unsigned proposal CLI](docs/PROPOSAL-CLI.md).
 
 ## Verify light-client updates
 

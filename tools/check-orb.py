@@ -25,8 +25,9 @@ def suites(args):
     snapshot = [validator, args.snapshot and args.snapshot / "config.yaml", args.snapshot]
     # Start the slowest replays first. Each execution test launches an
     # isolated eth-cpp with a disposable database and a loopback port.
+    transport = ["--libp2p", args.libp2p] if args.libp2p else ["--separate"]
     tasks = [
-        ("range_engine", [beacon, args.build / "range-sync", args.execution, *cache]),
+        ("range_engine", [beacon, args.build / "range-sync", args.execution, *cache, *transport]),
         ("orbit_follow", engine),
         ("izar_proposal", [args.build / "izar-proposal-test", "--cache", args.cache]),
         ("orbit_engine", [*engine, "--offline"]),
@@ -36,6 +37,8 @@ def suites(args):
         ("range_sync", [args.devnet, args.cache]),
         ("archive_req", [args.devnet, args.cache]),
         ("izar_pool", [args.build / "izar-pool-test", "--cache", args.cache]),
+        ("proposal_cli", [args.build / "izar-proposal", beacon, "--cache", args.cache]),
+        ("self_build", [args.build / "self-build-test", "--cache", args.cache, "--devnet", args.devnet]),
         ("orb_next", [validator, args.next]),
         ("orb_schedule", [validator, args.snapshot, args.next, args.ptc]),
         ("orb_probe", snapshot),
@@ -50,7 +53,7 @@ def suites(args):
     ]
     if args.bogota or "build_payload" in (args.only or ()):
         tasks.append(("build_payload", [beacon, args.build / "build-payload",
-                                        args.execution, *cache]))
+                                        args.execution, *cache, "--proposal", args.build / "izar-proposal"]))
     if args.blob_fixture or "build_blob" in (args.only or ()):
         tasks.append(("build_blob", [args.build / "build-blob-test", args.execution,
                                      "--fixture", args.blob_fixture, "--setup", args.setup]))
@@ -68,8 +71,10 @@ def suites(args):
                 raise ValueError(f"{name} needs --{flag} directory {path}")
         if name in NATIVE:
             bins = [args.build / NATIVE[name]]
-        elif name == "build_payload":
+        elif name == "proposal_cli":
             bins = argv[:2]
+        elif name == "build_payload":
+            bins = [*argv[:2], args.build / "izar-proposal"]
         elif name == "build_blob":
             bins = [argv[0]]
             for path in (args.blob_fixture, args.setup):
@@ -83,6 +88,8 @@ def suites(args):
             bins.append(args.execution)
         if name == "range_engine":
             bins.append(args.build / "range-sync")
+            if args.libp2p:
+                bins.append(args.libp2p)
         for exe in bins:
             if not exe.is_file() or not os.access(exe, os.X_OK):
                 raise ValueError(f"{name} needs executable {exe}")
@@ -161,6 +168,7 @@ def main():
     parser.add_argument("--build", type=Path, default=Path("build"), help="C++ executable directory")
     parser.add_argument("--cache", type=Path, help="cached Orb 1–322 inputs and EL genesis")
     parser.add_argument("--execution", type=Path, help="Orbit-capable eth-cpp binary")
+    parser.add_argument("--libp2p", type=Path, help="interpose the independent Go test transport")
     parser.add_argument("--bogota", action="store_true", help="add the V6 payload construction suite")
     parser.add_argument("--blob-fixture", type=Path, help="add the V6 blob suite using this pinned JSON")
     parser.add_argument("--setup", type=Path, default=Path(".deps/c-kzg/src/trusted_setup.txt"),
