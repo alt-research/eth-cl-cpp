@@ -3,11 +3,12 @@
 #include "transition.hpp"
 #include "io.hpp"
 #include <functional>
+#include <memory>
 #include <string>
 namespace cl {
 struct Options {
     std::string source, engine;
-    fs::path secret, output, envelopes;
+    fs::path secret, output, envelopes, archive_dir;
     bool quiet = false, watch = false, trace_payloads = false, update_forkchoice = false;
     std::optional<u64> bogota_time, prefetch;
     static constexpr u64 max_prefetch = 8;
@@ -25,11 +26,13 @@ BeaconState load_state(Spec &, View);
 void save_state(const fs::path &, const Spec &, const BeaconState &);
 Root latest_root(const Spec &, const BeaconState &, const Root &);
 NewPayloadRequest verify_envelope(Step &, const SignedExecutionPayloadEnvelope &, const Root &);
+class ArchiveStore;
 // A single branch, starting at a trusted state. Failed transitions invalidate
 // this session. Persistence only occurs at successfully checked boundaries.
 class Chain {
     Shared cache;
     const Options &opts;
+    std::unique_ptr<ArchiveStore> archive;
     bool usable = true;
     // Only the HTTP follower may checkpoint a bid without its envelope.
     // A later child can require it, including after restarting from the SSZ.
@@ -56,6 +59,7 @@ class Chain {
     NotifyForkchoice notify;
     usize blocks = 0, verified_envelopes = 0;
     Chain(const Spec &, BeaconState &, const Options &);
+    ~Chain();
     void apply(View data, std::optional<u64> expected_slot = {});
     void finish();
     void persist();

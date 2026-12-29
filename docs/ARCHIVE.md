@@ -1,0 +1,68 @@
+# Verified SSZ archive
+
+Add `--archive-dir DIR` to `beacon blocks` or `beacon follow` to retain signed blocks and verified signed execution payload envelopes. Use a dedicated local directory for each network and verification policy. Keep the checkpoint outside it. For example, with the 39-slot Gloas test capture, run
+
+```sh
+data=../eth-cl-refs/devnet
+build/beacon blocks --config "$data/config.yaml" \
+  --state-root 0x1ceb10e6edb3d765b73433d0c88ab43b96096fbbe6b37d10e9622a6c546a6778 \
+  --archive-dir build/gloas-archive --out build/gloas-39.ssz \
+  --payload-dir "$data/envelopes" "$data/states/start.ssz" "$data"/blocks/*.ssz
+```
+
+Archival replay requires `--payload-dir` when a Gloas or later envelope must be checked. The follower fetches envelopes from the Beacon API. The usual `--state-root`, `--max-gap`, Engine and fork-choice checks still apply. Archiving alone enables no Engine calls.
+
+## Published layout
+
+Each successful `blocks` invocation or nonempty finalized follow advance publishes one directory under `DIR/ranges/`. Its name is `FIRST-LAST-ROOT`. FIRST and LAST are the first and last **block** slots in the range, each padded to 20 decimal digits. ROOT is the final beacon block root in lowercase, including its `0x` prefix. A range contains three entries.
+
+* `blocks/00000000000000000016.ssz` illustrates the signed block filename. Lexical order is replay order. Missed slots have no record and no file.
+* `envelopes/16.ssz` illustrates the unpadded signed envelope filename accepted by `--payload-dir`. The directory exists even for pre-Gloas ranges.
+* `manifest.tsv` records the trusted anchor and every checked block. All files use uncompressed SSZ or plain text.
+
+The first manifest line has six tab-separated fields in order. They are `# eth-cl-cpp-archive-v1`, anchor state slot, anchor block root, anchor state root, anchor envelope status and Engine mode. Mode `engine` means the configured Engine checked submitted payloads. Mode `unchecked` means only local checks ran. Neither mode implies a fork-choice update. The next line is the column header.
+
+```text
+slot	block_root	parent_root	state_root	envelope
+```
+
+Each subsequent row represents one verified block. Slots are unpadded decimal and roots are prefixed 32-byte hex. Parent links span missed slots. The envelope field has four possible values.
+
+| Status | Meaning |
+| --- | --- |
+| `none` | No separate envelope was processed for this block or anchor in this range. |
+| `verified` | The signed envelope passed local checks and any configured Engine checks. Its SSZ is present. A terminal envelope can still be skipped by a future child. |
+| `skipped` | A checked child selected the earlier execution parent. |
+| `pending` | The HTTP source returned 404 for a terminal bid. No decision about inclusion has been made. |
+
+The follower can resume from the saved SSZ. If a child requires the previous terminal envelope, the new range stores that file under its **anchor slot** and records `verified` in the first line. A missing required envelope fails that advance. A verified child can also resolve an outstanding bid as `skipped`. Prior ranges stay immutable.
+
+## Replay and integrity
+
+Replay a complete range using its original trusted state. For the example above, with just one range, use
+
+```sh
+set -- build/gloas-archive/ranges/*
+build/beacon blocks --config "$data/config.yaml" \
+  --state-root 0x1ceb10e6edb3d765b73433d0c88ab43b96096fbbe6b37d10e9622a6c546a6778 \
+  --payload-dir "$1/envelopes" "$data/states/start.ssz" "$1"/blocks/*.ssz
+```
+
+For a pending terminal bid, include the resolving child and make any recovered envelope available in the replay payload directory. Verify anchor roots and parent links before joining ranges. Separate runs may overlap or contain different branches. A directory listing cannot establish canonicality, finality or data availability. The archive omits checkpoint states, sidecars and branch selection data.
+
+Only consume completed directories in `ranges/`. Keep the archive writable only by trusted processes. Files are private at creation and ordinary retries compare the full tree byte for byte, refusing symlinks, extra entries or mismatches. The manifest has no signature. Before serving content from potentially modified storage, revalidate the signed SSZ against a trusted checkpoint and compare all roots. Never serve staging paths.
+
+## Crash recovery
+
+Writers stream SSZ and manifest rows into a private `.stage-*` directory, sync files and directories, complete any requested Engine fork-choice update, then publish by exclusive atomic directory rename. Linux and macOS filesystems must support no-replace rename and directory sync. The archive grows with retained history and has no automatic pruning.
+
+A bad transition, wrong follow target or rejected Engine call leaves the prior checkpoint and published ranges intact. A killed writer may leave a private staging directory. Retrying uses a new directory. Remove stale staging directories only with all writers stopped.
+
+Archive publication precedes checkpoint replacement. A crash or checkpoint write failure can leave a checked range ahead of the checkpoint. Replay from the last saved state with the same inputs. Identical ranges are reused. Changed metadata or contents under the same range name fail closed. Inspect the differing data or use a separate archive. The execution client, archive and checkpoint have separate persistence boundaries.
+
+Run the offline regression suite with both cached captures using
+
+```sh
+python3 -B tests/archive_store.py build/beacon ../eth-cl-refs/devnet \
+  --cache ../eth-cl-refs/orb-devnet-1
+```

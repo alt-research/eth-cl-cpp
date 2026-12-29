@@ -96,6 +96,8 @@ build/orb-validator audit build/public-orb/config.yaml
 build/orb-validator probe build/public-orb/config.yaml
 ```
 
+See the [archive guide](docs/ARCHIVE.md) to retain verified blocks and envelopes with `--archive-dir`.
+
 The [attester guide](docs/ORB-VALIDATOR.md) covers read-only checks, repeatable fixture tests, prerequisites for the separate signing process and limitations. The snapshot command needs a new directory. The probe checks a future slot and can miss a block if the public node falls behind.
 
 Use the [parallel offline checks](docs/ORB-TESTS.md) for repeated testing with saved public inputs and a local eth-cpp. The `inclusion` command checks a signed Izar vote against a parent state and branch tip.

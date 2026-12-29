@@ -10,6 +10,8 @@
 #include <chrono>
 #include <csignal>
 #include <iostream>
+#include <mutex>
+#include <set>
 #include <thread>
 
 namespace {
@@ -52,6 +54,7 @@ string lower(string_view s) {
     return t;
 }
 
+constexpr string_view states_route = "/eth/v1/beacon/states/";
 constexpr string_view attester_route = "/eth/v1/validator/duties/attester/";
 constexpr string_view proposer_route = "/eth/v1/validator/duties/proposer/";
 constexpr string_view proposer_v2_route = "/eth/v2/validator/duties/proposer/";
@@ -101,7 +104,9 @@ struct Response {
     string body;
     const Buffer *ssz = nullptr;
     string version;
-    bool post_only = false;
+    string_view allow = "GET, HEAD";
+    std::function<void(int)> stream;
+    bool stream_binary = false;
     static Response json(const Json &value, unsigned code = 200) {
         Response r;
         r.status = code;
@@ -136,12 +141,115 @@ string_view validator_status(const Validator &v, u64 balance, u64 epoch) {
     return balance ? "withdrawal_possible" : "withdrawal_done";
 }
 
+// Collection responses can be larger than the checkpoint itself. Keep only
+// one batch of rows per worker, including for unfiltered requests.
+bool send_all(int fd, View bytes);
+View bytes_of(string_view data);
+struct ChunkWriter {
+    int fd;
+    string data;
+    Clock::time_point deadline = Clock::now() + std::chrono::minutes(2);
+    explicit ChunkWriter(int socket) : fd(socket) { data.reserve(65536 + 1024); }
+    bool flush() {
+        if (data.empty())
+            return true;
+        if (Clock::now() >= deadline)
+            return false;
+        char size[24];
+        auto end = std::to_chars(size, size + sizeof(size) - 2, data.size(), 16).ptr;
+        *end++ = '\r';
+        *end++ = '\n';
+        data += "\r\n";
+        if (!send_all(fd, bytes_of(string_view(size, end - size))) || !send_all(fd, bytes_of(data)))
+            return false;
+        data.clear();
+        return true;
+    }
+    void append(View bytes) { data.append(reinterpret_cast<const char *>(bytes.data()), bytes.size()); }
+    void finish() {
+        if (flush())
+            send_all(fd, bytes_of("0\r\n\r\n"));
+    }
+};
+
+enum class ValidatorQuery { Records, Balances, Identities };
+
+struct ValidatorFilters {
+    std::set<string, std::less<>> ids, statuses;
+    void add_status(string_view value) {
+        static constexpr string_view allowed[] = {
+            "pending_initialized", "pending_queued",   "active_ongoing", "active_exiting",
+            "active_slashed",      "exited_unslashed", "exited_slashed", "withdrawal_possible",
+            "withdrawal_done",     "active",           "pending",        "exited",
+            "withdrawal"};
+        ensure(std::ranges::find(allowed, value) != std::end(allowed) && statuses.emplace(value).second,
+               "invalid or duplicate validator status");
+    }
+    void add(string_view value, bool status) {
+        if (status)
+            add_status(value);
+        else
+            ensure(!value.empty() && ids.emplace(value).second, "empty or duplicate validator id");
+    }
+    void query(string_view input, bool ids_only) {
+        ensure(!input.ends_with('&'), "empty validator filter");
+        while (!input.empty()) {
+            auto part = split(input, "&");
+            auto key = split(part, "=");
+            ensure(key == "id" || (!ids_only && key == "status"), "invalid validator filter");
+            ensure(!part.empty() && !part.ends_with(','), "empty validator filter");
+            while (!part.empty())
+                add(split(part, ","), key == "status");
+        }
+    }
+    void post(string_view input, bool ids_only) {
+        if (ids_only && input.empty())
+            return;
+        // Reject nested values and duplicate fields before constructing a DOM.
+        bool seen_ids = false, seen_statuses = false;
+        auto check = [&](int depth, Json::parse_event_t event, Json &item) {
+            ensure(depth <= 2, "nested validator filter");
+            if (event == Json::parse_event_t::key) {
+                if (item == "ids" && !seen_ids)
+                    seen_ids = true;
+                else if (item == "statuses" && !seen_statuses)
+                    seen_statuses = true;
+                else
+                    throw Invalid("unknown or duplicate validator filter");
+            }
+            return true;
+        };
+        auto fields = Json::parse(input, check, false);
+        auto values = [&](const Json &list, bool status) {
+            ensure(list.is_array(), "expected validator filter array");
+            for (const auto &item : list) {
+                ensure(item.is_string(), "expected validator filter string");
+                add(item.get_ref<const string &>(), status);
+            }
+        };
+        if (ids_only) {
+            values(fields, false);
+        } else {
+            ensure(fields.is_object(), "expected validator filters");
+            for (auto &[key, list] : fields.items())
+                if (!list.is_null())
+                    values(list, key == "statuses");
+        }
+    }
+    bool matches(string_view status) const {
+        return statuses.empty() || statuses.contains(status) ||
+               statuses.contains(status.substr(0, status.find('_')));
+    }
+};
+
 struct Snapshot {
     Spec spec;
     Validators validators;
+    mutable Shared key_index;
+    mutable std::mutex key_mutex;
     decltype(BeaconState::balances) balances;
     decltype(BeaconState::randao_mixes) mixes;
-    Buffer state_bytes, block_bytes, deposit_bytes;
+    Buffer state_bytes, block_bytes, deposit_bytes, partial_withdrawal_bytes, consolidation_bytes;
     Root state_root, block_root;
     BeaconBlockHeader header;
     u64 slot, genesis_time;
@@ -185,8 +293,11 @@ struct Snapshot {
         index_duties(state);
         validators = std::move(state.validators);
         balances = std::move(state.balances);
-        if (spec.has(Fork::Electra))
+        if (spec.has(Fork::Electra)) {
             deposit_bytes = encode(spec, state.pending_deposits);
+            partial_withdrawal_bytes = encode(spec, state.pending_partial_withdrawals);
+            consolidation_bytes = encode(spec, state.pending_consolidations);
+        }
         mixes = std::move(state.randao_mixes);
     }
     string public_key(const Validator &v) const {
@@ -333,6 +444,16 @@ struct Snapshot {
                                {"execution_optimistic", optimistic},
                                {"finalized", at_checkpoint(finalized, state)}});
     }
+    string start_list(bool versioned = false) const {
+        string prefix = R"({"execution_optimistic":)";
+        prefix += optimistic ? "true" : "false";
+        prefix += R"(,"finalized":)";
+        prefix += at_checkpoint(finalized, true) ? "true" : "false";
+        if (versioned)
+            prefix += R"(,"version":")" + string(names[usize(spec.fork)]) + '"';
+        prefix += R"(,"data":[)";
+        return prefix;
+    }
     Response committees(string_view query) const {
         std::optional<u64> epoch, selected_slot, index;
         ensure(!query.ends_with("&"), "empty committee filter");
@@ -358,11 +479,7 @@ struct Snapshot {
         // validator when a client requests the entire epoch.
         Response response;
         auto &body = response.body;
-        body = R"({"execution_optimistic":)";
-        body += optimistic ? "true" : "false";
-        body += R"(,"finalized":)";
-        body += at_checkpoint(finalized, true) ? "true" : "false";
-        body += R"(,"data":[)";
+        body = start_list();
         const auto first_slot = slot - slot % spec.slots_per_epoch;
         const auto first = selected_slot ? *selected_slot - first_slot : 0;
         const auto end = selected_slot ? first + 1 : spec.slots_per_epoch;
@@ -387,28 +504,26 @@ struct Snapshot {
         body += "]}";
         return response;
     }
-    Response validator(string_view id) const {
+    std::optional<usize> validator_index(string_view id) const {
+        if (!id.starts_with("0x")) {
+            auto index = decimal(id);
+            if (index < validators.size())
+                return usize(index);
+            return {};
+        }
         const bool izar = spec.has(Fork::Izar);
-        u64 i = 0;
-        if (id.starts_with("0x")) {
-            ensure(id.size() == 98 || (izar && id.size() == 82), "invalid public key length");
-            auto bytes = unhex(id);
-            View key(bytes);
-            if (izar && key.size() == 48) {
-                ensure(std::ranges::all_of(key.first(8), [](u8 x) { return x == 0; }),
-                       "invalid Izar public key padding");
-                key = key.subspan(8);
-            }
-            for (; i < validators.size(); ++i) {
-                const auto &v = validators[i];
-                if (std::ranges::equal(izar ? View(v.pq().pq_pubkey) : View(v.pubkey), key))
-                    break;
-            }
-        } else
-            i = decimal(id);
-        if (i >= validators.size())
-            return Response::error(404, "Unknown validator");
-        auto &v = validators[i];
+        ensure(id.size() == 98 || (izar && id.size() == 82), "invalid public key length");
+        auto bytes = unhex(id);
+        Pubkey key{};
+        std::copy(bytes.begin(), bytes.end(), key.end() - bytes.size());
+        ensure(!izar || is_pq_key(key), "invalid Izar public key padding");
+        // Shared::place builds its compact index lazily on first key lookup.
+        std::lock_guard lock(key_mutex);
+        return key_index.place(validators, key, izar);
+    }
+    Json validator_row(usize i, string_view status) const {
+        const bool izar = spec.has(Fork::Izar);
+        const auto &v = validators[i];
         Json record = {{"pubkey", public_key(v)},
                        {"effective_balance", to_string(v.effective_balance)},
                        {"slashed", v.slashed},
@@ -425,47 +540,143 @@ struct Snapshot {
         } else {
             record["withdrawal_credentials"] = hex(v.withdrawal_credentials);
         }
-        return view({{"index", to_string(i)},
-                     {"balance", to_string(balances[i])},
-                     {"status", validator_status(v, balances[i], slot / spec.slots_per_epoch)},
-                     {"validator", record}},
-                    true);
+        Json row = {{"index", to_string(i)}, {"balance", to_string(balances[i])}, {"status", status}};
+        row["validator"] = std::move(record);
+        return row;
     }
-    Response pending_deposits(const Request &req) const {
+    Response validator(string_view id) const {
+        auto i = validator_index(id);
+        if (!i)
+            return Response::error(404, "Unknown validator");
+        auto status = validator_status(validators[*i], balances[*i], slot / spec.slots_per_epoch);
+        return view(validator_row(*i, status), true);
+    }
+    Response collection(const Request &req, std::optional<string_view> body, ValidatorQuery kind) const {
+        const auto json = req.quality("application/json");
+        const bool ids_only = kind != ValidatorQuery::Records;
+        const bool binary = ids_only && req.quality("application/octet-stream") > json;
+        if (!binary && !json)
+            return Response::error(406, "Unsupported response format");
+        ValidatorFilters filters;
+        if (body) {
+            ensure(req.query.empty(), "unexpected POST query");
+            filters.post(*body, ids_only);
+        } else {
+            filters.query(req.query, ids_only);
+        }
+        if (filters.ids.size() > (body ? 2048 : 64))
+            return Response::error(body ? 413 : 414,
+                                   body ? "At most 2048 IDs per POST" : "At most 64 IDs per GET");
+        std::vector<usize> indices;
+        for (const auto &id : filters.ids)
+            if (auto i = validator_index(id))
+                indices.push_back(*i);
+        std::sort(indices.begin(), indices.end());
+        indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
+
+        Response result;
+        result.stream_binary = binary;
+        const bool all = filters.ids.empty();
+        filters.ids.clear();
+        result.stream = [this, filters = std::move(filters), indices = std::move(indices), kind, all,
+                         binary](int fd) {
+            ChunkWriter out(fd);
+            if (!binary)
+                out.data = start_list();
+            const auto count = all ? validators.size() : indices.size();
+            bool first = true;
+            for (usize n = 0; n < count; ++n) {
+                const auto i = all ? n : indices[n];
+                if (kind == ValidatorQuery::Identities) {
+                    // The identity schema fixes pubkey at 48 bytes in both encodings.
+                    const auto &v = validators[i];
+                    const auto key = spec.has(Fork::Izar) ? as_pubkey(v.pq().pq_pubkey) : v.pubkey;
+                    if (binary) {
+                        out.append(little(u64(i)));
+                        out.append(key);
+                        out.append(little(v.activation_epoch));
+                    } else {
+                        if (!first)
+                            out.data += ',';
+                        out.data += R"({"index":")" + to_string(i) + R"(","pubkey":")" + hex(key) +
+                                    R"(","activation_epoch":")" + to_string(v.activation_epoch) +
+                                    R"("})";
+                    }
+                } else if (binary) {
+                    out.append(little(u64(i)));
+                    out.append(little(u64(balances[i])));
+                } else {
+                    string_view status;
+                    if (kind == ValidatorQuery::Records) {
+                        status =
+                            validator_status(validators[i], balances[i], slot / spec.slots_per_epoch);
+                        if (!filters.matches(status))
+                            continue;
+                    }
+                    if (!first)
+                        out.data += ',';
+                    if (kind == ValidatorQuery::Balances)
+                        out.data += R"({"index":")" + to_string(i) + R"(","balance":")" +
+                                    to_string(balances[i]) + R"("})";
+                    else
+                        out.data += validator_row(i, status).dump();
+                }
+                first = false;
+                if (out.data.size() >= 65536 && !out.flush())
+                    return;
+            }
+            if (!binary)
+                out.data += "]}";
+            out.finish();
+        };
+        return result;
+    }
+    static Json pending_row(const PendingDeposit &item) {
+        return {{"pubkey", hex(item.pubkey)},
+                {"withdrawal_credentials", hex(item.withdrawal_credentials)},
+                {"amount", to_string(item.amount)},
+                {"signature", hex(item.signature)},
+                {"slot", to_string(item.slot)}};
+    }
+    static Json pending_row(const PendingPartialWithdrawal &item) {
+        return {{"validator_index", to_string(item.validator_index)},
+                {"amount", to_string(item.amount)},
+                {"withdrawable_epoch", to_string(item.withdrawable_epoch)}};
+    }
+    static Json pending_row(const PendingConsolidation &item) {
+        return {{"source_index", to_string(item.source_index)},
+                {"target_index", to_string(item.target_index)}};
+    }
+    template <typename T> Response pending(const Request &req, const Buffer &queue) const {
         if (!spec.has(Fork::Electra))
-            return Response::error(400, "Pending deposits require Electra");
-        ensure(req.query.empty(), "unexpected deposits query");
+            return Response::error(400, "Pending queues require Electra");
+        ensure(req.query.empty(), "unexpected queue query");
+        Response result;
+        result.version = names[usize(spec.fork)];
         const auto json = req.quality("application/json");
         if (req.quality("application/octet-stream") > json) {
             // An empty queue has a valid zero-byte SSZ encoding.
-            Response r;
-            r.ssz = &deposit_bytes;
-            r.version = names[usize(spec.fork)];
-            return r;
+            result.ssz = &queue;
+            return result;
         }
         if (!json)
             return Response::error(406, "Request application/json or application/octet-stream");
-        const auto version = names[usize(spec.fork)];
-        auto rows = Json::array();
-        const auto width = Codec<PendingDeposit>::fixed(spec);
-        View bytes = deposit_bytes;
-        ensure(width && width != dynamic && bytes.size() % width == 0, "invalid pending deposit list");
-        while (!bytes.empty()) {
-            auto item = decode<PendingDeposit>(spec, bytes.first(width));
-            bytes = bytes.subspan(width);
-            rows.push_back({{"pubkey", hex(item.pubkey)},
-                            {"withdrawal_credentials", hex(item.withdrawal_credentials)},
-                            {"amount", to_string(item.amount)},
-                            {"signature", hex(item.signature)},
-                            {"slot", to_string(item.slot)}});
-        }
-        Json answer = {{"version", version},
-                       {"execution_optimistic", optimistic},
-                       {"finalized", at_checkpoint(finalized, true)}};
-        answer["data"] = std::move(rows);
-        auto r = Response::json(answer);
-        r.version = version;
-        return r;
+        const auto width = Codec<T>::fixed(spec);
+        ensure(width && width != dynamic && queue.size() % width == 0, "invalid pending queue");
+        result.stream = [this, bytes = View(queue), width](int fd) {
+            ChunkWriter out(fd);
+            out.data = start_list(true);
+            for (usize offset = 0; offset < bytes.size(); offset += width) {
+                if (offset)
+                    out.data += ',';
+                out.data += pending_row(decode<T>(spec, bytes.subspan(offset, width))).dump();
+                if (out.data.size() >= 65536 && !out.flush())
+                    return;
+            }
+            out.data += "]}";
+            out.finish();
+        };
+        return result;
     }
     Response binary(const Request &req, const Buffer &bytes) const {
         if (!req.accepts("application/octet-stream"))
@@ -477,7 +688,7 @@ struct Snapshot {
         r.version = names[usize(spec.fork)];
         return r;
     }
-    Response get(const Request &req) const {
+    Response get(const Request &req, std::optional<string_view> body = {}) const {
         auto path = req.path, query = req.query;
         if (path == "/eth/v1/node/health") {
             u64 status = 206; // Offline EL and no live chain tracking.
@@ -502,13 +713,22 @@ struct Snapshot {
                 return binary(req, block_bytes);
             return Response::error(404, "Block unavailable");
         }
-        constexpr string_view states = "/eth/v1/beacon/states/";
-        if (path.starts_with(states)) {
-            path.remove_prefix(states.size());
+        if (path.starts_with(states_route)) {
+            path.remove_prefix(states_route.size());
             if (!matches(split(path, "/"), true))
                 return Response::error(404, "State unavailable");
+            if (path == "validators")
+                return collection(req, body, ValidatorQuery::Records);
+            if (path == "validator_balances")
+                return collection(req, body, ValidatorQuery::Balances);
+            if (path == "validator_identities")
+                return collection(req, body, ValidatorQuery::Identities);
             if (path == "pending_deposits")
-                return pending_deposits(req);
+                return pending<PendingDeposit>(req, deposit_bytes);
+            if (path == "pending_partial_withdrawals")
+                return pending<PendingPartialWithdrawal>(req, partial_withdrawal_bytes);
+            if (path == "pending_consolidations")
+                return pending<PendingConsolidation>(req, consolidation_bytes);
             if (!req.accepts("application/json"))
                 return Response::error(406, "Request application/json");
             if (path == "committees")
@@ -652,6 +872,8 @@ string_view reason(unsigned status) {
         return "Request Timeout";
     case 413:
         return "Content Too Large";
+    case 414:
+        return "URI Too Long";
     case 415:
         return "Unsupported Media Type";
     case 431:
@@ -671,18 +893,29 @@ void reply(int fd, const Response &r, bool head) {
     string headers =
         "HTTP/1.1 " + to_string(r.status) + " " + string(reason(r.status)) +
         "\r\nConnection: close\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\n";
-    if (r.status != 204 && r.status != 304)
+    if (r.stream)
+        headers += "Transfer-Encoding: chunked\r\n";
+    else if (r.status != 204 && r.status != 304)
         headers += "Content-Length: " + to_string(body.size()) + "\r\n";
     if (r.status == 405)
-        headers += r.post_only ? "Allow: POST\r\n" : "Allow: GET, HEAD\r\n";
+        headers += "Allow: " + string(r.allow) + "\r\n";
     if (!r.version.empty())
         headers += "Eth-Consensus-Version: " + r.version + "\r\n";
-    if (r.ssz)
+    if (r.ssz || r.stream_binary)
         headers += "Content-Type: application/octet-stream\r\n";
-    else if (!body.empty())
+    else if (r.stream || !body.empty())
         headers += "Content-Type: application/json\r\n";
     headers += "\r\n";
-    if (send_all(fd, bytes_of(headers)) && !head)
+    if (!send_all(fd, bytes_of(headers)) || head)
+        return;
+    if (r.stream) {
+        try {
+            r.stream(fd);
+        } catch (const std::exception &) {
+            // Headers have been sent. Close without the final chunk so clients
+            // detect an incomplete response instead of consuming partial data.
+        }
+    } else
         send_all(fd, body);
 }
 Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
@@ -717,9 +950,18 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
     req.query = target;
     ensure(req.path.find("//") == req.path.npos, "empty path component");
     const bool attesters = req.path.starts_with(attester_route);
-    if (attesters ? method != "POST" : method != "GET" && !head) {
+    string_view route;
+    if (req.path.starts_with(states_route)) {
+        route = req.path.substr(states_route.size());
+        split(route, "/");
+    }
+    const bool ids_only = route == "validator_balances" || route == "validator_identities";
+    const bool collection = route == "validators" || ids_only;
+    const bool post_only = attesters || route == "validator_identities";
+    const bool post = method == "POST";
+    if (post_only ? !post : method != "GET" && !head && !(collection && post)) {
         auto error = Response::error(405, "Method not allowed");
-        error.post_only = attesters;
+        error.allow = post_only ? "POST" : collection ? "GET, HEAD, POST" : "GET, HEAD";
         return error;
     }
     std::optional<u64> length;
@@ -753,13 +995,17 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
             throw Invalid("unexpected body framing");
     }
     ensure(host || first == "HTTP/1.0", "missing host");
-    if (!attesters) {
+    if (!post) {
         ensure(!length.value_or(0) && initial.empty(), "unexpected body");
         return snapshot.get(req);
     }
+    if (ids_only && !length.value_or(0)) {
+        ensure(initial.empty(), "unexpected body");
+        return snapshot.get(req, string_view{});
+    }
     ensure(length && *length && initial.size() <= *length, "invalid body length");
-    if (*length > 65536)
-        return Response::error(413, "Index list too large");
+    if (*length > (collection ? 262144 : 65536))
+        return Response::error(413, "Request body too large");
     string body(initial);
     body.resize(*length);
     auto received = initial.size();
@@ -775,7 +1021,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
     }
     if (lower(trim(split(content_type, ";"))) != "application/json")
         return Response::error(415, "Expected application/json");
-    return snapshot.attesters(req, body);
+    return attesters ? snapshot.attesters(req, body) : snapshot.get(req, body);
 }
 
 void worker(int server, const Snapshot &snapshot, u16 port) {

@@ -5,6 +5,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <cerrno>
+#include "archive_store.inc"
 
 namespace cl {
 u64 read_slot(View data, usize offset) {
@@ -109,11 +110,14 @@ NewPayloadRequest verify_envelope(Step &step, const SignedExecutionPayloadEnvelo
         r.versioned_hashes.push_back(versioned_hash(c));
     return r;
 }
+Chain::~Chain() = default;
 Chain::Chain(const Spec &s, BeaconState &st, const Options &o) : opts(o), step(s, st, cache) {
     ensure(s.checks_signatures, "chain requires signature verification");
     root = step.state_root();
     head = latest_root(s, st, root);
     remember_checkpoint();
+    if (!opts.archive_dir.empty())
+        archive = std::make_unique<ArchiveStore>(opts.archive_dir, opts.output, st.slot, head, root);
     // A post-block SSZ checkpoint records the bid, not whether this process
     // already checked its envelope. The synthetic upgrade bid and genesis
     // have no outstanding payload.
@@ -172,10 +176,12 @@ void Chain::check_parent_payload(const BeaconBlock *next) {
         return;
     const auto &bid = step.state.latest_execution_payload_bid;
     if (next && next->body.signed_execution_payload_bid.message.parent_block_hash != bid.block_hash) {
+        if (archive)
+            archive->resolve(step.state.slot, {});
         envelope = Envelope::None;
         return;
     }
-    ensure(bool(fetch) || (!execute && opts.source.empty()), "missing Gloas payload source");
+    ensure(bool(fetch) || (!execute && opts.source.empty() && !archive), "missing Gloas payload source");
     if (fetch) {
         auto data = fetch(step.state.slot, head);
         // Only HTTP 404 at a terminal block may leave a bid undecided.
@@ -189,6 +195,8 @@ void Chain::check_parent_payload(const BeaconBlock *next) {
         auto payload = decode<SignedExecutionPayloadEnvelope>(step.s, data);
         auto req = verify_envelope(step, payload, head);
         validate_execution(req);
+        if (archive)
+            archive->resolve(step.state.slot, data);
         ++verified_envelopes;
     }
     envelope = Envelope::None;
@@ -226,6 +234,9 @@ void Chain::apply(View data, std::optional<u64> expected_slot) {
     root = block.message.state_root;
     head = latest_root(step.s, step.state, root);
     remember_checkpoint();
+    if (archive)
+        archive->append(slot, head, block.message.parent_root, root, data, step.s.has(Fork::Gloas),
+                        bool(execute));
     ++blocks;
     usable = true;
     if (!opts.quiet)
@@ -239,18 +250,22 @@ void Chain::finish() {
 }
 void Chain::persist() {
     ensure(usable && envelope != Envelope::Pending, "unverified checkpoint");
+    usable = false;
+    if (archive)
+        archive->prepare();
     if (opts.update_forkchoice && pending_update) {
         ensure(bool(notify) && execution_head != Root{}, "missing verified execution head");
         // Single-branch replay cannot infer fast confirmation from gossip.
         // Limit the safe label to locally established finality.
-        usable = false;
         notify(step.s, {execution_head, finalized_execution, finalized_execution, execution_time});
-        usable = true;
         pending_update = false;
         std::cout << "execution_head " << hex(execution_head) << " safe " << hex(finalized_execution)
                   << " finalized " << hex(finalized_execution) << "\n";
     }
+    if (archive)
+        archive->publish();
     if (!opts.output.empty())
         save_state(opts.output, step.s, step.state);
+    usable = true;
 }
 } // namespace cl

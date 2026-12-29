@@ -16,6 +16,7 @@ beacon engine --execution-endpoint URL --execution-jwt-secret FILE
   --threads N           cryptography and state hashing workers
   --max-gap N           maximum slots per advance (default 8192)
   --prefetch N          concurrent block downloads in follow (1..8, default 1)
+  --archive-dir DIR     store checked block and envelope SSZ ranges (blocks, follow)
   --payload-dir DIR     verify signed Gloas envelopes DIR/SLOT.ssz
   --execution-endpoint URL --execution-jwt-secret FILE
   --bogota-time SEC     require Engine V6 from this execution timestamp
@@ -80,7 +81,12 @@ int main(int argc, char *argv[]) {
                 opts.prefetch = n;
             } else if (flag == "--out")
                 opts.output = value();
-            else if (flag == "--payload-dir")
+            else if (flag == "--archive-dir") {
+                ensure((mode == "blocks" || mode == "follow") && opts.archive_dir.empty(),
+                       "expected one --archive-dir in blocks or follow");
+                opts.archive_dir = value();
+                ensure(!opts.archive_dir.empty(), "empty archive directory");
+            } else if (flag == "--payload-dir")
                 opts.envelopes = value();
             else if (flag == "--source")
                 opts.source = value();

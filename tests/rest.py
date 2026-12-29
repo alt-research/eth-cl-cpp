@@ -155,6 +155,146 @@ def attesters(epoch, ids, code=200, **headers):
                    **{"Content-Type": "application/json; charset=UTF-8", **headers})[0]
 
 
+partial_route = "v1/beacon/states/head/pending_partial_withdrawals"
+consolidation_route = "v1/beacon/states/head/pending_consolidations"
+
+
+def pending_queue(route, fork, expected=None):
+    metadata = request("v1/beacon/states/head/root")[0]
+    result, headers = request(route)
+    assert headers["Eth-Consensus-Version"] == result["version"] == fork
+    for key in ("execution_optimistic", "finalized"):
+        assert result[key] == metadata[key]
+    if expected is not None:
+        assert result["data"] == expected
+    keys = (("source_index", "target_index") if route == consolidation_route else
+            ("validator_index", "amount", "withdrawable_epoch"))
+    raw = b"".join(uint64(row[key]) for row in result["data"] for key in keys)
+    payload, headers = request(route, Accept=binary_type)
+    assert payload == raw and headers["Eth-Consensus-Version"] == fork
+    assert headers.get_content_type() == binary_type
+    assert int(request(route, method="HEAD", Accept=binary_type)[1]["Content-Length"]) == len(raw)
+    assert request(route.replace("head", metadata["data"]["root"]))[0] == result
+    request(route.replace("head", zero), 404)
+    request(route + "?index=1", 400)
+    request(route, 406, Accept="text/plain")
+    request(route, 405, method="POST")
+
+
+identities_path = "v1/beacon/states/head/validator_identities"
+registry_path = "v1/beacon/states/head/validators"
+balances_path = "v1/beacon/states/head/validator_balances"
+binary_type = "application/octet-stream"
+
+
+def post(path, obj, code=200, **headers):
+    return request(path, code, "POST", payload=json.dumps(obj),
+                   **{"Content-Type": "application/json", **headers})[0]
+
+
+def registry_checks(count=None):
+    single = request(registry_path + "/0")[0]
+    pair = [single["data"], request(registry_path + "/1")[0]["data"]]
+    meta = {k: single[k] for k in ("execution_optimistic", "finalized")}
+    balances = [{k: r[k] for k in ("index", "balance")} for r in pair]
+    key = pair[0]["validator"]["pubkey"]
+    ids = ["1", key, "0", str(2**64 - 1), "0x" + "ff" * ((len(key) - 2) // 2)]
+    if len(key) == 82:
+        ids.append("0x" + "00" * 8 + key[2:])
+        request(registry_path + "?id=0x" + "ff" * 8 + key[2:], 400)
+    else:
+        request(registry_path + "?id=0x" + "00" * 40, 400)
+    query = "?id=" + ",".join(ids[:-1]) + "&id=" + ids[-1]
+    expected = {**meta, "data": pair}
+    assert request(registry_path + query)[0] == expected
+    assert post(registry_path, {"ids": ids, "statuses": None}) == expected
+    assert request(balances_path + query)[0] == post(balances_path, ids) == {**meta, "data": balances}
+    identities = [{"index": r["index"], "pubkey": "0x" + r["validator"]["pubkey"][2:].zfill(96),
+                   "activation_epoch": r["validator"]["activation_epoch"]} for r in pair]
+    assert post(identities_path, ids) == {**meta, "data": identities}
+    assert post(identities_path, ids, Accept=binary_type) == b"".join(
+        uint64(r["index"]) + raw_hex(r["pubkey"], 48) + uint64(r["activation_epoch"]) for r in identities)
+    assert post(identities_path, [ids[3]], Accept=binary_type) == b""
+    assert post(identities_path, [ids[3]])["data"] == []
+    encoded = b"".join(uint64(r["index"]) + uint64(r["balance"]) for r in pair)
+    assert request(balances_path + query, Accept=binary_type)[0] == encoded
+    assert post(balances_path, ids, Accept=binary_type) == encoded
+    assert request(balances_path + query, Accept=binary_type + ";q=0.5,application/json")[0]["data"] == balances
+    for path in (registry_path, balances_path):
+        assert request(path + "?id=" + ids[3])[0]["data"] == []
+        assert request(path, method="HEAD")[1]["Transfer-Encoding"] == "chunked"
+    assert request(balances_path + "?id=" + ids[3], Accept=binary_type)[0] == b""
+    if count is None:
+        return
+    everyone = request(identities_path, method="POST")[0]
+    assert everyone == post(identities_path, [])
+    assert [int(row["index"]) for row in everyone["data"]] == list(range(count))
+    validators, headers = request(registry_path)
+    assert headers["Transfer-Encoding"] == "chunked"
+    assert [int(v["index"]) for v in validators["data"]] == list(range(count))
+    assert validators == post(registry_path, {"ids": None, "statuses": []})
+    assert validators == post(registry_path, {})
+    values = request(balances_path)[0]
+    assert values["data"] == [{k: r[k] for k in ("index", "balance")} for r in validators["data"]]
+    assert values == post(balances_path, []) == request(balances_path, method="POST")[0]
+    for status in ("pending", "active", "exited", "withdrawal", "active_ongoing"):
+        filtered = [r for r in validators["data"] if r["status"] == status or
+                    r["status"].startswith(status + "_")]
+        assert request(f"{registry_path}?status={status}")[0]["data"] == filtered
+        assert post(registry_path, {"statuses": [status]})["data"] == filtered
+
+
+def registry_limits(state):
+    # Check balances directly against the little-endian SSZ values in the captured state.
+    offset = int.from_bytes(state[4364:4368], "little")
+    raw = b"".join(uint64(i) + state[offset + i*8:offset + i*8 + 8] for i in range(256))
+    assert request(balances_path, Accept=binary_type)[0] == raw
+    assert request(balances_path, method="POST", Accept=binary_type)[0] == raw
+    registry = int.from_bytes(state[4360:4364], "little")
+    raw_ids = b"".join(uint64(i) + state[pos:pos+48] + state[pos+97:pos+105]
+                       for i, pos in enumerate(range(registry, offset, 121)))
+    assert request(identities_path, method="POST", Accept=binary_type)[0] == raw_ids
+    for method in ("GET", "HEAD", "PUT"):
+        assert request(identities_path, 405, method)[1]["Allow"] == "POST"
+    post(identities_path, {}, 400)
+    post(identities_path, ["a"], 400)
+    post(identities_path, ["0", "0"], 400)
+    post(identities_path, ["0"], 406, Accept="text/plain")
+    post(identities_path + "?id=0", [], 400)
+    ids = list(map(str, range(2049)))
+    post(identities_path, ids, 413)
+    assert request(registry_path + "?id=1,2&status=pending,exited&status=active")[0] == post(
+        registry_path, {"ids": ["2", "1"], "statuses": ["active_ongoing"]})
+    assert not post(registry_path, {"ids": ["0"], "statuses": ["withdrawal_done"]})["data"]
+    for path in (registry_path, balances_path):
+        assert len(request(path + "?id=" + ",".join(ids[:64]))[0]["data"]) == 64
+        request(path + "?id=" + ",".join(ids[:65]), 414)
+        payload = lambda values: {"ids": values} if path == registry_path else values
+        assert len(post(path, payload(ids[:2048]))["data"]) == 256
+        post(path, payload(ids), 413)
+        for query in ("id=", "id=1,", "id=0&id=0", "id=-1", "id=18446744073709551616",
+                      "id=0x" + "gg" * 48, "id=0x11", "bogus=1"):
+            request(path + "?" + query, 400)
+        for invalid in ([0], [None], [["1"]], ["1", "1"], [""], ["not-a-key"]):
+            post(path, payload(invalid), 400)
+        post(path + "?id=0", payload(["0"]), 400)
+        post(path, payload(["1"]), 415, **{"Content-Type": "text/plain"})
+        assert request(path, 405, method="PUT")[1]["Allow"] == "GET, HEAD, POST"
+        request(path, 406, Accept="text/plain")
+        post(path.replace("/head/", "/" + zero + "/"), payload([]), 404)
+        for body in ('{"ids":["1"],"ids":["2"]}', '[', '[' * 5000 + ']' * 5000):
+            request(path, 400, "POST", payload=body, **{"Content-Type": "application/json"})
+    request(registry_path, 406, Accept=binary_type)
+    request(registry_path, 400, "POST")
+    request(balances_path + "?status=active", 400)
+    post(balances_path, {}, 400)
+    for query in ("status=active,active", "status=activ", "status=", "status=ongoing"):
+        request(registry_path + "?" + query, 400)
+    for filters in ([], None, {"ids": "1"}, {"statuses": [1]}, {"status": ["active"]},
+                    {"statuses": ["bad-status"]}, {"statuses": ["active", "active"]}):
+        post(registry_path, filters, 400)
+
+
 def committee_checks(epoch, votes):
     path = "beacon/states/head/committees"
     first = epoch * 8
@@ -257,7 +397,10 @@ with tempfile.TemporaryDirectory() as tmp:
 
 with serve("--state-root", genesis_root, start) as port:
     minimal_duties(0, start.read_bytes())
+    registry_checks(256)
     deposits("fulu", start.read_bytes(), count=0)
+    pending_queue(partial_route, "fulu", [])
+    pending_queue(consolidation_route, "fulu", [])
     for name in ["head", "genesis", "0", "finalized", "justified", genesis_root]:
         obj, _ = request("v1/beacon/states/" + name + "/root")
         assert obj["finalized"] and obj["data"]["root"] == genesis_root
@@ -269,7 +412,11 @@ with serve("--state-root", genesis_root, start) as port:
 with serve("--state-root", state_root, "--block", signed, before) as port:
     state = before.read_bytes()
     minimal_duties(4, state)
+    registry_checks(256)
+    registry_limits(state)
     deposits("gloas", state)
+    pending_queue(partial_route, "gloas")
+    pending_queue(consolidation_route, "gloas")
     duty_rejections()
     block = signed.read_bytes()
     assert data("node/version")["version"].startswith("eth-cl-cpp/")
@@ -356,6 +503,20 @@ if orb:
     base = [server, "--port", "0", "--config", orb / "config.yaml"]
     with serve("--state-root", message["state_root"], orb / "state.ssz") as port:
         izar_lookup((orb / "state.ssz").read_bytes())
+        registry_checks()
+        # Full binary list spans many chunks. Check every index and the sampled balances.
+        full = request(balances_path, Accept=binary_type)[0]
+        assert len(full) > 65536 and len(full) % 16 == 0
+        assert all(full[i:i + 8] == uint64(i // 16) for i in range(0, len(full), 16))
+        sample = ["0", "1", str(len(full) // 16 - 1)]
+        assert post(balances_path, sample, Accept=binary_type) == b"".join(
+            full[16*int(i):16*int(i)+16] for i in sample)
+        identities = request(identities_path, method="POST", Accept=binary_type)[0]
+        assert len(identities) == len(full) * 4
+        assert post(identities_path, sample, Accept=binary_type) == b"".join(
+            identities[64*int(i):64*int(i)+64] for i in sample)
+        pending_queue(partial_route, "izar")
+        pending_queue(consolidation_route, "izar")
         deposits("izar", (orb / "state.ssz").read_bytes())
         proposers = request(f"v1/validator/duties/proposer/{epoch}")[0]
         votes = attesters(epoch, range(128))
@@ -410,6 +571,16 @@ if args.refs:
         "heze": "0xbae56f1f2bf34a5cdedd39b97a31bce61d93bc8726aba5dc375f6a754278f7d5",
         "izar": "0x2ac1279561c663f07fc853c8638919902e637e11673d7558cc76008c0a18fe76",
     }
+    # Nonempty queue fixtures cover the Electra list and Gloas progressive list.
+    withdrawal_roots = {
+        "electra": "0x6c960a81bad6a5871007ff1ed67a35a9c90b3310ea9f28d1571e917224a9506d",
+        "gloas": "0x465f9b14bcc0d20fcb3b9f4a48d66ab3fa6128951544e3e717bbb5c786d6904d",
+        "izar": "0x2eae1a468b5a69a3d44eeb5fdb687de747de578e7f78990f9f5c7d904cc87be8",
+    }
+    consolidation_roots = {
+        "electra": "0xe40ea7821c7cf7e90538bcb17a30fa91f27dff862688c446f4595ce8d297f8a2",
+        "gloas": "0x05847d29c9d9c63659d0470bf980159a9b0829570bac398673f6b324fef0e3c5",
+    }
     with tempfile.TemporaryDirectory() as tmp:
         schedule = (args.refs / "consensus-specs/configs/minimal.yaml").read_text()
         preset = pathlib.Path(tmp) / "schedule.yaml"
@@ -424,8 +595,12 @@ if args.refs:
             with serve("--state-root", trusted, state_path) as port:
                 if fork in ("phase0", "altair", "bellatrix", "capella", "deneb"):
                     request("v1/beacon/states/head/pending_deposits", 400)
+                    request(partial_route, 400)
+                    request(consolidation_route, 400, Accept=binary_type)
                 else:
                     deposits(fork)
+                    pending_queue(partial_route, fork, [])
+                    pending_queue(consolidation_route, fork, [])
                 if fork == "izar":
                     izar_lookup()
                 else:
@@ -433,6 +608,7 @@ if args.refs:
                 root = data("beacon/blocks/genesis/root")["root"]
                 proposals = request("v1/validator/duties/proposer/0")[0]
                 votes = attesters(0, range(64))
+                registry_checks(64)
                 rows = data("beacon/states/genesis/committees")
                 assert [v for row in rows for v in row["validators"]] == [
                     d["validator_index"] for d in votes["data"]]
@@ -441,4 +617,18 @@ if args.refs:
                 assert sorted(int(d["validator_index"]) for d in votes["data"]) == list(range(64))
                 assert all(len(d["pubkey"]) == (82 if fork == "izar" else 98)
                            for d in proposals["data"] + votes["data"])
-    print("REST duties passed on 10 minimal preset checkpoints from Phase 0 through Izar")
+            path = args.refs / "vectors/tests/minimal" / fork
+            if fork in withdrawal_roots:
+                fixture_path = path / "operations/withdrawals/pyspec_tests/pending_withdrawals_at_max"
+                with serve("--state-root", withdrawal_roots[fork], fixture_path / "pre.ssz_snappy") as port:
+                    pending_queue(partial_route, fork, [
+                        {"validator_index": str(i), "amount": "1000000000", "withdrawable_epoch": "0"}
+                        for i in range(3)])
+            if fork in consolidation_roots:
+                fixture_path = (path / "epoch_processing/pending_consolidations/pyspec_tests" /
+                                "all_consolidation_cases_together")
+                with serve("--state-root", consolidation_roots[fork], fixture_path / "pre.ssz_snappy") as port:
+                    pending_queue(consolidation_route, fork, [
+                        {"source_index": str(i), "target_index": str(i+4)} for i in range(4)])
+                    assert [r["index"] for r in data("beacon/states/head/validators?status=active_exiting")] == ["2"]
+    print("REST passed on 10 minimal fork checkpoints and 5 nonempty pending queue fixtures")

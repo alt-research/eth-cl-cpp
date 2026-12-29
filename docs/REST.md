@@ -17,7 +17,7 @@ curl -fsS -H 'Accept: application/octet-stream' \
     http://127.0.0.1:5052/eth/v2/debug/beacon/states/head -o snapshot.ssz
 ```
 
-The supported operations follow the [pinned Beacon APIs](https://github.com/ethereum/beacon-APIs/tree/21bc2c853978ec286b85a98e0eaf07546048d4d5). Requests use one HTTP/1.1 connection per response. The server supports four concurrent requests with a 16 KiB request-header limit. Routes support GET and HEAD except for the read-only attester query, which requires POST. It does not enable CORS.
+The supported operations follow the [pinned Beacon APIs](https://github.com/ethereum/beacon-APIs/tree/21bc2c853978ec286b85a98e0eaf07546048d4d5). Requests use one HTTP/1.1 connection per response. The server supports four concurrent requests with a 16 KiB request-header limit. Routes support GET and HEAD except for attester duties and validator identities, which require POST. Validator and balance collections also support POST. It does not enable CORS.
 
 | Path under `/eth/` | Behavior |
 | --- | --- |
@@ -26,7 +26,10 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/config/fork_schedule`, `v1/config/deposit_contract`, `v1/beacon/genesis` | Scheduled forks, deposit contract and genesis metadata from the supplied configuration and state. |
 | `v1/beacon/states/{state_id}/root`, `.../fork`, `.../finality_checkpoints` | State metadata. Returned finality checkpoints can refer to historical states outside this snapshot. |
 | `v1/beacon/states/{state_id}/validators/{id}` | Single validator by index or public key. Through Heze this is a 48-byte BLS public key. Izar accepts a 40-byte public key directly or left-padded with eight zero bytes. |
-| `v1/beacon/states/{state_id}/pending_deposits` | Entire pending deposit queue in state order, as versioned JSON or SSZ. Before Electra the server returns 400. |
+| `v1/beacon/states/{state_id}/validators` | Validator records, balances and statuses, optionally filtered by ID and status. |
+| `v1/beacon/states/{state_id}/validator_balances` | Validator indices and balances in JSON or SSZ, optionally filtered by ID. |
+| `v1/beacon/states/{state_id}/validator_identities` | POST for validator indices, public keys and activation epochs in JSON or SSZ. |
+| `v1/beacon/states/{state_id}/pending_deposits`, `.../pending_partial_withdrawals`, `.../pending_consolidations` | Complete queues in state order as versioned JSON or SSZ. Before Electra the server returns 400. |
 | `v1/beacon/states/{state_id}/committees` | Checkpoint epoch committees in slot and index order. Each `validators` array preserves committee position. |
 | `v1/beacon/states/{state_id}/randao` | State's RANDAO mix, optionally for a retained `epoch`. |
 | `v1/validator/duties/proposer/{epoch}`, `v2/validator/duties/proposer/{epoch}` | All proposers for the checkpoint epoch. V1 uses the last block before this epoch. V2 uses the attester duty anchor. |
@@ -37,11 +40,35 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 
 Identifiers accept `head`, the exact slot or the matching 32-byte root. The aliases `genesis`, `finalized` and state-only `justified` resolve only when the snapshot establishes the requested identity. Unavailable objects return 404. Invalid identifiers return 400. The service treats a known execution payload or Gloas or later chain as optimistic. A trusted state root alone does not establish local execution validity or data availability. Izar SSZ and its `pq_signature` header field extend the pinned API, which specifies forks through Heze.
 
-## Validators and pending deposits
+## Validator records, balances and identities
+
+Both [validators](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/validators.yaml) and [balances](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/validator_balances.yaml) accept validator indices and public keys. GET accepts up to 64 IDs as repeated `id` parameters or comma-separated values. Larger GET lists return 414. POST accepts up to 2,048 IDs in a JSON body of at most 256 KiB. Larger POST requests return 413. Use `Content-Length` and `Content-Type: application/json` with a body.
+
+- For validator records, use the GET `status` filter or POST an object with `ids` and `statuses` arrays. Omitted, null or empty arrays leave that filter unrestricted. The status filter accepts individual statuses such as `active_ongoing` and the groups `pending`, `active`, `exited` and `withdrawal`. A row must match the ID filter and any one requested status.
+- For balances, POST a JSON array of IDs. An empty array or absent body selects every balance. Request `application/octet-stream` for the SSZ list of little-endian uint64 index and balance pairs.
+- For [identities](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/validator_identities.yaml), use the same POST format and ID limits as for balances. An empty array or absent body selects every identity. Each 64-byte SSZ record contains the index, a 48-byte public key and the activation epoch. The identity endpoint left-pads Izar keys with eight zero bytes in both JSON and SSZ.
+
+Unknown IDs are omitted. Duplicate filter values return 400. An index and a key identifying the same validator yield one row. All three collections stream rows in ascending index order in roughly 64 KiB HTTP chunks, including unfiltered queries. The server builds a shared key lookup table on the first public key request.
+
+```sh
+state=http://127.0.0.1:5052/eth/v1/beacon/states/head
+curl -fsS "$state/validators?id=10,27&status=active"
+curl -fsS -H 'Content-Type: application/json' --data '{"ids":["10","27"],"statuses":["active"]}' \
+    "$state/validators"
+curl -fsS -H 'Content-Type: application/json' -H 'Accept: application/octet-stream' \
+    --data '["10","27"]' "$state/validator_balances" -o balances.ssz
+curl -fsS -H 'Content-Type: application/json' --data '["10","27"]' "$state/validator_identities"
+```
 
 An Izar validator record follows the [pinned Rattle schema](https://github.com/jiayaoqijia/eth-cl-rattle/blob/32df904beb911d11afec18de716c78ba67abca05/crates/beacon_api/src/containers.rs). It returns the unpadded `pubkey`, numeric `version` as a decimal string, `vrf_root`, `execution_address` and `max_effective_balance` alongside the shared balance, slashing and lifecycle fields. The Izar validator record omits legacy `withdrawal_credentials`.
 
-[Pending deposits](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/pending_deposits.yaml) retain the execution request's 48-byte key, withdrawal credentials and 96-byte signature even on Izar. The default JSON response includes `version`, `execution_optimistic`, `finalized` and `data`. Use `Accept: application/octet-stream` for the SSZ list, which is empty when no deposits are pending. Both formats include the `Eth-Consensus-Version` response header. A queued deposit alone does not imply registration or activation.
+## Pending queues
+
+The three queues are available from Electra. JSON responses stream in state order and include `version`, `execution_optimistic`, `finalized` and `data`. Use `Accept: application/octet-stream` for each SSZ list. An empty list has a zero-byte SSZ encoding. Both formats include `Eth-Consensus-Version`.
+
+- [Pending deposits](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/pending_deposits.yaml) retain the execution request's 48-byte key, withdrawal credentials and 96-byte signature even on Izar. A queued deposit alone does not imply registration or activation.
+- [Pending partial withdrawals](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/pending_partial_withdrawals.yaml) include `validator_index`, `amount` in gwei and `withdrawable_epoch`.
+- [Pending consolidations](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/pending_consolidations.yaml) include `source_index` and `target_index`.
 
 ## Committees and read-only duties
 
@@ -61,9 +88,9 @@ The POST requires `Content-Length` and `application/json`. It accepts 1–2,048 
 
 ## Tests
 
-Run `python3 -B tests/rest.py build CAPTURE` with the same Fulu-to-Gloas fixture as `tests/network.py`. The test verifies independently computed block-header roots, signed data, exact SSZ, validator fields, RANDAO, startup rejection of wrong roots or signatures and parallel requests.
+Run `python3 -B tests/rest.py build CAPTURE` with the same Fulu-to-Gloas fixture as `tests/network.py`. The test verifies independently computed block-header roots, signed data, exact SSZ, validator fields, bulk filters, streamed JSON and SSZ balances and identities, RANDAO, startup rejection of wrong roots or signatures and parallel requests.
 
-Append an optional public [Orb snapshot](ORB-VALIDATOR.md) directory to check both duty roots, all proposers, every ordered committee, sampled duties and every attester's position against the public captures. Add `--refs DIR` to test the ten minimal `slots_1` genesis checkpoints from Phase 0 through Izar. This directory must contain the pinned `consensus-specs` checkout and the extracted `vectors/tests` tree.
+Append an optional public [Orb snapshot](ORB-VALIDATOR.md) directory to check both duty roots, all proposers, every ordered committee, sampled duties and every attester's position against the public captures. Add `--refs DIR` to test the ten minimal `slots_1` genesis checkpoints from Phase 0 through Izar and five nonempty partial withdrawal and consolidation fixtures from Electra, Gloas and Izar. This directory must contain the pinned `consensus-specs` checkout and the extracted `vectors/tests` tree.
 
 ```sh
 python3 -B tests/rest.py build CAPTURE build/public-orb --refs ../eth-cl-refs

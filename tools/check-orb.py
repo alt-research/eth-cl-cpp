@@ -35,6 +35,7 @@ def suites(args):
         ("orbit_follow", engine),
         ("orbit_engine", [*engine, "--offline"]),
         ("network", [beacon, args.devnet]),
+        ("archive_store", [beacon, args.devnet, "--cache", args.cache]),
         ("orbit_pending", engine),
         ("orb_next", [validator, args.next]),
         ("orb_probe", snapshot),
@@ -120,13 +121,13 @@ def main():
     parser.add_argument("--next", type=Path, required=True, help="saved next-epoch responses and state")
     parser.add_argument("--devnet", type=Path, required=True, help="Fulu to Gloas 39-slot capture")
     parser.add_argument("-j", "--jobs", type=int, default=min(4, max(1, CPUS // 3)),
-                        help="maximum simultaneous suites (1–11)")
+                        help="maximum simultaneous suites (1–12)")
     parser.add_argument("--threads", type=int, help="nested replay and fixture jobs (1–32)")
     parser.add_argument("--timeout", type=int, default=900, help="seconds per suite (default 900)")
     parser.add_argument("--logs", type=Path, help="log parent directory (default BUILD/orb-tests)")
     args = parser.parse_args()
-    if not 1 <= args.jobs <= 11 or args.timeout < 1:
-        parser.error("use 1–11 jobs and a positive timeout")
+    if not 1 <= args.jobs <= 12 or args.timeout < 1:
+        parser.error("use 1–12 jobs and a positive timeout")
     if args.threads is None:
         args.threads = min(6, max(1, CPUS // args.jobs))
     if not 1 <= args.threads <= 32:
