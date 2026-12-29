@@ -3,6 +3,13 @@
 // Framing and validation follow the Snappy framing format and eth-cl-rattle.
 #include "cl/wire.hpp"
 #include "cl/ssz.hpp"
+#if defined(__aarch64__) && defined(__ARM_FEATURE_CRC32) && !defined(CL_PORTABLE_CRC)
+#include <arm_acle.h>
+#define CL_CRC_ARM
+#elif defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(CL_PORTABLE_CRC)
+#include <nmmintrin.h>
+#define CL_CRC_SSE
+#endif
 namespace cl::wire {
 namespace {
 constexpr Bytes<10> id{255, 6, 0, 0, 's', 'N', 'a', 'P', 'p', 'Y'};
@@ -56,7 +63,40 @@ Bytes<20> gossip_id(const Spec &s, std::string_view topic, View raw) {
     std::copy_n(sha256(seed).begin(), id.size(), id.begin());
     return id;
 }
-u32 checksum(View x) {
+namespace {
+#if defined(CL_CRC_ARM) || defined(CL_CRC_SSE)
+#ifdef CL_CRC_SSE
+__attribute__((target("sse4.2")))
+#endif
+u32 fast_crc(View x) {
+    u32 crc = UINT32_MAX;
+    while (x.size() >= 8) {
+        u64 word;
+        std::memcpy(&word, x.data(), 8);
+#ifdef CL_CRC_ARM
+        crc = __crc32cd(crc, word);
+#else
+        crc = u32(_mm_crc32_u64(crc, word));
+#endif
+        x = x.subspan(8);
+    }
+    for (auto b : x)
+#ifdef CL_CRC_ARM
+        crc = __crc32cb(crc, b);
+#else
+        crc = _mm_crc32_u8(crc, b);
+#endif
+    return crc;
+}
+#endif
+u32 crc32c(View x) {
+#ifdef CL_CRC_ARM
+    return fast_crc(x);
+#else
+#ifdef CL_CRC_SSE
+    if (__builtin_cpu_supports("sse4.2"))
+        return fast_crc(x);
+#endif
     static constexpr auto table = [] {
         std::array<u32, 256> values{};
         for (u32 i = 0; i < 256; ++i) {
@@ -70,19 +110,30 @@ u32 checksum(View x) {
     u32 crc = UINT32_MAX;
     for (auto b : x)
         crc = table[(b ^ crc) & 255] ^ (crc >> 8);
-    return std::rotr(~crc, 15) + 0xa282ead8U;
+    return crc;
+#endif
 }
-Buffer frame(View data) {
-    // Uncompressed data chunks are part of the Snappy framing format.
-    Buffer out;
+usize framed_size(usize n) {
+    return n ? id.size() + n + 8 * ((n + frame_limit - 1) / frame_limit) : 0;
+}
+void append_frame(Buffer &out, View data) {
     if (data.empty())
-        return out;
+        return;
     append(out, id);
     while (!data.empty()) {
         auto part = consume(data, std::min(data.size(), frame_limit));
         put(out, 1 | ((part.size() + 4) << 8) | (u64(checksum(part)) << 32));
         append(out, part);
     }
+}
+} // namespace
+u32 checksum(View x) {
+    return std::rotr(~crc32c(x), 15) + 0xa282ead8U;
+}
+Buffer frame(View data) {
+    Buffer out;
+    out.reserve(framed_size(data.size()));
+    append_frame(out, data);
     return out;
 }
 Buffer unframe(View &input, usize length) {
@@ -93,7 +144,8 @@ Buffer unframe(View &input, usize length) {
     usize original = in.size();
     ensure(std::ranges::equal(consume(in, id.size()), id), "invalid Snappy header");
     Buffer out;
-    out.reserve(std::min(length, frame_limit));
+    // Never preallocate a length based solely on an untrusted prefix.
+    out.reserve(std::min(length, std::max(frame_limit, in.size())));
     while (out.size() < length) {
         auto header = take<u32>(in);
         auto kind = header & 255;
@@ -131,16 +183,20 @@ Buffer request(View data, usize minimum, usize maximum) {
     ensure(data.empty(), "trailing request bytes");
     return result;
 }
-Buffer message(View data, usize limit) {
+void append_message(Buffer &out, View data, usize limit) {
     ensure(data.size() <= limit && data.size() <= UINT32_MAX, "payload too large");
-    Buffer out;
+    out.reserve(out.size() + 5 + framed_size(data.size()));
     usize n = data.size();
     while (n >= 128) {
         out.push_back(u8(n) | 128);
         n >>= 7;
     }
     out.push_back(n);
-    append(out, frame(data));
+    append_frame(out, data);
+}
+Buffer message(View data, usize limit) {
+    Buffer out;
+    append_message(out, data, limit);
     return out;
 }
 Status Status::read(View data, bool v2) {

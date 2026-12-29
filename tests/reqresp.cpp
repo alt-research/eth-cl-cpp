@@ -19,6 +19,31 @@ template <class F> void reject(F fn) {
     }
     throw Invalid("expected invalid Req/Resp message");
 }
+void checksums() {
+    Buffer sample(131080);
+    for (usize i = 0; i < sample.size(); ++i)
+        sample[i] = u8(137 * i + i / 13);
+    for (usize offset = 0; offset < 8; ++offset) {
+        for (usize n :
+             {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 127, 128, 255, 256, 65535, 65536, 65537, 131072}) {
+            auto part = View(sample).subspan(offset, n);
+            u32 crc = UINT32_MAX;
+            for (auto b : part) {
+                crc ^= b;
+                for (int bit = 0; bit < 8; ++bit)
+                    crc = (crc >> 1) ^ ((crc & 1) ? 0x82f63b78u : 0u);
+            }
+            ensure(wire::checksum(part) == std::rotr(~crc, 15) + 0xa282ead8u, "wrong CRC32C");
+            Buffer response{7, 6, 5};
+            wire::append_message(response, part, n);
+            auto msg = View(response).subspan(3);
+            ensure(response[0] == 7 && response[1] == 6 && response[2] == 5 &&
+                       std::ranges::equal(msg, wire::message(part, n)) &&
+                       std::ranges::equal(wire::request(msg, n, n), part),
+                   "bad prefixed message");
+        }
+    }
+}
 void negotiation() {
     struct Stream {
         mutable View input;
@@ -319,6 +344,7 @@ void external(const fs::path &dir) {
 int main(int argc, char **argv) {
     try {
         auto s = schedule();
+        checksums();
         negotiation();
         requests(s);
         range_tests(s);

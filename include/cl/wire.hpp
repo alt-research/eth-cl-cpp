@@ -12,6 +12,8 @@ u32 checksum(View);
 Buffer frame(View);
 Buffer unframe(View &input, usize length);
 Buffer payload(View &input, usize minimum, usize maximum);
+// The source must not alias the destination, which can grow.
+void append_message(Buffer &, View, usize limit);
 Buffer message(View, usize limit);
 Buffer request(View, usize minimum, usize maximum);
 struct Status {

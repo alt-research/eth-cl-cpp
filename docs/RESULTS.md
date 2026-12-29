@@ -1,6 +1,19 @@
 # Verification and timings
 
-Measurements taken on December 29, 2026. The work measured here is state transition and signed block replay from an existing checkpoint. No timing measures peer sync, disk database compaction, validator production or a live execution client.
+The replay measurements below were taken on December 29, 2026. They cover state transition and signed block replay from an existing checkpoint. No timing measures peer sync, disk database compaction, validator production or a live execution client.
+
+## SSZ-snappy framing on the Orb capture
+
+These measurements time one encode, decode and byte comparison for each of 177 signed blocks and 176 execution payload envelopes from the [Orb prefix](ORBIT.md). Inputs are resident in memory. Each run covers 117,712,768 input bytes and 117,733,424 framed bytes. All 28 runs had the same SHA-256 fingerprint of ordered wire-message digests.
+
+| Host | Before | After | Throughput ratio |
+| --- | ---: | ---: | ---: |
+| [M3 Pro ARM64](results/wire-arm64.jsonl) | 580.02 ms | 30.64 ms | 18.93× |
+| [Xeon x86-64 VM](results/wire-x86_64.jsonl) | 852.67 ms | 69.15 ms | 12.33× |
+
+Times are medians of seven alternating pairs per host. The new build uses CRC32C instructions when available, reserves framing space once and appends the framed payload directly. It retains the table-based checksum for portable builds. The benchmark uses the same uncompressed Snappy chunk format throughout. It excludes disk reads, SSZ interpretation, consensus checks, transport and the fingerprint calculation.
+
+Run `make build/wire-bench && build/wire-bench ../eth-cl-refs/orb-devnet-1` on each build. The baseline used the unchanged framing code from `a411e93` with the same benchmark driver. The program prints counts, fingerprint and elapsed time. Numbers may vary with simultaneous builds and test traffic.
 
 ## Replay timing
 

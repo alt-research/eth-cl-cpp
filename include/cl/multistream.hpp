@@ -11,6 +11,7 @@ inline void append_token(Buffer &out, std::string_view token) {
     ensure(!token.empty() && token.size() < token_limit && token.find('\n') == token.npos,
            "invalid multistream token");
     auto length = token.size() + 1;
+    out.reserve(out.size() + length + 2);
     if (length >= 128) {
         out.push_back(u8((length & 127) | 128));
         length >>= 7;

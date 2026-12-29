@@ -676,7 +676,7 @@ Buffer Response::write(const Chunk &c) {
     Buffer out;
     if (auto error = std::get_if<Error>(&c)) {
         out.push_back(error->code);
-        append(out, wire::message(error->message, std::min<u64>(256, s.max_payload_size)));
+        wire::append_message(out, error->message, std::min<u64>(256, s.max_payload_size));
     } else {
         out.push_back(0);
         if (has_context(p) || legacy(p)) {
@@ -688,7 +688,7 @@ Buffer Response::write(const Chunk &c) {
         auto l = response_length(s, p);
         auto b = serialize(s, p, c);
         ensure(b.size() >= l.min && b.size() <= l.max, "invalid response size");
-        append(out, wire::message(b, s.max_payload_size));
+        wire::append_message(out, b, s.max_payload_size);
     }
     accept(s, c);
     return out;
