@@ -15,7 +15,7 @@ std::string_view digits(const Json &value, usize limit) {
 }
 u64 number(const Json &value) {
     auto raw = digits(value, 16);
-    u64 n;
+    u64 n = 0;
     auto result = std::from_chars(raw.begin(), raw.end(), n, 16);
     ensure(result.ec == std::errc{} && result.ptr == raw.end(), "bad payload number");
     return n;

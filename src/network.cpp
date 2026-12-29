@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/node.hpp"
 #include "cl/build_payload.hpp"
+#include "cl/get_blobs.hpp"
 #include "cl/beacon_http.hpp"
 #include "cl/execution.hpp"
 #include <curl/curl.h>
@@ -181,6 +182,7 @@ bool valid_hash(const Json &status, const Root &expected) {
            std::ranges::equal(unhex(value), expected);
 }
 struct Engine {
+    enum class Use { Import, Build, BlobPool };
     Http http;
     std::string url;
     Buffer secret;
@@ -219,7 +221,7 @@ struct Engine {
         }
         return std::move(reply.at("result"));
     }
-    explicit Engine(const Options &opts, bool build = false)
+    explicit Engine(const Options &opts, Use use = Use::Import)
         : url(opts.engine), bogota_time(opts.bogota_time) {
         auto input = text(opts.secret);
         while (!input.empty() && std::isspace(static_cast<unsigned char>(input.back())))
@@ -227,14 +229,20 @@ struct Engine {
         secret = unhex(input);
         ensure(secret.size() == 32, "expected 32-byte Engine API secret");
         Json ours = Json::array();
-        for (int version = 1; version <= 6; ++version)
-            ours.push_back("engine_newPayloadV" + std::to_string(version));
-        if (opts.update_forkchoice || build)
-            for (int version = 1; version <= 5; ++version)
-                ours.push_back("engine_forkchoiceUpdatedV" + std::to_string(version));
-        if (build)
-            ours.push_back("engine_getPayloadV6");
-        const auto their = call("engine_exchangeCapabilities", Json::array({ours}));
+        if (use == Use::BlobPool) {
+            for (int version = 1; version <= 4; ++version)
+                ours.push_back("engine_getBlobsV" + std::to_string(version));
+        } else {
+            for (int version = 1; version <= 6; ++version)
+                ours.push_back("engine_newPayloadV" + std::to_string(version));
+            if (opts.update_forkchoice || use == Use::Build)
+                for (int version = 1; version <= 5; ++version)
+                    ours.push_back("engine_forkchoiceUpdatedV" + std::to_string(version));
+            if (use == Use::Build)
+                ours.push_back("engine_getPayloadV6");
+        }
+        const auto their = call("engine_exchangeCapabilities", Json::array({ours}),
+                                use == Use::BlobPool ? 1000 : 45000);
         ensure(their.is_array(), "expected Engine API capabilities array");
         for (const auto &item : their) {
             ensure(item.is_string(), "expected Engine API method name");
@@ -243,8 +251,24 @@ struct Engine {
     }
 };
 } // namespace
+BlobPool::BlobPool(const Options &opts) {
+    auto client = std::make_shared<Engine>(opts, Engine::Use::BlobPool);
+    for (unsigned v = 1; v <= 4; ++v)
+        available[v] = client->supports("engine_getBlobsV" + std::to_string(v));
+    query = [client](unsigned v, std::span<const Root> ids, const Bytes<16> &mask) {
+        auto method = "engine_getBlobsV" + std::to_string(v);
+        ensure(v >= 1 && v <= 4 && client->supports(method), "unsupported Engine blob method");
+        Json hashes = Json::array();
+        for (auto &id : ids)
+            hashes.push_back(hex(id));
+        Json params = Json::array({std::move(hashes)});
+        if (v == 4)
+            params.push_back(hex(mask));
+        return client->call(method, std::move(params), 1000);
+    };
+}
 build_detail::Session build_detail::start(const Options &opts, const Spec &s, const PayloadBuild &a) {
-    auto client = std::make_shared<Engine>(opts, true);
+    auto client = std::make_shared<Engine>(opts, Engine::Use::Build);
     for (auto name : {"engine_forkchoiceUpdatedV5", "engine_getPayloadV6", "engine_newPayloadV6"})
         ensure(client->supports(name), "missing Bogota payload construction capability");
     Json choice{{"headBlockHash", hex(a.head)},

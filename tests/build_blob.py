@@ -26,9 +26,9 @@ def binary(text):
     return bytes.fromhex(text.removeprefix("0x"))
 
 
-def wrap(fixture):
+def wrap(fixture, *, cancun=False):
     # eth-c++ tests/blobs.py, commit 89faae25c689e13ce615572e2459604095403ed1.
-    # Reconstruct the published version-1 transaction wrapper verbatim.
+    # Reconstruct the published transaction wrapper verbatim.
     def item(data, tag=128):
         n = len(data)
         if n < 56:
@@ -43,23 +43,26 @@ def wrap(fixture):
     for i in range(31, len(blob), 32):
         blob[i] = i * 19 % 256
     commitment = binary(fixture["commitment"])
-    proofs = [binary(p) for p in fixture["proofs"]]
+    proofs = [binary(fixture["proof"])] if cancun else [binary(p) for p in fixture["proofs"]]
     versioned = b"\x01" + sha256(commitment).digest()[1:]
-    require(len(proofs) == 128 and versioned == binary(fixture["blobHash"]), "wrong KZG fixture")
+    require(len(proofs) == (1 if cancun else 128) and
+            versioned == binary(fixture["blobHash"]), "wrong KZG fixture")
     payload = binary(fixture["payload"])
-    wire = b"\x03" + group(payload[1:], b"\x01", group(item(blob)), group(item(commitment)),
+    wire = b"\x03" + group(payload[1:], b"" if cancun else b"\x01", group(item(blob)), group(item(commitment)),
                           group(*(item(p) for p in proofs)))
-    require(sha256(wire).hexdigest() == fixture["wrappers"][1], "changed blob wrapper")
+    require(sha256(wire).hexdigest() == fixture["wrappers"][int(not cancun)], "changed blob wrapper")
     digest = sha256(blob + commitment + b"".join(proofs) + versioned).hexdigest()
     return "0x" + wire.hex(), "0x" + blob.hex(), "0x" + digest
 
 
 @contextmanager
-def local(args, tmp, sender):
+def local(args, tmp, sender, *, cancun=False):
     # Synthetic test chain for the fixture's pre-existing chain ID. There
     # are no external peers or connections to a running node.
-    config = {name + "Time": 0 for name in ("shanghai", "cancun", "prague", "osaka",
-                                            "bpo1", "bpo2", "amsterdam", "bogota")}
+    forks = ("shanghai", "cancun")
+    if not cancun:
+        forks += ("prague", "osaka", "bpo1", "bpo2", "amsterdam", "bogota")
+    config = {name + "Time": 0 for name in forks}
     config.update(chainId=31337, londonBlock=0, terminalTotalDifficulty=0)
     alloc = {sender: {"balance": "0xde0b6b3a7640000"}}
     for address in ("00000961ef480eb55e80d19ad83579a64c007002", "0000bbddc7ce488642fb579f8b00f3a590007251",

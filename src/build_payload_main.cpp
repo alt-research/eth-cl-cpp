@@ -18,7 +18,7 @@ template <usize N> Bytes<N> parse(std::string_view value) {
     return out;
 }
 u64 number(std::string_view arg) {
-    u64 n;
+    u64 n = 0;
     auto r = std::from_chars(arg.begin(), arg.end(), n);
     ensure(r.ec == std::errc{} && r.ptr == arg.end(), "invalid numeric argument");
     return n;

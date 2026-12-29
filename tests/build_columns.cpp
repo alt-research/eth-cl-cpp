@@ -113,7 +113,7 @@ int main(int argc, char **argv) {
     try {
         ensure(argc == 5, "build-columns-test SETUP VECTORS BLOBS THREADS");
         std::string_view arg(argv[4]);
-        unsigned workers;
+        unsigned workers = 0;
         auto [ptr, ec] = std::from_chars(arg.begin(), arg.end(), workers);
         ensure(ec == std::errc{} && ptr == arg.end(), "invalid worker count");
         set_threads(workers);
