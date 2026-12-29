@@ -27,10 +27,12 @@ Replay signed events in receipt order within one Fulu, Gloas, Heze or Izar fork.
 Each line contains
   SLOT OFFSET_MS block|envelope|attestation|payload_vote|slashing SSZ_FILE
   SLOT OFFSET_MS gossip TOPIC SSZ_SNAPPY_FILE
-  SLOT OFFSET_MS observe
+  SLOT OFFSET_MS observe|observe_head
 Gossip requires a full /eth2/.../ssz_snappy topic and one raw Snappy block.
 Use beacon_block, execution_payload, beacon_attestation_<subnet>, beacon_aggregate_and_proof,
-attester_slashing or payload_attestation_message. Ignored messages fail replay.
+attester_slashing, payload_attestation_message, proposer_slashing, bls_to_execution_change,
+sync_committee_<subnet> or sync_committee_contribution_and_proof. Ignored messages fail replay.
+The last four topics only update gossip tracking. They can precede slot 1 at genesis.
 Current-slot attestation gossip counts from the next logged slot only.
 Use a raw envelope event for a missed boundary's earlier anchor.
 Start at slot 1 for Fulu or Izar genesis, or at a trusted epoch boundary
@@ -42,7 +44,8 @@ block with --anchor-block and its post-state with --post-block-state.
 Start the event log at the boundary slot. Reports refer to block post-states.
 Fulu carries execution in the signed block. For Gloas and later checkpoints,
 log the anchor envelope before observing. Only Izar supports --require-columns.
-End every contiguous slot with exactly one observation. Limit 8192 slots.
+End every contiguous slot with one observation. Use observe_head to omit unsigned
+attestation data while tracking head and execution through a long gap. Limit 8192 slots.
 Paths are relative to the working directory or absolute. Use 0x-prefixed roots.
 For delivered envelopes with blobs, --require-columns checks columns 0..63 in
 DIR/0x<lowercase-block-root>.ssz as one uncompressed Beacon API SSZ list.
@@ -192,6 +195,17 @@ struct Event {
     std::string operation, topic;
     fs::path file;
 };
+// These messages are checked against the current head. They do not change
+// block weights or apply operations to a state outside a signed block.
+bool auxiliary(wire::Kind kind) {
+    using wire::Kind;
+    return kind == Kind::SyncMessage || kind == Kind::Contribution || kind == Kind::Change ||
+           kind == Kind::ProposerSlashing;
+}
+bool observation(std::string_view op) {
+    return op == "observe" || op == "observe_head";
+}
+
 // Check the complete sequence and all receipt times before contacting an Engine.
 std::vector<Event> schedule(const fs::path &file, const Spec &s, const Root &genesis, u64 origin,
                             u64 first) {
@@ -207,22 +221,25 @@ std::vector<Event> schedule(const fs::path &file, const Spec &s, const Root &gen
         ensure(bool(row >> slot >> offset >> op), "incomplete event line");
         const auto n = number(slot, "invalid event slot");
         const auto ms = number(offset, "invalid event offset");
-        ensure(n == expected && n >= first && n - first < 8192,
+        const bool genesis_packet = n == 0 && first == 1 && expected == first && op == "gossip";
+        ensure(genesis_packet || (n == expected && n >= first && n - first < 8192),
                "expected contiguous slots starting at the initial replay slot, at most 8192");
         ensure(ms < s.slot_duration_ms, "event offset outside slot");
         ensure(s.fork_at(n / s.slots_per_epoch) == s.fork, "event outside fixed fork");
         const auto time = add(origin, add(multiply(n, s.slot_duration_ms), ms));
         ensure(time >= previous, "event times out of order");
         previous = time;
-        if (op == "observe")
+        if (observation(op))
             expected = add(expected, 1);
         else if (op == "gossip") {
             ensure(bool(row >> topic >> path), "expected gossip topic and Snappy file");
             const auto parsed = wire::Topic::parse(topic);
             using wire::Kind;
+            ensure(!genesis_packet || auxiliary(parsed.kind), "unsupported genesis gossip topic");
             ensure(parsed.kind == Kind::Block || parsed.kind == Kind::Payload ||
                        parsed.kind == Kind::Vote || parsed.kind == Kind::Aggregate ||
-                       parsed.kind == Kind::AttesterSlashing || parsed.kind == Kind::PayloadVote,
+                       parsed.kind == Kind::AttesterSlashing || parsed.kind == Kind::PayloadVote ||
+                       auxiliary(parsed.kind),
                    "unsupported branch gossip topic");
             parsed.validate(s, n / s.slots_per_epoch, genesis);
         } else {
@@ -236,7 +253,7 @@ std::vector<Event> schedule(const fs::path &file, const Spec &s, const Root &gen
         ensure(!(row >> extra), "unexpected event fields");
         events.push_back({n, time, std::move(op), std::move(topic), path});
     }
-    ensure(input.eof() && !input.bad() && !events.empty() && events.back().operation == "observe",
+    ensure(input.eof() && !input.bad() && !events.empty() && observation(events.back().operation),
            "missing terminal observation");
     return events;
 }
@@ -521,9 +538,11 @@ void replay(const Args &a) {
         if (store.slot() != before)
             pending.apply(store);
         const auto &op = event.operation;
-        if (op == "observe") {
+        if (observation(op)) {
             const auto tip = store.head();
-            const auto vote = store.attestation_data();
+            std::optional<AttestationData> vote;
+            if (op == "observe")
+                vote = store.attestation_data();
             const auto confirmed = store.confirm_slot().confirmed;
             update = store.confirmed_execution_update();
             const auto head_slot = store.state(tip.root).slot;
@@ -539,11 +558,14 @@ void replay(const Args &a) {
                                                                : "pending";
             output << "{\"slot\":" << event.slot << ",\"head_slot\":" << head_slot << ",\"head\":\""
                    << hex(tip.root) << "\",\"state\":\"" << hex(post) << "\",\"branch\":\"" << branch
-                   << "\",\"index\":" << vote.index << ",\"source_epoch\":" << vote.source.epoch
-                   << ",\"target_epoch\":" << vote.target.epoch << ",\"target_root\":\""
-                   << hex(vote.target.root) << "\",\"finalized_epoch\":" << store.finalized().epoch
-                   << ",\"execution\":\"" << hex(update.head) << "\",\"safe\":\"" << hex(update.safe)
-                   << "\",\"finalized\":\"" << hex(update.finalized) << "\",\"removed\":" << removed
+                   << "\"";
+            if (vote)
+                output << ",\"index\":" << vote->index << ",\"source_epoch\":" << vote->source.epoch
+                       << ",\"target_epoch\":" << vote->target.epoch << ",\"target_root\":\""
+                       << hex(vote->target.root) << "\"";
+            output << ",\"finalized_epoch\":" << store.finalized().epoch << ",\"execution\":\""
+                   << hex(update.head) << "\",\"safe\":\"" << hex(update.safe) << "\",\"finalized\":\""
+                   << hex(update.finalized) << "\",\"removed\":" << removed
                    << ",\"retained\":" << store.size();
             output << ",\"confirmed\":\"" << hex(confirmed) << "\"";
             if (kzg)
@@ -604,7 +626,15 @@ void replay(const Args &a) {
                        slashing->attestation_2.data.slot <= event.slot,
                    "future slashing evidence");
             store.slash(*slashing);
-        } else
+        } else if (const auto *msg = std::get_if<SyncCommitteeMessage>(&object)) {
+            ensure(same_fork(msg->slot), "sync message outside fixed fork");
+        } else if (const auto *proof = std::get_if<SignedContributionAndProof>(&object)) {
+            ensure(same_fork(proof->message.contribution.slot), "sync contribution outside fixed fork");
+        } else if (const auto *evidence = std::get_if<ProposerSlashing>(&object)) {
+            ensure(same_fork(evidence->signed_header_1.message.slot) &&
+                       same_fork(evidence->signed_header_2.message.slot),
+                   "proposer slashing outside fixed fork");
+        } else if (!std::holds_alternative<SignedBlsToExecutionChange>(object))
             throw Invalid("unsupported branch gossip topic");
     }
     const auto report = std::move(output).str();
