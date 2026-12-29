@@ -518,6 +518,56 @@ def ptc_window(state, current, fork_epoch):
     assert request(path, 405)[1]["Allow"] == "POST"
 
 
+attestation_path = "v1/validator/attestation_data"
+
+
+def attestation_data(slot, state=None):
+    # Only pre-execution minimal fixtures pass state here. Historical checkpoint
+    # reads must never bypass the mandatory optimistic-head rejection.
+    path = f"{attestation_path}?slot={slot}"
+    synced = data("node/syncing")
+    assert synced["el_offline"] and synced["is_optimistic"] == (state is None)
+    assert request("v1/beacon/states/head/root")[0]["execution_optimistic"] == (state is None)
+    for query in ("", "?slot=", "?slot=-1", "?slot=18446744073709551616", f"?slot={slot+1}",
+                  f"?slot={slot-1}", f"?slot={slot}&slot={slot}", "?committee_index=0",
+                  f"?slot={slot}&committee_index=-1", f"?slot={slot}&committee_index=200",
+                  f"?slot={slot}&committee_index=0&committee_index=0", f"?id=0&slot={slot}"):
+        request(attestation_path + query, 400)
+    request(path, 405, method="POST")
+    if state is None:
+        for accept in ("application/json", binary_type):
+            result, _ = request(path, 503, Accept=accept)
+            assert "data" not in result and "optimistic" in result["message"]
+            request(path + "&committee_index=0", 503, method="HEAD", Accept=accept)
+        return
+
+    raw_root = raw_hex(data("beacon/states/head/root")["root"], 32)
+    header = state[64:176]
+    words = [header[:8] + bytes(24), header[8:16] + bytes(24), header[16:48],
+             header[48:80] if any(header[48:80]) else raw_root, header[80:112]] + [bytes(32)] * 3
+    while len(words) > 1:
+        words = [hashlib.sha256(a + b).digest() for a, b in zip(words[::2], words[1::2])]
+    head_root = words[0]
+    epoch = slot // 8
+    boundary = 176 + 32 * ((epoch * 8) % 64)
+    target_root = head_root if slot % 8 == 0 else state[boundary:boundary+32]
+    source = state[6977:7017]
+    for index in range(2):
+        route = f"{attestation_path}?committee_index={index}&slot={slot}"
+        answer = {"data": {"slot": str(slot), "index": str(index), "beacon_block_root": hexstr(head_root),
+                           "source": {"epoch": str(int.from_bytes(source[:8], "little")), "root": hexstr(source[8:])},
+                           "target": {"epoch": str(epoch), "root": hexstr(target_root)}}}
+        assert request(route)[0] == answer
+        if index == 0:
+            assert request(path)[0] == answer
+        encoded = uint64(slot) + uint64(index) + head_root + source + uint64(epoch) + target_root
+        body, headers = request(route, Accept=binary_type)
+        assert body == encoded and headers.get_content_type() == binary_type
+        assert int(request(route, method="HEAD", Accept=binary_type)[1]["Content-Length"]) == 128
+    request(path + "&committee_index=2", 400)
+    request(path, 406, Accept="text/plain")
+
+
 def committee_checks(epoch, votes):
     path = "beacon/states/head/committees"
     first = epoch * 8
@@ -628,6 +678,7 @@ with tempfile.TemporaryDirectory() as tmp:
 with serve("--state-root", genesis_root, start) as port:
     minimal_duties(0, start.read_bytes())
     lookahead("fulu", 0, start.read_bytes())
+    attestation_data(0)
     sync_committees(0, start.read_bytes())
     request(builders_path, 400, method="POST")
     request(ptc_path, 400)
@@ -648,6 +699,7 @@ with serve("--state-root", state_root, "--block", signed, before) as port:
     state = before.read_bytes()
     minimal_duties(4, state)
     lookahead("gloas", 4, state)
+    attestation_data(39)
     sync_committees(4, state)
     builder_checks("gloas", state)
     builder_queues("gloas", state)
@@ -753,6 +805,7 @@ if orb:
     with serve("--state-root", message["state_root"], orb / "state.ssz") as port:
         izar_lookup((orb / "state.ssz").read_bytes())
         registry_checks()
+        attestation_data(int(message["slot"]))
         lookahead("izar", epoch, (orb / "state.ssz").read_bytes(), 32)
         request(sync_path, 400)
         builder_checks("izar", (orb / "state.ssz").read_bytes())
@@ -915,6 +968,10 @@ if args.refs:
                 votes = attesters(0, range(64))
                 registry_checks(64)
                 raw = request("v2/debug/beacon/states/head", Accept=binary_type)[0]
+                if fork in ("phase0", "altair"):
+                    attestation_data(0, raw)
+                elif fork != "bellatrix":
+                    attestation_data(0)
                 if fork in ("phase0", "izar"):
                     request(sync_path, 400)
                     post(sync_duty + "0", ["0"], 400)
@@ -951,6 +1008,7 @@ if args.refs:
                 with serve("--state-root", trusted, fixture_path) as port:
                     raw = request("v2/debug/beacon/states/head", Accept=binary_type)[0]
                     sync_committees(15, raw, distinct=True)
+                    attestation_data(127, raw)
             if fork in builder_roots:
                 statuses = {"success": "active", "already_exited": "exited", "inactive_deposit_epoch": "pending"}
                 for case, root in builder_roots[fork].items():
@@ -973,7 +1031,31 @@ if args.refs:
                     pending_queue(consolidation_route, fork, [
                         {"source_index": str(i), "target_index": str(i+4)} for i in range(4)])
                     assert [r["index"] for r in data("beacon/states/head/validators?status=active_exiting")] == ["2"]
-    print("REST passed on 10 minimal forks, 5 queue, 10 builder and 1 sync rotation fixtures")
+    # Actual slots and blocks include a skipped head, a new epoch, and the
+    # Bellatrix distinction between an empty payload and execution enabled.
+    scenarios = [
+        ("phase0", "slots", "slots_1", 1, False,
+         "0xa0a1162af9e95e7ee8c48cdb981c148338adaebf054c85ac97cf1302282e0249"),
+        ("phase0", "blocks", "empty_block_transition", 1, False,
+         "0xf5c684f8365befb08e55aeda64baa019b662b059d1890d81534a485ff3814a7b"),
+        ("phase0", "blocks", "skipped_slots", 4, False,
+         "0x5f938f5388c723d13d0c16bd94b606d47816f71ae1018d266011b2e1aa735495"),
+        ("phase0", "blocks", "empty_epoch_transition", 8, False,
+         "0xde9e27a6eff32559d33e049ec97417d57afce5a29be79a996787f000de4593ce"),
+        ("altair", "blocks", "empty_block_transition", 1, False,
+         "0x0f75a76675689301cc6ad31dd9566e9bd9999889e28a1fe2189a9669e8bd52c0"),
+        ("bellatrix", "blocks", "is_execution_enabled_false", 1, False,
+         "0x3988cdaaa033cfcae8f352a0eed547e1514406c2d2ab26d21e19a2cda397f6dd"),
+        ("bellatrix", "blocks", "empty_block_transition", 1, True,
+         "0xff7c465b5507b264b79b435b9018cbe37cd39964f4e80ea8966ca73a9409dad8"),
+    ]
+    for fork, group, case, slot, optimistic, root in scenarios:
+        path = args.refs / "vectors/tests/minimal" / fork / "sanity" / group / "pyspec_tests" / case
+        base = [server, "--port", "0", "--config", path / "config.yaml"]
+        with serve("--state-root", root, path / "post.ssz_snappy") as port:
+            raw = request("v2/debug/beacon/states/head", Accept=binary_type)[0]
+            attestation_data(slot, None if optimistic else raw)
+    print("REST passed on 10 minimal forks, 7 attestation, 5 queue, 10 builder and 1 sync rotation fixtures")
     mainnet = (args.refs / "vectors/tests/mainnet/altair/operations/sync_aggregate/pyspec_tests" /
                "random_high_participation_with_duplicates")
     if mainnet.is_dir():

@@ -37,6 +37,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/states/{state_id}/ptc` | Ordered payload timeliness committee seats for a slot, as JSON or SSZ. Available from Gloas. |
 | `v1/beacon/states/{state_id}/committees` | Current or next epoch committees in slot and index order. Each `validators` array preserves committee position. |
 | `v1/beacon/states/{state_id}/randao` | State's RANDAO mix, optionally for a retained `epoch`. |
+| `v1/validator/attestation_data` | Historical JSON or SSZ at the exact checkpoint slot. An execution-optimistic head returns 503. |
 | `v1/validator/duties/proposer/{epoch}`, `v2/validator/duties/proposer/{epoch}` | All proposers for the checkpoint epoch. V1 uses the last block before this epoch. V2 uses the attester duty anchor. |
 | `v1/validator/duties/attester/{epoch}` | POST decimal validator index strings for current or next epoch duties in slot, committee and position order. |
 | `v1/validator/duties/sync/{epoch}` | POST decimal validator index strings for all positions assigned to each participating validator in the current or following sync period. |
@@ -45,7 +46,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/headers`, `v1/beacon/headers/{block_id}` | Verified signed header. Query the collection by `slot` and `parent_root`. |
 | `v2/beacon/blocks/{block_id}`, `v2/debug/beacon/states/{state_id}` | Binary SSZ with `Eth-Consensus-Version`. Requests requiring JSON receive 406. |
 
-Identifiers accept `head`, the exact slot or the matching 32-byte root. The aliases `genesis`, `finalized` and state-only `justified` resolve only when the snapshot establishes the requested identity. Unavailable objects return 404. Invalid identifiers return 400. The service treats a known execution payload or Gloas or later chain as optimistic. A trusted state root alone does not establish local execution validity or data availability. Izar SSZ and its `pq_signature` header field extend the pinned API, which specifies forks through Heze.
+Identifiers accept `head`, the exact slot or the matching 32-byte root. The aliases `genesis`, `finalized` and state-only `justified` resolve only when the snapshot establishes the requested identity. Unavailable objects return 404. Invalid identifiers return 400. The server reports execution optimism when Bellatrix has transitioned to execution payloads and for every Capella or later state. A trusted state root alone does not establish local execution validity or data availability. Izar SSZ and its `pq_signature` header field extend the pinned API, which specifies forks through Heze.
 
 ## Validator records, balances and identities
 
@@ -117,6 +118,17 @@ curl -fsS -H 'Content-Type: application/json' --data '["10","27"]' \
 
 Attester POST requests require `Content-Length` and `application/json`. They accept 1–2,048 indices and at most 65,536 bytes. Duplicate indices return one assignment. Validators without a duty are omitted. Invalid indices and unavailable epochs return 400. The service never signs, updates the checkpoint or publishes data.
 
+### Historical attestation data
+
+The [attestation data endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/validator/attestation_data.yaml) requires `slot` equal to the checkpoint slot. The optional `committee_index` defaults to zero. Unknown, duplicate or invalid parameters and out-of-range committee indices return 400. For a nonoptimistic state, the response uses the checkpoint's latest block root, current justified checkpoint and epoch boundary root. It retains the previous head across skipped slots. Request `application/octet-stream` for the 128-byte SSZ `AttestationData` container.
+
+```sh
+# Offline example for a pre-merge checkpoint at slot 8
+curl -fsS 'http://127.0.0.1:5052/eth/v1/validator/attestation_data?slot=8&committee_index=0'
+```
+
+The pinned API requires 503 on optimistic heads. This checkpoint server has no connected execution engine, so that includes post-merge Bellatrix and every later fork, including Orb. A supplied signed block does not establish execution validity. The server does not infer a Gloas payload availability vote from a bid. Inconsistent checkpoint head or target information also returns 503. This endpoint is for historical testing only. The node always reports its execution engine offline and does not follow fork choice or monitor head changes.
+
 ### Payload timeliness committees
 
 The [state PTC endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/ptc.yaml) defaults to the checkpoint slot. Use `slot` to select an assignment from the previous epoch through the state's `MIN_SEED_LOOKAHEAD` horizon. Requests before Gloas or across the Izar change in committee size return 400. JSON preserves all seats, including repeated indices. For SSZ request `application/octet-stream` to receive the little-endian uint64 slot followed by the ordered validator indices.
@@ -133,7 +145,7 @@ curl -fsS -H 'Content-Type: application/json' --data '["10","27"]' \
 
 Run `python3 -B tests/rest.py build CAPTURE` with the same Fulu-to-Gloas fixture as `tests/network.py`. The test verifies independently computed block-header roots, signed data, exact SSZ, validator fields, bulk filters, streamed JSON and SSZ balances and identities, RANDAO, startup rejection of wrong roots or signatures and parallel requests.
 
-Append an optional public [Orb snapshot](ORB-VALIDATOR.md) directory to check both duty roots, all proposers, every ordered committee, sampled duties and every attester's position against the public captures. Add `--refs DIR` to test the ten minimal `slots_1` genesis checkpoints from Phase 0 through Izar plus five nonempty pending queues, ten Gloas and Izar builder fixtures including nonempty payments and withdrawals, and an Altair checkpoint with distinct current and next sync committees. With mainnet vectors installed, the same command checks duplicate positions on the 512-seat Altair `random_high_participation_with_duplicates` fixture. This directory must contain the pinned `consensus-specs` checkout and the extracted `vectors/tests` tree.
+Append an optional public [Orb snapshot](ORB-VALIDATOR.md) directory to check both duty roots, all proposers, every ordered committee, sampled duties and every attester's position against the public captures. Add `--refs DIR` to test the ten minimal `slots_1` genesis checkpoints from Phase 0 through Izar plus seven attestation fixtures spanning skipped slots, epoch boundaries and the Bellatrix execution transition, five nonempty pending queues, ten Gloas and Izar builder fixtures including nonempty payments and withdrawals, and an Altair checkpoint with distinct current and next sync committees. With mainnet vectors installed, the same command checks duplicate positions on the 512-seat Altair `random_high_participation_with_duplicates` fixture. This directory must contain the pinned `consensus-specs` checkout and the extracted `vectors/tests` tree.
 
 ```sh
 python3 -B tests/rest.py build CAPTURE build/public-orb --refs ../eth-cl-refs

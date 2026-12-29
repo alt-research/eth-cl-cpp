@@ -267,7 +267,8 @@ struct Snapshot {
     BeaconBlockHeader header;
     u64 slot, genesis_time;
     Checkpoint finalized, justified;
-    bool optimistic;
+    bool optimistic = false;
+    std::optional<Checkpoint> attestation_target;
     Json genesis, fork, finality, header_data;
     struct Assignments {
         // One reverse lookup per validator. Zero denotes no assignment this epoch.
@@ -301,7 +302,6 @@ struct Snapshot {
         genesis_time = state.genesis_time;
         finalized = state.finalized_checkpoint;
         justified = state.current_justified_checkpoint;
-        optimistic = spec.has(Fork::Gloas) || state.latest_execution_payload_header.block_hash != Root{};
         genesis = {{"genesis_time", to_string(genesis_time)},
                    {"genesis_validators_root", hex(state.genesis_validators_root)},
                    {"genesis_fork_version", hex(spec.version(Fork::Phase0))}};
@@ -341,6 +341,16 @@ struct Snapshot {
         Shared cache;
         Step step(spec, state, cache);
         const auto epoch = step.current_epoch(), start = step.start_of(epoch);
+        // A trusted consensus checkpoint alone cannot establish execution validity.
+        // The transition handles Bellatrix's pre-merge states and all later forks.
+        optimistic = spec.has(Fork::Bellatrix) && step.is_merge_complete();
+        if (!optimistic && justified.epoch <= epoch) {
+            const bool consistent = header.slot == slot ? header.state_root == state_root
+                                                        : step.block_root_at(slot - 1) == block_root;
+            const auto target = slot == start ? block_root : step.block_root(epoch);
+            if (consistent && target != Root{} && (header.slot > start || target == block_root))
+                attestation_target = Checkpoint{epoch, target};
+        }
         // The underflow case in the Beacon API uses the block root, while
         // the internal shuffle cache uses the genesis validators root.
         auto before = [&](u64 epoch) {
@@ -531,6 +541,55 @@ struct Snapshot {
                             {"slot", to_string(first + group / committees_per_slot)}});
         }
         return duties(epoch == slot / spec.slots_per_epoch ? attester_anchor : proposer_anchor, rows);
+    }
+    Response attestation_data(const Request &req) const {
+        auto query = req.query;
+        std::optional<u64> selected, committee;
+        ensure(!query.ends_with('&'), "empty attestation filter");
+        while (!query.empty()) {
+            auto part = split(query, "&");
+            auto key = split(part, "=");
+            if (key == "slot" && !selected)
+                selected = decimal(part);
+            else if (key == "committee_index" && !committee)
+                committee = decimal(part);
+            else
+                throw Invalid("unknown or duplicate attestation filter");
+        }
+        ensure(selected && *selected == slot, "only the checkpoint slot is available");
+        const auto per_slot = current_assignments.committees_per_slot;
+        const auto requested = committee.value_or(0);
+        ensure(requested < per_slot, "committee outside assigned range");
+        const auto first = (slot % spec.slots_per_epoch) * per_slot;
+        const auto &starts = current_assignments.committee_starts;
+        const bool shared = spec.has(Fork::Electra);
+        ensure(shared ? starts[first] != starts[first + per_slot]
+                      : starts[first + requested] != starts[first + requested + 1],
+               "empty attestation committee");
+        // The Beacon API forbids serving either encoding for an optimistic head.
+        // In particular the server cannot infer a Gloas payload vote from a bid.
+        if (optimistic)
+            return Response::error(503, "Execution-optimistic checkpoint");
+        if (!attestation_target)
+            return Response::error(503, "Checkpoint lacks a consistent head or target");
+        const AttestationData data{slot, shared ? 0 : requested, block_root, justified,
+                                   *attestation_target};
+        const auto json = req.quality("application/json");
+        if (req.quality("application/octet-stream") > json) {
+            const auto bytes = encode(spec, data);
+            Response result;
+            result.octet_stream = true;
+            result.body.assign(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+            return result;
+        }
+        if (!json)
+            return Response::error(406, "Request application/json or application/octet-stream");
+        return Response::json({{"data",
+                                {{"slot", to_string(data.slot)},
+                                 {"index", to_string(data.index)},
+                                 {"beacon_block_root", hex(data.beacon_block_root)},
+                                 {"source", checkpoint(data.source)},
+                                 {"target", checkpoint(data.target)}}}});
     }
     void load_block(BeaconState &state, const fs::path &block_path) {
         ensure(header.slot == slot && slot != 0,
@@ -958,6 +1017,8 @@ struct Snapshot {
     }
     Response get(const Request &req, std::optional<string_view> body = {}) const {
         auto path = req.path, query = req.query;
+        if (path == "/eth/v1/validator/attestation_data")
+            return attestation_data(req);
         if (path == "/eth/v1/node/health") {
             u64 status = 206; // Offline EL and no live chain tracking.
             if (!query.empty()) {
