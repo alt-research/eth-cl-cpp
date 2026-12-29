@@ -26,7 +26,7 @@ Build writes a new unsigned BeaconBlock SSZ file. No signing or publishing.
 using Singles = Seq<SingleAttestation, Shape::Unlimited>;
 
 u64 decimal(std::string_view arg) {
-    u64 n;
+    u64 n = 0;
     auto [end, ec] = std::from_chars(arg.data(), arg.data() + arg.size(), n);
     ensure(ec == std::errc{} && end == arg.data() + arg.size() && std::to_string(n) == arg,
            "invalid proposal slot");
