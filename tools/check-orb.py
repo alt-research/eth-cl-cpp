@@ -26,7 +26,7 @@ CPUS = os.cpu_count() or 1
 BLOB_SUITES = ("build_blob", "get_blobs", "availability_engine")
 DRIVERS = {"head_engine": "range_engine", "resume_engine": "range_engine",
            "column_subset": "build_columns"}
-NATIVE = {"archive_req": "archive-req-test", "range_sync": "range-sync-test",
+NATIVE = {"backfill": "backfill-test", "archive_req": "archive-req-test", "range_sync": "range-sync-test",
           "light_req": "light-req-test"}
 
 
@@ -56,6 +56,8 @@ def suites(args):
         ("orbit_pending", engine),
         ("range_sync", [args.devnet, args.cache]),
         ("archive_req", [args.devnet, args.cache]),
+        ("backfill", [args.devnet, args.cache]),
+        ("backfill_cli", [args.build, args.devnet, args.cache]),
         ("izar_pool", [args.build / "izar-pool-test", "--cache", args.cache]),
         ("izar_envelope", [args.build / "izar-envelope-test", args.build / "izar-envelope",
                            "--cache", args.cache]),
@@ -142,6 +144,8 @@ def suites(args):
             bins = [args.build / NATIVE[name]]
         elif name == "deposit_check":
             bins = [beacon, argv[0]]
+        elif name == "backfill_cli":
+            bins = [beacon, args.build / "backfill"]
         elif name in ("range_light", "orb_missed_anchor"):
             bins = [beacon, args.build / "range-sync"]
             if name == "range_light":

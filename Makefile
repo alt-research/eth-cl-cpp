@@ -195,7 +195,7 @@ include tools/range_sync.mk
 
 .PHONY: orb-tests
 orb-tests: $(addprefix $(BUILD)/,beacon beacon-rest light orb-validator inclusion ptc-prepare \
-  archive-req-test range-sync-test izar-pool-test range-sync ptc-pool-test izar-proposal-test \
+  archive-req-test backfill backfill-test range-sync-test izar-pool-test range-sync ptc-pool-test izar-proposal-test \
   izar-proposal self-build-test izar-envelope-test izar-envelope build-payload build-blob-test \
   build-columns-test recover-columns-test column-subset-test light-req-test get-blobs-test \
   column-responder-test column-sync deposit-check availability-test availability-engine-test)
