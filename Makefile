@@ -166,3 +166,4 @@ orb-tests: $(addprefix $(BUILD)/,beacon beacon-rest orb-validator inclusion ptc-
 
 include tools/range_cli.mk
 include tools/ptc_pool.mk
+include tools/build_payload.mk

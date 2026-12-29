@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/node.hpp"
+#include "cl/build_payload.hpp"
 #include "cl/beacon_http.hpp"
 #include "cl/execution.hpp"
 #include <curl/curl.h>
@@ -124,6 +125,15 @@ std::string big_quantity(Root value) {
     auto first = bytes.find_first_not_of('0', 2);
     return first == bytes.npos ? "0x0" : "0x" + bytes.substr(first);
 }
+Json withdrawals_json(const Seq<Withdrawal, Shape::Withdrawals> &withdrawals) {
+    auto out = Json::array();
+    for (auto &w : withdrawals)
+        out.push_back({{"index", quantity(w.index)},
+                       {"validatorIndex", quantity(w.validator_index)},
+                       {"address", hex(w.address)},
+                       {"amount", quantity(w.amount)}});
+    return out;
+}
 Json payload_json(const Spec &s, const ExecutionPayload &p) {
     Json data{
         {"parentHash", hex(p.parent_hash)},        {"feeRecipient", hex(p.fee_recipient)},
@@ -135,14 +145,8 @@ Json payload_json(const Spec &s, const ExecutionPayload &p) {
         {"blockHash", hex(p.block_hash)},          {"transactions", Json::array()}};
     for (const auto &tx : p.transactions)
         data["transactions"].push_back(hex(tx.items()));
-    if (s.has(Fork::Capella)) {
-        auto &out = data["withdrawals"] = Json::array();
-        for (auto &w : p.withdrawals)
-            out.push_back({{"index", quantity(w.index)},
-                           {"validatorIndex", quantity(w.validator_index)},
-                           {"address", hex(w.address)},
-                           {"amount", quantity(w.amount)}});
-    }
+    if (s.has(Fork::Capella))
+        data["withdrawals"] = withdrawals_json(p.withdrawals);
     if (s.has(Fork::Deneb)) {
         data["blobGasUsed"] = quantity(p.blob_gas_used);
         data["excessBlobGas"] = quantity(p.excess_blob_gas);
@@ -196,12 +200,13 @@ struct Engine {
     bool supports(const std::string &method) const {
         return std::find(methods.begin(), methods.end(), method) != methods.end();
     }
-    Json call(const std::string &method, Json params) {
+    Json call(const std::string &method, Json params, long timeout_ms = 45000) {
         ++id;
         auto body =
             Json{{"id", id}, {"jsonrpc", "2.0"}, {"method", method}, {"params", std::move(params)}}
                 .dump();
-        auto reply = Json::parse(http.request(url, false, body, authorization(secret)));
+        auto reply =
+            Json::parse(http.request(url, false, body, authorization(secret), false, timeout_ms));
         ensure(reply.at("jsonrpc") == "2.0" && reply.at("id").is_number_unsigned() &&
                    reply.at("id") == id,
                "unexpected Engine API response");
@@ -214,7 +219,8 @@ struct Engine {
         }
         return std::move(reply.at("result"));
     }
-    explicit Engine(const Options &opts) : url(opts.engine), bogota_time(opts.bogota_time) {
+    explicit Engine(const Options &opts, bool build = false)
+        : url(opts.engine), bogota_time(opts.bogota_time) {
         auto input = text(opts.secret);
         while (!input.empty() && std::isspace(static_cast<unsigned char>(input.back())))
             input.pop_back();
@@ -223,9 +229,11 @@ struct Engine {
         Json ours = Json::array();
         for (int version = 1; version <= 6; ++version)
             ours.push_back("engine_newPayloadV" + std::to_string(version));
-        if (opts.update_forkchoice)
+        if (opts.update_forkchoice || build)
             for (int version = 1; version <= 5; ++version)
                 ours.push_back("engine_forkchoiceUpdatedV" + std::to_string(version));
+        if (build)
+            ours.push_back("engine_getPayloadV6");
         const auto their = call("engine_exchangeCapabilities", Json::array({ours}));
         ensure(their.is_array(), "expected Engine API capabilities array");
         for (const auto &item : their) {
@@ -235,6 +243,43 @@ struct Engine {
     }
 };
 } // namespace
+build_detail::Session build_detail::start(const Options &opts, const Spec &s, const PayloadBuild &a) {
+    auto client = std::make_shared<Engine>(opts, true);
+    for (auto name : {"engine_forkchoiceUpdatedV5", "engine_getPayloadV6", "engine_newPayloadV6"})
+        ensure(client->supports(name), "missing Bogota payload construction capability");
+    Json choice{{"headBlockHash", hex(a.head)},
+                {"safeBlockHash", hex(a.safe)},
+                {"finalizedBlockHash", hex(a.finalized)}};
+    auto listed = Json::array();
+    for (auto &tx : a.inclusion_list)
+        listed.push_back(hex(tx));
+    Json attrs{{"timestamp", quantity(a.timestamp)},
+               {"prevRandao", hex(a.prev_randao)},
+               {"suggestedFeeRecipient", hex(a.fee_recipient)},
+               {"withdrawals", withdrawals_json(a.withdrawals)},
+               {"parentBeaconBlockRoot", hex(a.parent_beacon_root)},
+               {"slotNumber", quantity(a.slot)},
+               {"targetGasLimit", quantity(a.target_gas_limit)},
+               {"inclusionListTransactions", listed}};
+    auto response = client->call("engine_forkchoiceUpdatedV5",
+                                 Json::array({std::move(choice), std::move(attrs), nullptr}), 8000);
+    const auto &status = response.at("payloadStatus");
+    ensure(status.at("status") == "VALID" && valid_hash(status, a.head) &&
+               status.at("inclusionListSatisfied") == true,
+           "invalid payload build fork choice");
+    auto &id = response.at("payloadId").get_ref<const std::string &>();
+    ensure(id.size() == 18 && id.starts_with("0x") && unhex(id).size() == 8, "invalid payload ID");
+    auto built = client->call("engine_getPayloadV6", Json::array({id}), 1000);
+    return {std::move(built), [client, s, listed = std::move(listed)](const NewPayloadRequest &req) {
+                auto params = request_params(s, req);
+                params.push_back(listed);
+                auto reply = client->call("engine_newPayloadV6", std::move(params), 6000);
+                ensure(reply.at("status") == "VALID" &&
+                           valid_hash(reply, req.execution_payload.block_hash) &&
+                           reply.at("inclusionListSatisfied") == true,
+                       "built payload rejected by execution engine");
+            }};
+}
 Buffer beacon_query(const std::string &url, bool binary, const std::string &body, long timeout_ms) {
     thread_local Http client;
     return client.request(url, binary, body, {}, false, timeout_ms);
