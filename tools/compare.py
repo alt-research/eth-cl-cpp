@@ -26,6 +26,8 @@ def run():
     p.add_argument("blocks", nargs="+")
     p.add_argument("--threads", type=int, default=12)
     p.add_argument("--runs", type=int, default=3)
+    p.add_argument("--reference-label", choices=("rattle", "previous_cpp"), default="rattle",
+                   help="Identify the reference executable in the timing records.")
     p.add_argument("--payload-dir")
     p.add_argument("--hegota-devnet-0", action="store_true",
                    help="Use the C++ legacy schema and a matching patched Rattle binary.")
@@ -33,7 +35,7 @@ def run():
     args = p.parse_args()
     if args.runs < 1:
         p.error("need a positive number of runs")
-    names = ["cpp", "rattle"]
+    names = ["cpp", args.reference_label]
     binaries = dict(zip(names, [args.client, args.reference]))
     samples = {name: [] for name in names}
     expected = digest(args.expected) if args.expected else None
@@ -49,7 +51,7 @@ def run():
                 out = pathlib.Path(tmp) / (n + ".ssz")
                 cmd = [binaries[n], "blocks", "--config", args.config, "--threads", str(args.threads),
                        "--out", str(out)]
-                if args.hegota_devnet_0 and n == "cpp":
+                if args.hegota_devnet_0 and n in ("cpp", "previous_cpp"):
                     cmd.append("--hegota-devnet-0")
                 if args.payload_dir:
                     cmd += ["--payload-dir", args.payload_dir]
@@ -65,7 +67,7 @@ def run():
                 samples[n].append(elapsed)
                 print(json.dumps({"run": i+1, "client": n, "seconds": elapsed, "post": actual}), flush=True)
     result = {name: statistics.median(values) for name, values in samples.items()}
-    print(json.dumps({"median_seconds": result, "speedup": result["rattle"]/result["cpp"]}))
+    print(json.dumps({"median_seconds": result, "speedup": result[args.reference_label]/result["cpp"]}))
 
 if __name__ == "__main__":
     run()

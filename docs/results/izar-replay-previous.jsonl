@@ -1,0 +1,18 @@
+{"platform": "macOS-27.2.1-arm64-arm-64bit", "threads": 6, "config": "a96e822be5a771d7141a6998a7c622cfdfeb6574c208f5d94a343c99f2c10641", "hegota_devnet_0": false, "envelopes": true, "expected": "d61035ebcd2e680825d88af9786d353a1d3286b5b44e468917d510749590739e", "binaries": {"cpp": "ea01df96661d6b8d893739fc6c8199ca8f184964ee1d7fa5e9d53ef8e8a68f30", "previous_cpp": "ac08f62eea5e8a6211b035d8473be56b4b1a56a5576537f422ae06ebcc13d924"}, "blocks": 177, "first": "1.ssz", "last": "192.ssz", "start": "40bec00c22f7df5c2276b15beace254bc6b29c0b2367ddeeb410a8760d555d39"}
+{"run": 1, "client": "cpp", "seconds": 1.190804333, "post": "d61035ebcd2e680825d88af9786d353a1d3286b5b44e468917d510749590739e"}
+{"run": 1, "client": "previous_cpp", "seconds": 1.1784970419999998, "post": "d61035ebcd2e680825d88af9786d353a1d3286b5b44e468917d510749590739e"}
+{"run": 2, "client": "previous_cpp", "seconds": 1.220494375, "post": "d61035ebcd2e680825d88af9786d353a1d3286b5b44e468917d510749590739e"}
+{"run": 2, "client": "cpp", "seconds": 1.1517422920000002, "post": "d61035ebcd2e680825d88af9786d353a1d3286b5b44e468917d510749590739e"}
+{"run": 3, "client": "cpp", "seconds": 1.1346469159999995, "post": "d61035ebcd2e680825d88af9786d353a1d3286b5b44e468917d510749590739e"}
+{"run": 3, "client": "previous_cpp", "seconds": 1.262880708, "post": "d61035ebcd2e680825d88af9786d353a1d3286b5b44e468917d510749590739e"}
+{"run": 4, "client": "previous_cpp", "seconds": 1.1467897500000008, "post": "d61035ebcd2e680825d88af9786d353a1d3286b5b44e468917d510749590739e"}
+{"run": 4, "client": "cpp", "seconds": 1.1488331659999993, "post": "d61035ebcd2e680825d88af9786d353a1d3286b5b44e468917d510749590739e"}
+{"run": 5, "client": "cpp", "seconds": 1.1062265, "post": "d61035ebcd2e680825d88af9786d353a1d3286b5b44e468917d510749590739e"}
+{"run": 5, "client": "previous_cpp", "seconds": 1.218596999999999, "post": "d61035ebcd2e680825d88af9786d353a1d3286b5b44e468917d510749590739e"}
+{"run": 6, "client": "previous_cpp", "seconds": 1.1774968339999994, "post": "d61035ebcd2e680825d88af9786d353a1d3286b5b44e468917d510749590739e"}
+{"run": 6, "client": "cpp", "seconds": 1.1447784169999995, "post": "d61035ebcd2e680825d88af9786d353a1d3286b5b44e468917d510749590739e"}
+{"run": 7, "client": "cpp", "seconds": 1.179069375000001, "post": "d61035ebcd2e680825d88af9786d353a1d3286b5b44e468917d510749590739e"}
+{"run": 7, "client": "previous_cpp", "seconds": 1.1979035000000007, "post": "d61035ebcd2e680825d88af9786d353a1d3286b5b44e468917d510749590739e"}
+{"run": 8, "client": "previous_cpp", "seconds": 1.161897458000002, "post": "d61035ebcd2e680825d88af9786d353a1d3286b5b44e468917d510749590739e"}
+{"run": 8, "client": "cpp", "seconds": 1.176432124999998, "post": "d61035ebcd2e680825d88af9786d353a1d3286b5b44e468917d510749590739e"}
+{"median_seconds": {"cpp": 1.1502877289999998, "previous_cpp": 1.1882002710000004}, "speedup": 1.0329591814675445}

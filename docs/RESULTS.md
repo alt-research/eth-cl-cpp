@@ -1,6 +1,6 @@
 # Verification and timings
 
-The replay measurements below were taken on December 29, 2026. They cover state transition and signed block replay from an existing checkpoint. The separate framing and HTTP tests describe their input and timing boundaries. No timing here measures public peer sync, disk database compaction, validator production or a live execution client.
+The measurements below were taken on December 29 and 30, 2026. They cover state transition and signed block replay from an existing checkpoint. The separate framing and HTTP tests describe their input and timing boundaries. No timing here measures public peer sync, disk database compaction, validator production or a live execution client.
 
 ## Light client HTTP timing
 
@@ -45,6 +45,25 @@ Each pass reads 177 blocks and 176 envelopes in 24 batches spanning Orb slots 1 
 ```sh
 make -j4 build/reqresp-bench
 build/reqresp-bench ../eth-cl-refs/orb-devnet-1 20
+```
+
+## Batching SSZ hashes for Izar signatures
+
+The [SSZ implementation](../src/hash.cpp) processes all pairs at one level of the 71-chunk tree for a 2,264-byte signature together. It uses the same hashtree library as validator pages. It pads the final chunk with zero bytes and uses the zero subtree for each missing sibling. The wire encoding and signature verification are unchanged.
+
+The [paired decoder comparison](../tools/compare-reqresp.py) uses the retained path above in both builds. Each row compares revision `061293e` with the batched implementation on the same Orb responses. It excludes a warm-up pair and alternates the first binary. Each process also performs one untimed warm-up. The timer covers in-memory decode, response checks and SSZ recovery.
+
+| Host | Earlier median | Batched median | Throughput ratio | Pairs faster |
+| --- | ---: | ---: | ---: | ---: |
+| [M3 Pro, Apple Clang 21](results/izar-ssz-arm64.jsonl) | 223.95 ms | 160.92 ms | 1.39× | 8 of 8 |
+| [Xeon VM, GCC 13.3](results/izar-ssz-x86_64.jsonl) | 1,745.16 ms | 670.00 ms | 2.60× | 8 of 8 |
+
+Use a separate release build at `061293e` for `BEFORE`. Each run checks the input fingerprint and all recovered bytes. Block roots account for the improvement. Across both hosts the median envelope time changed by less than 0.1 ms.
+
+```sh
+make -j4 build/reqresp-bench
+tools/compare-reqresp.py "$BEFORE/build/reqresp-bench" build/reqresp-bench \
+  ../eth-cl-refs/orb-devnet-1 --pairs 8
 ```
 
 ## Checking column proofs
@@ -110,6 +129,19 @@ Run `python3 -B tests/envelope_bench.py build/beacon --cache build/peer-siblings
 ## Replay timing
 
 Each pair starts two new processes in alternating order. Both clients use the same thread count, config, starting state and ordered signed blocks. The timer includes input, initial cache construction, signature and state-root checks, serialization and writing a post-state. It excludes hashing that output for comparison. The harness rejects any post-state digest mismatch. Relative throughput is reference time divided by C++ time for the same number of blocks.
+
+### Signed Orb replay with batched SSZ hashing
+
+On December 30 the M3 Pro replayed 177 signed Izar blocks and 176 envelopes from genesis through slot 192, with six threads per client. All 32 timed processes matched the [reference state](ORBIT.md) with SHA-256 `d61035ebcd2e680825d88af9786d353a1d3286b5b44e468917d510749590739e`. Each comparison excluded one warm-up pair and timed eight alternating pairs.
+
+| Reference | C++ median | Reference median | Throughput ratio | Pairs faster for C++ |
+| --- | ---: | ---: | ---: | ---: |
+| [Earlier C++ at 061293e](results/izar-replay-previous.jsonl) | 1.150 s | 1.188 s | 1.03× | 5 of 8 |
+| [eth-cl-rattle at 32df904](results/izar-replay-rattle.jsonl) | 0.757 s | 1.490 s | 1.97× | 8 of 8 |
+
+The two rows were separate runs on a shared machine. The same C++ binary took substantially different times between runs. Compare only within a row. The earlier C++ comparison showed a small, inconsistent change in full replay time. The larger gains in the decoder test apply to that part of processing. The Rattle comparison covers this Orb prefix with execution disabled.
+
+To reproduce, use the [comparison command](#repeat-a-comparison) with `--threads 6 --runs 8`, the Orb config and genesis, `--payload-dir` pointing to the envelopes, and `--expected` pointing to the saved slot-192 state. Supply the [177 occupied slots](../tests/orbit.py) in numerical order. Add `--reference-label previous_cpp` when using the earlier C++ binary as the reference.
 
 ### Signed mainnet replay after the cache change
 
