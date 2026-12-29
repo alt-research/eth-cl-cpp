@@ -20,6 +20,7 @@ FILES = {
     "parent": "v2/debug/beacon/states/7813",
     "block": "v2/beacon/blocks/7814",
     "envelope": "v1/beacon/execution_payload_envelopes/7814",
+    "child": "v2/beacon/blocks/7815",  # Also enables the offline deposit check.
     "blobs": "v1/beacon/blobs/7814",
     "columns": PATH,
     "first": PATH + "?indices=" + ",".join(map(str, range(64, 96))),
