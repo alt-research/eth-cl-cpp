@@ -73,9 +73,11 @@ build/beacon-rest --config config.yaml --state-root "$TRUSTED_STATE_ROOT" --port
 
 The [read-only Beacon API](docs/REST.md) serves one immutable checkpoint on IPv4 loopback, including attester and proposer duties for that epoch. Pass `--block signed-block.ssz` for the matching signed header and block. Other local users can read the snapshot. Restart the server to load a new state.
 
+See the [archive guide](docs/ARCHIVE.md) to retain verified blocks and envelopes with `--archive-dir`. The [responder](docs/ARCHIVE-REQ.md) and [range sync client](docs/RANGE-SYNC.md) exercise the protocol locally.
+
 ## Replay Orbit with eth-cpp
 
-The [orb-devnet-1 test](docs/ORBIT.md) checks a captured finalized prefix through beacon slot 192. Build [eth-cpp with Orbit support](https://github.com/jiayaoqijia/eth-cpp/tree/442fe2544b7eeb82bfc03a1a47f07df913a71bf5) and use Python 3.9 or later and curl.
+The [orb-devnet-1 test](docs/ORBIT.md) checks a captured finalized prefix through beacon slot 192. A [second replay](docs/ORBIT.md#paired-replay-across-the-validator-deposit) checks slots 7,777–7,936 against a peer-synced eth-cpp snapshot. Build [eth-cpp with Orbit support](https://github.com/jiayaoqijia/eth-cpp/tree/442fe2544b7eeb82bfc03a1a47f07df913a71bf5) and use Python 3.9 or later and curl.
 
 ```sh
 python3 tests/orbit_engine.py build/beacon ../eth-c++/build/eth-cpp --jobs 6
@@ -96,11 +98,9 @@ build/orb-validator audit build/public-orb/config.yaml
 build/orb-validator probe build/public-orb/config.yaml
 ```
 
-See the [archive guide](docs/ARCHIVE.md) to retain verified blocks and envelopes with `--archive-dir`.
-
 The [attester guide](docs/ORB-VALIDATOR.md) covers read-only checks, repeatable fixture tests, prerequisites for the separate signing process and limitations. The snapshot command needs a new directory. The probe checks a future slot and can miss a block if the public node falls behind.
 
-Use the [parallel offline checks](docs/ORB-TESTS.md) for repeated testing with saved public inputs and a local eth-cpp. The `inclusion` command checks a signed Izar vote against a parent state and branch tip.
+Use the [parallel offline checks](docs/ORB-TESTS.md) for repeated testing with saved public inputs and a local eth-cpp. The [inclusion check](docs/ORB-VALIDATOR.md#verify-inclusion-without-a-key) verifies an Izar vote against a public key, parent state and branch tip. Offline tests also cover [PTC voting](docs/PTC.md) and [proposer attestation selection](docs/IZAR-POOL.md).
 
 ## Verify light-client updates
 

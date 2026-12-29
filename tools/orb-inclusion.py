@@ -1,0 +1,145 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""Collect public evidence of a same-slot Orb vote, then verify it with the C++ client."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+BASE = "https://beacon.orb-devnet-1.ethpandaops.io/eth/"
+CONFIG_SHA = "a96e822be5a771d7141a6998a7c622cfdfeb6574c208f5d94a343c99f2c10641"
+GENESIS = "0x18a05bd2075f7881c4a5562f741cb19c62ce919bad61efc48e7976fed24402e3"
+
+
+def require(condition, detail):
+    if not condition:
+        raise ValueError(detail)
+
+
+def get(route, binary=False, missed=False):
+    mime = "octet-stream" if binary else "json"
+    limit = 64 << 20 if binary else 1 << 20
+    raw = subprocess.check_output([
+        "curl", "-q", "-sS", "--max-time", "45", "--max-filesize", str(limit),
+        "-H", "Accept: application/" + mime, "-w", "%{http_code}", BASE + route,
+    ], timeout=50)
+    if raw[-3:] == b"404" and missed:
+        return None
+    require(raw[-3:] == b"200" and len(raw) > 3, f"{route} returned {raw[-3:]!r}")
+    return raw[:-3]
+
+
+def root(value):
+    require(re.fullmatch("0x[0-9a-f]{64}", value), "invalid root")
+    return bytes.fromhex(value[2:])
+
+
+def uint(value):
+    require(re.fullmatch("0|[1-9][0-9]{0,19}", value) and int(value) < 2**64,
+            "invalid header integer")
+    return int(value).to_bytes(32, "little")
+
+
+def check_header(response, slot, finalized):
+    data = response["data"]
+    require(response["execution_optimistic"] is False and data["canonical"] is True,
+            "optimistic or noncanonical branch")
+    require(not finalized or response["finalized"] is True, "endpoint has not finalized this slot")
+    msg = data["header"]["message"]
+    require(msg["slot"] == str(slot), "header slot mismatch")
+    chunks = [uint(msg["slot"]), uint(msg["proposer_index"]), root(msg["parent_root"]),
+              root(msg["state_root"]), root(msg["body_root"])] + [bytes(32)] * 3
+    while len(chunks) > 1:
+        chunks = [sha256(a + b).digest() for a, b in zip(chunks[::2], chunks[1::2])]
+    require(chunks[0] == root(data["root"]), "header root mismatch")
+    return data["root"], msg["state_root"]
+
+
+def capture(args, folder):
+    config = args.config.read_bytes()
+    require(sha256(config).hexdigest() == CONFIG_SHA, "wrong Orb config")
+    (folder / "config.yaml").write_bytes(config)
+
+    def header(slot, name):
+        response = json.loads(get(f"v1/beacon/headers/{slot}"))
+        checked = check_header(response, slot, args.finalized)
+        (folder / name).write_text(json.dumps(response, indent=2) + "\n")
+        return checked
+
+    vote_head, state_root = header(args.slot, "vote.json")
+
+    def ssz(route, name, missed=False):
+        if args.from_capture is None:
+            return get(route, binary=True, missed=missed)
+        file = args.from_capture / name
+        if missed and not file.exists():
+            return None
+        require(file.is_file() and 0 < file.stat().st_size <= 64 << 20, f"bad saved SSZ {name}")
+        return file.read_bytes()
+
+    def block(slot):
+        raw = ssz(f"v2/beacon/blocks/{slot}", f"{slot}.ssz", missed=True)
+        if raw is not None:
+            (folder / f"{slot}.ssz").write_bytes(raw)
+            return slot
+
+    with ThreadPoolExecutor(4) as pool:
+        state = pool.submit(ssz, f"v2/debug/beacon/states/{args.slot}", "state.ssz")
+        slots = [s for s in pool.map(block, range(args.slot + 1, args.through + 1)) if s]
+        require(slots, "no child block available")
+        tip, _ = header(slots[-1], "tip.json")
+        (folder / "state.ssz").write_bytes(state.result())
+    # If a provider hid an intermediate block, parent linkage fails in C++.
+    argv = ["config.yaml", "state.ssz", state_root, str(args.index), str(args.slot),
+            *[f"{s}.ssz" for s in slots], "--vote-head", vote_head, "--tip", tip,
+            "--pubkey", args.pubkey, "--genesis-root", GENESIS]
+    result = subprocess.run([args.binary.resolve(), *argv], cwd=folder, capture_output=True,
+                            text=True, timeout=120)
+    require(result.returncode == 0, result.stderr.strip() or "inclusion verification failed")
+    (folder / "args.json").write_text(json.dumps(argv, indent=2) + "\n")
+    (folder / "verified.txt").write_text(result.stdout)
+    return result.stdout
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    parser.add_argument("--binary", type=Path, default=Path("build/inclusion"))
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--index", type=int, required=True)
+    parser.add_argument("--pubkey", required=True, help="40-byte public Izar validator key")
+    parser.add_argument("--slot", type=int, required=True, help="slot of the signed vote")
+    parser.add_argument("--through", type=int, required=True, help="last child slot to request")
+    parser.add_argument("--out", required=True, type=Path, help="new evidence directory")
+    parser.add_argument("--from-capture", type=Path,
+                        help="reuse saved SSZ while fetching both current canonical headers")
+    parser.add_argument("--finalized", action="store_true", help="require finalized API headers")
+    args = parser.parse_args()
+    if not 0 <= args.slot < args.through < 2**64 or args.through - args.slot > 64:
+        parser.error("request between one and 64 child slots")
+    if not 0 <= args.index < 2**64 or not re.fullmatch("0x[0-9a-fA-F]{80}", args.pubkey):
+        parser.error("expected a validator index and 40-byte 0x public key")
+    try:
+        require(not args.out.exists(), "choose a new evidence directory")
+        args.out.parent.mkdir(exist_ok=True, parents=True)
+        with tempfile.TemporaryDirectory(dir=args.out.parent) as tmp:
+            folder = Path(tmp) / "capture"
+            folder.mkdir()
+            result = capture(args, folder)
+            args.out.mkdir()
+            try:
+                folder.replace(args.out)
+            except OSError:
+                args.out.rmdir()
+                raise
+        print(result, end="")
+    except (ValueError, TypeError, KeyError, OSError, subprocess.SubprocessError) as exc:
+        sys.exit(f"Orb capture failed: {exc}")
+
+
+if __name__ == "__main__":
+    main()

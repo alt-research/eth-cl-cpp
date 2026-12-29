@@ -49,6 +49,25 @@ The audit reads the current epoch's PTC window from the checked state. It compar
 
 A successful result prints the head slot's validator indices in seat order and the epoch totals. This command checks assignments only. It makes no payload-availability decision and never signs or publishes a PTC vote.
 
+## Verify inclusion without a key
+
+An accepted HTTP submission does not prove inclusion. For an attestation voting for the block at its own slot, supply the public validator index, its 40-byte key and the slot. The example uses an unrelated public validator recorded on Orb.
+
+```sh
+tools/orb-inclusion.py --config build/public-orb/config.yaml \
+  --slot 7813 --through 7816 --index 6140 \
+  --pubkey 0xfaeff7ce16571813486ec0cc86593e120b103384a1276c78ad9ec003441a111ffb0d8aeb862e4283 \
+  --out build/vote-7813
+```
+
+The capture driver only makes GET requests to the public Orb Beacon API. It checks the pinned configuration, nonoptimistic canonical headers and their SSZ roots. Add `--finalized` to require the service to report both headers finalized. The public service is still the trust source for the branch. Historical state downloads may expire before the headers do. To check an earlier capture against fresh headers, repeat the command with `--from-capture build/vote-7813 --finalized` and choose a new output directory. The helper reads only SSZ from the old directory and repeats the C++ verification. The example found a vote from committee 0, position 4 at signature index 30 in slot 7,814. Another participant voted for the parent instead. That vote fails the same-slot head check.
+
+The C++ program checks the state, genesis validators root, public key, signer set, committee bits, each signed block and the terminal block root. It prints evidence only after the entire branch succeeds. Capture searches at most 64 child slots and skips HTTP 404 responses. Parent linkage detects missing intermediates. Absence from a selected range is inconclusive. The saved `args.json` lists arguments for repeating the check with `build/inclusion` from inside the new directory. The capture excludes execution envelopes. To check them separately, pass the offline CLI an additional `--payload-dir DIR`.
+
+```sh
+python3 -B tests/inclusion.py build/inclusion --cache build/orb-devnet-1
+```
+
 ## Test-only signing
 
 `build/orb-validator check CONFIG HOME` decrypts the provisioned test keystore, verifies deposit calldata and requires exclusive access to the matching [journals](JOURNAL.md). It reports registration, activation or a scheduled duty and exits. The C++ process reads these files under a private directory outside the checkout.

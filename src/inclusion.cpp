@@ -9,6 +9,8 @@ using namespace cl;
 namespace {
 constexpr auto usage = R"(inclusion CONFIG STATE STATE_ROOT VALIDATOR VOTE_SLOT BLOCK [BLOCK ...]
   --vote-head ROOT    match only votes for this beacon block root
+  --pubkey KEY        require this validator's 40-byte public key
+  --genesis-root ROOT require this genesis validators root
   --tip ROOT          require the last block to have this trusted root
   --payload-dir DIR   also verify signed execution envelopes from DIR/SLOT.ssz
 )";
@@ -70,16 +72,23 @@ void run(int argc, char **argv) {
     ensure(argc >= 7, usage);
     auto anchor = read_root(argv[3]);
     auto id = decimal(argv[4]), slot = decimal(argv[5]);
-    std::optional<Root> head, tip;
+    std::optional<Root> head, tip, genesis;
+    std::optional<PqPubkey> pubkey;
     Options opts;
     opts.quiet = true;
     std::vector<fs::path> paths;
     for (int i = 6; i < argc; ++i) {
         std::string_view arg(argv[i]);
-        if (arg == "--vote-head" || arg == "--tip") {
-            auto &value = arg == "--tip" ? tip : head;
+        if (arg == "--vote-head" || arg == "--tip" || arg == "--genesis-root") {
+            auto &value = arg == "--tip" ? tip : arg == "--vote-head" ? head : genesis;
             ensure(!value && ++i < argc, "missing or repeated root");
             value = read_root(argv[i]);
+        } else if (arg == "--pubkey") {
+            ensure(!pubkey && ++i < argc, "missing or repeated public key");
+            std::string_view value(argv[i]);
+            ensure(value.size() == 82 && value.starts_with("0x"), "expected a 40-byte 0x key");
+            auto bytes = unhex(value);
+            std::ranges::copy(bytes, pubkey.emplace().begin());
         } else if (arg == "--payload-dir") {
             ensure(opts.envelopes.empty() && ++i < argc && *argv[i], "invalid envelope directory");
             opts.envelopes = argv[i];
@@ -95,6 +104,9 @@ void run(int argc, char **argv) {
            "expected Izar parent and vote");
     Chain chain(spec, state, opts);
     ensure(chain.root == anchor, "trusted parent state root mismatch");
+    ensure(!genesis || *genesis == state.genesis_validators_root, "genesis validators root mismatch");
+    if (state.slot == slot && head)
+        ensure(chain.head == *head, "voted head differs from checkpoint");
     std::optional<Match> match;
     for (const auto &path : paths) {
         auto bytes = read_file(path);
@@ -106,6 +118,7 @@ void run(int argc, char **argv) {
     chain.finish();
     ensure(!tip || *tip == chain.head, "terminal root mismatch");
     ensure(id < state.validators.size(), "unknown validator");
+    ensure(!pubkey || *pubkey == state.validators[id].pq().pq_pubkey, "validator key mismatch");
     ensure(match.has_value(), "no matching vote in supplied blocks");
     std::cout << "validator " << id << " vote_slot " << slot << " voted_head " << hex(match->voted_head)
               << " data_root " << hex(match->data_root) << " committee " << match->committee

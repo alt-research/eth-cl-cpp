@@ -2,6 +2,9 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Check signed Izar inclusion evidence using the offline Orbit genesis capture."""
 import argparse
+import importlib.util
+import json
+from types import SimpleNamespace
 from hashlib import sha256
 from pathlib import Path
 import subprocess
@@ -13,7 +16,85 @@ VOTED = "0xf7fe3c94fe4a89b358695ec350f5ac4cd5caa56a0b0339d4226a92b25dfb1e67"
 INCLUDED = "0xccc6d4683347f7a50418befdee70c0594dd6598cb3b763f28eb2b5b51f0ccb2d"
 TIP = "0x1d1c021f54eefd7a4bc3513cec2d24710c6d658db42bc1c62e16e02aa3a24ccf"
 VOTE_DATA = "0x7320be00ded6cc1af9e0bdf0114eac7436bae0012726dc75d33d50691120f727"
+VALIDATOR_KEY = "0xfa3ad38e6bcdb9d9e02a6688c2d1e927f58e0e0400a7449f3a365e632038b1fc36990e007e248620"
+GENESIS_VALIDATORS = "0x18a05bd2075f7881c4a5562f741cb19c62ce919bad61efc48e7976fed24402e3"
 BLOCK_TWO_SHA = "b2a7913336fafc9974c69956d3352494a058340edfc7292a6bc9ba37fbdcae1e"
+
+
+def check_capture(binary, cache, tmp):
+    # Enter through the public capture driver, with every response supplied
+    # locally. Both headers come from Orb. Signatures are verified in SSZ.
+    driver = Path(__file__).resolve().parents[1] / "tools/orb-inclusion.py"
+    spec = importlib.util.spec_from_file_location("capture", driver)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    headers = {
+        0: ("0x136fc0ba92152f69223e2f17eb2061176ac8a6ddd6978f8cf21fb6a098f3e381",
+            0, "0x" + "00" * 32, GENESIS,
+            "0xcd1c5dc1435445d9fcf6e03e26b4cfa28464be043b8649baf419a049d66a457a"),
+        3: (TIP, 10651, INCLUDED,
+            "0xeefd5761b3ce7bc91b6e2d986c3a927aa6578505cce265bc886e48c48182fb6a",
+            "0xab71852710f26f7bbe8a9d5553f5b9da2d682723d3e52ccc82d9a74095b7ab4a"),
+    }
+
+    def header(slot):
+        digest, proposer, parent, state, body = headers[slot]
+        fields = dict(slot=str(slot), proposer_index=str(proposer), parent_root=parent,
+                      state_root=state, body_root=body)
+        return dict(execution_optimistic=False, finalized=True,
+                    data=dict(root=digest, canonical=True, header=dict(message=fields)))
+
+    def fixture(route, binary=False, missed=False):
+        if route.startswith("v1/beacon/headers/"):
+            return json.dumps(header(int(route.split("/")[-1]))).encode()
+        if route == "v2/debug/beacon/states/0":
+            return (cache / "cl/genesis.ssz").read_bytes()
+        require(binary and missed and route.startswith("v2/beacon/blocks/"), route)
+        slot = int(route.split("/")[-1])
+        if slot == 4 or slot in missing:
+            return None
+        return (cache / f"blocks/{slot}.ssz").read_bytes()
+
+    def rejected(operation, reason):
+        try:
+            operation()
+        except ValueError as error:
+            require(reason in str(error), str(error))
+            return
+        raise ValueError("capture accepted " + reason)
+
+    tool.get = fixture
+    missing = set()
+    args = SimpleNamespace(binary=binary, slot=0, index=4446, through=4, finalized=True,
+                           from_capture=None,
+                           config=cache / "cl/config.yaml",
+                           pubkey="0x3c8bbcbae194cd1392919529e43413f90283573ce8b0b3028e47b17817ed826c89000cb01959426a")
+    folder = tmp / "evidence"
+    folder.mkdir()
+    out = tool.capture(args, folder)
+    require("inclusion_slot 3 " in out and out == (folder / "verified.txt").read_text(), out)
+    command = [binary.resolve(), *json.loads((folder / "args.json").read_bytes())]
+    require(subprocess.check_output(command, text=True, cwd=folder) == out, "offline mismatch")
+    missing.add(2)
+    # The public endpoint may have pruned old states. Refresh only the headers.
+    args.from_capture = folder
+    replay = tmp / "refreshed"
+    replay.mkdir()
+    require(tool.capture(args, replay) == out, "saved SSZ failed refreshed header check")
+    args.from_capture = None
+    missing_dir = tmp / "missing"
+    missing_dir.mkdir()
+    rejected(lambda: tool.capture(args, missing_dir), "block does not extend")
+    require(not (missing_dir / "verified.txt").exists(), "published partial result")
+    for name, value, error in (("execution_optimistic", True, "optimistic"),
+                               ("canonical", False, "noncanonical"),
+                               ("root", INCLUDED, "header root mismatch"),
+                               ("finalized", False, "has not finalized")):
+        row = header(3)
+        (row if name in row else row["data"])[name] = value
+        rejected(lambda: tool.check_header(row, 3, True), error)
+    rejected(lambda: tool.check_header(header(3), 2, False), "header slot mismatch")
+    print("Orb evidence capture replayed a signed vote and rejected 6 invalid captures")
 
 
 def run(binary, cache, tmp):
@@ -43,7 +124,8 @@ def run(binary, cache, tmp):
 
     # Committee 1, position 0 uses the second aggregation range. Its
     # signature is at position 185 in the sorted list of signed indices.
-    result = check("--tip", TIP, "--vote-head", VOTED, "--payload-dir", envelopes)
+    result = check("--tip", TIP, "--vote-head", VOTED, "--payload-dir", envelopes,
+                   "--genesis-root", GENESIS_VALIDATORS, "--pubkey", VALIDATOR_KEY)
     require(result == f"validator 38630 vote_slot 1 voted_head {VOTED} data_root {VOTE_DATA} "
                       "committee 1 position 0 signature_index 185\n"
                       f"inclusion_slot 2 block_root {INCLUDED} tip {TIP} blocks 3 envelopes 3\n",
@@ -57,6 +139,11 @@ def run(binary, cache, tmp):
     for absent in ("37197", "35190"):
         check(index=absent, branch=[one, two], error="no matching vote")
     check(index="4446", slot="0", branch=[one, two], error="no matching vote")
+    check("--pubkey", VALIDATOR_KEY, index="3007", error="validator key mismatch")
+    check("--pubkey", VALIDATOR_KEY, "--pubkey", VALIDATOR_KEY, error="repeated public key")
+    check("--pubkey", VALIDATOR_KEY[:-2], error="expected a 40-byte")
+    check("--genesis-root", GENESIS, error="genesis validators root mismatch")
+    check("--vote-head", VOTED, slot="0", error="voted head differs from checkpoint")
     check(slot="2", error="no matching vote")
     check("--vote-head", TIP, error="no matching vote")
     check("--tip", INCLUDED, error="terminal root mismatch")
@@ -97,3 +184,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         run(args.binary, args.cache, Path(tmp))
+        check_capture(args.binary, args.cache, Path(tmp))
