@@ -52,7 +52,7 @@ The `branch_gossip` suite compares [gossip packet replay](BRANCH-REPLAY.md#repla
 - `izar_envelope` [assembles execution payload envelopes](IZAR-ENVELOPE.md) from checked blocks and execution requests and verifies the archived signatures.
 - `inclusion` checks signed Izar votes, participant bits and branch anchors. It repeats the audit from an earlier signed checkpoint across missed slots and checks that a signed descendant closes the inclusion window.
 
-The full run has 76 suites. Add the following options to the command above with the extended column capture to enable all 35 optional suites.
+The full run has 78 suites. Add the following options to the command above with the extended column capture to enable all 37 optional suites.
 
 | Option | Additional checks |
 | --- | --- |
@@ -70,7 +70,11 @@ With `--vectors`, `branch_bids_gossip` checks 49 upstream [preference and bid ve
 
 `--vectors` also runs `rest_fulu_columns` on the signed Fulu PeerDAS history and `branch_column_gossip` on Fulu and Izar messages. The latter uses up to four workers, capped by `--threads`. If `--missed` includes `state-8416.ssz`, it also checks a delivered Orb envelope against missing and malformed saved columns after receiving the complete subset via gossip.
 
-The [blob gossip test](BRANCH-BLOB-GOSSIP.md) checks Deneb and Electra packets, complete sidecar lists and signed blocks with and without commitments.
+The [blob gossip test](BRANCH-BLOB-GOSSIP.md) checks Deneb and Electra packets, complete sidecar lists and signed blocks with and without commitments. It uses [batch replay](BRANCH-BATCH.md) and includes standalone output comparisons.
+
+With `--vectors` and `--cache`, `follow_peers` uses [alternate HTTP sources](FOLLOW-PEERS.md) to test block, envelope and column retrieval through the CLI and the live checkpoint server on loopback.
+
+With those flags and the extended `--columns` capture, `rest_follow_data` checks [data served after a checkpoint advance](REST-FOLLOW-DATA.md) on Fulu and Orb.
 
 The [continuous REST test](REST.md#follow-finalized-checkpoints) uses the Fulu fixture to update a running server while readers check SSZ. The `branch_fork_columns` test covers Fulu availability, Gloas and Heze signed envelopes, missed slots and a Gloas devnet bid with missing columns.
 

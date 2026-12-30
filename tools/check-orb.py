@@ -111,6 +111,8 @@ def suites(args):
                 cmd.extend(["--jobs", str(min(4, args.threads))])
             if name == "branch_fork_columns":
                 cmd.extend(["--devnet", args.devnet])
+            if name == "follow_peers":
+                cmd.extend(["--cache", args.cache])
             tasks.insert(index, (name, cmd))
     if args.vectors or "branch_blob_gossip" in selected:
         tasks.append(("branch_blob_gossip", [
@@ -142,6 +144,8 @@ def suites(args):
         tasks.insert(4, ("range_columns", [beacon, args.build / "range-sync", *columns, *bridge]))
     if extended or "rest_blobs" in selected:
         tasks.insert(5, ("rest_blobs", [args.build, *columns]))
+    if (extended and args.vectors) or "rest_follow_data" in selected:
+        tasks.insert(6, ("rest_follow_data", [args.build, *columns, "--vectors", args.vectors]))
     if args.selection or "range_column_selection" in selected:
         tasks.append(("range_column_selection", [
             "--beacon", beacon, "--client", args.build / "range-sync",
@@ -227,7 +231,7 @@ def suites(args):
               name in ("branch_column_gossip", "branch_blob_gossip")):
             if name in FULU_COLUMNS:
                 bins = [args.build / exe for exe in FULU_COLUMNS[name]]
-            elif name == "rest_blobs":
+            elif name in ("rest_blobs", "rest_follow_data"):
                 bins = [beacon, args.build / "beacon-rest"]
             elif name == "range_column_selection":
                 bins = [beacon, args.build / "range-sync"]

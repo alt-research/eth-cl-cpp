@@ -24,13 +24,16 @@ if name == "orbit_availability":
 if name == "orb_probe_history":
     assert sys.argv[1:] == [str(root / "bin/orb-validator"), str(root / "bin/beacon"),
                            "--config", str(root / "capture/cl/config.yaml"), "--fixture", str(root / "missed")]
-if name == "rest_blobs":
+if name in ("rest_blobs", "rest_follow_data"):
+    extra = ["--vectors", str(root / "vectors")] if name == "rest_follow_data" else []
     assert sys.argv[1:] == [str(root / "bin"), "--cache", str(root / "capture"),
-                           "--columns", str(root / "columns"), "--setup", str(root / "setup")]
-if name.endswith("_fulu_columns") or name in ("rest_follow", "branch_fork_columns"):
+                           "--columns", str(root / "columns"), "--setup", str(root / "setup"), *extra]
+if name.endswith("_fulu_columns") or name in ("rest_follow", "branch_fork_columns", "follow_peers"):
     extra = ["--jobs", "1"] if name == "follow_fulu_columns" else []
     if name == "branch_fork_columns":
         extra = ["--devnet", str(root / "devnet")]
+    if name == "follow_peers":
+        extra = ["--cache", str(root / "capture")]
     assert sys.argv[1:] == [str(root / "bin"), "--vectors", str(root / "vectors"),
                            "--setup", str(root / "setup"), *extra]
 if name in ("rest_events", "rest_engine"):
@@ -87,9 +90,9 @@ class OrbCache(unittest.TestCase):
                      "backfill_cli", "backfill_peer", "branch_missed", "branch_hegota", "branch_payload_gossip",
                      "branch_aggregate_gossip", "branch_slashing_gossip", "orb_probe_history",
                      "orb_probe_empty", "rest_blobs", "branch_operations_gossip", "branch_bids_gossip",
-                     "inclusion", "branch_column_gossip", "rest_fulu_columns",
+                     "inclusion", "branch_column_gossip", "rest_fulu_columns", "rest_follow_data",
                      "range_fulu_columns", "serve_fulu_columns", "follow_fulu_columns",
-                     "rest_follow", "branch_fork_columns", "rest_events", "rest_engine", "branch_blob_gossip",
+                     "rest_follow", "follow_peers", "branch_fork_columns", "rest_events", "rest_engine", "branch_blob_gossip",
                      "deposit_check", "orbit_availability", "build_columns", "build_blob",
                      "range_light", "range_columns", "range_column_selection", "availability_engine"):
             (self.root / "tests" / (name + ".py")).write_text(DRIVER)
@@ -453,6 +456,42 @@ class OrbCache(unittest.TestCase):
                      self.root / "capture/cl/genesis.ssz", self.root / "capture/cl/config.yaml"):
             file.write_text("edited")
             self.invoke("rest_engine", executed=["rest_engine"])
+
+    def test_follow_peers(self):
+        source = self.root / "vectors/minimal/fulu/fork_choice/on_block/pyspec_tests/on_block_peerdas__ok"
+        source.mkdir(parents=True)
+        flags = ["--vectors", "vectors"]
+        self.invoke("follow_peers", options=flags, executed=["follow_peers"])
+        (self.build / "eth-cpp").touch()
+        self.invoke("follow_peers", options=flags, executed=[])
+        for file in (self.build / "beacon", self.build / "beacon-rest", self.root / "setup",
+                     self.root / "capture/blocks/133.ssz", self.root / "capture/envelopes/135.ssz",
+                     self.root / "capture/cl/config.yaml", source / "steps.yaml"):
+            file.write_text("edited")
+            self.invoke("follow_peers", options=flags, executed=["follow_peers"])
+
+    def test_rest_follow_data(self):
+        name = "rest_follow_data"
+        flags = ["--vectors", "vectors", "--columns", "columns"]
+        src = self.root / "vectors/minimal/fulu/fork_choice/on_block/pyspec_tests/on_block_peerdas__ok"
+        src.mkdir(parents=True)
+        (self.root / "columns").mkdir()
+        required = [self.root / "columns" / (stem + ".ssz") for stem in
+                    ("block", "columns", "envelope", "parent", "parent-envelope", "parent-columns", "blobs")]
+        required.extend(self.root / "capture" / rel for rel in
+                        ("blocks/2.ssz", "blocks/3.ssz", "envelopes/2.ssz"))
+        for path in required:
+            path.touch()
+        self.invoke(name, options=flags, executed=[name])
+        (self.root / "columns/child.ssz").write_text("different")
+        (self.root / "capture/blocks/4.ssz").touch()
+        self.invoke(name, options=flags, executed=[])
+        for path in (*required, self.build / "beacon", self.build / "beacon-rest",
+                     self.root / "setup", src / "steps.yaml", self.root / "capture/cl/genesis.ssz"):
+            path.write_text("changed")
+            self.invoke(name, options=flags, executed=[name])
+        required[0].unlink()
+        self.assertIn("block.ssz", self.invoke(name, options=flags, code=2))
 
     def test_blob_sidecar_inputs(self):
         root = self.root / "vectors/minimal"

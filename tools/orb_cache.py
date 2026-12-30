@@ -17,6 +17,7 @@ FULU_COLUMNS = {
     "serve_fulu_columns": ("beacon", "range-sync"),
     "rest_fulu_columns": ("beacon", "beacon-rest"),
     "follow_fulu_columns": ("beacon",),
+    "follow_peers": ("beacon", "beacon-rest"),
     "rest_follow": ("beacon", "beacon-rest"),
     "branch_fork_columns": ("beacon", "beacon-forks"),
 }
@@ -26,6 +27,7 @@ COLUMN_FILES = {
     "deposit_check": ("parent", "block", "envelope", "child"),
     "orbit_availability": EXTENDED_COLUMNS,
     "rest_blobs": ("parent", "parent-envelope", "block", "envelope", "columns", "blobs"),
+    "rest_follow_data": (*EXTENDED_COLUMNS, "blobs"),
     "range_columns": EXTENDED_COLUMNS,
     "range_column_selection": ("parent", "block", "envelopes/8033", "columns/8032", "columns/8033"),
 }
@@ -39,8 +41,11 @@ def column_inputs(args, name):
     for stem in COLUMN_FILES[name]:
         yield directory / (stem + ".ssz")
     yield args.cache / "cl/config.yaml"
-    if name in ("orbit_availability", "rest_blobs"):
+    if name in ("orbit_availability", "rest_blobs", "rest_follow_data"):
         for control in ("cl/genesis.ssz", "blocks/1.ssz", "envelopes/1.ssz"):
+            yield args.cache / control
+    if name == "rest_follow_data":
+        for control in ("blocks/2.ssz", "blocks/3.ssz", "envelopes/2.ssz"):
             yield args.cache / control
 
 
@@ -61,7 +66,7 @@ def vectors(base, name):
         for fork in ("fulu", "izar"):
             yield base / "minimal" / fork / "networking/gossip_data_column_sidecar/pyspec_tests"
         return
-    if name in FULU_COLUMNS:
+    if name in FULU_COLUMNS or name == "rest_follow_data":
         yield fulu / "fork_choice/on_block/pyspec_tests/on_block_peerdas__ok"
         if name == "branch_fork_columns":
             for fork in ("gloas", "heze"):
@@ -169,7 +174,7 @@ def inputs(args, name, cmd, binaries):
             if name not in FULU_COLUMNS and name not in (
                     "rest", "rest_rewards", "rest_block_rewards", "rest_events", "rest_engine", "range_light",
                     "orb_missed_anchor",
-                    "backfill_cli", "backfill_peer", "rest_blobs"):
+                    "backfill_cli", "backfill_peer", "rest_blobs", "rest_follow_data"):
                 raise ValueError("build directory cannot be a fixture")
         elif name == "branch_hegota" and path == args.hegota:
             for part in ("config.yaml", "start.ssz", "expected.ssz", "blocks", "envelopes"):
