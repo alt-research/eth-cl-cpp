@@ -2,10 +2,11 @@
 
 Use `--fallback-source URL` when a Beacon API advertises a finalized block
 before one of its signed payload envelopes, blocks or selected data columns
-is available. The primary alone supplies the finalized header, both target
-roots and optional numeric ancestry hints. An alternate can supply only SSZ
-for a specific block root. If the primary cannot supply a usable finalized
-header, the advance fails.
+is available. By default the primary supplies the finalized header, both
+target roots and optional numeric ancestry hints. With
+[`--verify-finality`](SIGNED-FINALITY.md), a verified sync committee proof
+supplies the target instead. An alternate can supply only SSZ for a specific
+block root. It cannot replace a missing header or proof.
 
 Start with a trusted checkpoint and its independently verified state root.
 These commands use the same retrieval rules.

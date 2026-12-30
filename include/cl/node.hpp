@@ -15,6 +15,16 @@ inline void enable_hegota_devnet_0(Spec &s) {
            "expected the Hegota devnet 0 config");
     s.hegota_devnet_0 = true;
 }
+struct ProvenFinality {
+    BeaconBlockHeader header;
+    u64 signature_slot;
+    usize participants;
+};
+// Constructed by the signed light client verifier. Each poll uses the
+// committees in the last authenticated state, including after a restart.
+using FinalityReader =
+    std::function<ProvenFinality(const Spec &, const BeaconState &, const Root &)>;
+FinalityReader finality_reader(const std::string &source, const std::string &proof_source);
 struct Options {
     std::string source, engine;
     fs::path secret, output, envelopes, archive_dir;
@@ -38,6 +48,7 @@ struct Options {
     // Zero means fail immediately if an execution client is still syncing.
     static constexpr unsigned max_payload_retries = 6;
     unsigned payload_retries = 0;
+    FinalityReader read_finality;
 };
 using FetchByRoot = std::function<Buffer(u64, const Root &)>;
 using FetchEnvelope = FetchByRoot;

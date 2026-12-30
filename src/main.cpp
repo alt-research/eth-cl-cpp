@@ -21,6 +21,8 @@ beacon engine --execution-endpoint URL --execution-jwt-secret FILE [--state-root
   --threads N           cryptography and state hashing workers
   --max-gap N           maximum slots per advance (default 8192)
   --by-root             follow finalized ancestry by block root, then replay forward
+  --verify-finality     require a signed sync committee finality proof (--by-root, --state-root)
+  --finality-source URL  fetch proofs separately from blocks (requires --verify-finality)
   --fallback-source URL  additional root-only source for unavailable SSZ (up to 3, --by-root)
   --prefetch-ancestry N  overlap slot hints checked against parent roots (1..8, --by-root)
   --prefetch-envelopes N  concurrent bid envelope reads with --by-root (1..4)
@@ -65,6 +67,8 @@ int main(int argc, char *argv[]) {
         unsigned primary_sources = 0;
         bool hegota = false;
         bool selected_columns = false;
+        bool verify_finality = false;
+        std::string proof_source;
         fs::path config, post_block, column_setup;
         std::vector<std::string> files;
         std::optional<Root> expected, target_root;
@@ -102,6 +106,13 @@ int main(int argc, char *argv[]) {
             else if (flag == "--by-root") {
                 ensure(mode == "follow" && !opts.by_root, "expected one --by-root in follow");
                 opts.by_root = true;
+            } else if (flag == "--verify-finality") {
+                ensure(mode == "follow" && !verify_finality, "expected one --verify-finality in follow");
+                verify_finality = true;
+            } else if (flag == "--finality-source") {
+                ensure(mode == "follow" && proof_source.empty(), "expected one --finality-source in follow");
+                proof_source = value();
+                ensure(!proof_source.empty(), "empty finality source");
             } else if (flag == "--prefetch-ancestry") {
                 ensure(mode == "follow" && !opts.ancestry_prefetch,
                        "expected one --prefetch-ancestry in follow");
@@ -179,10 +190,15 @@ int main(int argc, char *argv[]) {
         }
         ensure(opts.fallback_sources.empty() || primary_sources == 1,
                "--fallback-source requires one --source");
+        ensure(proof_source.empty() || verify_finality, "--finality-source requires --verify-finality");
+        ensure(!verify_finality || (expected && opts.by_root && primary_sources == 1 && post_block.empty()),
+               "--verify-finality requires --by-root, --state-root, one --source and a post-block anchor");
         ensure(!opts.payload_retries || ((mode == "blocks" || mode == "follow") &&
                                          !opts.engine.empty() && expected.has_value()),
                "payload retries require blocks or follow, an Engine endpoint and --state-root");
 #ifdef CL_NETWORK
+        if (verify_finality)
+            opts.read_finality = finality_reader(opts.source, proof_source);
         if (!opts.fallback_sources.empty())
             checked_follow_sources(opts);
         ensure(!opts.bogota_time || ((mode == "blocks" || mode == "follow") && !opts.engine.empty()),

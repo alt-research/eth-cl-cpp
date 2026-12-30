@@ -478,7 +478,7 @@ struct EngineReceipt {
 };
 
 struct StaticInputs {
-    fs::path preferences, slashings, changes;
+    fs::path preferences, slashings, changes, exits, attester_slashings;
 };
 
 struct Snapshot {
@@ -538,7 +538,7 @@ struct Snapshot {
     };
     std::vector<PayloadEpoch> payload_epochs;
     std::optional<std::map<u64, SignedProposerPreferences>> preferences;
-    string slashing_pool, change_pool;
+    string slashing_pool, change_pool, exit_pool, attester_pool;
     Root attester_anchor, proposer_anchor, proposer_v2_anchor;
     Json proposers;
     std::optional<Json> next_proposers;
@@ -581,6 +581,12 @@ struct Snapshot {
                    "BLS changes require Capella through Heze");
             change_pool = load_pool(state, inputs.changes, &Step::check_credentials_change);
         }
+        if (!inputs.exits.empty()) {
+            ensure(!spec.has(Fork::Izar), "voluntary exits unavailable from Izar");
+            exit_pool = load_pool(state, inputs.exits, &Step::check_voluntary_exit);
+        }
+        if (!inputs.attester_slashings.empty())
+            attester_pool = load_pool(state, inputs.attester_slashings, &Step::check_attester_slashing);
         if (history)
             open_archive(*history);
         // Reuse the terminal proof from verified archive replay, when present.
@@ -1032,31 +1038,65 @@ struct Snapshot {
     }
     // Apply the same read-only operation checks as gossip. Keep each pool
     // independent so checking one operation never mutates another's input.
-    template <class T>
-    string load_pool(BeaconState &state, const fs::path &file, usize (Step::*check)(const T &)) {
+    template <class T, class Result>
+    string load_pool(BeaconState &state, const fs::path &file, Result (Step::*check)(const T &)) {
         constexpr usize max_bytes = 1 << 20;
         constexpr usize max_items = 1024;
         const auto width = Codec<T>::fixed(spec);
-        ensure(spec.checks_signatures && width && width != dynamic, "unsupported pool operation");
+        ensure(spec.checks_signatures && width, "unsupported pool operation");
         ensure(fs::is_regular_file(fs::symlink_status(file)) && file.extension() != ".ssz_snappy" &&
                    fs::file_size(file) <= max_bytes,
                "expected a bounded uncompressed operation pool");
         const auto raw = read_file(file);
-        ensure(raw.size() <= max_bytes && raw.size() % width == 0 && raw.size() / width <= max_items,
-               "invalid operation pool length");
+        ensure(raw.size() <= max_bytes, "invalid operation pool length");
+        // The pool capacity is independent of the per-block inclusion limit.
+        // Attester slashings have a variable-width SSZ offset table.
+        const View data(raw);
+        usize start = 0, count = 0;
+        if (width == dynamic && !data.empty()) {
+            start = offset_at(data, 0);
+            ensure(start && start % 4 == 0 && start <= data.size(), "invalid operation pool offsets");
+            count = start / 4;
+        } else if (width != dynamic) {
+            ensure(data.size() % width == 0, "invalid operation pool length");
+            count = data.size() / width;
+        }
+        ensure(count <= max_items, "invalid operation pool length");
         Shared cache;
         Step step(spec, state, cache);
         std::set<usize> seen;
         auto rows = Json::array();
-        for (View bytes(raw); !bytes.empty(); bytes = bytes.subspan(width)) {
-            const auto item = decode<T>(spec, bytes.first(width));
-            ensure(seen.insert((step.*check)(item)).second, "duplicate validator in operation pool");
+        for (usize i = 0; i < count; ++i) {
+            usize end = data.size();
+            if (width != dynamic)
+                end = start + width;
+            else if (i + 1 < count)
+                end = offset_at(data, 4 * (i + 1));
+            ensure(start < end && end <= data.size(), "invalid operation pool offsets");
+            const auto item = decode<T>(spec, data.subspan(start, end - start));
+            start = end;
+            if constexpr (std::is_same_v<T, AttesterSlashing>) {
+                ensure(spec.permits_attester_slashings(slot), "attester slashings disabled");
+                const auto witnesses = item.attestation_1.attesting_indices.size() +
+                                       item.attestation_2.attesting_indices.size();
+                ensure(!spec.has(Fork::Izar) ||
+                           witnesses <= spec.max_attester_slashing_signatures_per_block,
+                       "too many attester slashing signatures");
+                const auto previous = seen.size();
+                const auto slashable = (step.*check)(item);
+                seen.insert(slashable.begin(), slashable.end());
+                ensure(seen.size() > previous, "redundant attester slashing");
+            } else
+                ensure(seen.insert((step.*check)(item)).second, "duplicate validator in operation pool");
             rows.push_back(BlockJson(spec).field(item));
         }
         step.settle();
-        return Json{{"data", std::move(rows)}}.dump();
+        Json response = {{"data", std::move(rows)}};
+        if constexpr (std::is_same_v<T, AttesterSlashing>)
+            response["version"] = names[usize(spec.fork)];
+        return response.dump();
     }
-    static Response operation_pool(const Request &req, const string &pool) {
+    Response operation_pool(const Request &req, const string &pool, bool versioned = false) const {
         ensure(req.query.empty(), "unexpected operation pool query");
         if (pool.empty())
             return Response::error(404, "Operation pool unavailable");
@@ -1064,6 +1104,8 @@ struct Snapshot {
             return Response::error(406, "Request application/json");
         Response result;
         result.cached_json = pool;
+        if (versioned)
+            result.version = names[usize(spec.fork)];
         return result;
     }
     void load_preferences(BeaconState &state, const fs::path &file) {
@@ -2239,6 +2281,10 @@ struct Snapshot {
             return operation_pool(req, slashing_pool);
         if (path == "/eth/v1/beacon/pool/bls_to_execution_changes")
             return operation_pool(req, change_pool);
+        if (path == "/eth/v1/beacon/pool/voluntary_exits")
+            return operation_pool(req, exit_pool);
+        if (path == "/eth/v2/beacon/pool/attester_slashings")
+            return operation_pool(req, attester_pool, true);
         if (path == "/eth/v1/beacon/proposer_preferences")
             return proposer_preferences(req);
         if (path == "/eth/v1/validator/attestation_data")
@@ -2916,6 +2962,8 @@ int main(int argc, char *argv[]) {
         Options opts;
         std::optional<u64> poll;
         bool selected_columns = false;
+        bool verify_finality = false;
+        string proof_source;
         u64 port = 5052;
         for (int i = 1; i < argc; ++i) {
             string_view arg = argv[i];
@@ -2927,12 +2975,14 @@ int main(int argc, char *argv[]) {
                 std::cout << "beacon-rest --state-root 0x... [--block SIGNED_BLOCK] [--config FILE] "
                              "[--port N] [--proposer-preferences FILE] "
                              "[--pool-proposer-slashings FILE] [--pool-bls-changes FILE] "
+                             "[--pool-voluntary-exits FILE] [--pool-attester-slashings FILE] "
                              "[--archive-state FILE --archive-state-root HASH "
                              "--archive-head-root HASH --archive-range DIR ... [--archive-light] "
                              "[--archive-fork-choice [--archive-anchor-block BLOCK.ssz "
                              "[--archive-anchor-envelope ENVELOPE.ssz]]] "
                              "[--archive-columns DIR --require-columns KZG_SETUP]] STATE\n"
                              "Or replace the archive flags with --follow-source URL "
+                             "[--verify-finality [--finality-source URL]] "
                              "[--fallback-source URL]... "
                              "[--poll-seconds N] [--require-columns KZG_SETUP [--column-indices LIST]] "
                              "[--execution-endpoint http://127.0.0.1:PORT --execution-jwt-secret FILE "
@@ -2945,6 +2995,11 @@ int main(int argc, char *argv[]) {
                 ensure(opts.source.starts_with("http://") || opts.source.starts_with("https://"),
                        "expected HTTP(S) follow source");
                 opts.watch = opts.by_root = opts.quiet = true;
+            } else if (arg == "--verify-finality" && !verify_finality) {
+                verify_finality = true;
+            } else if (arg == "--finality-source" && proof_source.empty()) {
+                proof_source = value();
+                ensure(!proof_source.empty(), "empty finality source");
             } else if (arg == "--fallback-source") {
                 ensure(opts.fallback_sources.size() < Options::max_fallback_sources,
                        "expected up to three --fallback-source URLs");
@@ -3001,6 +3056,12 @@ int main(int argc, char *argv[]) {
             } else if (arg == "--pool-bls-changes" && inputs.changes.empty()) {
                 inputs.changes = value();
                 ensure(!inputs.changes.empty(), "empty BLS changes path");
+            } else if (arg == "--pool-voluntary-exits" && inputs.exits.empty()) {
+                inputs.exits = value();
+                ensure(!inputs.exits.empty(), "empty voluntary exits path");
+            } else if (arg == "--pool-attester-slashings" && inputs.attester_slashings.empty()) {
+                inputs.attester_slashings = value();
+                ensure(!inputs.attester_slashings.empty(), "empty attester slashings path");
             } else if (arg == "--config" && config.empty())
                 config = value();
             else if (arg == "--block" && block.empty())
@@ -3021,9 +3082,15 @@ int main(int argc, char *argv[]) {
         const bool history = collect_light || forks.enabled || !archive_state.empty() || archive_root ||
                              terminal || !ranges.empty() || !columns.empty();
         ensure(!history || !opts.watch, "archive flags conflict with --follow-source");
+        ensure(proof_source.empty() || verify_finality, "--finality-source requires --verify-finality");
+        if (verify_finality) {
+            ensure(opts.watch, "--verify-finality requires --follow-source");
+            opts.read_finality = finality_reader(opts.source, proof_source);
+        }
         ensure(!opts.watch || inputs.preferences.empty(),
                "--proposer-preferences conflicts with --follow-source");
-        ensure(!opts.watch || (inputs.slashings.empty() && inputs.changes.empty()),
+        ensure(!opts.watch || (inputs.slashings.empty() && inputs.changes.empty() &&
+                               inputs.exits.empty() && inputs.attester_slashings.empty()),
                "operation pools conflict with --follow-source");
         if (!opts.fallback_sources.empty())
             checked_follow_sources(opts);

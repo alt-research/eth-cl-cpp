@@ -106,6 +106,55 @@ LightStore::LightStore(const Spec &s, const Root &genesis_root, const Root &trus
                       committee_index(fork), h.state_root),
            "invalid bootstrap committee proof");
 }
+// A trusted, verified state already commits to both committees. This store
+// is private to a single proof check and never advances by timeout.
+LightStore::LightStore(const Spec &s, const BeaconState &anchor, const Root &root)
+    : network(s), genesis(anchor.genesis_validators_root), current(anchor.current_sync_committee),
+      next(anchor.next_sync_committee), final_head{anchor.latest_block_header, {}} {
+    final_head.beacon.state_root = root;
+    optimistic_head = final_head;
+}
+LightHead verified_finality(const Spec &network, const BeaconState &anchor,
+                            const Root &trusted_state_root, Fork schema, const Update &u, u64 now) {
+    ensure(network.checks_signatures && network.slots_per_epoch &&
+               network.epochs_per_sync_committee_period && network.sync_committee_size,
+           "signed light client configuration required");
+    const auto fork = network.fork_at(anchor.slot / network.slots_per_epoch);
+    ensure(fork >= Fork::Altair && fork < Fork::Izar &&
+               anchor.fork.current_version == network.version(fork),
+           "unsupported or mismatched finality anchor fork");
+    ensure(anchor.latest_block_header.slot == anchor.slot &&
+               anchor.latest_block_header.state_root == Root{} && trusted_state_root != Root{},
+           "finality requires an authenticated post-block state");
+    ensure(anchor.current_sync_committee.pubkeys.size() == network.sync_committee_size &&
+               anchor.next_sync_committee.pubkeys.size() == network.sync_committee_size,
+           "wrong anchor sync committee size");
+    ensure(schema >= Fork::Altair && schema < Fork::Izar &&
+               schema == network.fork_at(u.attested_header.beacon.slot / network.slots_per_epoch),
+           "wrong finality update version");
+    const auto s = network.at(schema);
+    const auto empty = zero<LightClientHeader>(s);
+    bounds(Shape::FinalityBranch, s).check(u.finality_branch.size());
+    bounds(Shape::NextSyncCommitteeBranch, s).check(u.next_sync_committee_branch.size());
+    ensure(!has_next(u) && has_finality(u) && u.finalized_header != empty,
+           "expected a finality proof for a concrete block");
+    ensure(u.attested_header.execution_branch.size() == empty.execution_branch.size() &&
+               u.finalized_header.execution_branch.size() == empty.execution_branch.size(),
+           "wrong finality execution branch length");
+    const auto &bits = u.sync_aggregate.sync_committee_bits;
+    ensure(bits.size() == s.sync_committee_size && bits.bytes.size() == ceil_div(bits.size(), 8) &&
+               (!(bits.size() % 8) || !(bits.bytes.back() >> (bits.size() % 8))),
+           "invalid finality participation bits");
+    ensure(enough(u), "finality requires a sync committee supermajority");
+
+    LightStore store(network, anchor, trusted_state_root);
+    auto head = store.verify(schema, u, now).finalized;
+    // Watch polls may attest the same checkpoint repeatedly. A slot match
+    // alone cannot establish that the finalized block is the one we trust.
+    ensure(head.beacon.slot > anchor.slot || head.beacon == store.finalized().beacon,
+           "stale or conflicting finalized block");
+    return head;
+}
 LightStore::Candidate LightStore::verify(Fork schema, const Update &u, u64 now) {
     ensure(schema < Fork::Izar &&
                network.fork_at(u.signature_slot / network.slots_per_epoch) < Fork::Izar,

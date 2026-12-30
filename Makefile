@@ -30,7 +30,9 @@ sanitize:
 	$(MAKE) DEV=0 BUILD=build-sanitize CXXFLAGS="-O1 -g0 -fsanitize=address,undefined -fno-sanitize-recover=all -fno-omit-frame-pointer" LDFLAGS="-fsanitize=address,undefined" all test
 
 COLUMN_VERIFICATION := $(addprefix $(BUILD)/src/,kzg.o ckzg.o column_subset.o)
-$(BUILD)/beacon: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o main.o network.o) $(COLUMN_VERIFICATION) $(LIBS)
+FINALITY_OBJS := $(addprefix $(BUILD)/src/,finality_source.o light_binary.o light.o proof.o)
+$(BUILD)/src/finality_source.o: CPPFLAGS += $(NET_INCLUDES)
+$(BUILD)/beacon: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o main.o network.o) $(COLUMN_VERIFICATION) $(FINALITY_OBJS) $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(NET_LIBS) -o $@
 $(BUILD)/column-subset-test: $(BASE) $(COLUMN_VERIFICATION) $(BUILD)/tests/column_subset.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@

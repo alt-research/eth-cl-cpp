@@ -377,48 +377,53 @@ Execution engine_client(const Options &opts, bool report, NotifyForkchoice *noti
         ensure(valid_hash(status, req.execution_payload.block_hash), "engine hash mismatch");
     };
 }
+static std::string strip_slashes(std::string base) {
+    while (!base.empty() && base.back() == '/')
+        base.pop_back();
+    return base;
+}
+
+std::string checked_beacon_base(const std::string &url, const char *error) {
+    ensure((url.starts_with("http://") || url.starts_with("https://")) && url.size() <= 2048 &&
+               url.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+                                     "0123456789-._~:/[]") == std::string::npos,
+           error);
+    auto first = url.find("://") + 3;
+    auto end = url.find('/', first);
+    auto authority = std::string_view(url).substr(first, end - first);
+    ensure(!authority.empty() && !authority.ends_with(':'), error);
+    ensure(!url.ends_with("/.") && !url.ends_with("/..") && url.find("/./") == url.npos &&
+               url.find("/../") == url.npos,
+           error);
+    // Parse with the same URL implementation as the transfer. Disallow
+    // credentials, query/fragment, and path normalization surprises.
+    std::unique_ptr<CURLU, decltype(&curl_url_cleanup)> parsed(curl_url(), curl_url_cleanup);
+    ensure(parsed && curl_url_set(parsed.get(), CURLUPART_URL, url.c_str(), CURLU_DISALLOW_USER) ==
+                         CURLUE_OK,
+           error);
+    char *raw = nullptr;
+    ensure(curl_url_get(parsed.get(), CURLUPART_URL, &raw, CURLU_NO_DEFAULT_PORT) == CURLUE_OK,
+           error);
+    std::unique_ptr<char, decltype(&curl_free)> guard(raw, curl_free);
+    auto base = strip_slashes(raw);
+    auto slash = base.find('/', first);
+    ensure(!std::string_view(base).substr(first, slash - first).ends_with(":0"), error);
+    for (auto i = first; i < std::min(slash, base.size()); ++i)
+        if (base[i] >= 'A' && base[i] <= 'Z')
+            base[i] += 'a' - 'A';
+    return base;
+}
+
 std::vector<std::string> checked_follow_sources(const Options &opts) {
-    auto strip = [](std::string base) {
-        while (!base.empty() && base.back() == '/')
-            base.pop_back();
-        return base;
-    };
     if (opts.fallback_sources.empty())
-        return {strip(opts.source)};
+        return {strip_slashes(opts.source)};
     ensure(opts.by_root && !opts.source.empty(),
            "--fallback-source requires by-root follow with a primary source");
     ensure(opts.fallback_sources.size() <= Options::max_fallback_sources,
            "too many --fallback-source URLs");
     std::vector<std::string> bases;
     auto add = [&](const std::string &url) {
-        constexpr auto error = "invalid HTTP(S) base URL for --fallback-source";
-        ensure((url.starts_with("http://") || url.starts_with("https://")) && url.size() <= 2048 &&
-                   url.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
-                                         "0123456789-._~:/[]") == std::string::npos,
-               error);
-        auto first = url.find("://") + 3;
-        auto end = url.find('/', first);
-        auto authority = std::string_view(url).substr(first, end - first);
-        ensure(!authority.empty() && !authority.ends_with(':'), error);
-        ensure(!url.ends_with("/.") && !url.ends_with("/..") && url.find("/./") == url.npos &&
-                   url.find("/../") == url.npos,
-               error);
-        // Parse with the same URL implementation as the transfer. Disallow
-        // credentials, query/fragment, and path normalization surprises.
-        std::unique_ptr<CURLU, decltype(&curl_url_cleanup)> parsed(curl_url(), curl_url_cleanup);
-        ensure(parsed && curl_url_set(parsed.get(), CURLUPART_URL, url.c_str(), CURLU_DISALLOW_USER) ==
-                             CURLUE_OK,
-               error);
-        char *raw = nullptr;
-        ensure(curl_url_get(parsed.get(), CURLUPART_URL, &raw, CURLU_NO_DEFAULT_PORT) == CURLUE_OK,
-               error);
-        std::unique_ptr<char, decltype(&curl_free)> guard(raw, curl_free);
-        auto base = strip(raw);
-        auto slash = base.find('/', first);
-        ensure(!std::string_view(base).substr(first, slash - first).ends_with(":0"), error);
-        for (auto i = first; i < std::min(slash, base.size()); ++i)
-            if (base[i] >= 'A' && base[i] <= 'Z')
-                base[i] += 'a' - 'A';
+        auto base = checked_beacon_base(url, "invalid HTTP(S) base URL for --fallback-source");
         ensure(!opts.source.starts_with("https://") || base.starts_with("https://"),
                "--fallback-source cannot downgrade HTTPS");
         ensure(std::ranges::find(bases, base) == bases.end(), "duplicate --fallback-source");
@@ -734,8 +739,35 @@ Prefetch follow_roots(Chain &chain, const Options &opts, const std::shared_ptr<H
         *tip = std::move(raw);
     return downloads;
 }
+
+struct FollowTarget {
+    u64 slot;
+    std::string block, state;
+    std::optional<ProvenFinality> proof;
+};
+FollowTarget next_target(const Chain &chain, const Options &opts, Http &http, const std::string &url) {
+    if (opts.read_finality) {
+        auto cert = opts.read_finality(chain.step.s, chain.step.state, chain.root);
+        const auto &header = cert.header;
+        return {header.slot, hex(hash_tree_root(chain.step.s, header)), hex(header.state_root), cert};
+    }
+    auto response = Json::parse(http.request(url + "/eth/v1/beacon/headers/finalized"));
+    ensure(response.at("finalized").get<bool>(), "source target is not finalized");
+    ensure(!response.at("execution_optimistic").get<bool>(), "source target is optimistic");
+    const auto &target = response.at("data");
+    ensure(target.at("canonical").get<bool>(), "noncanonical target");
+    const auto &message = target.at("header").at("message");
+    auto slot = message.at("slot").get<std::string>();
+    u64 end = 0;
+    auto parsed = std::from_chars(slot.data(), slot.data() + slot.size(), end);
+    ensure(parsed.ec == std::errc{} && parsed.ptr == slot.data() + slot.size(),
+           "invalid finalized slot");
+    return {end, target.at("root").get<std::string>(), message.at("state_root").get<std::string>(), {}};
+}
 } // namespace
 void follow(Chain &chain, const Options &opts, const PublishTip &publish, bool pending_tip) {
+    ensure(!opts.read_finality || (opts.by_root && !opts.resume_after),
+           "signed finality requires by-root replay from a post-block state");
     ensure(!publish || (opts.by_root && opts.archive_dir.empty()),
            "signed tip publication requires in-memory by-root follow");
     ensure(!pending_tip || publish, "pending tip requires a publisher");
@@ -773,16 +805,8 @@ void follow(Chain &chain, const Options &opts, const PublishTip &publish, bool p
     std::vector<Download> pending(window == 1 ? 0 : window);
     std::optional<u64> saved;
     do {
-        const auto response = Json::parse(http->request(url + "/eth/v1/beacon/headers/finalized"));
-        ensure(response.at("finalized").get<bool>(), "source target is not finalized");
-        ensure(!response.at("execution_optimistic").get<bool>(), "source target is optimistic");
-        const auto &target = response.at("data");
-        ensure(target.at("canonical").get<bool>(), "noncanonical target");
-        auto slot = target.at("header").at("message").at("slot").get<std::string>();
-        u64 end = 0;
-        auto parsed = std::from_chars(slot.data(), slot.data() + slot.size(), end);
-        ensure(parsed.ec == std::errc{} && parsed.ptr == slot.data() + slot.size(),
-               "invalid finalized slot");
+        const auto target = next_target(chain, opts, *http, url);
+        const auto end = target.slot;
         const auto &state = chain.step.state;
         if (end >= state.slot && (!opts.resume_after || end > opts.resume_after)) {
             u64 consumed = std::max(state.slot, opts.resume_after), requested = consumed;
@@ -795,8 +819,7 @@ void follow(Chain &chain, const Options &opts, const PublishTip &publish, bool p
                 chain.collecting->slot = end;
             }
             if (opts.by_root)
-                downloads = follow_roots(chain, opts, http, blocks, end,
-                                         target.at("root").get<std::string>(), envelopes, columns,
+                downloads = follow_roots(chain, opts, http, blocks, end, target.block, envelopes, columns,
                                          chain.collecting ? &chain.collecting->block : nullptr);
             else if (opts.watch)
                 chain.fetch = envelope_reader(http, envelopes, true, end);
@@ -833,11 +856,9 @@ void follow(Chain &chain, const Options &opts, const PublishTip &publish, bool p
                 }
                 chain.apply(raw, consumed);
             }
-            ensure(state.slot == end && target.at("root").get<std::string>() == hex(chain.head),
+            ensure(state.slot == end && target.block == hex(chain.head),
                    "finalized target mismatch");
-            ensure(target.at("header").at("message").at("state_root").get<std::string>() ==
-                       hex(chain.root),
-                   "finalized state root mismatch");
+            ensure(target.state == hex(chain.root), "finalized state root mismatch");
             chain.finish();
             if (downloads.envelopes)
                 ensure(downloads.envelopes->done(), "unconsumed envelope plan");
@@ -864,6 +885,10 @@ void follow(Chain &chain, const Options &opts, const PublishTip &publish, bool p
             }
             if (saved != end) {
                 saved = end;
+                if (target.proof)
+                    std::cout << "verified_finality " << end << " " << target.block
+                              << " signature_slot " << target.proof->signature_slot << " participants "
+                              << target.proof->participants << '\n';
                 std::cout << "source_finalized " << end << " " << hex(chain.head) << std::endl;
             }
         } else

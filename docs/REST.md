@@ -30,11 +30,13 @@ build/beacon-rest --config config.yaml --state-root "$TRUSTED_ROOT" --port 5052 
   --prefetch-columns 4 state.ssz
 ```
 
-The source selects a finalized, canonical, non-optimistic header. The C++ follower resolves its ancestry, verifies signed transitions, checks selected envelopes and compares both target roots. If requested, it verifies 64 data columns per blob-bearing Fulu block or delivered later bid. With `--require-columns`, pass [`--column-indices LIST`](COLUMN-SYNC.md#check-columns-during-follow) to override the default indices 0 through 63. It then constructs a new view from the local post-state and signed tip. A request retains its original view through the last socket write. Separate requests can observe different checkpoints. Pin by root for related reads and handle a 404 if the view has moved on.
+By default the source selects a finalized, canonical, non-optimistic header. The C++ follower resolves its ancestry, verifies signed transitions, checks selected envelopes and compares both target roots. If requested, it verifies 64 data columns per blob-bearing Fulu block or delivered later bid. With `--require-columns`, pass [`--column-indices LIST`](COLUMN-SYNC.md#check-columns-during-follow) to override the default indices 0 through 63. It then constructs a new view from the local post-state and signed tip. A request retains its original view through the last socket write. Separate requests can observe different checkpoints. Pin by root for related reads and handle a 404 if the view has moved on.
 
 The default poll interval is 12 seconds, with a range of 1 through 3600. The [ancestry window](ORB-SIBLINGS.md#parallel-ancestry-requests) accepts 1 through 8. The envelope and column windows each accept 1 through 4. All default to 1. A failed replay retains the old view and restarts from its verified bytes after one interval. Behind or unchanged headers cannot roll back the published view. The listener keeps this state in memory. A restart uses the supplied anchor. Static archive flags cannot be combined with follow mode.
 
-The upstream header selects the chain. The server does not establish finality independently, collect gossip or sign duties. Post-Merge data remains execution-optimistic by default. [Engine validation](REST-ENGINE.md) checks new payloads before publication and leaves the execution client’s canonical head unchanged. An upstream outage can leave the served checkpoint behind the network. Monitor the head slot and sync distance. The [loopback regression](../tests/rest_follow.py) covers simultaneous readers, invalid signatures and KZG proofs, a wrong post-state root, optimistic responses and stale targets.
+Add [`--verify-finality`](SIGNED-FINALITY.md) to require a signed sync committee proof before each advance. The proof supplies the target header and both roots. Pass `--finality-source URL` alongside that flag to obtain the proof from a separate provider. Failed proofs retain the previous view. The follower never falls back to trusting a header after a proof failure.
+
+The server does not collect gossip or sign duties. Post-Merge data remains execution-optimistic by default. [Engine validation](REST-ENGINE.md) checks new payloads before publication and leaves the execution client’s canonical head unchanged. An upstream outage can leave the served checkpoint behind the network. Monitor the head slot and sync distance. The [loopback regression](../tests/rest_follow.py) covers simultaneous readers, invalid signatures and KZG proofs, a wrong post-state root, optimistic responses and stale targets.
 
 Add [alternate Beacon APIs](FOLLOW-PEERS.md) with `--fallback-source URL` to retry requests for a specific root. An alternate cannot change the finalized target. The [paired Orb test](REST-ENGINE.md#signed-orb-replay-with-eth-cpp) checks publication after recovering missing data with execution validation enabled.
 
@@ -102,6 +104,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/execution_payload_envelopes/{block_id}` | Archived signed envelope in JSON or SSZ from Gloas onward. |
 | `v1/beacon/proposer_preferences` | [Signed proposer preferences](#signed-proposer-preferences) for a static Gloas or Heze checkpoint. |
 | `v1/beacon/pool/proposer_slashings`, `v1/beacon/pool/bls_to_execution_changes` | [Operation pools](#operation-pools) verified against a static checkpoint. |
+| `v1/beacon/pool/voluntary_exits`, `v2/beacon/pool/attester_slashings` | Signed exits and conflicting indexed attestations from [operation pools](#operation-pools). |
 | `v1/beacon/blinded_blocks/{block_id}` | Deprecated companion route through Fulu. Returns 404 from Gloas. |
 | `v1/beacon/light_client/bootstrap/{block_root}` | JSON or SSZ by verified block root from Altair through Heze. |
 | `v1/beacon/light_client/updates` | Best available archive updates by sync committee period. |
@@ -304,24 +307,33 @@ An Izar validator record follows the [pinned Rattle schema](https://github.com/j
 
 ## Operation pools
 
-Load either file or both at startup. Each file holds an uncompressed SSZ list of signed operations. Both routes support GET and HEAD with JSON. A successful response lists the records in file order under `data`.
+Load any combination of pools at startup. Each file holds an uncompressed SSZ list of signed operations. All four routes support GET and HEAD with JSON. A successful response lists the records in file order under `data`.
 
 | Flag | Contents | Supported checkpoints |
 | --- | --- | --- |
 | `--pool-proposer-slashings FILE` | [Two conflicting signed headers per proposer](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/pool/proposer_slashings.yaml) | Phase 0 through Heze, plus Izar with `pq_signature` |
 | `--pool-bls-changes FILE` | [Signed BLS to execution changes](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/pool/bls_to_execution_changes.yaml) | Capella through Heze |
+| `--pool-voluntary-exits FILE` | [Signed voluntary exits](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/pool/voluntary_exits.yaml) | Phase 0 through Heze |
+| `--pool-attester-slashings FILE` | [Conflicting indexed attestations](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/pool/attester_slashings.v2.yaml) | Phase 0 through Heze, plus Izar with `pq_signatures` |
 
-The server verifies every signature, checks slashability or withdrawal credentials and rejects duplicate validator indices within each file. Each file is limited to 1,024 records and 1 MiB. Any invalid import stops startup. A supplied empty file returns an empty array. A missing flag leaves that pool unavailable with status 404.
+The server verifies every signature and checks slashability, withdrawal credentials or exit eligibility at the checkpoint. A signed exit must already be valid at that epoch. From Deneb onward, exit signatures use the Capella fork version. Each proposer, withdrawal credential change or exit may appear once per validator within its own pool.
+
+Attester slashings require the SSZ list offset table, including a four-byte offset of 4 for a single record. Each record must establish at least one additional slashable validator. During the configured slashing pause, only an empty list is accepted. Izar checks the witness limit per slashing. The V2 response carries the checkpoint fork in both `version` and `Eth-Consensus-Version`.
+
+Each file is limited to 1,024 records and 1 MiB. Any invalid import stops startup. A supplied empty file returns an empty array. A missing flag leaves that pool unavailable with status 404.
 
 The imported lists remain fixed until restart. The server never applies the operations to the checkpoint, broadcasts them or accepts POST submissions. The flags cannot be combined with `--follow-source`. The JSON layout follows the [Nimbus GET handlers](https://github.com/status-im/nimbus-eth2/blob/0608140f37b2abf9ac3a3bbc1d5579fc0904e019/beacon_chain/rpc/rest_beacon_api.nim#L1540-L1573) and the [Lighthouse slashing pool test](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/beacon_node/http_api/tests/tests.rs#L3715-L3726). Izar headers extend the pinned API.
 
 ```sh
 curl -fsS 'http://127.0.0.1:5052/eth/v1/beacon/pool/proposer_slashings'
 curl -fsS 'http://127.0.0.1:5052/eth/v1/beacon/pool/bls_to_execution_changes'
+curl -fsS 'http://127.0.0.1:5052/eth/v1/beacon/pool/voluntary_exits'
+curl -fsS 'http://127.0.0.1:5052/eth/v2/beacon/pool/attester_slashings'
 python3 -B tests/rest_operation_pool.py build/beacon-rest ../eth-cl-refs/vectors/tests
+python3 -B tests/rest_evidence_pool.py build ../eth-cl-refs/vectors/tests
 ```
 
-The [regression test](../tests/rest_operation_pool.py) uses signed Fulu and Izar gossip fixtures. It compares every JSON field to the input SSZ and checks invalid signatures, mismatched headers, duplicate validators, malformed files and immutable concurrent reads.
+The [regression test](../tests/rest_operation_pool.py) uses signed Fulu and Izar gossip fixtures. It compares every JSON field to the input SSZ and checks invalid signatures, mismatched headers, duplicate validators, malformed files and immutable concurrent reads. The [exit and attester slashing tests](../tests/rest_evidence_pool.py) exercise both signature formats, malformed SSZ offsets, the slashing pause and signed Fulu exits after 512 empty slots.
 
 ## Signed proposer preferences
 

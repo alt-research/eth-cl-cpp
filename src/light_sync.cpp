@@ -6,7 +6,7 @@
 #include "cl/light_json.hpp"
 #include "cl/node.hpp"
 #include "cl/publish.hpp"
-#include "http.hpp"
+#include "light_http.hpp"
 #include <charconv>
 #include <set>
 
@@ -78,39 +78,6 @@ Query parse_action(string_view action) {
     return {Query::Range, start, count};
 }
 
-string_view trim(string_view text) {
-    while (!text.empty() && (text.front() == ' ' || text.front() == '\t'))
-        text.remove_prefix(1);
-    while (!text.empty() && (text.back() == ' ' || text.back() == '\t'))
-        text.remove_suffix(1);
-    return text;
-}
-void check_type(const Http::Headers &headers, bool binary) {
-    ensure(headers.content_type.has_value(), "missing response content type");
-    string type = *headers.content_type;
-    for (auto &c : type)
-        if (c >= 'A' && c <= 'Z')
-            c += 'a' - 'A';
-    auto remaining = string_view(type);
-    auto next = [&]() {
-        auto end = remaining.find(';');
-        auto result = trim(remaining.substr(0, end));
-        remaining = end == remaining.npos ? string_view{} : remaining.substr(end + 1);
-        return result;
-    };
-    ensure(next() == (binary ? "application/octet-stream" : "application/json"),
-           "wrong light client content type");
-    while (!remaining.empty()) {
-        const auto parameter = next();
-        const auto equals = parameter.find('=');
-        if (trim(parameter.substr(0, equals)) == "charset") {
-            ensure(equals != parameter.npos, "invalid charset parameter");
-            auto charset = trim(parameter.substr(equals + 1));
-            ensure(!binary && (charset == "utf-8" || charset == "\"utf-8\""),
-                   "expected UTF-8 light client JSON");
-        }
-    }
-}
 struct Reply {
     Buffer bytes;
     std::optional<Fork> version;
@@ -133,7 +100,7 @@ class HttpSource {
         Http::Headers headers;
         auto bytes = http.request(base + "/eth/v1/beacon/light_client/" + path, binary, {}, {}, false,
                                   45000, &headers, max_light_json_bytes);
-        check_type(headers, binary);
+        light_http::check_type(headers, binary);
         Reply reply{std::move(bytes), {}};
         if (headers.consensus_version)
             reply.version = parse_fork(*headers.consensus_version);
@@ -203,7 +170,7 @@ class HttpSource {
         Http::Headers headers;
         auto raw = http.request(base + "/eth/v2/debug/beacon/states/" + hex(header.state_root), true, {},
                                 {}, false, 180000, &headers, 512u << 20);
-        check_type(headers, true);
+        light_http::check_type(headers, true);
         auto s = network;
         const auto fork = s.fork_at(header.slot / s.slots_per_epoch);
         ensure(headers.consensus_version && *headers.consensus_version == names[usize(fork)],

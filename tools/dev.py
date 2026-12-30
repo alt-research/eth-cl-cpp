@@ -14,7 +14,7 @@ SMOKE = ("minimal/izar/operations/block_header", "minimal/izar/operations/attest
          "minimal/izar/networking/gossip_beacon_block")
 GROUPS = {"unit", "journal", "attestation", "orb-watch", "xmss", "keystore", "deposit", "reqresp", "peers",
           "changed", "signing", "ptc-sign", "orb-observe", "api-inventory", "enr", "engine",
-          "peer-directory", "peer-cli", "rest-preferences", "rest-operation-pool"}
+          "peer-directory", "peer-cli", "rest-preferences", "rest-operation-pool", "follow-finality"}
 BRANCH = {"fork_choice", "fork_choice_compliance", "fast_confirmation", "sync"}
 
 
@@ -47,6 +47,12 @@ def plan(args):
                            binary, str(args.devnet), *options))
             checks.append((sys.executable, "-B", "tests/network.py", binary, str(args.devnet)))
             continue
+        if name == "follow-finality":
+            if not (args.devnet / "states/start.ssz").is_file():
+                raise ValueError(f"missing Fulu and Gloas capture: {args.devnet}")
+            targets.update((f"{build}/beacon", f"{build}/beacon-rest"))
+            checks.append((sys.executable, "-B", "tests/follow_finality.py", build, str(args.devnet)))
+            continue
         if name in ("rest-preferences", "rest-operation-pool"):
             if not (args.vectors / "minimal").is_dir():
                 raise ValueError(f"missing minimal vectors: {args.vectors}")
@@ -54,6 +60,10 @@ def plan(args):
             targets.add(binary)
             script = "tests/" + name.replace("-", "_") + ".py"
             checks.append((sys.executable, "-B", script, binary, str(args.vectors)))
+            if name == "rest-operation-pool":
+                targets.add(f"{build}/beacon")
+                checks.append((sys.executable, "-B", "tests/rest_evidence_pool.py", build,
+                               str(args.vectors)))
             continue
         if name == "peers":
             captures = [args.devnet] + ([args.orb_cache] if args.orb_cache else [])
@@ -126,7 +136,7 @@ def main():
     parser.add_argument("--vectors", type=Path,
                         default=Path(os.environ.get("CL_VECTORS", "../eth-cl-refs/vectors/tests")))
     parser.add_argument("--devnet", type=Path, default=Path("../eth-cl-refs/devnet"),
-                        help="saved Fulu and Gloas inputs for peers or engine")
+                        help="saved Fulu and Gloas inputs for peers, engine or follow-finality")
     parser.add_argument("--execution", type=Path, help="eth-cpp binary for the disposable engine test")
     parser.add_argument("--mainnet", type=Path, help="slot 15976032 capture for the engine test")
     parser.add_argument("--orb-cache", type=Path, help="also run peers against the signed Orb prefix")

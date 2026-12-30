@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/light_req.hpp"
+#include "cl/light_binary.hpp"
 #include "cl/node.hpp"
 #include <cstdlib>
 #include <fstream>
@@ -78,6 +79,71 @@ struct Peer {
         ensure(sent == 1, "continued after stream interruption");
     }
 };
+void check_finality(const Spec &s, const LightClientUpdate &update, const Root &trusted,
+                    const Root &expected, const std::map<u64, BeaconState> &states) {
+    const auto &start = states.at(0);
+    const auto &post = states.at(16);
+    const auto root = hash_tree_root(s, post);
+    const auto now = update.signature_slot;
+    const auto head = verified_finality(s, start, trusted, s.fork, update, now);
+    ensure(head.beacon == update.finalized_header.beacon && hash_tree_root(s, head.beacon) == expected &&
+               head.execution == post.latest_execution_payload_bid.parent_block_hash,
+           "wrong finalized block from Fulu genesis");
+    auto poll = [&](const LightClientUpdate &u) {
+        return verified_finality(s, post, root, s.fork, u, now);
+    };
+    ensure(poll(update).beacon == head.beacon, "repeated finality changed the trusted block");
+    auto conflict = post;
+    conflict.latest_block_header.parent_root[0] ^= 1;
+    rejects([&] { verified_finality(s, conflict, root, s.fork, update, now); });
+    auto wrong = root;
+    wrong[0] ^= 1;
+    rejects([&] { verified_finality(s, post, wrong, s.fork, update, now); });
+    const auto &later = states.at(17);
+    rejects([&] { verified_finality(s, later, hash_tree_root(s, later), s.fork, update, now); });
+    rejects([&] { verified_finality(s, post, root, s.fork, update, now - 1); });
+    rejects([&] { verified_finality(s, post, root, Fork::Heze, update, now); });
+    auto config = s;
+    config.checks_signatures = false;
+    rejects([&] { verified_finality(config, post, root, s.fork, update, now); });
+    auto invalid = [&](auto change) {
+        auto anchor = start;
+        change(anchor);
+        rejects([&] { verified_finality(s, anchor, trusted, s.fork, update, now); });
+    };
+    invalid([](auto &a) { ++a.slot; });
+    invalid([&](auto &a) { a.latest_block_header.state_root = trusted; });
+    invalid([](auto &a) { a.fork.current_version[0] ^= 1; });
+    invalid([](auto &a) { a.genesis_validators_root[0] ^= 1; });
+    invalid([](auto &a) { a.next_sync_committee.pubkeys.pop(); });
+    auto bad = update;
+    bad.sync_aggregate.sync_committee_signature[0] ^= 1;
+    rejects([&] { poll(bad); });
+    bad = update;
+    bad.finality_branch.edit(0)[0] ^= 1;
+    rejects([&] { poll(bad); });
+    bad = update;
+    bad.finalized_header.execution_branch.edit(0)[0] ^= 1;
+    rejects([&] { poll(bad); });
+    bad = update;
+    bad.sync_aggregate.sync_committee_bits.bytes.push_back(0xff);
+    rejects([&] { poll(bad); });
+
+    // Isolate period selection with the same signed message and fork schedule.
+    // In this synthetic schedule the signature lands in period one, then two.
+    config = s;
+    config.epochs_per_sync_committee_period = now / s.slots_per_epoch;
+    auto rotated = start;
+    rotated.next_sync_committee = start.current_sync_committee;
+    rotated.current_sync_committee = zero<SyncCommittee>(s);
+    const auto rotated_root = hash_tree_root(s.at(Fork::Fulu), rotated);
+    auto verify = [&] {
+        return verified_finality(config, rotated, rotated_root, s.fork, update, now);
+    };
+    ensure(verify().beacon == head.beacon, "did not use the trusted next committee");
+    config.epochs_per_sync_committee_period /= 2;
+    rejects(verify);
+}
 void exercise(const fs::path &dir, bool devnet) {
     Temporary tmp;
     auto spec = read_network(text(dir / "config.yaml"));
@@ -96,6 +162,8 @@ void exercise(const fs::path &dir, bool devnet) {
     opts.archive_dir = tmp.path;
     opts.source = "offline";
     std::map<u64, Root> roots;
+    std::map<u64, BeaconState> anchors;
+    anchors.emplace(0, state);
     Root trusted;
     std::vector<fs::path> ranges;
     auto open = [&](Root anchor, Root terminal) {
@@ -125,6 +193,8 @@ void exercise(const fs::path &dir, bool devnet) {
                              : fixture("block_" + n);
             chain.apply(block, slot);
             roots[slot] = chain.head;
+            if (devnet && (slot == 16 || slot == 17))
+                anchors.emplace(slot, state);
         }
         chain.finish();
         chain.persist();
@@ -163,6 +233,7 @@ void exercise(const fs::path &dir, bool devnet) {
     peer.missing({LightBootstrap, Root{}});
     auto finality = peer.one<LightClientFinalityUpdate>({LightFinality});
     auto optimistic = peer.one<LightClientOptimisticUpdate>({LightOptimistic});
+    auto proof = expand_light_update(spec, finality);
     if (devnet) {
         auto best = peer.one<LightClientUpdate>({LightUpdates, rpc::Range{0, 1}}, fulu);
         ensure(best.attested_header.beacon.slot == 1 && best.signature_slot == 2 &&
@@ -170,12 +241,17 @@ void exercise(const fs::path &dir, bool devnet) {
                    optimistic.attested_header.beacon.slot == end - 1 && optimistic.signature_slot == end,
                "incorrect Fulu to Gloas history");
         bootstrap(16);
+        check_finality(spec, proof, trusted, roots.at(16), anchors);
         return;
     }
     peer.failures(terminal);
     ensure(encode(spec, finality) == fixture("finality_update_88") &&
                encode(spec, optimistic) == fixture("optimistic_update_88"),
            "latest SSZ differs");
+    // Each official update has a valid signature from only six of 32 seats.
+    LightStore(spec, genesis, roots.at(72), bootstrap(72)).apply(spec.fork, proof, end);
+    ensure(proof.sync_aggregate.sync_committee_bits.count() == 6, "wrong minority fixture");
+    rejects([&] { verified_finality(spec, anchors.at(0), trusted, spec.fork, proof, end); });
     for (u64 slot : {0, 7, 13, 24, 32, 39, 56, 63, 72})
         ensure(encode(spec, bootstrap(slot)) == fixture("bootstrap_" + std::to_string(slot)),
                "bootstrap SSZ differs");

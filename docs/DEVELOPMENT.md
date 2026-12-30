@@ -5,7 +5,7 @@ Run `tools/dev.py` from a checkout with the build dependencies listed in the REA
 ```sh
 tools/dev.py unit reqresp
 tools/dev.py --release enr peer-directory peer-cli -j4
-tools/dev.py --release engine rest-preferences rest-operation-pool -j4
+tools/dev.py --release engine follow-finality rest-preferences rest-operation-pool -j4
 tools/dev.py peers
 tools/dev.py --release peers --orb-cache ../eth-cl-refs/orb-devnet-1
 tools/dev.py signing deposit attestation
@@ -21,12 +21,15 @@ The `enr` selector checks signed discovery records and fork metadata.
 tests [signed identity imports](PEER-DIRECTORY.md) using a loopback API and
 temporary caches. These three checks run without external fixtures. The
 `engine` selector runs the loopback Engine and checkpoint tests with the
-saved Fulu and Gloas devnet. Pass `--devnet DIR` to select a capture.
+saved Fulu and Gloas devnet. `follow-finality` uses the same capture to verify
+signed finality across the fork and check publication after proof failures.
+Pass `--devnet DIR` to select a capture.
 Optional `--execution PATH` runs eth-cpp in a temporary database and
 `--mainnet DIR` adds a public slot 15,976,032 capture. The
 `rest-preferences` selector uses the Gloas and Heze minimal networking
 fixtures under `--vectors DIR`. The `rest-operation-pool` selector uses Fulu
-and Izar minimal gossip fixtures from the same directory. These tests need no live validator.
+and Izar minimal gossip fixtures from the same directory for proposer and
+attester slashings, signed BLS changes and voluntary exits. These tests need no live validator.
 Combining selectors builds each target once and runs independent Python
 checks in parallel up to the selected job count.
 

@@ -25,6 +25,12 @@ struct LightHead {
     BeaconBlockHeader beacon;
     Root execution;
 };
+// The caller must already have authenticated the exact post-block state
+// against trusted_state_root. A later head still needs an ancestry check.
+LightHead verified_finality(const Spec &network, const BeaconState &anchor,
+                            const Root &trusted_state_root, Fork schema,
+                            const LightClientUpdate &finality, u64 now);
+
 // Retain verified roots in a fork-independent representation. Proofs are
 // checked with the wire schema before converting to this representation.
 class LightStore {
@@ -42,6 +48,9 @@ class LightStore {
     LightHead final_head, optimistic_head;
     void advance(const Candidate &);
     Candidate verify(Fork schema, const LightClientUpdate &, u64 now);
+    LightStore(const Spec &, const BeaconState &, const Root &);
+    friend LightHead verified_finality(const Spec &, const BeaconState &, const Root &, Fork,
+                                       const LightClientUpdate &, u64);
 
   public:
     LightStore(const Spec &, const Root &genesis, const Root &trusted, const LightClientBootstrap &);

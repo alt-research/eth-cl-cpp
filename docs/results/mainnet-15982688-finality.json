@@ -1,0 +1,61 @@
+{
+  "date_utc": "2026-12-30",
+  "network": "mainnet",
+  "fork": "fulu",
+  "platform": "Linux x86_64",
+  "binary_sha256": "219ea9d858b17d0c64fe6f29f8c18e6f02867e2d52a2bb77713b40a3450485a6",
+  "setup_sha256": "d39b9f2d047cc9dca2de58f264b6a09448ccd34db967881a6713eacacf0f26b7",
+  "data_and_proof_source": "https://ethereum-beacon-api.publicnode.com",
+  "independent_finalized_states": "https://mainnet.checkpoint.sigp.io/eth/v2/debug/beacon/states/finalized",
+  "committee_size": 512,
+  "column_indices_inclusive": [
+    0,
+    63
+  ],
+  "engine": "unchecked",
+  "anchor": {
+    "slot": 15982592,
+    "block_root": "0x92e3dd5c71fa5db0565a20d582883e13024a6da78bdeb5ee2807fbdb27a680cc",
+    "state_root": "0x0141eda9f032a95b38bddc63ac3bc86cce2876f109ea1157b03e10321785c54c",
+    "ssz_sha256": "202f5c60755eb4d15a3c6e54c21996d4717f3e783edba4a7b77f41cbb57bb579"
+  },
+  "ranges": [
+    {
+      "slot": 15982656,
+      "block_root": "0xde5ec4b4d5fa204c28ab5bc1d37a0b8873776d48613b96e446d22e8954de6a64",
+      "signature_slot": 15982743,
+      "participants": 508,
+      "state_root": "0x15b6a2861ea5113b5fb1cb5c4cbe6ee68a28c8b095cc15fd1d8a1db9580caa5b",
+      "ssz_sha256": "91de0d6bbbc43f55d2744bf597567d7e81a6f2ff8951dbddf7968a6f225a8a4c",
+      "matches_independent_state": true,
+      "manifest_sha256": "44707bfc889e35b03446c40502507caa48e6bb4715488177ed477b38a26e2f49",
+      "signed_blocks": 64,
+      "blob_bearing_blocks": 55,
+      "blobs": 397,
+      "sidecars": 3520,
+      "cell_proofs": 25408
+    },
+    {
+      "slot": 15982688,
+      "block_root": "0xcd4c3f258ff31e0f21faaaf767a48ba4f8439e696402f909e5ff7929f438cae1",
+      "signature_slot": 15982755,
+      "participants": 508,
+      "state_root": "0xb3ec90783a1924220a691b7ba787d42f0fc99647c39464a20370435f081e357c",
+      "ssz_sha256": "dfa996c31e4cc49b74841ab941496bba6964e37bb928ae1e4495a336148f02d4",
+      "matches_independent_state": true,
+      "manifest_sha256": "ae51dddf76f71cfc5da2f4f0a276b9c888d7dbdcf1b0cf0369ce68919a82a1e3",
+      "signed_blocks": 32,
+      "blob_bearing_blocks": 28,
+      "blobs": 229,
+      "sidecars": 1792,
+      "cell_proofs": 14656
+    }
+  ],
+  "unchanged_poll": {
+    "slot": 15982656,
+    "block_root": "0xde5ec4b4d5fa204c28ab5bc1d37a0b8873776d48613b96e446d22e8954de6a64",
+    "signature_slot": 15982752,
+    "participants": 507,
+    "same_ssz": true
+  }
+}

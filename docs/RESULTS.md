@@ -2,6 +2,30 @@
 
 The measurements below were taken on December 29 and 30, 2026. They cover state transition and signed block replay from an existing checkpoint. The separate framing and HTTP tests describe their input and timing boundaries. No timing here measures public peer sync, disk database compaction, validator production or a live execution client.
 
+## Signed finality on Fulu mainnet
+
+On December 30, 2026 a Linux x86-64 guest started at the trusted state
+for slot 15,982,592 and ran [signed finality follow](SIGNED-FINALITY.md)
+with 64 mandatory columns. The client verified both updates against
+committees from the corresponding local checkpoint. PublicNode supplied
+SSZ proofs, blocks and sidecars. Both saved states matched independent
+[SigP finalized state downloads](https://mainnet.checkpoint.sigp.io/eth/v2/debug/beacon/states/finalized)
+byte for byte. See the [run record](results/mainnet-15982688-finality.json)
+for the state, executable, setup and archive manifest digests.
+
+| Start slot | Finalized target | Signature slot | Participants | Blocks | Sidecars | Cell proofs |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 15,982,592 | 15,982,656 | 15,982,743 | 508/512 | 64 | 3,520 | 25,408 |
+| 15,982,656 | 15,982,688 | 15,982,755 | 508/512 | 32 | 1,792 | 14,656 |
+
+Between these advances, a fresh process checked an update signed at
+15,982,752 with 507 participants. It returned the same state at 15,982,656
+without applying another block. A restart using the saved checkpoint then
+verified the second range. Across both ranges, the archive contained 83
+blob-bearing blocks with 626 blobs. The execution Engine was disabled.
+These checks establish the signed finalized targets under the trusted
+committee assumptions. They do not cover live head selection.
+
 ## Fulu mainnet with verified columns
 
 On December 30, 2026 the Linux x86-64 follower at `40a2fa5` resumed from
