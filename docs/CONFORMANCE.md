@@ -63,7 +63,9 @@ The [reference manifest](../tools/references.tsv) pins 28 checkouts, including t
 
 These checks exercise C++ code using upstream inputs and assertions. They cover only part of the clients' native unit, integration, database, validator, networking and fuzz suites. Many of those tests require a client-specific process, API, storage engine or language runtime.
 
-The [Beacon API light client checks](LIGHT-JSON.md#test-coverage) replay seven pinned Ethrex Sepolia JSON files in 43 CLI runs. They also cross-check the JSON decoder against 4,096 existing SSZ cases from Altair to Heze. The Ethrex files are separate from the SSZ inventory and the 4,096 cases already count toward the release total.
+The [Beacon API light client checks](LIGHT-JSON.md#test-coverage) replay seven pinned Ethrex Sepolia JSON files in 43 CLI runs. A further 60 runs exercise finality advancement and rejection cases in JSON, SSZ and Snappy SSZ. The decoder comparison covers 4,096 existing SSZ cases from Altair to Heze. The Ethrex files are separate from the SSZ inventory and the 4,096 cases already count toward the release total.
+
+The [historical Beacon REST adapter](UPSTREAM-REST.md) matches 212 of 244 Nimbus rules and four of seven Lodestar queries against Grandine's mainnet genesis state. It also asserts the 35 differences separately, including unknown validator handling and GET list limits.
 
 The [validator shuffle adapter](UPSTREAM-EXTRA.md) adds 214 expected permutations from Caplin, Prysm and Lodestar, 30 empty-list checks and 60 list-versus-index comparisons from Lighthouse. These checks are separate from the SSZ inventory and official release totals.
 
@@ -93,6 +95,8 @@ make test-upstream-duties UPSTREAM_DUTIES_REFS=../refs
 make test-upstream-network UPSTREAM_NETWORK_REFS=../refs
 make test-upstream-forks UPSTREAM_FORKS_REFS=../refs
 make test-upstream-consensus UPSTREAM_CONSENSUS_REFS=../refs
+make test-upstream-rest UPSTREAM_REST_REFS=../refs
+python3 -B tests/ethrex_finality.py build/light ../refs
 ```
 
 The [Python reference encoder](../tests/ream_vectors.py) regenerates the expected SSZ digests and roots independently of C++ from Ream's `testing/beacon-api/tests/assets/block.json` and `state.json`.
