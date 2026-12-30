@@ -477,6 +477,10 @@ struct EngineReceipt {
     Root hash, parent;
 };
 
+struct StaticInputs {
+    fs::path preferences, slashings, changes;
+};
+
 struct Snapshot {
     struct ArchivedState {
         Root root;
@@ -534,12 +538,13 @@ struct Snapshot {
     };
     std::vector<PayloadEpoch> payload_epochs;
     std::optional<std::map<u64, SignedProposerPreferences>> preferences;
+    string slashing_pool, change_pool;
     Root attester_anchor, proposer_anchor, proposer_v2_anchor;
     Json proposers;
     std::optional<Json> next_proposers;
     Snapshot(const Spec &s, const NetworkIdentity &identity, Buffer bytes, const Root &expected,
              std::optional<Buffer> signed_block, const std::optional<ArchiveInput> &history,
-             std::optional<EngineReceipt> receipt = {}, const fs::path &preference_file = {})
+             std::optional<EngineReceipt> receipt = {}, const StaticInputs &inputs = {})
         : spec(s), spec_json(render_spec(s, identity)), state_bytes(std::move(bytes)),
           execution(receipt) {
         auto state = load_state(spec, state_bytes);
@@ -567,8 +572,15 @@ struct Snapshot {
 
         // A state alone contains the unsigned header. Never invent the signature.
         index_duties(state);
-        if (!preference_file.empty())
-            load_preferences(state, preference_file);
+        if (!inputs.preferences.empty())
+            load_preferences(state, inputs.preferences);
+        if (!inputs.slashings.empty())
+            slashing_pool = load_pool(state, inputs.slashings, &Step::check_proposer_slashing);
+        if (!inputs.changes.empty()) {
+            ensure(spec.has(Fork::Capella) && !spec.has(Fork::Izar),
+                   "BLS changes require Capella through Heze");
+            change_pool = load_pool(state, inputs.changes, &Step::check_credentials_change);
+        }
         if (history)
             open_archive(*history);
         // Reuse the terminal proof from verified archive replay, when present.
@@ -1017,6 +1029,42 @@ struct Snapshot {
                             {"slot", to_string(first + group / committees_per_slot)}});
         }
         return duties(epoch == slot / spec.slots_per_epoch ? attester_anchor : proposer_anchor, rows);
+    }
+    // Apply the same read-only operation checks as gossip. Keep each pool
+    // independent so checking one operation never mutates another's input.
+    template <class T>
+    string load_pool(BeaconState &state, const fs::path &file, usize (Step::*check)(const T &)) {
+        constexpr usize max_bytes = 1 << 20;
+        constexpr usize max_items = 1024;
+        const auto width = Codec<T>::fixed(spec);
+        ensure(spec.checks_signatures && width && width != dynamic, "unsupported pool operation");
+        ensure(fs::is_regular_file(fs::symlink_status(file)) && file.extension() != ".ssz_snappy" &&
+                   fs::file_size(file) <= max_bytes,
+               "expected a bounded uncompressed operation pool");
+        const auto raw = read_file(file);
+        ensure(raw.size() <= max_bytes && raw.size() % width == 0 && raw.size() / width <= max_items,
+               "invalid operation pool length");
+        Shared cache;
+        Step step(spec, state, cache);
+        std::set<usize> seen;
+        auto rows = Json::array();
+        for (View bytes(raw); !bytes.empty(); bytes = bytes.subspan(width)) {
+            const auto item = decode<T>(spec, bytes.first(width));
+            ensure(seen.insert((step.*check)(item)).second, "duplicate validator in operation pool");
+            rows.push_back(BlockJson(spec).field(item));
+        }
+        step.settle();
+        return Json{{"data", std::move(rows)}}.dump();
+    }
+    static Response operation_pool(const Request &req, const string &pool) {
+        ensure(req.query.empty(), "unexpected operation pool query");
+        if (pool.empty())
+            return Response::error(404, "Operation pool unavailable");
+        if (!req.accepts("application/json"))
+            return Response::error(406, "Request application/json");
+        Response result;
+        result.cached_json = pool;
+        return result;
     }
     void load_preferences(BeaconState &state, const fs::path &file) {
         ensure(spec.checks_signatures && (spec.fork == Fork::Gloas || spec.fork == Fork::Heze),
@@ -2187,6 +2235,10 @@ struct Snapshot {
     Response get(const Request &req, std::optional<string_view> body = {},
                  bool el_offline = true) const {
         auto path = req.path, query = req.query;
+        if (path == "/eth/v1/beacon/pool/proposer_slashings")
+            return operation_pool(req, slashing_pool);
+        if (path == "/eth/v1/beacon/pool/bls_to_execution_changes")
+            return operation_pool(req, change_pool);
         if (path == "/eth/v1/beacon/proposer_preferences")
             return proposer_preferences(req);
         if (path == "/eth/v1/validator/attestation_data")
@@ -2855,7 +2907,8 @@ void listen_local(Views &views, u16 port, const NetworkIdentity &identity, const
 int main(int argc, char *argv[]) {
     using namespace cl;
     try {
-        fs::path path, config, block, archive_state, columns, setup, preferences;
+        fs::path path, config, block, archive_state, columns, setup;
+        StaticInputs inputs;
         std::optional<Root> expected, archive_root, terminal;
         std::vector<fs::path> ranges;
         bool collect_light = false;
@@ -2873,6 +2926,7 @@ int main(int argc, char *argv[]) {
             if (arg == "--help") {
                 std::cout << "beacon-rest --state-root 0x... [--block SIGNED_BLOCK] [--config FILE] "
                              "[--port N] [--proposer-preferences FILE] "
+                             "[--pool-proposer-slashings FILE] [--pool-bls-changes FILE] "
                              "[--archive-state FILE --archive-state-root HASH "
                              "--archive-head-root HASH --archive-range DIR ... [--archive-light] "
                              "[--archive-fork-choice [--archive-anchor-block BLOCK.ssz "
@@ -2938,9 +2992,15 @@ int main(int argc, char *argv[]) {
             } else if (arg == "--require-columns" && setup.empty()) {
                 setup = value();
                 ensure(!setup.empty(), "empty KZG setup path");
-            } else if (arg == "--proposer-preferences" && preferences.empty()) {
-                preferences = value();
-                ensure(!preferences.empty(), "empty proposer preferences path");
+            } else if (arg == "--proposer-preferences" && inputs.preferences.empty()) {
+                inputs.preferences = value();
+                ensure(!inputs.preferences.empty(), "empty proposer preferences path");
+            } else if (arg == "--pool-proposer-slashings" && inputs.slashings.empty()) {
+                inputs.slashings = value();
+                ensure(!inputs.slashings.empty(), "empty proposer slashings path");
+            } else if (arg == "--pool-bls-changes" && inputs.changes.empty()) {
+                inputs.changes = value();
+                ensure(!inputs.changes.empty(), "empty BLS changes path");
             } else if (arg == "--config" && config.empty())
                 config = value();
             else if (arg == "--block" && block.empty())
@@ -2961,8 +3021,10 @@ int main(int argc, char *argv[]) {
         const bool history = collect_light || forks.enabled || !archive_state.empty() || archive_root ||
                              terminal || !ranges.empty() || !columns.empty();
         ensure(!history || !opts.watch, "archive flags conflict with --follow-source");
-        ensure(!opts.watch || preferences.empty(),
+        ensure(!opts.watch || inputs.preferences.empty(),
                "--proposer-preferences conflicts with --follow-source");
+        ensure(!opts.watch || (inputs.slashings.empty() && inputs.changes.empty()),
+               "operation pools conflict with --follow-source");
         if (!opts.fallback_sources.empty())
             checked_follow_sources(opts);
         configure_engine(opts);
@@ -2994,7 +3056,7 @@ int main(int argc, char *argv[]) {
             signed_block = read_file(block);
         Views views(std::make_shared<const Snapshot>(spec, identity, read_file(path), *expected,
                                                      std::move(signed_block), source, std::nullopt,
-                                                     preferences),
+                                                     inputs),
                     opts.watch);
         std::shared_ptr<Kzg> kzg;
         if (opts.watch && !setup.empty()) {

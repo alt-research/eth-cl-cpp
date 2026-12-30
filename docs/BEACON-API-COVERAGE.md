@@ -2,7 +2,7 @@
 
 The [inventory](../tools/api-inventory.py) compares the [pinned OpenAPI definition](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/beacon-node-oapi.yaml) with [beacon-rest dispatch](../src/rest_main.cpp). Each HTTP method and versioned path counts once. A match means the source contains a recognized dispatch branch. It says nothing about response correctness, supported forks, historical data, or live operation. For example, the event route serves only the [documented topics](REST.md#follow-events).
 
-Dispatch found for at least one operation on **54 of 86 paths**.
+Dispatch found for at least one operation on **56 of 86 paths**.
 
 | Group | Operations | Routed | Unmatched |
 | --- | ---: | ---: | ---: |
@@ -12,17 +12,17 @@ Dispatch found for at least one operation on **54 of 86 paths**.
 | Events | 1 | 1 | 0 |
 | Light client | 4 | 4 | 0 |
 | Node | 8 | 3 | 5 |
-| Operation pool | 13 | 0 | 13 |
+| Operation pool | 13 | 2 | 11 |
 | Rewards | 3 | 3 | 0 |
 | States | 20 | 20 | 0 |
 | Validator | 23 | 7 | 16 |
-| **Total** | **94** | **56** | **38** |
+| **Total** | **94** | **58** | **36** |
 
-Inventory SHA-256 `07fae65ef00b5d490813c46583dee56f1eff579035f136c936b3bf433bde7170`
+Inventory SHA-256 `b419cc64d3be8514e5d49ee259cc5f50eee17de033790672ee8701c3cd9bdf49`
 
 ## Main gaps
 
-- **Validator and pool** operations account for 29 unmatched entries. These include block production, aggregation, committee subscriptions, contributions, registrations and access to operation pools.
+- **Validator and pool** operations account for 27 unmatched entries. These include block production, aggregation, committee subscriptions, contributions, registrations and all pool submissions. [Read-only pools](REST.md#operation-pools) support two GET operations for imported records.
 - **Blocks and payloads** lack publication of full or blinded blocks, execution bids and envelopes. The [proposer preferences query](REST.md#signed-proposer-preferences) requires an imported snapshot.
 - **Node** lacks peer and identity queries and the V2 version response. The pinned [client code list](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/types/primitive.yaml) has no entry for this client.
 

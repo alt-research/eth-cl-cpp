@@ -101,6 +101,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v2/debug/beacon/heads`, `v2/debug/fork_choice`, `v1/debug/fork_choice` | JSON leaves and node data from [archive fork choice](#archive-fork-choice). V1 supports pre-Gloas forks only. |
 | `v1/beacon/execution_payload_envelopes/{block_id}` | Archived signed envelope in JSON or SSZ from Gloas onward. |
 | `v1/beacon/proposer_preferences` | [Signed proposer preferences](#signed-proposer-preferences) for a static Gloas or Heze checkpoint. |
+| `v1/beacon/pool/proposer_slashings`, `v1/beacon/pool/bls_to_execution_changes` | [Operation pools](#operation-pools) verified against a static checkpoint. |
 | `v1/beacon/blinded_blocks/{block_id}` | Deprecated companion route through Fulu. Returns 404 from Gloas. |
 | `v1/beacon/light_client/bootstrap/{block_root}` | JSON or SSZ by verified block root from Altair through Heze. |
 | `v1/beacon/light_client/updates` | Best available archive updates by sync committee period. |
@@ -300,6 +301,27 @@ curl -fsS -H 'Content-Type: application/json' --data '["10","27"]' "$state/valid
 ```
 
 An Izar validator record follows the [pinned Rattle schema](https://github.com/jiayaoqijia/eth-cl-rattle/blob/32df904beb911d11afec18de716c78ba67abca05/crates/beacon_api/src/containers.rs). It returns the unpadded `pubkey`, numeric `version` as a decimal string, `vrf_root`, `execution_address` and `max_effective_balance` alongside the shared balance, slashing and lifecycle fields. The Izar validator record omits legacy `withdrawal_credentials`.
+
+## Operation pools
+
+Load either file or both at startup. Each file holds an uncompressed SSZ list of signed operations. Both routes support GET and HEAD with JSON. A successful response lists the records in file order under `data`.
+
+| Flag | Contents | Supported checkpoints |
+| --- | --- | --- |
+| `--pool-proposer-slashings FILE` | [Two conflicting signed headers per proposer](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/pool/proposer_slashings.yaml) | Phase 0 through Heze, plus Izar with `pq_signature` |
+| `--pool-bls-changes FILE` | [Signed BLS to execution changes](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/pool/bls_to_execution_changes.yaml) | Capella through Heze |
+
+The server verifies every signature, checks slashability or withdrawal credentials and rejects duplicate validator indices within each file. Each file is limited to 1,024 records and 1 MiB. Any invalid import stops startup. A supplied empty file returns an empty array. A missing flag leaves that pool unavailable with status 404.
+
+The imported lists remain fixed until restart. The server never applies the operations to the checkpoint, broadcasts them or accepts POST submissions. The flags cannot be combined with `--follow-source`. The JSON layout follows the [Nimbus GET handlers](https://github.com/status-im/nimbus-eth2/blob/0608140f37b2abf9ac3a3bbc1d5579fc0904e019/beacon_chain/rpc/rest_beacon_api.nim#L1540-L1573) and the [Lighthouse slashing pool test](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/beacon_node/http_api/tests/tests.rs#L3715-L3726). Izar headers extend the pinned API.
+
+```sh
+curl -fsS 'http://127.0.0.1:5052/eth/v1/beacon/pool/proposer_slashings'
+curl -fsS 'http://127.0.0.1:5052/eth/v1/beacon/pool/bls_to_execution_changes'
+python3 -B tests/rest_operation_pool.py build/beacon-rest ../eth-cl-refs/vectors/tests
+```
+
+The [regression test](../tests/rest_operation_pool.py) uses signed Fulu and Izar gossip fixtures. It compares every JSON field to the input SSZ and checks invalid signatures, mismatched headers, duplicate validators, malformed files and immutable concurrent reads.
 
 ## Signed proposer preferences
 
