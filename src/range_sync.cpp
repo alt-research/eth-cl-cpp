@@ -2,6 +2,7 @@
 #include "cl/range_sync.hpp"
 #include "cl/column_subset.hpp"
 #include "cl/light.hpp"
+#include "cl/light_binary.hpp"
 #include "cl/sidecars.hpp"
 #include "block_spool.hpp"
 
@@ -31,7 +32,15 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                            RangeTarget target, const RangeExchange &exchange,
                            const RangeSyncOptions &settings) {
     using enum rpc::Protocol;
-    ensure(exchange && target.slot > state.slot && spec.slots_per_epoch, "invalid range sync target");
+    const bool prove = settings.peer_finality || settings.read_finality;
+    ensure(exchange && spec.slots_per_epoch, "invalid range sync target");
+    if (prove) {
+        ensure(!(settings.peer_finality && settings.read_finality) &&
+                   (settings.current_slot || settings.slot_clock) && settings.post_block_state.empty() &&
+                   !target.slot && target.block == Root{} && target.state == Root{},
+               "signed finality requires one proof source, a clock and no explicit target");
+    } else
+        ensure(target.slot > state.slot, "invalid range sync target");
     ensure(settings.slots_per_request && settings.slots_per_request <= 128 && settings.max_gap &&
                settings.max_buffered_bytes && settings.max_buffered_bytes <= (256u << 20) &&
                spec.max_payload_size && spec.max_payload_size <= (64u << 20),
@@ -69,7 +78,6 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     ensure(now >= target.slot, "current slot precedes target");
     const auto epoch = now / spec.slots_per_epoch;
     const auto network = spec.at(spec.fork_at(epoch));
-    const auto target_spec = spec.at(spec.fork_at(target.slot / spec.slots_per_epoch));
     auto limit =
         network.has(Fork::Deneb) ? network.max_request_blocks_deneb : network.max_request_blocks;
     ensure(limit && (!network.has(Fork::Gloas) || network.max_request_payloads),
@@ -238,6 +246,32 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
 
     std::optional<wire::Status> advertised;
     std::optional<u64> checkpoint_slot;
+    std::optional<ProvenFinality> proof;
+    u64 observed = now;
+    auto clock = [&] {
+        auto current = settings.slot_clock ? settings.slot_clock() : now;
+        ensure(current >= observed, "range Status clock moved backwards");
+        observed = current;
+        return current;
+    };
+    auto select_finality = [&](ProvenFinality cert, u64 current) {
+        const auto &header = cert.header;
+        ensure(header.slot > state.slot && header.slot < cert.signature_slot &&
+                   cert.signature_slot <= current && header.state_root != Root{},
+               "signed finality does not advance the checkpoint within the trusted clock");
+        target = {header.slot, hash_tree_root(spec, header), header.state_root};
+        proof = std::move(cert);
+    };
+    if (prove) {
+        ensure(anchor_spec.has(Fork::Altair) && !anchor_spec.has(Fork::Izar) &&
+                   anchor_spec.checks_signatures && state.slot == state.latest_block_header.slot &&
+                   state.latest_block_header.state_root == Root{} && now > state.slot,
+               "signed finality requires a recent Altair through Heze post-block state");
+        if (settings.read_finality) {
+            auto cert = settings.read_finality(anchor_spec, state, anchor_root);
+            select_finality(std::move(cert), clock());
+        }
+    }
     if (settings.check_status || settings.current_slot || settings.slot_clock ||
         !settings.sync_peers.empty()) {
         // The requester only retains the trusted anchor, without a signed block.
@@ -250,8 +284,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             local.earliest_available_slot = state.slot + 1;
         auto validate = [&](const wire::Status &remote) {
             std::optional<u64> pending;
-            const auto received = settings.slot_clock ? settings.slot_clock() : now;
-            ensure(received >= now, "range Status clock moved backwards");
+            const auto received = clock();
             auto observed_epoch = received / spec.slots_per_epoch;
             ensure(spec.fork_at(observed_epoch) == network.fork &&
                        fork_digest(network, observed_epoch, genesis) == local.fork_digest,
@@ -286,14 +319,21 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                     known = chain.step.block_root_at(slot);
             }
             rpc::check_peer(network, genesis, observed_epoch, remote, known);
+            if (remote.finalized_epoch < cp.epoch ||
+                remote.finalized_epoch > remote.head_slot / spec.slots_per_epoch)
+                incompatible("finalized epoch outside range");
+            // The peer's Status can establish compatibility, never the
+            // target. Recheck all target-dependent claims after proof.
+            if (settings.peer_finality && !proof) {
+                if (remote.head_slot <= state.slot || remote.head_root == Root{})
+                    incompatible("no newer head");
+                return pending;
+            }
             const bool same_tip = remote.head_slot == target.slot && remote.head_root == target.block;
             const bool later_tip = remote.head_slot > target.slot && remote.head_root != Root{} &&
                                    remote.head_root != target.block;
             if (!same_tip && !later_tip)
                 incompatible("wrong head");
-            if (remote.finalized_epoch < cp.epoch ||
-                remote.finalized_epoch > remote.head_slot / spec.slots_per_epoch)
-                incompatible("finalized epoch outside range");
             if (remote.earliest_available_slot && *remote.earliest_available_slot > target.slot)
                 incompatible("history pruned");
             return pending;
@@ -324,7 +364,25 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             selected_peer = i;
             break;
         }
+        if (settings.peer_finality) {
+            // Wait for clean EOF before accepting a proof. Once Status has
+            // selected a peer, an invalid proof terminates this attempt.
+            std::optional<LightClientFinalityUpdate> reply;
+            request({LightFinality}, [&](rpc::Chunk &chunk) {
+                ensure(!reply, "multiple range finality updates");
+                reply.emplace(std::get<LightClientFinalityUpdate>(std::move(chunk)));
+            });
+            ensure(reply.has_value(), "missing range finality update");
+            auto schema = spec.fork_at(reply->attested_header.beacon.slot / spec.slots_per_epoch);
+            auto update = expand_light_update(spec.at(schema), std::move(*reply));
+            auto current = clock();
+            auto final = verified_finality(anchor_spec, state, anchor_root, schema, update, current);
+            select_finality({final.beacon, update.signature_slot,
+                             update.sync_aggregate.sync_committee_bits.count()}, current);
+            checkpoint_slot = validate(*advertised);
+        }
     }
+    const auto target_spec = spec.at(spec.fork_at(target.slot / spec.slots_per_epoch));
     BlockSpool history;
     std::vector<Hint> hints;
     if (settings.by_head) {
@@ -651,6 +709,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             range_fallbacks,
             rejected_ranges,
             status_requests,
-            selected_peer};
+            selected_peer,
+            std::move(proof)};
 }
 } // namespace cl

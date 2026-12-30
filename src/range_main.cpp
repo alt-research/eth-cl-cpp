@@ -206,6 +206,9 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --column-indices LIST    64 distinct comma-separated indices in 0..127,
                            default 0..63 (requester with --require-columns)
   --state-root HASH        trusted starting state root
+  --peer-finality          verify a sync committee proof from the selected peer
+  --finality-source URL    instead verify the proof from a separate Beacon API
+                           (both require a clock and replace all --target-* flags)
   --target-slot N          required final block slot
   --current-slot N         trusted negotiation clock at or after the selected tip
                            (remote requester or --serve-fd)
@@ -240,7 +243,7 @@ int main(int argc, char *argv[]) {
         Options engine;
         p2p::Targets targets;
         fs::path config, endpoint, column_dir, setup;
-        std::string column_source;
+        std::string column_source, proof_source;
         std::optional<int> listener;
         bool collect_light = false, wall_clock = false;
         std::vector<fs::path> files, sync_peers, column_peers, head_peers, envelope_peers, range_peers;
@@ -281,6 +284,10 @@ int main(int argc, char *argv[]) {
                 targets.loopback = true;
             else if (flag == "--wall-clock")
                 wall_clock = true;
+            else if (flag == "--peer-finality")
+                opts.peer_finality = true;
+            else if (flag == "--finality-source")
+                proof_source = value();
             else if (flag == "--sync-peer")
                 add_peer(sync_peers, RangeSyncOptions::max_sync_peers, "too many sync peers",
                          "invalid sync peer path");
@@ -354,6 +361,16 @@ int main(int argc, char *argv[]) {
         targets.validate();
         ensure(!targets.enabled() || (!listener && endpoint.empty()), "conflicting stream modes");
         const bool remote = targets.enabled() || !endpoint.empty();
+        const bool prove = opts.peer_finality || !proof_source.empty();
+        if (prove) {
+            ensure(remote && !listener && !(opts.peer_finality && !proof_source.empty()) &&
+                       (wall_clock || opts.current_slot) && !slot && !head && !state_root &&
+                       opts.post_block_state.empty(),
+                   "--peer-finality or --finality-source requires remote requester, one clock, "
+                   "no explicit target and no --post-block-state");
+            if (!proof_source.empty())
+                opts.read_finality = finality_reader(proof_source, {});
+        }
         ensure(!wall_clock || (remote && !listener && !opts.current_slot),
                "--wall-clock requires a remote requester without --current-slot");
         ensure(column_source.empty() ||
@@ -405,7 +422,7 @@ int main(int argc, char *argv[]) {
             ensure(valid_socket_path(endpoint), "invalid primary socket for column peers");
             distinct(column_peers, "duplicate column peer path");
         }
-        ensure(trusted && head && (remote ? files.size() == 1 : files.size() >= 2),
+        ensure(trusted && (head || prove) && (remote ? files.size() == 1 : files.size() >= 2),
                "see range-sync --help");
         ensure(!collect_light || listener, "--archive-light requires --serve-fd");
         ensure(column_dir.empty() || !remote, "--archive-columns requires local ranges");
@@ -420,7 +437,7 @@ int main(int argc, char *argv[]) {
                            flag == "--timeout-ms" || flag == "--current-slot",
                        "invalid option for archive server");
         } else
-            ensure(state_root && slot, "missing target for range-sync");
+            ensure(prove || (state_root && slot), "missing target for range-sync");
         ensure(timeout && timeout <= 300000, "invalid local stream timeout");
         ensure(engine.engine.empty() == engine.secret.empty(), "supply both Engine URL and JWT secret");
         ensure(!engine.engine.empty() || (!engine.update_forkchoice && !engine.bogota_time),
@@ -436,7 +453,7 @@ int main(int argc, char *argv[]) {
                 return (u64(ms) - origin * 1000) / duration;
             };
         }
-        ensure(listener || *slot > state.slot, "target must be after the checkpoint");
+        ensure(listener || prove || *slot > state.slot, "target must be after the checkpoint");
         auto ranges = std::span(files).subspan(1);
         auto protect = [&](const fs::path &source) {
             for (const auto &path : {opts.output, opts.archive_dir}) {
@@ -508,7 +525,7 @@ int main(int argc, char *argv[]) {
         std::vector<Enr> peers;
         if (targets.enabled()) {
             ensure(spec.slots_per_epoch, "invalid epoch length");
-            auto now = opts.slot_clock ? opts.slot_clock() : opts.current_slot.value_or(*slot);
+            auto now = opts.slot_clock ? opts.slot_clock() : opts.current_slot.value_or(slot.value_or(0));
             auto epoch = now / spec.slots_per_epoch;
             auto network = spec.at(spec.fork_at(epoch));
             peers = targets.resolve(network, epoch, genesis);
@@ -542,12 +559,21 @@ int main(int argc, char *argv[]) {
             opts.range_peers.emplace_back(fallback(path, rpc::Protocol::BlocksByRange));
         for (const auto &path : envelope_peers)
             opts.envelope_peers.emplace_back(fallback(path, rpc::Protocol::PayloadsByRoot));
-        RangeTarget target{*slot, *head, *state_root};
+        RangeTarget target = prove ? RangeTarget{} : RangeTarget{*slot, *head, *state_root};
         opts.check_status = true;
         if (!engine.engine.empty())
             opts.execute =
                 engine_client(engine, false, engine.update_forkchoice ? &opts.notify : nullptr);
         auto result = sync_range(spec, std::move(state), *trusted, target, exchange, opts);
+        if (prove) {
+            ensure(result.finality.has_value(), "missing verified range finality");
+            const auto &cert = *result.finality;
+            slot = cert.header.slot;
+            head = hash_tree_root(spec, cert.header);
+            state_root = cert.header.state_root;
+            std::cout << "verified_finality " << *slot << " " << hex(*head) << " signature_slot "
+                      << cert.signature_slot << " participants " << cert.participants << "\n";
+        }
         std::cout << "slot " << result.state.slot << "\nblock_root " << hex(*head) << "\nstate_root "
                   << hex(*state_root) << "\nblocks " << result.blocks << " envelopes "
                   << result.envelopes << " engine " << (opts.execute ? "enabled" : "unchecked")

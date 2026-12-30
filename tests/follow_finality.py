@@ -198,7 +198,74 @@ def follow_rest(build, config, states, roots, valid, corrupt, block_reply, envel
     print("REST preserved both sides of a fork across rejected finality proofs")
 
 
-def exercise(build, data, tmp):
+def range_finality(binary, data, tmp, states, roots, valid, corrupt, verified, env):
+    from range_light import (ENVELOPES as by_root, HEAD as by_head, RANGE, frame, interval,
+                             method, scripted_peers, serve as range_server, u64)
+
+    # Use the original 39-block archive, not the one-block prefix returned by
+    # the HTTP follower. The proof alone supplies the requester's three targets.
+    source, = (tmp / "served/ranges").iterdir()
+    expected = snapshot(tmp / "published")
+    common = [binary, "--config", data / "config.yaml", "--threads", "2"]
+    server = [*common, "--state-root", GENESIS, "--target-root", HEAD, "--current-slot", "39"]
+    parent = (data / "blocks/00000016.ssz").read_bytes()[116:148]
+    target = bytes.fromhex(FINAL[2:])
+    local = frame(bytes.fromhex("637c25d2") + bytes(40) + parent + u64(15) + u64(16))
+    with range_server(server, data / "states/start.ssz", source, light=False) as peer, \
+            replay_server() as proof_node:
+        def check(name, *, reply=valid, trusted=roots[15], clock=39, extra=(), reverse=False,
+                  error=None, fetch=True):
+            proof_node.trace = []
+            proof_node.responses = {PROOF: reply}
+            # An empty script rejects even a Status exchange on proof failure.
+            steps = []
+            if error is None:
+                block = (by_head, frame(target + u64(1))) if reverse else (RANGE, interval(16, 1))
+                steps = [(0, method("status", 2), local, None), (0, *block, None),
+                         (0, by_root, frame(target), None)]
+            with tempfile.TemporaryDirectory(dir=tmp) as folder:
+                out, dest = Path(folder) / "out.ssz", Path(folder) / "archive"
+                before = states[15].read_bytes()
+                out.write_bytes(before)
+                with scripted_peers(peer, None, 0, steps) as (primary, _):
+                    cmd = [*common, "--state-root", trusted, "--current-slot", str(clock),
+                           "--finality-source", proof_node.url, "--stream-socket", primary,
+                           "--out", out, "--archive-dir", dest, *extra]
+                    if reverse:
+                        cmd.append("--by-head")
+                    result = subprocess.run([*cmd, states[15]], text=True, capture_output=True,
+                                            env=env, timeout=60)
+                require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, result)
+                require(proof_node.trace == ([("GET", PROOF, [OCTETS])] if fetch else []),
+                        f"{name} unexpected proof requests {proof_node.trace} {result}")
+                require(not list(dest.glob(".stage-*")), f"{name} leaked staging directory")
+                if error is not None:
+                    require(result.returncode == 1 and error in result.stderr and
+                            "verified_finality " not in result.stdout, f"{name}: {result}")
+                    require(out.read_bytes() == before and not snapshot(dest) and
+                            not list(dest.glob("ranges/*")), f"{name} published unverified data")
+                    return
+                lines = result.stdout.splitlines()
+                require(result.returncode == 0 and lines.count(verified) == 1 and
+                        f"slot 16\nblock_root {FINAL}\nstate_root {POST16}\n" in result.stdout and
+                        "blocks 1 envelopes 1 engine unchecked" in lines and
+                        "exchanges 3 " in result.stdout, result)
+                require(out.read_bytes() == states[16].read_bytes() and snapshot(dest) == expected,
+                        f"{name} disagrees with the signed HTTP replay")
+
+        check("forward")
+        check("by head", reverse=True)
+        check("bad signature", reply=corrupt, error="bad sync committee signature")
+        check("missing version", reply=replace(valid, versions=()), error="missing Eth-Consensus-Version")
+        check("wrong anchor", trusted=POST16, error="trusted state root mismatch", fetch=False)
+        check("future signature", clock=38, error="within the trusted clock")
+        for flag, value in (("--target-slot", "16"), ("--target-root", FINAL),
+                            ("--target-state-root", POST16)):
+            check(flag, extra=(flag, value), error="--finality-source", fetch=False)
+    print("Signed HTTP finality selected slot 16 for forward and by-head sync without explicit targets")
+
+
+def exercise(build, data, tmp, range_sync=None):
     blocks = [data / f"blocks/{i:08}.ssz" for i in range(1, 40)]
     states, roots = {}, {}
     archive_dir = tmp / "published"
@@ -330,6 +397,8 @@ def exercise(build, data, tmp):
         run("invalid proof URL", separate=False, extra=("--finality-source", alternate.url + "/?x"),
             allow_local=True)
     corrupt = changed("sync_aggregate", "sync_committee_signature")
+    if range_sync:
+        range_finality(range_sync, data, tmp, states, roots, valid, corrupt, verified, env)
     watch(build, config, states, roots, valid, corrupt, block_reply, envelope_reply, env, out)
     follow_rest(build, config, states, roots, valid, corrupt, block_reply, envelope_reply)
     print("Verified signed finality 15→16 across Fulu/Gloas, separate sources, stale proofs and rollback")
@@ -339,6 +408,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     parser.add_argument("devnet", type=Path)
+    parser.add_argument("--range-sync", type=Path, help="also test HTTP finality with a range requester")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as root:
-        exercise(args.build, args.devnet, Path(root))
+        exercise(args.build, args.devnet, Path(root), args.range_sync)

@@ -25,6 +25,42 @@ Provide independently trusted roots and a target slot containing a block. Supply
 
 The peer replays the archive before serving. The client independently loads the same anchor, requests blocks and envelopes, verifies signed transitions and checks both final roots. Reported exchanges count request attempts, including fallback and column requests. Peak buffered bytes count the client's queued SSZ data.
 
+## Select a target using signed finality
+
+Instead of supplying the three `--target-*` arguments, choose one proof
+source and a trusted clock. For a mainnet post-block checkpoint, run
+
+```sh
+build/range-sync --config "$CONFIG" --peer-cache "$DIR" --peer-id "$ID" \
+  --state-root "$TRUSTED_STATE_ROOT" --wall-clock --peer-finality \
+  --slots-per-request 64 --require-columns "$SETUP" --column-source "$BEACON" \
+  --out next.ssz checkpoint.ssz
+```
+
+The client verifies the starting state before contacting a peer. With
+`--peer-finality`, it negotiates Status and requests a single
+`LightClientFinalityUpdate` from the selected peer. It checks the response
+context, finality branch, execution branches, committee supermajority and
+signature against the trusted state. It rechecks the peer's advertised head
+and finality against the resulting target. An invalid proof ends the run.
+Status alone cannot select a target.
+
+For peers without light client service, replace `--peer-finality` with
+`--finality-source "$BEACON"`. The client verifies the signed SSZ update
+from that Beacon API before opening a Status stream. This choice is separate
+from the source of sidecars. Both modes require a strictly newer finalized
+block, an Altair through Heze post-block anchor with the required sync
+committee, and either `--wall-clock` or `--current-slot N`. They exclude
+`--post-block-state`, local archive inputs and server mode. A proof may
+establish a valid older checkpoint without establishing the latest head.
+
+The `verified_finality` output includes the final block slot and root,
+signature slot and number of participants. The client prints it only after
+the signed replay matches both roots and checkpoint publication succeeds.
+Use the resulting `state_root` with the new state file on restart.
+`tools/dev.py --release follow-finality --devnet PATH` exercises both
+transports, reverse ancestry requests, bad proofs and publication rollback.
+
 ## Fetch columns from a Beacon API
 
 With `--require-columns SETUP`, a native libp2p or Unix socket requester
@@ -54,7 +90,8 @@ After selection, a failed signature, conflicting deferred finality claim,
 Engine rejection or storage failure ends the run without a second negotiation.
 When alternatives are configured, `status_requests` counts negotiations and
 `selected_peer` gives the selected position, starting at zero for the original
-socket. The target roots still come from the caller.
+socket. The caller supplies target roots directly or selects one of the
+signed finality modes above.
 
 ## Additional forward block peers
 

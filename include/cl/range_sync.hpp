@@ -61,6 +61,10 @@ struct RangeSyncOptions {
     // Optional dedicated SSZ column service. The block peer still supplies
     // the signed branch. The size bound includes the SSZ list offsets.
     std::function<Buffer(const Root &, std::span<const u64>, usize)> column_source;
+    // Use a verified sync committee update instead of caller-supplied
+    // target roots. Both modes require a clock and an empty RangeTarget.
+    bool peer_finality = false;
+    FinalityReader read_finality;
 };
 struct RangeSyncResult {
     BeaconState state;
@@ -72,6 +76,7 @@ struct RangeSyncResult {
     usize range_requests = 0, range_fallbacks = 0, rejected_range_responses = 0;
     // Zero denotes the original exchange. Alternatives are numbered from one.
     usize status_requests = 0, selected_peer = 0;
+    std::optional<ProvenFinality> finality;
 };
 // Replay a branch into a private state. Publish only after checking the
 // requested slot and both independently supplied target roots.

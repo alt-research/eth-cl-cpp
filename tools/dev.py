@@ -51,8 +51,10 @@ def plan(args):
         if name == "follow-finality":
             if not (args.devnet / "states/start.ssz").is_file():
                 raise ValueError(f"missing Fulu and Gloas capture: {args.devnet}")
-            targets.update((f"{build}/beacon", f"{build}/beacon-rest"))
-            checks.append((sys.executable, "-B", "tests/follow_finality.py", build, str(args.devnet)))
+            targets.update((f"{build}/beacon", f"{build}/beacon-rest", f"{build}/range-sync"))
+            checks.append((sys.executable, "-B", "tests/follow_finality.py", build, str(args.devnet),
+                           "--range-sync", f"{build}/range-sync"))
+            checks.append((sys.executable, "-B", "tests/range_finality.py", build, str(args.devnet)))
             continue
         if name in ("rest-preferences", "rest-operation-pool"):
             if not (args.vectors / "minimal").is_dir():

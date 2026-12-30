@@ -2,6 +2,13 @@
 
 [cl::sync_range](../include/cl/range_sync.hpp) pulls signed beacon blocks, execution payload envelopes and optional data column sidecars through the [req/resp codecs](REQRESP.md). A caller supplies a trusted starting state root and a later trusted block slot, block root and post-state root. Trust in those targets comes from outside the responding peer. This component follows one selected branch. Peer selection, discovery, stream negotiation and fork choice remain caller responsibilities.
 
+For a [signed finality target](RANGE-CLI.md#select-a-target-using-signed-finality),
+pass `RangeTarget{}`, set an independent clock and select either
+`RangeSyncOptions::peer_finality` or a trusted `read_finality` verifier.
+Use `finality_reader` to verify a Beacon API proof. The result then contains
+the verified header, signature slot and participation count. A stale proof,
+wrong clock, conflicting Status or incomplete stream cannot publish a target.
+
 ## Connect a request stream
 
 The local [archive responder](ARCHIVE-REQ.md) implements the peer side of the exchange. With an already opened responder, a caller can run
