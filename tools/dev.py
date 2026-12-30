@@ -14,7 +14,7 @@ SMOKE = ("minimal/izar/operations/block_header", "minimal/izar/operations/attest
          "minimal/izar/networking/gossip_beacon_block")
 GROUPS = {"unit", "journal", "attestation", "orb-watch", "xmss", "keystore", "deposit", "reqresp", "peers",
           "changed", "signing", "ptc-sign", "orb-observe", "api-inventory", "enr", "engine",
-          "rest-preferences"}
+          "peer-directory", "peer-cli", "rest-preferences", "rest-operation-pool"}
 BRANCH = {"fork_choice", "fork_choice_compliance", "fast_confirmation", "sync"}
 
 
@@ -47,12 +47,13 @@ def plan(args):
                            binary, str(args.devnet), *options))
             checks.append((sys.executable, "-B", "tests/network.py", binary, str(args.devnet)))
             continue
-        if name == "rest-preferences":
+        if name in ("rest-preferences", "rest-operation-pool"):
             if not (args.vectors / "minimal").is_dir():
                 raise ValueError(f"missing minimal vectors: {args.vectors}")
             binary = f"{build}/beacon-rest"
             targets.add(binary)
-            checks.append((sys.executable, "-B", "tests/rest_preferences.py", binary, str(args.vectors)))
+            script = "tests/" + name.replace("-", "_") + ".py"
+            checks.append((sys.executable, "-B", script, binary, str(args.vectors)))
             continue
         if name == "peers":
             captures = [args.devnet] + ([args.orb_cache] if args.orb_cache else [])

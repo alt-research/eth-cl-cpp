@@ -255,3 +255,4 @@ include tools/upstream_forks.mk
 include tools/upstream_consensus.mk
 include tools/availability_engine.mk
 include tools/enr.mk
+include tools/peer_directory.mk

@@ -1,10 +1,11 @@
 # Fast development checks
 
-Run `tools/dev.py` from a checkout with the build dependencies listed in the README. Python 3.9 or newer is required. For consensus fixtures, set `CL_VECTORS` to the extracted release's `tests` directory. The default is `../eth-cl-refs/vectors/tests`. The test groups below can run without any external vectors.
+Run `tools/dev.py` from a checkout with the build dependencies listed in the README. Python 3.9 or newer is required. For consensus fixtures, set `CL_VECTORS` to the extracted release's `tests` directory. The default is `../eth-cl-refs/vectors/tests`.
 
 ```sh
 tools/dev.py unit reqresp
-tools/dev.py --release enr engine rest-preferences -j4
+tools/dev.py --release enr peer-directory peer-cli -j4
+tools/dev.py --release engine rest-preferences rest-operation-pool -j4
 tools/dev.py peers
 tools/dev.py --release peers --orb-cache ../eth-cl-refs/orb-devnet-1
 tools/dev.py signing deposit attestation
@@ -15,13 +16,17 @@ The first command for each test family compiles its runner. With `--watch`, the 
 
 The `peers` group builds the archive responder and range sync test binaries, then runs both against the saved Fulu and Gloas capture. Override its directory with `--devnet PATH`. Add `--orb-cache PATH` for the [signed Orb prefix](ORBIT.md). These checks exercise [Status negotiation](RANGE-CLI.md#historical-status-exchange), forward and reverse replay, and refusal to publish a failed range. They use local callbacks. The [integration suite](ORB-TESTS.md) also covers sockets, libp2p and a disposable execution client.
 
-The `enr` selector checks signed discovery records and fork metadata. The
+The `enr` selector checks signed discovery records and fork metadata.
+`peer-directory` checks sequence numbers and fork selection. `peer-cli`
+tests [signed identity imports](PEER-DIRECTORY.md) using a loopback API and
+temporary caches. These three checks run without external fixtures. The
 `engine` selector runs the loopback Engine and checkpoint tests with the
 saved Fulu and Gloas devnet. Pass `--devnet DIR` to select a capture.
 Optional `--execution PATH` runs eth-cpp in a temporary database and
 `--mainnet DIR` adds a public slot 15,976,032 capture. The
 `rest-preferences` selector uses the Gloas and Heze minimal networking
-fixtures under `--vectors DIR`. These tests need no live validator.
+fixtures under `--vectors DIR`. The `rest-operation-pool` selector uses Fulu
+and Izar minimal gossip fixtures from the same directory. These tests need no live validator.
 Combining selectors builds each target once and runs independent Python
 checks in parallel up to the selected job count.
 

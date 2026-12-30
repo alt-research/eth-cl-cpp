@@ -27,6 +27,7 @@ struct Enr {
     static Enr parse(std::string_view text);
     std::string peer_id() const;
     std::vector<std::string> multiaddrs() const;
+    std::vector<std::string> discovery_addresses() const;
 };
 
 // A future schedule disagreement is advisory until the boundary. Discovery

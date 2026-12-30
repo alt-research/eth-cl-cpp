@@ -28,10 +28,13 @@ tools/dev.py
 tools/dev.py minimal/izar/operations/block_header/pyspec_tests/invalid_parent_root
 tools/dev.py --watch minimal/izar/operations/attestation
 tools/dev.py unit journal
+tools/dev.py --release enr peer-directory peer-cli
 make -j6 test-changed
 ```
 
 Both build profiles use sccache when available. The [development build](docs/DEVELOPMENT.md) uses a separate directory and splits the transition rules. The default smoke test runs 118 Izar cases. Set `CL_VECTORS` or pass `--vectors` for a different path to the extracted tests. Run the full release checks before shipping.
+
+Use [`beacon-peers`](docs/PEER-DIRECTORY.md) to verify signed bootnode lists, import Beacon API identities and select candidates for a specific fork. Peer selection is separate from transport and block sync.
 
 ## Run
 

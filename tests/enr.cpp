@@ -51,6 +51,19 @@ void signed_records() {
                addrs[0] == "/ip4/136.243.170.178/tcp/9000/p2p/" + both.peer_id() &&
                addrs[1] == "/ip4/136.243.170.178/udp/9001/quic-v1/p2p/" + both.peer_id(),
            "wrong TCP/QUIC addresses");
+    auto udp4 = "/ip4/136.243.170.178/udp/9000/p2p/" + both.peer_id();
+    ensure(both.discovery_addresses() == std::vector{udp4}, "QUIC leaked into discovery");
+    // Synthetic dual-stack routing after testing the signed IPv4 fixture.
+    both.ip6 = Bytes<16>{0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    auto udp6 = "/ip6/2001:db8::1/udp/9000/p2p/" + both.peer_id();
+    ensure(both.discovery_addresses() == std::vector{udp4, udp6}, "lost common discovery port");
+    both.udp6 = 30303;
+    udp6 = "/ip6/2001:db8::1/udp/30303/p2p/" + both.peer_id();
+    ensure(both.discovery_addresses() == std::vector{udp4, udp6}, "ignored IPv6 discovery port");
+    both.udp = 0;
+    ensure(both.discovery_addresses() == std::vector{udp6}, "IPv6 port applied to IPv4");
+    both.udp6 = 0;
+    ensure(both.discovery_addresses().empty(), "fabricated discovery port");
 }
 
 void rejects(auto action, std::string_view reason) {

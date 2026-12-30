@@ -245,14 +245,28 @@ std::string Enr::peer_id() const {
     return result;
 }
 
+static std::string address_prefix(int family, const auto &address) {
+    char buf[INET6_ADDRSTRLEN];
+    ensure(inet_ntop(family, address.data(), buf, sizeof(buf)), "invalid ENR address");
+    return std::string(family == AF_INET ? "/ip4/" : "/ip6/") + buf;
+}
+
+std::vector<std::string> Enr::discovery_addresses() const {
+    std::vector<std::string> output;
+    const auto suffix = "/p2p/" + peer_id();
+    if (ip && udp)
+        output.push_back(address_prefix(AF_INET, *ip) + "/udp/" + std::to_string(udp) + suffix);
+    if (ip6 && (udp6 || udp))
+        output.push_back(address_prefix(AF_INET6, *ip6) + "/udp/" + std::to_string(udp6 ? udp6 : udp) +
+                         suffix);
+    return output;
+}
+
 std::vector<std::string> Enr::multiaddrs() const {
     std::vector<std::string> output;
     const auto suffix = "/p2p/" + peer_id();
     auto emit = [&](int family, const auto &address, u16 stream, u16 datagram) {
-        char buf[INET6_ADDRSTRLEN];
-        ensure(inet_ntop(family, address.data(), buf, sizeof(buf)), "invalid ENR address");
-        std::string prefix = family == AF_INET ? "/ip4/" : "/ip6/";
-        prefix += buf;
+        auto prefix = address_prefix(family, address);
         if (stream)
             output.push_back(prefix + "/tcp/" + std::to_string(stream) + suffix);
         if (datagram)
