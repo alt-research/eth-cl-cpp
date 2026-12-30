@@ -17,15 +17,18 @@ output. The guests were shared. Compare the two times within a row.
 | 64 mainnet blocks, [Rattle v0.5.1](#streaming-mainnet-checkpoints) | `aea8e497ac98` | 12.744 s | 13.096 s | 10/12 |
 | 64 mainnet blocks, [Prysm transition adapter](#prysm-on-two-signed-mainnet-epochs) | `415e63ee0a34` | 14.591 s | 74.885 s | 4/4 |
 | 64 mainnet blocks, [Teku 26.12.1](#teku-on-two-signed-mainnet-epochs) | `415e63ee0a34` | 17.003 s | 115.447 s | 4/4 |
+| 32 signed Orb blocks, [Rattle v0.5.1](results/orb-13441-13472-committee-rattle-8pairs-8cpu-x86_64.jsonl) | `a0e263f61e84` | 0.698 s | 1.473 s | 8/8 |
 | 32 signed Orb blocks, [Rattle v0.5.1](results/orb-13441-13472-pack-rattle-8pairs-8cpu-x86_64.jsonl) | `aea8e497ac98` | 0.691 s | 1.457 s | 8/8 |
 
 The largest remaining cost in these comparisons is CPU time on mainnet.
 The packed writer build (`aea8e497ac98`) used 64.94 versus 42.02 CPU seconds
 against Rattle despite finishing 2.7% sooner by wall time. Peak resident
 memory was 876.75 versus 1,152.58 MB.
-On Orb, C++ used 1.53 versus 1.82 CPU seconds, 37.97 versus 51.30 MB and
-achieved 2.11× the replay throughput. The C++ checkpoint writer changed
-between the builds. Earlier results with Rattle below include losses.
+On Orb both builds achieved 2.11× Rattle's replay throughput in their
+respective runs. The newer build used 1.55 versus 1.85 CPU seconds and
+38.23 versus 50.96 MB. Each comparison verified the signed envelopes,
+checked rejection of a substituted XMSS signature and matched the public
+state at slot 13,472. Earlier results with Rattle below include losses.
 
 Prysm used a small adapter that checks the proposer before calling its
 transition API. Teku includes Docker and JVM startup. See the separate

@@ -67,22 +67,18 @@ def main():
         ("orb-13441-13472-pack-rattle-8pairs", "f97df9ef5e3ea38e81b01cd3f537cfccb9b2980249fa20791a23d50da101242b", 32, "XMSS"),
         ("mainnet-committee-previous", "66794f33190bfeca76ce16398de8bf777502063d776d3a77a208fb97277b4353", 64, "BLS"),
         ("mainnet-committee-rattle-6pairs", "55abdcdf918f05a2935f8a83f74cb7007db9f32f10a65433f59a4d0e5afaff14", 64, "BLS"),
+        ("orb-13441-13472-committee-rattle-8pairs", "e886c9c49fc44e90c2b1b7f8e9261cdd23a2769534bd3eb52b0bfb9cdb556c01", 32, "XMSS"),
     ]
     mainnet = None
     outputs = 0
     pooled = []
     packed = None
+    configs = {}
     for name, digest, count, kind in pairs:
         rounds = 8 if name.endswith("-8pairs") else 6 if name.endswith("-6pairs") else 4
         cfg, rows = verify_pairs(LOG.with_name(name + "-8cpu-x86_64.jsonl"), digest, count, kind, rounds)
         outputs += rounds * 2
-        if name.startswith("mainnet-committee-"):
-            check(cfg["binaries"]["cpp"] ==
-                  "a0e263f61e84ca0a94edc55732191d1c34a637307a8db34155f4ae2a8420c6a6",
-                  "wrong committee build")
-            ref = "previous_cpp" if rounds == 4 else "rattle"
-            check(cfg["binaries"][ref] == packed["binaries"]["cpp" if ref == "previous_cpp" else ref],
-                  "wrong committee reference build")
+        configs[name] = cfg
         if name.startswith("mainnet-15982656-pack-rattle"):
             if packed is None:
                 packed = cfg
@@ -94,6 +90,16 @@ def main():
             if mainnet is None:
                 mainnet = inputs
             check(inputs == mainnet, "different mainnet replay inputs or control")
+    candidate = "a0e263f61e84ca0a94edc55732191d1c34a637307a8db34155f4ae2a8420c6a6"
+    check(configs["mainnet-committee-previous"]["binaries"] ==
+          {"cpp": candidate, "previous_cpp": packed["binaries"]["cpp"]}, "wrong previous build")
+    for new, old in (
+            ("mainnet-committee-rattle-6pairs", "mainnet-15982656-pack-rattle"),
+            ("orb-13441-13472-committee-rattle-8pairs", "orb-13441-13472-pack-rattle-8pairs")):
+        baseline = configs[old]
+        binaries = {**baseline["binaries"], "cpp": candidate}
+        check(configs[new] == {**baseline, "binaries": binaries},
+              f"changed reference, inputs, control or arguments in {new}")
     verify_save("mainnet-15982656-save", mainnet["expected"],
                 "fc307f8183c03c9e2f096a5bd46c42755655018ecb95d20d460f74a9d189499c")
     for field, precision, expected, wins in (

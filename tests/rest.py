@@ -1662,10 +1662,16 @@ def light_checkpoint_checks(directory, blocks):
         automatic = [*cmd[:4], default, *cmd[5:-2]]
         result = subprocess.run(automatic, check=True, text=True, stdout=subprocess.PIPE, timeout=30)
         assert result.stdout.splitlines() == [final, optimistic] and default.read_bytes() == fork_state
+        # Two rounds on an unchanged server must emit one head pair and
+        # publish the final state exactly once, even across a fork.
+        polled = directory / f"polled-{mode[2:]}.ssz"
+        session = [*cmd[:4], polled, "--polls", "2", *cmd[5:-2]]
+        result = subprocess.run(session, check=True, text=True, stdout=subprocess.PIPE, timeout=45)
+        assert result.stdout.splitlines() == [final, optimistic] and polled.read_bytes() == fork_state
         resumed = directory / f"{mode[2:]}-39.ssz"
         subprocess.run([build / "beacon", "blocks", "--quiet", "--threads", "2", "--config", config,
                         "--state-root", fork_root, "--target-root", head, "--payload-dir", capture / "envelopes",
-                        "--out", resumed, checkpoint, *blocks[16:]], check=True, stdout=subprocess.PIPE, timeout=30)
+                        "--out", resumed, polled, *blocks[16:]], check=True, stdout=subprocess.PIPE, timeout=30)
         assert resumed.read_bytes() == before.read_bytes()
         # Publication is create-only even after a successful authenticated download.
         checkpoint.write_bytes(b"existing checkpoint")

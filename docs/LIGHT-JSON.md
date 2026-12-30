@@ -56,7 +56,7 @@ Each invocation bootstraps once and keeps the verified store in memory. When cat
 
 Both head responses must verify before the program prints the first pair or a changed pair. It still checks signatures on repeated responses. A missing page, stale response, transport error or invalid proof stops the invocation. Earlier complete pairs remain visible. With `--out`, the client downloads and verifies just the final round's finalized state before creating the file. The store does not persist across invocations.
 
-The session follows the [Ethrex partial node's light client](https://github.com/lambdaclass/ethrex/blob/bf2962772cfb218d11bd0379dc0b3415a99244d0/tooling/partial/src/light_client/mod.rs) in retaining verified committees. The [measured request counts](RESULTS.md#reusing-the-light-store) cover the pinned Sepolia capture. Izar has no sync committee, so this mode does not track Orb.
+The session follows the [Ethrex partial node's light client](https://github.com/lambdaclass/ethrex/blob/bf2962772cfb218d11bd0379dc0b3415a99244d0/tooling/partial/src/light_client/mod.rs) in retaining verified committees. The [public mainnet results and request counts](RESULTS.md#reusing-the-light-store) cover two live sessions and the pinned Sepolia capture. Izar has no sync committee, so this mode does not track Orb.
 
 ## Save a verified checkpoint
 
@@ -84,7 +84,7 @@ The [Ethrex loopback test](../tests/ethrex_http.py) serves the same pinned Sepol
 
 The [C++ server integration](../tests/rest.py) compares live results with the signed archive and SSZ files. It checks six upstream Altair through Fulu archives and the Fulu to Gloas transition. The upstream first period lacks enough participation to learn the next committee, so each period uses its own trusted checkpoint. These are loopback tests. They do not measure public network latency or independently establish a recent checkpoint.
 
-The [checkpoint tests](../tests/light_checkpoint.py) exercise both encodings on each of eight forks and reopen the verified bytes using `beacon state`. The cross-fork test starts with a Fulu genesis root, checks Gloas finality at slot 16 and an optimistic head at slot 38, then replays the saved slot-16 state through slot 39. Both automatic sync and explicit finality and optimistic requests reproduced the independently replayed slot-16 state. The resumed replay matched the original slot-39 state byte for byte.
+The [checkpoint tests](../tests/light_checkpoint.py) exercise both encodings on each of eight forks and reopen the verified bytes using `beacon state`. The cross-fork test starts with a Fulu genesis root, checks Gloas finality at slot 16 and an optimistic head at slot 38, then replays the saved slot-16 state through slot 39. Automatic sync, explicit requests and two-round polling all reproduced the independently replayed slot-16 state. Both polling modes emitted a single head pair. Replay from each polled checkpoint matched the original slot-39 state byte for byte.
 
 ## Test coverage
 
