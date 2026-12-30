@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 from pathlib import Path
 import re
+from struct import unpack_from
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -18,6 +19,8 @@ PAIRED_ENDS = (*range(12160, 13441, 64), 13472, 13536, 13600, 13696, 13792, 1382
                13920, 13952, 14048, 14112, 14208, 14304, 14400, 14432, 14528, 14624,
                14752, 14784)
 HASH = re.compile(r"0x[0-9a-f]{64}")
+# Native target slot, signed blocks, blob-bearing envelopes and cell proofs.
+NATIVE = ((14816, 27, 24, 12736), (14822, 6, 7, 3200), (14848, 26, 27, 12032))
 SKIPPED_BIDS = {9386, 9696, 10247, 10338, 10467, 10728, 11034, 11089, 11113, 11371,
                 11390, 11592, 11639, 11809, 13187, 13373, 13555, 13962, 14130, 14342,
                 14541, 14641}
@@ -53,11 +56,51 @@ def paired_checkpoints(path):
         # starts with the first child and only counts envelopes in the input.
         yield dict(slot=end, state=row["state"], block=row["block"], sha256=row["sha256"],
                    blocks=row["blocks"], envelopes=row["envelopes"] - (start not in SKIPPED_BIDS),
-                   latest=height, execution_hash=root)
+                   latest=height, execution_hash=root, labels=labels)
         start = end
 
 
-def checkpoints():
+def native_checkpoint(previous, end, blocks, requests, proofs):
+    data = json.loads(CHECKPOINTS.with_name(f"orb-{end}-native.json").read_text())
+    result = data["result"]
+    require(data["network"] == "orb-devnet-1" and data["execution_checked"] is True and
+            data["public_header_match"] is True and data["public_execution_match"] is True and
+            data["block_and_envelope_source"] == "native libp2p" and
+            data["column_source"] == "same libp2p peer as blocks" and
+            data["anchor"] == previous["slot"] and data["anchor_sha256"] == previous["sha256"] and
+            data["start_labels"] == previous["labels"] and data["end"] == end and
+            result["slot"] == [str(end)], f"wrong native Orb checkpoint linkage at {end}")
+    indices = data["column_indices"]
+    require(len(indices) == 64 and all(type(i) is int and 0 <= i < 128 for i in indices) and
+            indices == sorted(set(indices)) and indices[0] < 64 <= indices[-1] and
+            result["verified_columns"] == [str(requests * 64), "column_requests", str(requests)] and
+            result["blocks"] == [str(blocks), "envelopes", str(blocks + 1), "engine", "enabled"],
+            f"wrong native counts or column selection at {end}")
+    peer, = result["libp2p_peer"]
+    if end >= 14822:
+        require(peer == previous["peer"] and indices == previous["indices"] and
+                result["custody_indices"] == [",".join(map(str, indices))] and
+                data["strict_discovery_excluded_zero_syncnets"] is True,
+                "custody selection differs from the explicit native selection")
+    if end >= 14848:
+        require(result["custody_providers"] == ["1"], "wrong native custody provider count")
+    # The requests left safe and finalized unset. The restarted Engine must
+    # still expose the anchor's labels, not the zero hashes in the request.
+    labels = data["labels_after_restart"]
+    height, root = labels["latest"]
+    zero = "0x" + "00" * 32
+    require(type(height) is int and height == previous["latest"] + blocks and
+            result["execution_head"] == [root, "safe", zero, "finalized", zero] and
+            labels["safe"] == labels["finalized"] == previous["labels"]["finalized"],
+            f"wrong native execution labels at {end}")
+    state, = result["state_root"]
+    block, = result["block_root"]
+    return dict(slot=end, state=state, block=block, sha256=data["output_sha256"],
+                blocks=blocks, envelopes=blocks, latest=height, execution_hash=root, labels=labels,
+                peer=peer, indices=indices, column_lists=requests, proofs=proofs)
+
+
+def checkpoints(through=None):
     rows = [json.loads(line) for line in CHECKPOINTS.read_text().splitlines()]
     require(len(rows) == 74 and rows[0]["slot"] == 8320 and rows[-1]["slot"] == 10656,
             "incomplete Orb checkpoint table")
@@ -66,6 +109,10 @@ def checkpoints():
             "incomplete Orb continuation table")
     rows.extend(tail)
     rows.extend(paired_checkpoints(PAIRED))
+    for native in NATIVE:
+        if through is not None and through < native[0]:
+            break
+        rows.append(native_checkpoint(rows[-1], *native))
     for row in rows:
         roots = ("block", "state", "execution_hash")
         require(re.fullmatch("[0-9a-f]{64}", row["sha256"]) and row["latest"] > 0 and
@@ -87,6 +134,65 @@ def checkpoints():
     return rows
 
 
+def native_columns(path, indices, slot, root, blobs):
+    # Check Izar SSZ list offsets, selection and attribution. The paired
+    # capture performed KZG verification. This checks the archived inventory.
+    width = 56 + (2048 + 48) * blobs
+    require(path.stat().st_size == 64 * (4 + width), f"wrong column list size at {slot}")
+    raw = path.read_bytes()
+    offsets = unpack_from("<64I", raw)
+    for i, index in enumerate(indices):
+        at = 256 + i * width
+        require(offsets[i] == at and unpack_from("<QIIQ32s", raw, at) ==
+                (index, 56, 56 + 2048 * blobs, slot, bytes.fromhex(root[2:])),
+                f"wrong native column {index} at {slot}")
+
+
+def native_inventory(folder, blocks, a, b):
+    # Recover each block root from its signed child, ending at the pinned
+    # header. The C++ replay authenticates the same links and state roots.
+    roots = {}
+    head = b["block"]
+    for path in reversed(blocks):
+        slot = int(path.stem)
+        roots[slot] = head
+        raw = path.read_bytes()
+        msg, = unpack_from("<I", raw)
+        require(unpack_from("<Q", raw, msg)[0] == slot, f"wrong signed block slot at {slot}")
+        head = "0x" + raw[msg + 16:msg + 48].hex()
+    require(head == a["block"] and set((folder / "blocks").iterdir()) == set(blocks),
+            f'wrong native blocks after {a["slot"]}')
+    roots[a["slot"]] = head
+    envelopes = folder / "envelopes"
+    require(set(envelopes.iterdir()) == {envelopes / f"{slot}.ssz" for slot in roots},
+            f'wrong native envelope inventory at {b["slot"]}')
+    # Native sync imported the anchor bid too. Its signed envelope is not
+    # consumed by offline blocks, but its execution hash links to the child.
+    parent = a["execution_hash"]
+    columns, proofs = set(), 0
+    for height, slot in enumerate(sorted(roots), a["latest"] + 1):
+        raw = (envelopes / f"{slot}.ssz").read_bytes()
+        msg, = unpack_from("<I", raw)
+        payload = msg + unpack_from("<I", raw, msg)[0]
+        header = raw[payload:payload + 540]
+        require(len(header) == 540 and "0x" + raw[msg + 16:msg + 48].hex() == roots[slot] and
+                "0x" + header[:32].hex() == parent and unpack_from("<Q", header, 404)[0] == height and
+                unpack_from("<Q", header, 532)[0] == slot, f"wrong native envelope at {slot}")
+        if slot == b["slot"]:
+            require(parent == b["execution_hash"], f"wrong native execution head at {slot}")
+        parent = "0x" + header[472:504].hex()
+        blobs, remainder = divmod(unpack_from("<Q", header, 512)[0], 131072)
+        require(not remainder, f"invalid blob gas at {slot}")
+        if blobs:
+            path = folder / "columns" / f"{slot}.ssz"
+            native_columns(path, b["indices"], slot, roots[slot], blobs)
+            columns.add(path)
+            proofs += 64 * blobs
+    require(set((folder / "columns").iterdir()) == columns and
+            len(columns) == b["column_lists"] and proofs == b["proofs"],
+            f'wrong native column inventory at {b["slot"]}')
+
+
 def inputs(archive, a, b):
     slot = b["slot"]
     matches = [p for base in archive for p in (base / "ranges").glob(f'*-{slot:020d}-{b["block"]}')]
@@ -101,6 +207,8 @@ def inputs(archive, a, b):
     with blocks[0].open("rb") as first:
         first.seek(int.from_bytes(first.read(4), "little") + 16)
         require("0x" + first.read(32).hex() == a["block"], f'wrong parent at {a["slot"]}')
+    if "indices" in b:
+        native_inventory(folder, blocks, a, b)
     return folder / "envelopes", blocks
 
 
@@ -172,7 +280,7 @@ def replay(args, tmp):
     require(sha256(args.config.read_bytes()).hexdigest() == CONFIG_SHA, "wrong Orb configuration")
     initial = args.state.read_bytes()
     start = int.from_bytes(initial[40:48], "little")
-    selected = [r for r in checkpoints() if start <= r["slot"] <= args.through]
+    selected = [r for r in checkpoints(args.through) if start <= r["slot"] <= args.through]
     require(len(selected) >= 2 and selected[0]["slot"] == start and selected[-1]["slot"] == args.through,
             "select a saved start state and a later checkpoint")
     require(sha256(initial).hexdigest() == selected[0]["sha256"], "wrong start state SSZ")

@@ -17,7 +17,9 @@ struct Targets {
     bool automatic() const { return allow_cache_selection && !cache.empty() && ids.empty(); }
     bool enabled() const { return !records.empty() || !ids.empty() || automatic(); }
     void validate() const;
-    std::vector<Enr> resolve(const Spec &, u64 epoch, const Root &genesis) const;
+    enum class Selection { Consensus, Custody, ProofThenCustody };
+    std::vector<Enr> resolve(const Spec &, u64 epoch, const Root &genesis,
+                             Selection = Selection::Consensus) const;
 };
 
 // A lazy, single-connection requester. sync_range validates the trusted

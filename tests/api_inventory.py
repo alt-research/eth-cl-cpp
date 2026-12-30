@@ -110,6 +110,16 @@ class Inventory(unittest.TestCase):
                                 'return Response::error(404, "Unavailable");')
         self.assertNotIn(("POST", "/eth/v1/validator/liveness/{}"), TOOL["dispatch"](source))
 
+    def test_local_envelope_requires_two_parameters(self):
+        source = (ROOT / "src/rest_main.cpp").read_text()
+        path = "/eth/v1/validator/execution_payload_envelopes/{}"
+        routes = TOOL["dispatch"](source)
+        self.assertIn(("GET", path + "/{}"), routes)
+        self.assertNotIn(("GET", path), routes)
+        self.assertNotIn(("POST", path + "/{}"), routes)
+        empty = source.replace("return validator_envelope(", "return unavailable(")
+        self.assertNotIn(("GET", path + "/{}"), TOOL["dispatch"](empty))
+
     def test_unrecognized_method_gate(self):
         source = (ROOT / "src/rest_main.cpp").read_text()
         for new in [source.replace('method == "POST"', 'method == "PATCH"'),

@@ -86,6 +86,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/states/{state_id}/committees` | Current or next epoch committees in slot and index order. Each `validators` array preserves committee position. |
 | `v1/beacon/states/{state_id}/randao` | State's RANDAO mix, optionally for a retained `epoch`. |
 | `v1/validator/attestation_data` | Historical JSON or SSZ at the exact checkpoint slot. An execution-optimistic head returns 503. |
+| `v1/validator/execution_payload_envelopes/{slot}/{beacon_block_root}` | Unsigned [local validator envelope](#local-validator-envelope) for the current Gloas or Heze slot in JSON or SSZ. |
 | `v1/validator/payload_attestation_data` | Current Gloas or Heze slot only. Read a [local PTC observation](#payload-attestation-data) in JSON or SSZ. A missed block returns 204. |
 | `v2/validator/aggregate_attestation` | Retrieve a [verified aggregate](#committee-attestations) by data root, slot and committee. An optimistic match returns 503. |
 | `v1/validator/sync_committee_contribution` | Retrieve a [sync committee contribution](#sync-committee-contributions) by slot, subcommittee and block root. An optimistic match returns 503. |
@@ -273,6 +274,24 @@ The terminal fork must lie between Altair and Heze. A verified genesis body can 
 [Range requests](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/light_client/updates.yaml) require unsigned decimal `start_period` and `count`. The response begins with the earliest available update in that window and stops at the first gap or 128 results. Zero count and empty windows return an empty array or zero bytes. Each JSON array item carries its own `version` and `data`. Each binary item starts with an eight-byte little-endian length covering its four-byte fork digest and SSZ payload. The digest and version use the attested block's fork, even when a later fork supplied the signature. Strip the length and digest before passing an individual update to `build/light`.
 
 The latest [optimistic](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/light_client/optimistic_update.yaml) and [finality](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/light_client/finality_update.yaml) responses each contain a single versioned JSON object or raw SSZ with `Eth-Consensus-Version`. Both require a sync aggregate with participation. Finality also requires a proven branch. Missing objects return 404. An update may have too few participants to advance a light client's trusted committee.
+
+### Local validator envelope
+
+The [validator endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/validator/execution_payload_envelope.yaml)
+requires a static Gloas or Heze post-block checkpoint with a self-build
+bid. Supply the uncompressed SSZ from `build-payload --request-out` via
+`beacon-rest --local-payload-request FILE`. Follow mode excludes this
+option. At startup, the server checks the request against the bid and the
+trusted state. Checks include both parents, the timestamp, execution
+requests, expected withdrawals, versioned hashes and execution block hash.
+
+Query `GET /eth/v1/validator/execution_payload_envelopes/{slot}/{beacon_block_root}`
+with a decimal slot and full beacon block root. The server rechecks the
+wall slot for each request. A stale slot, different root or missing local
+payload returns 404. The response includes `Eth-Consensus-Version` and
+contains an unsigned envelope. This route does not fetch an execution
+payload, use a signed archive entry, sign or publish. A matching request
+file alone cannot establish execution validity.
 
 ### Signed execution payload envelopes
 

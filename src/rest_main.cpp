@@ -95,6 +95,7 @@ string lower(string_view s) {
 
 constexpr string_view bootstrap_route = "/eth/v1/beacon/light_client/bootstrap/";
 constexpr string_view envelope_route = "/eth/v1/beacon/execution_payload_envelopes/";
+constexpr string_view validator_envelope_route = "/eth/v1/validator/execution_payload_envelopes/";
 constexpr string_view blobs_route = "/eth/v1/beacon/blobs/";
 constexpr string_view columns_route = "/eth/v1/debug/beacon/data_column_sidecars/";
 constexpr string_view states_route = "/eth/v1/beacon/states/";
@@ -630,7 +631,7 @@ struct EngineReceipt {
 
 struct StaticInputs {
     fs::path preferences, slashings, changes, exits, attester_slashings, payload_attestations, attestations;
-    fs::path sync_messages;
+    fs::path sync_messages, local_payload_request;
     struct Observation {
         u64 slot;
         Root head;
@@ -701,11 +702,11 @@ struct Snapshot {
     std::vector<PayloadEpoch> payload_epochs;
     std::optional<std::map<u64, SignedProposerPreferences>> preferences;
     string slashing_pool, change_pool, exit_pool, attester_pool;
-    struct PayloadPool {
+    struct PayloadResponse {
         Buffer ssz;
         string json;
     };
-    std::optional<PayloadPool> payload_pool;
+    std::optional<PayloadResponse> payload_pool, local_envelope;
     std::optional<PayloadAttestationData> ptc_data;
     u64 ptc_elapsed_ms = 0;
     struct VotePool {
@@ -766,6 +767,8 @@ struct Snapshot {
             load_payload_pool(state, inputs.payload_attestations);
         if (inputs.observation)
             load_observation(state, *inputs.observation);
+        if (!inputs.local_payload_request.empty())
+            load_local_payload(state, inputs.local_payload_request);
         if (!inputs.attestations.empty())
             load_attestations(state, inputs.attestations);
         if (!inputs.sync_messages.empty())
@@ -1589,7 +1592,7 @@ struct Snapshot {
         }
         step.settle();
         Json result = {{"version", names[usize(spec.fork)]}, {"data", std::move(rows)}};
-        payload_pool.emplace(PayloadPool{std::move(raw), result.dump()});
+        payload_pool.emplace(PayloadResponse{std::move(raw), result.dump()});
     }
     Response payload_attestations(const Request &req) const {
         auto query = req.query;
@@ -2630,6 +2633,70 @@ struct Snapshot {
         }
         return result;
     }
+    void load_local_payload(BeaconState &state, const fs::path &file) {
+        ensure(spec.checks_signatures && (spec.fork == Fork::Gloas || spec.fork == Fork::Heze),
+               "local payload requests require Gloas or Heze");
+        const auto &bid = state.latest_execution_payload_bid;
+        ensure(slot && header.slot == slot && state.latest_block_header.state_root == Root{} &&
+                   bid.slot == slot && bid.builder_index == SELF_BUILD && !bid.value &&
+                   !bid.execution_payment && bid.block_hash != bid.parent_block_hash,
+               "expected a post-block self-build bid");
+        ensure(fs::is_regular_file(fs::symlink_status(file)) && file.extension() != ".ssz_snappy" &&
+                   fs::file_size(file) <= spec.max_payload_size,
+               "expected a bounded uncompressed local payload request");
+        const auto raw = read_file(file);
+        ensure(raw.size() <= spec.max_payload_size, "local payload request too large");
+        auto request = decode<NewPayloadRequest>(spec, raw);
+        auto &p = request.execution_payload;
+        Shared cache;
+        Step step(spec, state, cache);
+        ensure(request.parent_beacon_block_root == header.parent_root &&
+                   bid.parent_block_root == header.parent_root &&
+                   step.block_root_at(slot - 1) == header.parent_root &&
+                   p.parent_hash == state.latest_block_hash && bid.parent_block_hash == p.parent_hash &&
+                   p.slot_number == slot && p.timestamp == step.time_at(slot),
+               "wrong local payload parent or slot");
+        ensure(p.block_hash == bid.block_hash && p.prev_randao == bid.prev_randao &&
+                   p.gas_limit == bid.gas_limit && p.gas_used <= p.gas_limit &&
+                   (bid.fee_recipient == Address{} || bid.fee_recipient == p.fee_recipient) &&
+                   p.withdrawals == state.payload_expected_withdrawals && !p.block_access_list.empty() &&
+                   has_whole_transactions(p) &&
+                   hash_tree_root(spec, request.execution_requests) == bid.execution_requests_root,
+               "local payload disagrees with bid or expected withdrawals");
+        const auto &keys = bid.blob_kzg_commitments;
+        ensure(keys.size() <= spec.max_blobs(step.current_epoch()) &&
+                   keys.size() == request.versioned_hashes.size() && p.blob_gas_used == keys.size() * 131072,
+               "wrong local payload blob count");
+        for (usize i = 0; i < keys.size(); ++i)
+            ensure(request.versioned_hashes[i] == versioned_hash(keys[i]),
+                   "wrong local payload commitment");
+        ensure(execution_hash(spec, request) == bid.block_hash, "wrong local execution block hash");
+        // Only the explicit output of build-payload can seed this cache.
+        // Never reconstruct a signing candidate from a signed network envelope.
+        if (wall_time().first != slot)
+            return;
+        ExecutionPayloadEnvelope envelope{std::move(p), std::move(request.execution_requests),
+                                          SELF_BUILD, block_root, header.parent_root};
+        Json result{{"version", names[usize(spec.fork)]}, {"data", BlockJson(spec).field(envelope)}};
+        local_envelope.emplace(PayloadResponse{encode(spec, envelope), result.dump()});
+    }
+    Response validator_envelope(const Request &req, string_view path) const {
+        ensure(req.query.empty(), "unexpected local envelope query");
+        const auto selected = decimal(split(path, "/"));
+        const auto root = parse_root(path);
+        if (!local_envelope || selected != slot || root != block_root || wall_time().first != slot)
+            return Response::error(404, "No cached local payload for this slot and block root");
+        Response result;
+        result.version = names[usize(spec.fork)];
+        const auto json = req.quality("application/json");
+        if (req.quality("application/octet-stream") > json)
+            result.ssz = &local_envelope->ssz;
+        else if (json)
+            result.cached_json = local_envelope->json;
+        else
+            return Response::error(406, "Request application/json or application/octet-stream");
+        return result;
+    }
     Response execution_envelope(const Request &req, std::optional<u64> selected) const {
         ensure(req.query.empty(), "unexpected envelope query");
         std::optional<Buffer> raw;
@@ -2865,6 +2932,8 @@ struct Snapshot {
             return attestation_rewards(req, body.value_or(""));
         if (path.starts_with(envelope_route))
             return execution_envelope(req, block_slot(path.substr(envelope_route.size())));
+        if (path.starts_with(validator_envelope_route))
+            return validator_envelope(req, path.substr(validator_envelope_route.size()));
         for (auto route : {blobs_route, columns_route})
             if (path.starts_with(route))
                 return availability(req, route);
@@ -3490,6 +3559,7 @@ int main(int argc, char *argv[]) {
                              "[--pool-voluntary-exits FILE] [--pool-attester-slashings FILE] "
                              "[--pool-payload-attestations FILE] [--pool-attestations FILE] "
                              "[--pool-sync-messages FILE] "
+                             "[--local-payload-request FILE] "
                              "[--ptc-observation SLOT HEAD SIGNED_ENVELOPE|none ARRIVAL_MS|none "
                              "OBSERVED_MS available|unavailable] "
                              "[--archive-state FILE --archive-state-root HASH "
@@ -3587,6 +3657,9 @@ int main(int argc, char *argv[]) {
             } else if (arg == "--pool-sync-messages" && inputs.sync_messages.empty()) {
                 inputs.sync_messages = value();
                 ensure(!inputs.sync_messages.empty(), "empty sync messages path");
+            } else if (arg == "--local-payload-request" && inputs.local_payload_request.empty()) {
+                inputs.local_payload_request = value();
+                ensure(!inputs.local_payload_request.empty(), "empty local payload request path");
             } else if (arg == "--ptc-observation" && !inputs.observation) {
                 auto &obs = inputs.observation.emplace();
                 obs.slot = decimal(value());
@@ -3631,6 +3704,8 @@ int main(int argc, char *argv[]) {
                "--proposer-preferences conflicts with --follow-source");
         ensure(!opts.watch || !inputs.observation,
                "--ptc-observation conflicts with --follow-source");
+        ensure(!opts.watch || inputs.local_payload_request.empty(),
+               "--local-payload-request conflicts with --follow-source");
         ensure(!opts.watch || (inputs.slashings.empty() && inputs.changes.empty() &&
                                inputs.exits.empty() && inputs.attester_slashings.empty() &&
                                inputs.payload_attestations.empty() && inputs.attestations.empty() &&

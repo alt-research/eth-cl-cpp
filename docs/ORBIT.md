@@ -380,6 +380,13 @@ verified 3,200 cell proofs and reopened eth-cpp at 14,218. Both independent
 replays matched. Both native ranges used public finalized headers for
 chain selection. The node did not follow the unfinalized tip.
 
+The [continuation through 14,848](results/orb-14848-native.json) used
+the same explicit peer and a new finalized public target. The peer served
+26 blocks, 27 envelopes and 1,728 sidecars. The pair checked 12,032 cell
+proofs. After restart, eth-cpp reported latest 14,244 and kept safe and
+finalized at 14,122. The public RPC agreed on all three hashes. The
+consensus checkpoint matched the public header and both offline replays.
+
 ### Offline replay from 12,064 to 14,784
 
 The [checkpoint test](../tests/orb_checkpoints.py) can repeat these 39
@@ -404,6 +411,21 @@ children skipped bids at 13,187, 13,373, 13,555, 13,962, 14,130, 14,342,
 14,541 and 14,641.
 The 39 extra envelopes in the paired run are the anchor bids checked when
 resuming.
+
+### Offline replay through 14,848
+
+To include the native ranges, change `--through` to `14848` and add
+`--archive "$native1" --archive "$native2" --archive "$native3"` to the
+command above. These archives end at 14,816, 14,822 and 14,848. To check
+only the native ranges, start at the saved 14,784 state. Across all 42
+ranges from 12,064, both replay modes checked 2,706 blocks and 2,698 child
+envelopes on GCP. C++ and Rattle matched byte for byte at all 42 stops
+and after one uninterrupted run.
+
+For the three native archives the test also checks the anchor envelopes,
+payload ancestry, exact 64-index selection, SSZ offsets, sidecar block
+roots and counts of cells and proofs. The structural checks do not repeat
+the online KZG verification or start an execution client.
 
 ## Independent replay
 

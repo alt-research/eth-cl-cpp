@@ -39,6 +39,11 @@ Use [`beacon-peers`](docs/PEER-DIRECTORY.md) to verify signed bootnode lists, im
 
 Two [public mainnet ranges](docs/results/mainnet-15985120-native.json) downloaded 96 signed blocks from two discovered libp2p peers. The second peer served both the finality proof and 32 blocks. The requester verified 5,504 sidecars from a [separate Beacon API](docs/RANGE-CLI.md#fetch-columns-from-a-beacon-api). Both checkpoints matched independent SSZ downloads. The [retention tool](docs/ARCHIVE-RETENTION.md) can export a replayable archive from a verified restart point while preserving the source.
 
+In a [two-block mainnet test](docs/LIBP2P.md#peer-supplied-mainnet-columns)
+one discovered peer supplied the signed finality update, both blocks and
+all 128 requested sidecars. The state at slot 15,985,472 matched a separate
+checkpoint download. Execution was unchecked.
+
 ## Run
 
 Start with a trusted SSZ state and a network config from an independent source. The default preset and fork schedule are for mainnet. Use a matching Ethereum `config.yaml` on other networks. The loader reads fork epochs, versions and blob and gas limit schedules. A custom network file needs to declare each active fork. Inputs ending in `.ssz_snappy` use raw Snappy. Saved states are uncompressed SSZ.
@@ -98,12 +103,12 @@ Add [`--column-peer PATH`](docs/RANGE-CLI.md#additional-column-peers) to a socke
 
 ## Hegotá devnet 1 with eth-cpp
 
-The [paired test](docs/HEGOTA-1.md) starts at genesis, crosses the Heze and Bogotá fork at slot 640 and checks 14 execution restarts through slot 1,088. For the last 288 slots a public libp2p peer supplied the signed blocks, payload envelopes and all 18,368 data column sidecars. The finalized targets came from the public Beacon API.
+The [paired test](docs/HEGOTA-1.md) starts at genesis, crosses the Heze and Bogotá fork at slot 640 and checks 15 execution restarts through slot 1,344. For the last 544 slots native libp2p supplied the signed blocks, payload envelopes and all 34,752 data column sidecars. The finalized targets came from the public Beacon API.
 
 ## Replay Orbit with eth-cpp
 
 The [native Orb run](docs/ORBIT.md#native-continuation-from-14784) used the
-public peer's custody assignments for a paired replay beyond 14,784.
+public peer's custody assignments for paired replay from 14,784 through 14,848.
 Use [`--column-indices custody`](docs/RANGE-CLI.md#select-column-indices)
 to derive indices from a signed node record.
 

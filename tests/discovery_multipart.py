@@ -44,13 +44,13 @@ def check(binary, oracle, work, mode, expected):
         require(select.select([peer.stdout], [], [], 10)[0], f"{mode} oracle start timed out")
         meta = json.loads(peer.stdout.readline(16384))
         seed, nodes = meta["seed"], meta["records"]
-        count = {"full": 17, "overflow": 18}.get(mode, 3)
+        count = {"full": 17, "six": 17, "singletons": 17, "overflow": 18}.get(mode, 3)
         require(seed["ID"] == nodes[0]["ID"] and len(nodes) == count
                 and len({row["ID"] for row in nodes}) == count, "wrong geth identity list")
         # Check geth's logarithmic distance calculation independently.
         distances = [(int(row["ID"], 16) ^ int(seed["ID"], 16)).bit_length() for row in nodes]
         require(len(set(distances)) == 3 and distances[0] == 0, "expected three distinct distances")
-        if mode in ("full", "overflow"):
+        if count > 3:
             requested = [0, 255, 256]
             require(sorted(set(distances)) == requested, "unexpected full-bucket distance")
         elif mode == "relays":
@@ -111,7 +111,7 @@ def check(binary, oracle, work, mode, expected):
         expected.update({row["ID"]: (row["ENR"], str(row["Sequence"])) for row in nodes})
         info = report["discovery"]
         require(info["node_id"] == seed["ID"] and info["sequence"] == str(nodes[0]["Sequence"])
-                and info["packets"] == (4 if mode == "full" else 2)
+                and info["packets"] == {"full": 4, "six": 6, "singletons": 17}.get(mode, 2)
                 and info["records"] == len(nodes) - int(mode == "relays"),
                 f"wrong {mode} sequence or counts")
         require(records(report) == expected and report["replaced"] == int(mode != "relays"),
@@ -127,7 +127,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         expected = {}
-        for mode in ("complete", "relays", "full", *ERRORS, "conflict"):
+        for mode in ("complete", "relays", "full", "six", "singletons", *ERRORS, "conflict"):
             check(args.binary, args.oracle, Path(tmp), mode, expected)
     print(f"Verified geth multipart NODES, {len(expected)} signed identities, self plus 16 neighbors, "
           f"seed updates, conflict quarantine and {len(ERRORS)} rejections")

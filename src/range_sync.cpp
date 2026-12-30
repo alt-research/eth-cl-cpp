@@ -4,7 +4,6 @@
 #include "cl/light.hpp"
 #include "cl/light_binary.hpp"
 #include "cl/sidecars.hpp"
-#include "cl/support.hpp"
 #include "block_spool.hpp"
 #include "follow_columns.hpp"
 
@@ -30,21 +29,29 @@ struct Envelope {
 };
 } // namespace
 
-std::optional<ColumnSelection> custody_selection(const Spec &s, Root discovery_id, u64 group_count) {
+CustodyMask custody_mask(const Spec &s, Root discovery_id, u64 group_count) {
     ensure(s.number_of_columns == follow_column_limit, "custody selection needs 128 columns");
     // Discovery encodes uint256 in big-endian order. Fulu hashes SSZ bytes.
     std::ranges::reverse(discovery_id);
-    auto groups = custody_groups(s, discovery_id, group_count);
-    std::vector<u64> indices;
-    for (auto group : groups)
-        extend(indices, custody_columns(s, group));
-    if (indices.size() < follow_column_count)
+    CustodyMask mask;
+    for (auto group : custody_groups(s, discovery_id, group_count))
+        for (auto index : custody_columns(s, group))
+            mask.set(index);
+    return mask;
+}
+
+std::optional<ColumnSelection> custody_selection(const CustodyMask &mask) {
+    if (mask.count() < follow_column_count)
         return std::nullopt;
-    std::ranges::sort(indices);
     ColumnSelection selected{};
-    std::copy_n(indices.begin(), selected.size(), selected.begin());
-    check_column_indices(selected);
+    for (usize i = 0, n = 0; n < selected.size(); ++i)
+        if (mask[i])
+            selected[n++] = i;
     return selected;
+}
+
+std::optional<ColumnSelection> custody_selection(const Spec &s, Root discovery_id, u64 group_count) {
+    return custody_selection(custody_mask(s, discovery_id, group_count));
 }
 
 RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trusted_state,
@@ -108,6 +115,21 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
            "empty protocol request limit");
 
     Options opts;
+    const auto &advertised = settings.peer_custody;
+    std::vector<usize> custodians;
+    std::optional<ColumnSelection> selection;
+    if (!advertised.empty()) {
+        ensure(advertised.size() == 1 + settings.sync_peers.size(), "missing peer custody assignment");
+        ensure(settings.require_columns && !settings.column_indices && !settings.column_source &&
+                   settings.column_peers.empty() && settings.peer_column_indices.empty(),
+               "peer custody requires KZG and no other column source or selection");
+        CustodyMask available;
+        for (usize i = settings.split_finality; i < advertised.size(); ++i) {
+            ensure(advertised[i].any(), "empty peer custody assignment");
+            available |= advertised[i];
+        }
+        ensure(available.count() >= follow_column_count, "insufficient custody coverage");
+    }
     if (!settings.peer_column_indices.empty()) {
         ensure(settings.peer_column_indices.size() == 1 + settings.sync_peers.size(),
                "missing peer column selection");
@@ -151,6 +173,9 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     usize range_requests = 0, range_fallbacks = 0, rejected_ranges = 0;
     usize status_requests = 0, selected_peer = 0;
     const RangeExchange *primary = &exchange;
+    auto candidate_peer = [&](usize i) -> const RangeExchange & {
+        return i ? settings.sync_peers.at(i - 1) : exchange;
+    };
     auto request = [&](rpc::Request q, auto consume, const RangeExchange *source = nullptr,
                        usize *remaining = nullptr) {
         auto bytes = q.write(network);
@@ -236,16 +261,22 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                     missing[index] = true;
                 std::vector<DataColumnSidecar> columns;
                 columns.reserve(count);
-                for (usize peer = 0; columns.size() < count && peer <= settings.column_peers.size();
-                     ++peer) {
+                const auto providers = custodians.empty() ? 1 + settings.column_peers.size()
+                                                          : custodians.size();
+                for (usize peer = 0; columns.size() < count && peer < providers; ++peer) {
                     DataColumnsByRootIdentifier id;
                     id.block_root = root;
                     for (auto index : requested)
-                        if (missing[index])
+                        if (missing[index] &&
+                            (custodians.empty() || advertised[custodians[peer]][index]))
                             id.columns.push_back(index);
+                    if (id.columns.empty())
+                        continue;
+                    auto source = custodians.empty() ? (peer ? &settings.column_peers[peer - 1] : primary)
+                                                      : &candidate_peer(custodians[peer]);
                     const auto before = columns.size();
                     ++column_requests;
-                    if (peer)
+                    if (peer && custodians.empty())
                         ++fallbacks;
                     try {
                         // The response reader checks membership and uniqueness against
@@ -265,11 +296,10 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                             indices[columns.size() - before] = c.index;
                             columns.push_back(std::move(c));
                         };
-                        request({ColumnsByRoot, rpc::Columns{id}}, collect,
-                                peer ? &settings.column_peers[peer - 1] : nullptr, &room);
+                        request({ColumnsByRoot, rpc::Columns{id}}, collect, source, &room);
                         const auto fresh = std::span(columns).subspan(before);
-                        if (settings.column_peers.empty())
-                            ensure(fresh.size() == count, "incomplete column response");
+                        if (providers == 1)
+                            ensure(fresh.size() == id.columns.size(), "incomplete column response");
                         if (fresh.empty())
                             continue;
                         verify_column_subset(s, root, slot, keys, std::span(indices).first(fresh.size()),
@@ -298,9 +328,12 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         wire::Status status;
         std::optional<u64> checkpoint_slot;
     };
-    // At most one proof-only peer and one block peer. Neither peer may
-    // override the other's deferred checkpoint during provider selection.
+    // Keep all accepted claims, including column-only providers. A second
+    // provider may not override another peer's deferred checkpoint.
     std::vector<Claim> claims;
+    std::array<std::optional<wire::Status>, RangeSyncOptions::max_sync_peers + 1> accepted{};
+    std::array<bool, RangeSyncOptions::max_sync_peers + 1> attempted{};
+    u64 earliest = 0;
     std::optional<ProvenFinality> proof;
     std::optional<usize> finality_peer;
     u64 observed = now;
@@ -392,33 +425,51 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             if (!proof_only && remote.earliest_available_slot &&
                 *remote.earliest_available_slot > target.slot)
                 incompatible("history pruned");
-            if (!claims.empty() && claims.front().status.finalized_epoch == remote.finalized_epoch &&
-                claims.front().status.finalized_root != remote.finalized_root)
-                incompatible("conflicting peer finality");
+            for (const auto &claim : claims)
+                if (claim.status.finalized_epoch == remote.finalized_epoch &&
+                    claim.status.finalized_root != remote.finalized_root)
+                    incompatible("conflicting peer finality");
             return pending;
         };
         // Commit no history floor or deferred finality claim before clean
         // EOF. Even a valid first Status may be followed by a stream error.
-        for (usize i = first;; ++i) {
-            const auto &peer = i ? settings.sync_peers[i - 1] : exchange;
+        custodians.clear();
+        selection.reset();
+        CustodyMask covered;
+        for (usize i = first; i <= settings.sync_peers.size(); ++i) {
+            const auto &peer = candidate_peer(i);
             const bool proof_only = settings.split_finality && !i;
+            if (!custodians.empty() && (advertised[i] & ~covered).none())
+                continue;
             wire::Status candidate{};
             std::optional<u64> pending;
-            ++status_requests;
+            const bool reused = attempted[i];
+            if (reused && !accepted[i])
+                continue;
             try {
-                request(
-                    {method, local},
-                    [&](const rpc::Chunk &chunk) {
-                        candidate = std::get<wire::Status>(chunk);
-                        pending = validate(candidate, proof_only);
-                    },
-                    &peer);
+                // A first-stream handoff may promote a column provider.
+                // Revalidate the original Status without opening a second stream.
+                if (reused) {
+                    candidate = *accepted[i];
+                    pending = validate(candidate, proof_only);
+                } else {
+                    attempted[i] = true;
+                    ++status_requests;
+                    request(
+                        {method, local},
+                        [&](const rpc::Chunk &chunk) {
+                            candidate = std::get<wire::Status>(chunk);
+                            pending = validate(candidate, proof_only);
+                        },
+                        &peer);
+                }
             } catch (const Invalid &) {
                 if (proof_only || i == settings.sync_peers.size())
                     throw;
                 continue;
             }
-            primary = &peer;
+            if (custodians.empty())
+                primary = &peer;
             if (native_proof && !proof) {
                 // The proof never falls back. Retain it only after clean EOF.
                 std::optional<LightClientFinalityUpdate> reply;
@@ -436,17 +487,32 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 pending = validate(candidate, proof_only);
                 finality_peer = i;
             }
-            claims.push_back({candidate, pending});
+            if (!reused) {
+                accepted[i] = candidate;
+                claims.push_back({candidate, pending});
+            }
             if (proof_only)
                 continue;
-            selected_peer = i;
+            if (custodians.empty()) {
+                selected_peer = i;
+                earliest = candidate.earliest_available_slot.value_or(0);
+            }
+            if (!advertised.empty()) {
+                custodians.push_back(i);
+                covered |= advertised[i];
+                selection = custody_selection(covered);
+                if (!selection)
+                    continue;
+                opts.column_indices = *selection;
+            }
             if (!settings.peer_column_indices.empty())
                 opts.column_indices = settings.peer_column_indices[i];
-            break;
+            return;
         }
+        throw Invalid("insufficient custody coverage after Status");
     };
     if (settings.check_status || settings.current_slot || settings.slot_clock ||
-        !settings.sync_peers.empty())
+        !settings.sync_peers.empty() || !advertised.empty())
         select_peer(0);
     const auto target_spec = spec.at(spec.fork_at(target.slot / spec.slots_per_epoch));
     BlockSpool history;
@@ -531,7 +597,6 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     u64 cursor = std::max(state.slot, opts.resume_after);
     // A peer may reject a range entirely below its advertised history.
     // Keep the trusted state fixed so the gap and first parent still check.
-    auto earliest = claims.empty() ? 0 : claims.back().status.earliest_available_slot.value_or(0);
     const auto range_providers = settings.range_peers.size() + 1;
     if (!settings.by_head && range_providers == 1 && earliest > cursor)
         cursor = earliest - 1;
@@ -657,7 +722,6 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 // Keep the signed target and first Status claim. A different
                 // history floor must not skip anything on the new connection.
                 select_peer(selected_peer + 1);
-                earliest = claims.back().status.earliest_available_slot.value_or(0);
                 cursor = earliest > state.slot ? earliest - 1 : state.slot;
                 continue;
             }
@@ -798,6 +862,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             status_requests,
             selected_peer,
             std::move(proof),
-            finality_peer};
+            finality_peer,
+            selection,
+            std::move(custodians)};
 }
 } // namespace cl

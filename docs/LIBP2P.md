@@ -145,6 +145,35 @@ used PublicNode for columns, with 64 verified per blob-bearing block.
 They did not run an Engine, participate in a gossip mesh or select the
 unfinalized head.
 
+### Peer-supplied mainnet columns
+
+The first long attempts with `--peer-finality --column-indices custody`
+ended during column retrieval. One peer sent Goodbye reason 3 after 13
+chunks. Two others sent reason 129 while opening or reading a column
+stream. A separate connection ended at Status. None of these attempts
+published a checkpoint.
+
+In a [two-block run](results/mainnet-15985472-custody.json) one newly
+discovered peer supplied Status, the signed finality update, the blocks
+at 15,985,471 and 15,985,472 and 128 sidecars. Its signed node record
+advertised all 128 custody groups. The requester chose indices 0 through
+63, verified 448 cell proofs and checked the finality signature from 508
+committee members at 15,985,539. It used no HTTP data source during
+this short range.
+
+The start state at 15,985,470 came from replaying 29 signed blocks from
+PublicNode after the checkpoint at 15,985,440. Its block and state roots
+matched the historical roots in the separately verified 15,985,472 state.
+The native run selected its own finalized target. Its output matched both
+the signed HTTP follower and the Sigma Prime SSZ download byte for byte.
+
+The next process loaded that output for a longer range. The same peer
+sent Goodbye reason 129 during column retrieval. The original state
+digest was unchanged. The requester published no new checkpoint or
+archive files. The HTTP follower reached 15,985,504 with 505 participants,
+and its output matched a separate Sigma Prime state download. Sustained
+native sync, execution and live unfinalized fork choice remain open.
+
 ## Checked replays
 
 Run the unit tests and build the [Go responder](../tests/libp2p_native.go) using the pinned Prysm dependency graph. The December 30 GCP runs used Go 1.26.10 and go-libp2p v0.55.0. The Go host terminates transport on loopback, records method IDs and connection numbers and forwards requests to a separate C++ archive responder.

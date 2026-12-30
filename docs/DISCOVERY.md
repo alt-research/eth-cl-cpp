@@ -51,7 +51,10 @@ combined with public seeds. Run HTTP identity imports separately.
    The client rejects duplicate identities, repeated packet nonces,
    mismatched totals and a missing requested self record. A packet must
    fit the [63–1,280 byte wire limits](https://github.com/ethereum/network-specs/blob/42ceb27d730e562009d3a18dd0737e334623f356/discovery/discv5/discv5-wire.md).
-4. The lookup accepts up to five NODES packets and 16 neighbors. When
+4. The lookup accepts up to 16 neighbors. A multipart reply must carry
+   at least one record per packet, so the packet limit is 16 or 17
+   when distance zero is requested. The timeout covers the entire exchange.
+   Larger signed records may require more than five packets. When
    requested, the responder's own record has one separate slot, matching
    [SigP's response construction](https://github.com/sigp/discv5/blob/8dc0696ff58b6af9d160067b0764ab871b9fae82/src/service.rs#L1056-L1091).
    A timeout or incomplete set preserves the previous cache. The client
@@ -86,6 +89,12 @@ wrong IDs, unrequested distances and silent failures. Both passed on
 Linux x86-64 with release and ASan/UBSan C++ builds.
 
 ## Live bootstrap results
+
+One mainnet seed returned six NODES packets on December 30. The previous
+five-packet ceiling rejected the exchange. After the change the same seed
+returned 16 records across six packets. Four compatible TCP peers advertised
+128, 128, 64 and 18 custody groups. The geth loopback test also checked
+six packets and the extreme case of 17 packets carrying one record each.
 
 On December 30, 2026 a GCP guest requested distances 0, 255 and 256 from
 one [mainnet seed](https://github.com/eth-clients/mainnet/blob/8b2c59b0cc847907ff867c485491e8e22ea934c9/metadata/bootstrap_nodes.yaml)

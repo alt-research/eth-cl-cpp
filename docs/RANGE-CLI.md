@@ -22,8 +22,9 @@ identities from a read-only snapshot. It checks the cache and all ENR
 signatures, excludes conflicting records, and requires a signed TCP endpoint
 and the current fork digest for the checkpoint network. The clock comes
 from `--wall-clock`, `--current-slot N` or, by default, the target slot.
-Agreement on the next fork takes priority, then discovery node ID breaks
-ties. Address and port checks apply before the eight-peer limit.
+The default order prefers agreement on the next fork, then breaks ties by
+discovery node ID. In custody mode the data peers are first ranked by
+advertised group count. Address and port checks apply before the eight-peer limit.
 `--allow-loopback` restricts the entire selection to loopback for testing.
 An invalid snapshot or an empty selection fails before dialing.
 
@@ -251,24 +252,29 @@ On success the CLI reports `verified_columns` and `column_requests`. A smaller `
 
 ### Select column indices
 
-For a native libp2p peer use `--require-columns SETUP --column-indices custody`
-to derive a selection from the signed discovery record. The client reads
-the custody group count and derives the groups from the node ID. It expands
-each group to its columns and selects the lowest 64 distinct indices. This
-avoids requesting columns that a partially custodial peer does not store.
-The output includes `custody_indices` so an offline replay can use the
-same list.
+Use `--require-columns SETUP --column-indices custody` with native libp2p
+peers to derive assignments from their signed discovery records. The client
+uses the custody group count and node ID to compute each peer's columns.
+If the combined set covers fewer than 64 indices it fails before dialing.
+Otherwise it checks Status on the block peer and, as needed, on additional
+peers until the union covers at least 64 indices. A dedicated proof peer
+does not count toward coverage.
+
+The client selects the lowest 64 indices in the verified peers' union.
+Each peer receives requests only for missing indices it advertises. An
+incomplete response can contribute verified columns after clean EOF.
+An interrupted stream, a bad proof or an incomplete combined set stops
+sync. The `custody_indices` output lets an offline replay select the
+same columns. `custody_providers` counts the negotiated data providers.
 
 This option applies to native peers without an HTTP column source.
-Each explicit data peer must advertise at least 64 usable columns.
 When given a specific `--peer-enr` or `--peer-id`, the requester can
 derive indices from an Izar record with an obsolete zero `syncnets`
 field. [Automatic selection](ENR.md) still excludes such records.
-With automatic cache selection the requester skips insufficient peers
-among its first eight compatible TCP candidates. A dedicated proof peer
-is exempt. A Status fallback or initial block handoff uses the new
-data peer's assignment. The client still checks every requested sidecar
-and KZG proof. A custody advertisement cannot establish availability.
+Automatic cache selection filters the signed directory before applying
+the eight-peer limit. A Status fallback or first-block handoff recomputes
+the assignment. Each participant's finality claims remain subject to
+replay. A custody advertisement cannot establish availability.
 See the [public Orb run](ORBIT.md#native-continuation-from-14784).
 
 Use `--column-indices LIST` with `--require-columns SETUP` to choose any 64 distinct indices from 0 through 127. This works with local ranges and `--stream-socket`. The option is unavailable on a `--serve-fd` listener. Supply comma-separated unsigned decimal integers without whitespace, signs or leading zeros. The command accepts any order and sorts the selection before requesting or saving sidecars.

@@ -190,7 +190,7 @@ func reciprocal(conn network.Conn, id protocol.ID, request, topicDigest []byte) 
 	wg.Wait()
 }
 
-func signedRecord(key *ecdsa.PrivateKey, port uint16, fork []byte, ipv6 bool) string {
+func signedRecord(key *ecdsa.PrivateKey, port uint16, fork []byte, ipv6 bool, custody uint64) string {
 	var record enr.Record
 	record.SetSeq(1)
 	if ipv6 {
@@ -201,6 +201,12 @@ func signedRecord(key *ecdsa.PrivateKey, port uint16, fork []byte, ipv6 bool) st
 		record.Set(enr.TCP(port))
 	}
 	record.Set(enr.WithEntry("eth2", fork))
+	if custody != 0 {
+		// Orb Izar has fixed attnets, no syncnets and no successor fork.
+		record.Set(enr.WithEntry("attnets", [8]byte{1}))
+		record.Set(enr.WithEntry("cgc", custody))
+		record.Set(enr.WithEntry("nfd", [4]byte{}))
+	}
 	if err := enode.SignV4(&record, key); err != nil {
 		log.Fatal("could not sign loopback ENR")
 	}
@@ -553,13 +559,14 @@ func (r *requests) meshHandler(fork []byte, files []string, fault string) networ
 }
 
 func main() {
-	const usage = "libp2p-native ARCHIVE_SOCKET FORK_ID_HEX [--request-hashes] [--mplex | --both] [--ipv6] [--reciprocal [--announce-topics]] [--reset-range | --goodbye-range | --partial-range] [--mesh FILE ... [--router | --mesh-fault topic|from|prune|premature]]"
+	const usage = "libp2p-native ARCHIVE_SOCKET FORK_ID_HEX [--request-hashes] [--mplex | --both] [--ipv6] [--custody-groups COUNT] [--reciprocal [--announce-topics]] [--reset-range | --goodbye-range | --partial-range] [--mesh FILE ... [--router | --mesh-fault topic|from|prune|premature]]"
 	if len(os.Args) < 3 {
 		log.Fatal(usage)
 	}
 	flags := map[string]bool{"--request-hashes": false, "--mplex": false, "--both": false,
 		"--reset-range": false, "--goodbye-range": false, "--partial-range": false, "--announce-topics": false,
-		"--ipv6": false, "--reciprocal": false, "--mesh": false, "--mesh-fault": false, "--router": false}
+		"--ipv6": false, "--reciprocal": false, "--mesh": false, "--mesh-fault": false, "--router": false,
+		"--custody-groups": false}
 	values := make(map[string]string)
 	var blocks []string
 	for args := os.Args[3:]; len(args) > 0; args = args[1:] {
@@ -568,7 +575,7 @@ func main() {
 			log.Fatal(usage)
 		}
 		flags[arg] = true
-		if arg == "--mesh" || arg == "--mesh-fault" {
+		if arg == "--mesh" || arg == "--mesh-fault" || arg == "--custody-groups" {
 			if len(args) < 2 || args[1] == "" || strings.HasPrefix(args[1], "--") {
 				log.Fatal(usage)
 			}
@@ -582,6 +589,14 @@ func main() {
 			}
 			args = args[1:]
 		}
+	}
+	var custody uint64
+	if flags["--custody-groups"] {
+		count, err := strconv.ParseUint(values["--custody-groups"], 10, 8)
+		if err != nil || count < 1 || count > 128 {
+			log.Fatal(usage)
+		}
+		custody = count
 	}
 	interrupt := flags["--goodbye-range"] || flags["--partial-range"]
 	if flags["--mplex"] && flags["--both"] || flags["--mesh-fault"] && !flags["--mesh"] ||
@@ -694,7 +709,13 @@ func main() {
 			r.forward(stream, method, os.Args[1], trace)
 		})
 	}
-	fmt.Println("ready", server.ID(), signedRecord(key, uint16(port), fork, ipv6),
-		signedRecord(wrong, uint16(port), fork, ipv6))
+	ready := []any{"ready", server.ID(), signedRecord(key, uint16(port), fork, ipv6, custody),
+		signedRecord(wrong, uint16(port), fork, ipv6, custody)}
+	if custody != 0 {
+		// Expose the discovery ID for an independent DAS assignment check.
+		id := enode.PubkeyToIDV4(&key.PublicKey)
+		ready = append(ready, hex.EncodeToString(id[:]))
+	}
+	fmt.Println(ready...)
 	<-ctx.Done()
 }

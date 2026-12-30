@@ -195,6 +195,8 @@ def dispatch(text):
             method, evidence = prefixes[name]
             if evidence in body:
                 add(constants[name] + "{id}", method)
+        elif name == "validator_envelope_route" and "return validator_envelope(" in body:
+            add(constants[name] + "{slot}/{beacon_block_root}")
         elif name == "states_route" and 'matches(split(path, "/"), true)' in body:
             base = constants[name] + "{state}/"
             for literal, segment, response in conditions(body, 12):

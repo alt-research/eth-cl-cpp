@@ -191,7 +191,8 @@ void Targets::validate() const {
            "too many libp2p peers");
 }
 
-std::vector<Enr> Targets::resolve(const Spec &s, u64 epoch, const Root &genesis) const {
+std::vector<Enr> Targets::resolve(const Spec &s, u64 epoch, const Root &genesis,
+                                  Selection policy) const {
     validate();
     std::vector<Enr> result;
     std::set<Root> used;
@@ -209,10 +210,25 @@ std::vector<Enr> Targets::resolve(const Spec &s, u64 epoch, const Root &genesis)
         snapshot.open_directory(cache, dir, true);
         auto candidates = dir.select(PeerRole::Consensus, s, epoch, genesis);
         if (automatic()) {
+            if (policy != Selection::Consensus) {
+                if (policy == Selection::ProofThenCustody) {
+                    for (const auto *entry : candidates)
+                        if (!Endpoint::problem(entry->enr, loopback)) {
+                            add(entry->enr);
+                            break;
+                        }
+                }
+                // Filter the entire directory before applying the connection
+                // limit. Keep directory order among equal custody counts.
+                candidates = dir.select(PeerRole::Custody, s, epoch, genesis);
+                std::stable_sort(candidates.begin(), candidates.end(), [](auto *a, auto *b) {
+                    return a->enr.custody_group_count > b->enr.custody_group_count;
+                });
+            }
             // The directory also admits QUIC-only records. Apply the TCP
             // policy before counting peers against the requester's limit.
             for (const auto *entry : candidates) {
-                if (Endpoint::problem(entry->enr, loopback))
+                if (used.contains(entry->enr.node_id) || Endpoint::problem(entry->enr, loopback))
                     continue;
                 add(entry->enr);
                 if (result.size() == 1 + RangeSyncOptions::max_sync_peers)

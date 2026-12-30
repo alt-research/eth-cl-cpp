@@ -550,26 +550,23 @@ int main(int argc, char *argv[]) {
             auto now = opts.slot_clock ? opts.slot_clock() : opts.current_slot.value_or(slot.value_or(0));
             auto epoch = now / spec.slots_per_epoch;
             auto network = spec.at(spec.fork_at(epoch));
-            peers = targets.resolve(network, epoch, genesis);
+            using Selection = p2p::Targets::Selection;
+            auto policy = !custody ? Selection::Consensus
+                          : opts.split_finality ? Selection::ProofThenCustody
+                                                : Selection::Custody;
+            peers = targets.resolve(network, epoch, genesis, policy);
             if (custody) {
-                std::vector<Enr> eligible;
                 const auto usable = targets.automatic() ? enr_custody_eligible : enr_explicit_custody_hint;
-                for (const auto &peer : peers) {
-                    // The dedicated proof peer never receives a column request.
-                    std::optional<ColumnSelection> selection;
-                    if (opts.split_finality && eligible.empty())
-                        selection = default_column_indices;
-                    else if (usable(peer, network, epoch, genesis))
-                        selection = custody_selection(network, peer.node_id, *peer.custody_group_count);
-                    if (!selection) {
-                        ensure(targets.automatic(), "peer does not advertise 64 usable columns");
+                for (usize i = 0; i < peers.size(); ++i) {
+                    if (opts.split_finality && !i) {
+                        opts.peer_custody.emplace_back();
                         continue;
                     }
-                    eligible.push_back(peer);
-                    opts.peer_column_indices.push_back(*selection);
+                    const auto &peer = peers[i];
+                    ensure(usable(peer, network, epoch, genesis), "invalid peer custody metadata");
+                    opts.peer_custody.push_back(custody_mask(network, peer.node_id,
+                                                             *peer.custody_group_count));
                 }
-                ensure(eligible.size() > usize(opts.split_finality), "no peer advertises 64 usable columns");
-                peers = std::move(eligible);
             }
             ensure(!opts.split_finality || peers.size() > 1,
                    "--split-finality requires a separate block peer and no other proof source");
@@ -648,11 +645,11 @@ int main(int argc, char *argv[]) {
             std::cout << "status_requests " << result.status_requests << " selected_peer "
                       << result.selected_peer << "\n";
         if (custody) {
-            const auto &indices = opts.peer_column_indices.at(result.selected_peer);
+            const auto &indices = result.custody_indices.value();
             std::cout << "custody_indices ";
             for (usize i = 0; i < indices.size(); ++i)
                 std::cout << (i ? "," : "") << indices[i];
-            std::cout << "\n";
+            std::cout << "\ncustody_providers " << result.custody_providers.size() << "\n";
         }
         if (opts.require_columns)
             std::cout << "verified_columns " << result.verified_columns << " column_requests "

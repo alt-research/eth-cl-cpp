@@ -127,7 +127,6 @@ Result lookup(std::string_view seed, const Query &query) {
         auto batch = read_nodes(session.open(udp.read()), find_id, result.node_id, query.distances);
         ensure(!expected || expected == batch.total, "inconsistent NODES total");
         expected = batch.total;
-        ensure(!batch.records.empty() || expected == 1, "empty multipart NODES response");
         for (auto &[record, text] : batch.records) {
             check_endpoint(record, query.loopback_only);
             ensure(seen.insert(record.node_id).second, "duplicate discovery identity");
@@ -136,7 +135,8 @@ Result lookup(std::string_view seed, const Query &query) {
                 ensure(record.sequence >= result.sequence, "stale discovery record");
             // SigP discv5 adds its own record separately from the 16
             // neighbors. Only the authenticated responder gets that slot.
-            ensure(seen.size() - seen.count(remote.node_id) <= 16, "too many discovery results");
+            ensure(seen.size() - seen.count(remote.node_id) <= max_neighbors,
+                   "too many discovery results");
             result.records.push_back(std::move(text));
         }
         ++result.packets;

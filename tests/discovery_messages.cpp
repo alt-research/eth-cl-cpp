@@ -131,6 +131,15 @@ void nodes() {
     ensure(own.total == 5 && own.records.size() == 1 && own.records.front().text == expected.front(),
            "distance zero should name the responder");
     rejects([&] { wire::read_nodes(single, one, second, self); }, "unrequested");
+    auto multipart = single;
+    for (u8 total : {6, 16, 17}) {
+        multipart[4] = total;
+        auto part = wire::read_nodes(multipart, one, first, std::array<u16, 2>{0, 256});
+        ensure(part.total == total && part.records.size() == 1, "valid multipart response count");
+    }
+    rejects([&] { wire::read_nodes(multipart, one, {}, farthest); }, "response total");
+    multipart[4] = 18;
+    rejects([&] { wire::read_nodes(multipart, one, first, self); }, "response total");
     auto invalid = raw;
     invalid[130] ^= 1; // second record's signature
     rejects([&] { wire::read_nodes(invalid, one, {}, farthest); }, "signature");

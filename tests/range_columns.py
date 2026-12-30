@@ -211,6 +211,13 @@ def block_requests(state, head):
     return [(method("status", 2), frame(status)), block, (ENVELOPES, frame(parent + child))]
 
 
+def check_native_trace(trace, requests, label):
+    expected = [f"{n} {proto[1:-1].decode()} {sha256(body).hexdigest()} 1\n"
+                for n, (proto, body) in enumerate(requests, 1)]
+    rows = trace.result()
+    require(rows == expected, f"wrong {label} request order, bytes or connection: {rows!r}")
+
+
 def native_test(executable, peer, state, sync):
     from libp2p_replay import service
 
@@ -223,13 +230,59 @@ def native_test(executable, peer, state, sync):
             # The loopback record has no custody field. Reject it before
             # opening a stream, then run the ordinary fixed-index exchange.
             sync("no custody metadata", native=(identity, record), custody=True,
-                 error="peer does not advertise 64 usable columns")
+                 error="invalid peer custody metadata")
             sync("native libp2p", native=(identity, record), head=head)
         requests = block_requests(state, head) + [(BY_ROOT, request(slot)) for slot in ROOTS]
-        expected = [f"{n} {proto[1:-1].decode()} {sha256(body).hexdigest()} 1\n"
-                    for n, (proto, body) in enumerate(requests, 1)]
-        rows = trace.result()
-        require(rows == expected, f"wrong {mux} request order, bytes or connection: {rows!r}")
+        check_native_trace(trace, requests, mux)
+
+
+def custody_peer(ready, count):
+    tag, identity, record, wrong, discovery_id = ready.split()
+    require(tag == "ready" and record.startswith("enr:") and record != wrong and
+            len(discovery_id) == 64, "bad native custody fixture")
+    # Discovery prints the node ID big-endian. DAS hashes SSZ uint256
+    # encodings. Orb has 128 groups with one column per group.
+    node = int(discovery_id, 16)
+    groups = set()
+    while len(groups) < count:
+        digest = sha256(node.to_bytes(32, "little")).digest()
+        groups.add(int.from_bytes(digest[:8], "little") % 128)
+        node = (node + 1) % (1 << 256)
+    return identity, record, groups
+
+
+def native_custody(executable, peer, state, sync):
+    from libp2p_replay import service
+
+    cmd = [executable, peer, ORB_FORK_ID, "--request-hashes", "--custody-groups"]
+    with service([*cmd, "55", "--both"]) as (ready, primary):
+        identity, first, left = custody_peer(ready, 55)
+        # The pair cannot cover 64 even if all eight additional groups are
+        # distinct. Neither peer should see Status before this rejection.
+        with service([*cmd, "8", "--mplex"]) as (other, insufficient):
+            _, record, small = custody_peer(other, 8)
+            require(len(left | small) < 64, "unexpected complete coverage")
+            sync("insufficient custody", native=(identity, first, record), custody=True,
+                 error="insufficient custody coverage")
+        check_native_trace(insufficient, [], "insufficient custody")
+
+        with service([*cmd, "56", "--mplex"]) as (other, secondary):
+            second_id, second, right = custody_peer(other, 56)
+            indices = sorted(left | right)[:64]
+            require(identity != second_id and len(indices) == 64, "expected complementary custodians")
+            sync("joint custody", native=(identity, first, second), custody=True,
+                 indices=indices, requests=4)
+
+    # All overlapping indices belong to the first provider. The other
+    # connection carries Status once and only the missing columns per root.
+    assigned = [i for i in indices if i in left]
+    remaining = [i for i in indices if i not in left]
+    require(assigned and remaining and set(remaining) <= right, "wrong custody partition")
+    blocks = block_requests(state, False)
+    check_native_trace(primary, blocks + [(BY_ROOT, request(s, assigned)) for s in ROOTS], "Yamux custody")
+    check_native_trace(secondary, blocks[:1] + [(BY_ROOT, request(s, remaining)) for s in ROOTS],
+                       "Mplex custody")
+    print("Two native custodians supplied disjoint verified columns after separate Status exchanges.")
 
 
 def http_columns(peer, state, sync, columns, base, *, head=False, split=False, bad_slot=None, fault=None,
@@ -374,7 +427,7 @@ def run(args, tmp):
                 cmd.append("--recover-columns")
             if custody:
                 cmd += ["--column-indices", "custody"]
-            if indices is not None:
+            elif indices is not None:
                 cmd += ["--column-indices", ",".join(map(str, indices))]
             if budget:
                 cmd += ["--max-buffered-bytes", str(budget)]
@@ -383,8 +436,10 @@ def run(args, tmp):
             for path in extras:
                 cmd += ["--column-peer", path]
             if native:
-                identity, record = native
-                cmd += ["--peer-enr", record, "--allow-loopback", state]
+                identity, *records = native
+                for record in records:
+                    cmd += ["--peer-enr", record]
+                cmd += ["--allow-loopback", state]
             elif peer:
                 cmd += ["--stream-socket", peer, state]
             else:
@@ -411,12 +466,18 @@ def run(args, tmp):
             require(proc.returncode == 0 and reports == summary and
                     f"slot 7814\nblock_root {BLOCK}\nstate_root {POST}\n" in proc.stdout and
                     "blocks 1 envelopes 2 engine unchecked" in proc.stdout, problem)
+            statuses = len(records) if native and custody else 1
             if native:
                 require(f"libp2p_peer {identity}" in proc.stdout.splitlines() and
-                        "status_requests 1 selected_peer 0" in proc.stdout.splitlines(), problem)
+                        f"status_requests {statuses} selected_peer 0" in proc.stdout.splitlines(), problem)
+            if custody:
+                expected = ["custody_indices " + ",".join(map(str, indices)),
+                            f"custody_providers {statuses}"]
+                require(sorted(row for row in proc.stdout.splitlines() if row.startswith("custody_"))
+                        == expected, problem)
             exchanges = int(proc.stdout.split("exchanges ")[1].split()[0])
             peak = int(proc.stdout.split("peak_buffered_bytes ")[1].split()[0])
-            require(exchanges == (3 if column_source else requests + 3) and
+            require(exchanges == (3 if column_source else requests + 2 + statuses) and
                     (not budget or peak <= budget), problem)
             if column_source:
                 # The largest HTTP reply includes the outer SSZ list offsets.
@@ -459,6 +520,7 @@ def run(args, tmp):
             bridge_test(args.libp2p, peer, sync)
         if args.native_libp2p:
             native_test(args.native_libp2p, peer, state, sync)
+            native_custody(args.native_libp2p, peer, state, sync)
         # Fit 18 parent or 16 child columns in addition to the signed messages.
         sync("split", peer=peer, budget=base + 16 * len(columns[7814][0]), requests=8)
         sync("no space", peer=peer, budget=base + len(columns[7813][0]) - 1,

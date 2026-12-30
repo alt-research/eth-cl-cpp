@@ -8,7 +8,6 @@ namespace {
 // Largest ordinary packet less the masking IV, static header, sender ID
 // and authentication tag. A handshake has a smaller packet-layer budget.
 constexpr usize max_plaintext = 1280 - 16 - 23 - 32 - 16;
-constexpr usize max_records = 16;
 using Distances = std::bitset<257>;
 
 Distances requested(std::span<const u16> distances) {
@@ -172,22 +171,25 @@ Nodes read_nodes(View plaintext, View expected_id, const Root &remote, std::span
     auto mask = requested(distances);
     auto body = response(plaintext, 4, expected_id);
     auto total = number(item(body));
-    ensure(total >= 1 && total <= 5, "invalid NODES response total");
+    // The wire count is a number of datagrams, not ENRs. A responder
+    // may send one signed record per packet, including its own at distance 0.
+    ensure(total >= 1 && total <= max_neighbors + usize(mask[0]), "invalid NODES response total");
     auto list = item(body, true);
     ensure(body.empty(), "trailing NODES fields");
+    ensure(!list.empty() || total == 1, "empty multipart NODES response");
     // Parse the outer list before verifying records. An ENR is a nested
     // RLP list, including its own prefix, never a string containing RLP.
-    std::array<View, max_records> records{};
+    std::array<View, max_neighbors> records{};
     usize count = 0;
     while (!list.empty()) {
-        ensure(count < max_records, "too many ENRs in NODES");
+        ensure(count < records.size(), "too many ENRs in NODES");
         auto before = list;
         item(list, true);
         records[count++] = before.first(before.size() - list.size());
     }
     Nodes result{u8(total), {}};
     result.records.reserve(count);
-    std::array<Root, max_records> seen{};
+    std::array<Root, max_neighbors> seen{};
     for (usize i = 0; i < count; ++i) {
         auto enr = Enr::read(records[i]);
         ensure(mask[distance(remote, enr.node_id)], "unrequested NODES distance");

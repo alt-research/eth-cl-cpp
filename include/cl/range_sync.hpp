@@ -2,9 +2,13 @@
 #pragma once
 #include "node.hpp"
 #include "reqresp.hpp"
+#include <bitset>
 
 namespace cl {
 class Kzg;
+using CustodyMask = std::bitset<follow_column_limit>;
+CustodyMask custody_mask(const Spec &, Root discovery_id, u64 group_count);
+std::optional<ColumnSelection> custody_selection(const CustodyMask &);
 // Derive one complete selection from a signed record's custody count.
 // The discovery node ID is in network byte order. Return no selection
 // when this peer alone cannot supply 64 distinct columns.
@@ -83,6 +87,9 @@ struct RangeSyncOptions {
     // One selection per Status candidate in primary then fallback order.
     // A change of data peer before the first block also changes the indices.
     std::vector<ColumnSelection> peer_column_indices;
+    // Signed custody advertisements, one per Status candidate. A range
+    // may require several compatible peers to cover a single selection.
+    std::vector<CustodyMask> peer_custody;
 };
 struct RangeSyncResult {
     BeaconState state;
@@ -96,6 +103,8 @@ struct RangeSyncResult {
     usize status_requests = 0, selected_peer = 0;
     std::optional<ProvenFinality> finality;
     std::optional<usize> finality_peer;
+    std::optional<ColumnSelection> custody_indices;
+    std::vector<usize> custody_providers;
 };
 // Replay a branch into a private state. Publish only after checking the
 // requested slot and both independently supplied target roots.

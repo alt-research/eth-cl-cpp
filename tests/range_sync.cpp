@@ -20,6 +20,8 @@ void check_custody_selection() {
         53, 55, 57, 58, 61, 62, 63, 64, 68, 69, 70, 71, 72, 73, 74, 77,
         78, 81, 82, 83, 85, 86, 87, 88, 91, 92, 93, 94, 95, 96, 100, 101};
     ensure(custody_selection(s, id, 80) == observed, "wrong Orb custody indices");
+    auto mask = custody_mask(s, id, 80);
+    ensure(mask.count() == 80 && custody_selection(mask) == observed, "wrong full Orb custody mask");
     ensure(!custody_selection(s, id, 63), "accepted an incomplete custody selection");
     ensure(custody_selection(s, id, 128) == default_column_indices, "wrong full custody indices");
     s.number_of_custody_groups = 32;
@@ -358,6 +360,11 @@ void exercise(const fs::path &data, bool orb) {
     config.peer_column_indices.pop_back();
     reject("", "peer column selections require KZG", target, resume_root);
     config.peer_column_indices.clear();
+    config.peer_custody.resize(2);
+    reject("", "missing peer custody assignment", target, resume_root);
+    config.peer_custody.pop_back();
+    reject("", "peer custody requires KZG", target, resume_root);
+    config.peer_custody.clear();
     config.column_peers.emplace_back();
     reject("", "missing column exchange", target, resume_root);
     config.column_peers[0] = std::ref(peer);

@@ -87,7 +87,7 @@ func main() {
 	seen := map[enode.ID]bool{self.ID(): true}
 	distances := []uint{0}
 	neighbors := 2
-	full := mode == "full" || mode == "overflow"
+	full := mode == "full" || mode == "overflow" || mode == "six" || mode == "singletons"
 	if full {
 		distances = []uint{0, 255, 256}
 		neighbors = 16
@@ -185,6 +185,18 @@ func main() {
 		send(batch)
 	}
 	if full {
+		if mode == "six" || mode == "singletons" {
+			// Long records can force a packet boundary after three ENRs.
+			width := 3
+			if mode == "singletons" {
+				width = 1
+			}
+			total := uint8((len(nodes) + width - 1) / width)
+			for i := 0; i < len(nodes); i += width {
+				reply(total, nodes[i:min(i+width, len(nodes))]...)
+			}
+			return
+		}
 		// SigP discv5 sends self separately from the 16-neighbor allowance.
 		reply(4, self)
 		reply(4, nodes[1:7]...)

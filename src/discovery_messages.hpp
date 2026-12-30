@@ -3,6 +3,7 @@
 #include "cl/enr.hpp"
 
 namespace cl::discovery {
+inline constexpr usize max_neighbors = 16;
 // Discovery v5.1 message-pt includes the type byte. The packet layer must
 // authenticate incoming plaintext and bind the session to the remote ID.
 Buffer ping(View request_id, u64 sequence);

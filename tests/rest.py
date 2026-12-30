@@ -1473,6 +1473,7 @@ print("Beacon REST Fulu and Gloas checkpoint tests passed")
 
 
 envelope_path = "v1/beacon/execution_payload_envelopes/"
+validator_envelope_path = "v1/validator/execution_payload_envelopes/"
 
 
 def archived_envelope(source, slot, fork, is_final, alias=None):
@@ -1534,6 +1535,82 @@ def archived_envelope(source, slot, fork, is_final, alias=None):
     request(route, 405, method="POST")
     request(route + "?slot=1", 400)
     return signed
+
+
+def local_payload_cache(directory, post, bid, message):
+    global base, port
+    # Reconstruct the build-payload --request-out format independently from
+    # the archived signed slot 16. The request has no signature or block root.
+    raw = (capture / "envelopes/16.ssz").read_bytes()[100:]
+    split = int.from_bytes(raw[4:8], "little")
+    payload, operations = raw[80:split], raw[split:]
+    keys = bid["blob_kzg_commitments"]
+    assert len(keys) == 6 and raw[16:48] == raw_hex(finalized, 32)
+    hashes = b"".join(b"\x01" + hashlib.sha256(raw_hex(key, 48)).digest()[1:] for key in keys)
+    first_hash = 44 + len(payload)
+    encoded = (uint32(44) + uint32(first_hash) + raw[48:80] + uint32(first_hash + len(hashes))
+               + payload + hashes + operations)
+    local = directory / "payload-request.ssz"
+    local.write_bytes(encoded)
+    option = ["--local-payload-request", local]
+    path = validator_envelope_path + "16/"
+    with serve("--state-root", fork_root, *option, post) as port:
+        request(path + finalized, 404)  # Stale, even with a matching local request.
+    assert b"Gloas or Heze" in reject("--state-root", genesis_root, *option, start)
+    assert b"conflicts" in reject("--state-root", fork_root, *option,
+                                 "--follow-source", "http://127.0.0.1:1", post)
+    for pos, reason in ((8, b"parent or slot"), (44 + 472, b"disagrees with bid"),
+                        (44 + 52, b"execution block hash"), (44 + 512, b"blob count"),
+                        (first_hash + 1, b"payload commitment")):
+        changed = bytearray(encoded)
+        changed[pos] ^= 1
+        local.write_bytes(changed)
+        assert reason in reject("--state-root", fork_root, *option, post)
+    local.write_bytes(encoded)
+
+    # Give the fixture a long slot spanning the test clock. Preserve the
+    # payload timestamp and execution hash. The synthetic checkpoint has a
+    # different state root, so a lookup using the original block must fail.
+    timestamp = int(message["payload"]["timestamp"])
+    seconds, genesis = divmod(timestamp, 16)
+    network = directory / "payload-network.yaml"
+    network.write_text("\n".join(f"SLOT_DURATION_MS: {seconds * 1000}" if line.startswith("SLOT_DURATION_MS:")
+                                 else line for line in config.read_text().splitlines()) + "\n")
+    current = directory / "payload-state.ssz"
+    current.write_bytes(uint64(genesis) + post.read_bytes()[8:])
+    report = subprocess.check_output([build / "beacon", "state", "--config", network, current],
+                                     text=True, timeout=30)
+    trusted = report.split("state_root ")[1].split()[0]
+    tip = report.split("block_root ")[1].split()[0]
+    assert trusted != fork_root and tip != finalized
+    expected = dict(message, beacon_block_root=tip)
+    expected_wire = raw[:16] + raw_hex(tip, 32) + raw[48:]
+    previous = base
+    base = [server, "--port", "0", "--config", network]
+    try:
+        with serve("--state-root", trusted, current) as port:
+            request(path + tip, 404)
+        with serve("--state-root", trusted, *option, current) as port:
+            local.write_bytes(b"changed after startup")
+            route = path + tip
+            obj, headers = request(route)
+            assert headers["Eth-Consensus-Version"] == "gloas"
+            assert obj == dict(version="gloas", data=expected)
+            for accept in (binary_type, "application/json;q=0.1, " + binary_type):
+                wire, headers = request(route, Accept=accept)
+                assert wire == expected_wire and headers["Eth-Consensus-Version"] == "gloas"
+                assert headers.get_content_type() == binary_type
+            assert int(request(route, method="HEAD", Accept=binary_type)[1]["Content-Length"]) == len(expected_wire)
+            request(envelope_path + tip, 404)  # The local candidate has no signature.
+            for missing in ("16/" + finalized, "15/" + tip, "17/" + tip):
+                request(validator_envelope_path + missing, 404, Accept=binary_type)
+            for bad in ("16", "16/", "16/0xab", "16/" + tip + "/extra", "head/" + tip,
+                        "18446744073709551616/" + tip, "16/" + tip + "?slot=16"):
+                request(validator_envelope_path + bad, 400)
+            request(route, 405, method="POST")
+            request(route, 406, Accept="text/plain")
+    finally:
+        base = previous
 
 
 def replay_archive(directory, cfg, initial, output, envelopes, blocks):
@@ -1812,6 +1889,11 @@ if args.replay_fork:
                    "--archive-head-root", finalized, "--archive-range", extra, "--archive-light", boundary) as port:
             update_checks("fulu", 15, 16, 1)
             assert len(liveness(boundary.read_bytes(), "gloas", blocks[:16])[2]) == 1
+            first_payload = archived_envelope(capture, 16, "gloas", False)["message"]
+            body = request("v2/beacon/blocks/16", Accept="application/json")[0]["data"]["message"]["body"]
+            first_bid = body["signed_execution_payload_bid"]["message"]
+            request(validator_envelope_path + "16/" + finalized, 404)
+        local_payload_cache(root, boundary, first_bid, first_payload)
         with serve(*prefix, *ranges, before) as port:
             observed = liveness(before.read_bytes(), "gloas", blocks)
             # Only the proposers at slots 33 and 34 have no participation flags.

@@ -1,0 +1,166 @@
+{
+  "network": "orb-devnet-1",
+  "date_utc": "2026-12-30",
+  "execution_checked": true,
+  "block_and_envelope_source": "native libp2p",
+  "column_source": "same libp2p peer as blocks",
+  "column_selection": "signed ENR custody for explicit peer ID",
+  "strict_discovery_excluded_zero_syncnets": true,
+  "column_indices": [
+    0,
+    2,
+    9,
+    10,
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    21,
+    24,
+    26,
+    29,
+    30,
+    31,
+    32,
+    34,
+    35,
+    36,
+    37,
+    38,
+    39,
+    44,
+    47,
+    48,
+    49,
+    50,
+    52,
+    53,
+    55,
+    57,
+    58,
+    61,
+    62,
+    63,
+    64,
+    68,
+    69,
+    70,
+    71,
+    72,
+    73,
+    74,
+    77,
+    78,
+    81,
+    82,
+    83,
+    85,
+    86,
+    87,
+    88,
+    91,
+    92,
+    93,
+    94,
+    95,
+    96,
+    100,
+    101
+  ],
+  "finality_source": "pinned canonical finalized header",
+  "range_sync_sha256": "8a18892db1c6cf4aeecf3cec824117b4d647745beed47fcce5bdde7cf22f9915",
+  "eth_cpp_sha256": "56a89af5e67b7c92c030cedc293f14c53587edb014dd988a229f7e2678814678",
+  "anchor": 14822,
+  "anchor_sha256": "08235f2f827d4e43904eb70d85d231ea15e1fab06a23484de9aa99bdc68db235",
+  "start_labels": {
+    "latest": [
+      14218,
+      "0x7ac00cf5075d6e401b83b7fff358620754f9f7a2351e649fa18834dd70bbeef3"
+    ],
+    "safe": [
+      14122,
+      "0xe15199c903520678819739ed8dbb05304847c32423dc1880851e191fff40e883"
+    ],
+    "finalized": [
+      14122,
+      "0xe15199c903520678819739ed8dbb05304847c32423dc1880851e191fff40e883"
+    ]
+  },
+  "end": 14848,
+  "result": {
+    "execution_head": [
+      "0xf9f6195fcf15c99f5023a757a22d54db96c95375595a6043ef453a0e64e169fd",
+      "safe",
+      "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "finalized",
+      "0x0000000000000000000000000000000000000000000000000000000000000000"
+    ],
+    "slot": [
+      "14848"
+    ],
+    "block_root": [
+      "0xce420a400084d68335e2405dc70566cacae532990160abc694a66e5251765334"
+    ],
+    "state_root": [
+      "0x15948adb79a23516021db71ff20ba260aa6c68c5a70c627a860d4ade4b269894"
+    ],
+    "blocks": [
+      "26",
+      "envelopes",
+      "27",
+      "engine",
+      "enabled"
+    ],
+    "exchanges": [
+      "33",
+      "peak_buffered_bytes",
+      "11378772"
+    ],
+    "libp2p_peer": [
+      "16Uiu2HAmVBt3qFdvwfnzWCFqpigTcwfuhTbZngkquHuVEd2icxSY"
+    ],
+    "libp2p_remote_topics": [
+      "88",
+      "frames",
+      "1"
+    ],
+    "status_requests": [
+      "1",
+      "selected_peer",
+      "0"
+    ],
+    "custody_indices": [
+      "0,2,9,10,11,12,13,14,15,16,17,18,19,21,24,26,29,30,31,32,34,35,36,37,38,39,44,47,48,49,50,52,53,55,57,58,61,62,63,64,68,69,70,71,72,73,74,77,78,81,82,83,85,86,87,88,91,92,93,94,95,96,100,101"
+    ],
+    "custody_providers": [
+      "1"
+    ],
+    "verified_columns": [
+      "1728",
+      "column_requests",
+      "27"
+    ]
+  },
+  "labels_after_restart": {
+    "latest": [
+      14244,
+      "0xf9f6195fcf15c99f5023a757a22d54db96c95375595a6043ef453a0e64e169fd"
+    ],
+    "safe": [
+      14122,
+      "0xe15199c903520678819739ed8dbb05304847c32423dc1880851e191fff40e883"
+    ],
+    "finalized": [
+      14122,
+      "0xe15199c903520678819739ed8dbb05304847c32423dc1880851e191fff40e883"
+    ]
+  },
+  "output_sha256": "f59ee22bdb581e535436337f52cae76d38c64909d1ed64b31a40d55d92c2874f",
+  "public_header_match": true,
+  "public_execution_match": true
+}
