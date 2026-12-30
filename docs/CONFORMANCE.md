@@ -71,6 +71,8 @@ The [duty adapter](UPSTREAM-DUTIES.md) adds 85 checks from Lodestar, Prysm, Gran
 
 The [fork adapter](UPSTREAM-FORKS.md) checks 38 source fixtures from Ethrex, Lodestar, Grandine and Rattle. It also exercises seven proof layouts, 52 derived fork digests and five derived domains. A separate sentinel case records a difference from Ethrex at the maximum uint64 epoch.
 
+The [validator and withdrawal adapter](UPSTREAM-CONSENSUS.md) checks 48 upstream expectations across Lodestar, Prysm, Teku and Erigon. It also runs four independently derived comparisons and seven controls. Those cases are separate from the release counts.
+
 The [network adapter](UPSTREAM-NETWORK.md) checks 79 upstream cases from Lambda, Nimbus, Teku and Prysm. The C++ decoder rejects one additional oversized Prysm input before computing a message ID. That difference and the local negative controls are counted separately.
 
 Two of the grouped checks use Ream's [Beacon API serialization examples](https://github.com/ReamLabs/ream/blob/56ce00936406169e19ab2da0772e12608a2ed404/testing/beacon-api/tests/serialization.rs). The [C++ adapter](../tests/ream_api.inc) checks the JSON digests, the complete SSZ round trip, hash tree roots and proofs. The Electra signed block encodes to 4,420 bytes and the Fulu state to 2,738,380 bytes. These synthetic examples exercise serialization. The Sepolia test separately checks signed transitions. The two JSON inputs are required companion files and do not change the SSZ inventory count.
