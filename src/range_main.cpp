@@ -185,7 +185,7 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --serve-fd FD            serve a checked branch on an inherited Unix listener
   --archive-light          also serve verified light client updates and bootstraps (server only)
   --archive-columns DIR    serve checked data column lists from DIR/SLOT.ssz
-  --require-columns FILE   require 64 verified columns per blob bid using KZG setup
+  --require-columns FILE   verify 64 columns per blob-bearing block or selected bid
   --state-root HASH        trusted starting state root
   --target-slot N          required final block slot
   --current-slot N         trusted negotiation clock at or after the selected tip
@@ -375,8 +375,8 @@ int main(int argc, char *argv[]) {
             ensure(hash_tree_root(s, state) == anchor, "archive trusted state root mismatch");
             columns.emplace(s, genesis, column_dir, *kzg);
             columns->add(s, state, latest_root(s, state, anchor));
-            observe = [&](const Spec &fork, const BeaconState &post, const Root &root, View) {
-                columns->add(fork, post, root);
+            observe = [&](const Spec &fork, const BeaconState &post, const Root &root, View raw) {
+                columns->add(fork, post, root, raw);
             };
         };
         std::optional<ArchiveResponder> peer;

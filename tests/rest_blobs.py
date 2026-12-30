@@ -96,7 +96,7 @@ def reject(cmd, reason):
                 proc.terminate()
 
 
-def request(port, identifier, status=200, *, accept=None, method="GET", route=ROUTE):
+def request(port, identifier, status=200, *, accept=None, method="GET", route=ROUTE, version="izar"):
     conn = HTTPConnection("127.0.0.1", port, timeout=15)
     try:
         conn.request(method, route + str(identifier), headers={} if accept is None else {"Accept": accept})
@@ -121,7 +121,7 @@ def request(port, identifier, status=200, *, accept=None, method="GET", route=RO
             if status == 405:
                 require(response.getheader("Allow") == "GET, HEAD", "wrong allowed methods")
         else:
-            expected = "izar" if route == COLUMNS else None
+            expected = version if route == COLUMNS else None
             require(response.getheader("Eth-Consensus-Version") == expected, "wrong fork metadata")
         return mime, size, body
     finally:
@@ -193,17 +193,18 @@ def column_json(row):
             "kzg_proofs": ["0x" + row[i:i+48].hex() for i in range(proofs, len(row), 48)]}
 
 
-def columns(port, identifier, rows):
+def columns(port, identifier, rows, *, version="izar", convert=column_json):
     for accept, expected in ((None, JSON), (SSZ, SSZ)):
-        mime, size, body = request(port, identifier, route=COLUMNS, accept=accept)
+        mime, size, body = request(port, identifier, route=COLUMNS, accept=accept, version=version)
         require(mime == expected, f"wrong column media type at {identifier}")
         if mime == SSZ:
             require(body == encoded(rows), f"wrong SSZ column order or offsets at {identifier}")
         else:
-            require(json.loads(body) == {"version": "izar", "execution_optimistic": True,
-                                         "finalized": False, "data": list(map(column_json, rows))},
+            require(json.loads(body) == {"version": version, "execution_optimistic": True,
+                                         "finalized": False, "data": list(map(convert, rows))},
                     f"wrong JSON sidecars at {identifier}")
-        require(request(port, identifier, route=COLUMNS, method="HEAD", accept=accept) == (mime, size, b""),
+        require(request(port, identifier, route=COLUMNS, method="HEAD", accept=accept, version=version)
+                == (mime, size, b""),
                 "HEAD and GET column metadata differ")
 
 

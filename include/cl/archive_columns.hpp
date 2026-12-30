@@ -16,9 +16,10 @@ class ArchiveColumnFiles {
     ~ArchiveColumnFiles();
     ArchiveColumnFiles(const ArchiveColumnFiles &) = delete;
     ArchiveColumnFiles &operator=(const ArchiveColumnFiles &) = delete;
-    Seq<DataColumnSidecar, Shape::Columns>
-    load(const Spec &, const BeaconState &, const Root &verified_head,
-         usize max_blobs = std::numeric_limits<usize>::max()) const;
+    Seq<DataColumnSidecar, Shape::Columns> load(const Spec &, const BeaconState &,
+                                                const Root &verified_head,
+                                                usize max_blobs = std::numeric_limits<usize>::max(),
+                                                const SignedBeaconBlock *fulu_block = nullptr) const;
 };
 
 // Load custody for a trusted anchor and its verified child post-states, in
@@ -34,7 +35,8 @@ class ArchiveColumns {
     ArchiveColumns(const Spec &, const Root &genesis, fs::path directory, const Kzg &);
     ArchiveColumns(const ArchiveColumns &) = delete;
     ArchiveColumns &operator=(const ArchiveColumns &) = delete;
-    void add(const Spec &, const BeaconState &, const Root &verified_head);
+    // Only a signed replay supplies the block bytes required for Fulu custody.
+    void add(const Spec &, const BeaconState &, const Root &verified_head, View signed_block = {});
     void respond(const ArchiveResponder &, rpc::Protocol, View,
                  const std::function<void(View)> &send) const;
 };

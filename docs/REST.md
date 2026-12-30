@@ -135,7 +135,7 @@ Keep the archive under trusted local control. The server retains a path and dige
 
 ### Blobs from archive columns
 
-The [blobs endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/blobs/blobs.yaml) uses the signed blocks replayed from the selected archive. For Gloas and later, provide a local directory of raw SSZ column lists and the pinned Ethereum KZG setup. For example, use the `columns/` directory in a [range published with column retention](ARCHIVE.md).
+The [blobs endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/blobs/blobs.yaml) uses the signed blocks replayed from the selected archive. For Fulu and later, provide a local directory of raw SSZ column lists and the pinned Ethereum KZG setup. On Gloas and later you can use the `columns/` directory in a [range published with column retention](ARCHIVE.md).
 
 ```sh
 build/beacon-rest --config config.yaml --state-root "$CHECKPOINT_STATE_ROOT" \
@@ -149,17 +149,19 @@ curl -fsS "$api/head?versioned_hashes=$VERSIONED_HASH"
 curl -fsS -H 'Accept: application/octet-stream' "$api/$BLOCK_ROOT" -o blobs.ssz
 ```
 
-Each file uses the unpadded decimal slot, for example `7814.ssz`. For each replayed block the server checks any supplied list against its signed bid and block root. A list must contain 64–128 distinct columns in any order. The server verifies every KZG proof, reconstructs the blobs and checks the recovered commitments and regenerated columns. A malformed file, insufficient columns or invalid proof stops startup. A missing file leaves that slot without local blobs. The server accepts at most 128 blobs per block and retains up to 512 blobs (64 MiB) across all ranges. It releases the column files and trusted setup before listening. Changes to those files then have no effect. A changed or removed signed block file returns 503.
+Each file uses the unpadded decimal slot, for example `7814.ssz`, and contains an uncompressed Beacon API SSZ list of 64–128 distinct sidecars in any order. For Fulu, the signed header on every sidecar must match the replayed block, including its proposer signature. The server checks the ordered commitments against the block body and verifies their Merkle branch to the body root. For Gloas and later, it checks the signed bid, slot and block root.
+
+The server verifies every supplied KZG proof, reconstructs the blobs and checks the recovered commitments and regenerated columns. A malformed file, insufficient columns or invalid proof stops startup. A missing file leaves that slot without local blobs. The server accepts at most 128 blobs per block and retains up to 512 blobs (64 MiB) across all ranges. It releases the column files and trusted setup before listening. Changes to those files then have no effect. A changed or removed signed block file returns 503. These local checks make no claim about availability on the network.
 
 Select a signed block by slot, block root, `head` or `finalized`. The response defaults to JSON with `execution_optimistic`, `finalized` and a `data` array of hex blobs. SSZ concatenates the 131,072-byte blobs without offsets. The endpoint follows the block's commitments, including those in a pending or skipped bid. Successful recovery establishes neither execution payload inclusion nor execution validity.
 
 With no filter all commitments retain their positions, including duplicates. Pass distinct `0x`-prefixed 32-byte versioned hashes as repeated `versioned_hashes` parameters or a comma-separated list. The server returns one blob per match in order of first occurrence in the block. It ignores unknown hashes. Duplicate or malformed filters return 400.
 
-An empty commitment list or a filter with no matches yields an empty response list even without a column directory. A missing signed block or missing data for a matching commitment returns 404. The initial checkpoint and a standalone `--block` do not supply replayed blocks. The endpoint returns 400 before Deneb. It can inspect commitments from Deneb through Fulu but has no local recovery source for those forks.
+An empty commitment list or a filter with no matches yields an empty response list even without a column directory. A missing signed block or missing data for a matching commitment returns 404. The initial checkpoint and a standalone `--block` do not supply replayed blocks. The endpoint returns 400 before Deneb. It can inspect commitments on Deneb and Electra but has no local recovery source for those forks.
 
 ### Data column sidecars
 
-The [debug sidecar endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/debug/data_column_sidecars.yaml) uses the same [verified archive columns](#blobs-from-archive-columns). It returns only the sidecars supplied for that signed block. For example, a file with indices 64 through 127 can reconstruct all the blobs, but a request for indices 0 through 63 still returns an empty list. The server keeps up to 134.5 MiB of checked sidecar SSZ in addition to the recovered blobs. It streams responses in HTTP chunks and rechecks the signed block's digest on each request.
+The [debug sidecar endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/debug/data_column_sidecars.yaml) uses the same [verified archive columns](#blobs-from-archive-columns). It returns only the sidecars supplied for that signed block. For example, a file with indices 64 through 127 can reconstruct all the blobs, but a request for indices 0 through 63 still returns an empty list. The server keeps up to 156.25 MiB of checked sidecar SSZ in addition to the recovered blobs. It streams responses in HTTP chunks and rechecks the signed block's digest on each request.
 
 ```sh
 api=http://127.0.0.1:5052/eth/v1/debug/beacon/data_column_sidecars
@@ -167,9 +169,9 @@ curl -fsS "$api/head?indices=127,64&indices=92"
 curl -fsS -H 'Accept: application/octet-stream' "$api/$BLOCK_ROOT" -o columns.ssz
 ```
 
-Omit `indices` for all locally held columns, or supply distinct decimal indices from 0 through 127. Results always follow ascending index order. Unknown parameters, duplicate indices and invalid indices return 400. A verified block with no matching local columns returns 200 with an empty list. Missing signed blocks return 404 and changed block files return 503. The endpoint returns 400 before Fulu. The archive reader currently accepts sidecar files from Gloas onward, so a Fulu block has an empty list.
+Omit `indices` for all locally held columns, or supply distinct decimal indices from 0 through 127. Results always follow ascending index order. Unknown parameters, duplicate indices and invalid indices return 400. A verified block with no matching local columns returns 200 with an empty list. Missing signed blocks return 404 and changed block files return 503. The endpoint returns 400 before Fulu.
 
-Both formats include `Eth-Consensus-Version` for the requested block. JSON includes `version`, `execution_optimistic`, `finalized` and `data`. On Gloas and later each row has `index`, `column`, `kzg_proofs`, `slot` and `beacon_block_root`. The Izar devnet uses that same layout and the version `izar`. SSZ encodes a list of variable-size sidecars with offsets for the returned subset. An empty SSZ list has zero bytes.
+Both formats include `Eth-Consensus-Version` for the requested block. JSON includes `version`, `execution_optimistic`, `finalized` and `data`. Each row contains `index`, `column` and `kzg_proofs`. Fulu rows also carry `kzg_commitments`, `signed_block_header` and `kzg_commitments_inclusion_proof`. Gloas and later rows carry `slot` and `beacon_block_root` instead. The Izar devnet uses that same layout and the version `izar`. SSZ encodes a list of variable-size sidecars with offsets for the returned subset. An empty SSZ list has zero bytes.
 
 ### Historical light client data
 
@@ -361,6 +363,8 @@ curl -fsS -H 'Content-Type: application/json' --data '["10","27"]' \
 ```
 
 ## Tests
+
+Run `python3 -B tests/rest_fulu_columns.py build --vectors ../eth-cl-refs/vectors/tests` to replay the two signed blocks from the minimal Fulu `on_block_peerdas__ok` fixture. The test supplies only parity columns 64–127 at slot 2, compares both reconstructed blobs to the original systematic cells and checks the exact JSON and SSZ sidecars. It also checks missing custody at slot 1 and rejects altered headers, signatures, commitments, branches, cells and proofs before serving.
 
 [The reward fixtures](../tests/rewards_vectors.py) check every validator in two Phase 0 cases and an Altair inactivity leak. They use official state commitments, subtract Phase 0 proposer earnings and check component amounts. [The HTTP tests](../tests/rest_rewards.py) verify ideal and actual rows on Fulu, Gloas and Izar against participation data and balance changes, including filtered, streamed and concurrent responses.
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Fulu DataColumnSidecarsByRange/ByRoot with Gloas block-bound sidecars.
+// Fulu DataColumnSidecarsByRange/ByRoot and Gloas block-bound sidecars.
 #include "cl/column_responder.hpp"
 #include "cl/build_columns.hpp"
 
@@ -35,6 +35,24 @@ void ColumnResponder::add(const BeaconBlock &block, const Root &root,
     admit(s, block.slot, block.parent_root, root, keys, supplied, kzg);
 }
 
+void ColumnResponder::add_fulu(const SignedBeaconBlock &signed_block, const Root &root,
+                               std::span<const DataColumnSidecar> supplied, const Kzg &kzg) {
+    const auto &block = signed_block.message;
+    const auto epoch = block.slot / network.slots_per_epoch;
+    ensure(block.slot && root != Root{} && epoch < network.unsupported_epoch &&
+               network.fork_at(epoch) == Fork::Fulu,
+           "expected a checked Fulu block");
+    const auto s = network.at(Fork::Fulu);
+    const auto &keys = block.body.blob_kzg_commitments.items();
+    if (!keys.empty())
+        fulu_column_sidecar_width(s, root, block.slot, keys.size());
+    const SignedBeaconBlockHeader header{{block.slot, block.proposer_index, block.parent_root,
+                                          block.state_root, hash_tree_root(s, block.body)},
+                                         signed_block.signature};
+    ensure(hash_tree_root(s, header.message) == root, "wrong Fulu column block root");
+    admit(s, block.slot, block.parent_root, root, keys, supplied, kzg, &header);
+}
+
 void ColumnResponder::add(const BeaconState &state, const Root &root,
                           std::span<const DataColumnSidecar> supplied, const Kzg &kzg) {
     const auto epoch = state.slot / network.slots_per_epoch;
@@ -60,18 +78,27 @@ void ColumnResponder::add(const BeaconState &state, const Root &root,
 
 void ColumnResponder::admit(const Spec &s, u64 block_slot, const Root &parent, const Root &root,
                             std::span<const Pubkey> keys, std::span<const DataColumnSidecar> supplied,
-                            const Kzg &kzg) {
+                            const Kzg &kzg, const SignedBeaconBlockHeader *fulu) {
     std::map<u64, Buffer> staged;
     usize amount = 0;
     std::vector<const DataColumnSidecar *> distinct;
     for (const auto &column : supplied) {
-        ensure(column.slot == block_slot && column.beacon_block_root == root,
-               "column belongs to another block");
+        if (fulu) {
+            ensure(column.signed_block_header == *fulu && !column.slot &&
+                       column.beacon_block_root == Root{},
+                   "wrong signed Fulu column header");
+            ensure(std::ranges::equal(column.kzg_commitments.items(), keys),
+                   "wrong Fulu column commitments");
+            ensure(column_included(s, column), "invalid Fulu commitments branch");
+        } else {
+            ensure(column.slot == block_slot && column.beacon_block_root == root,
+                   "column belongs to another block");
+            ensure(column.kzg_commitments.empty() &&
+                       column.signed_block_header == SignedBeaconBlockHeader{} &&
+                       column.kzg_commitments_inclusion_proof.empty(),
+                   "unexpected legacy column fields");
+        }
         ensure(column_dimensions(s, column, keys.size()), "wrong responder column dimensions");
-        ensure(column.kzg_commitments.empty() &&
-                   column.signed_block_header == SignedBeaconBlockHeader{} &&
-                   column.kzg_commitments_inclusion_proof.empty(),
-               "unexpected legacy column fields");
         auto raw = encode(s, column);
         ensure(raw.size() <= s.max_payload_size, "column exceeds network payload limit");
         if (auto found = staged.find(column.index); found != staged.end()) {

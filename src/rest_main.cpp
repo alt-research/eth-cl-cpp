@@ -356,21 +356,31 @@ struct BlobRecovery {
     BlobRecovery(const fs::path &columns, const fs::path &path) : files(columns), setup(path) {}
     std::optional<ArchivedData> load(const Spec &s, const BeaconState &post, const Root &root,
                                      View raw) {
-        auto columns = files.load(s, post, root, std::min<usize>(128, remaining));
+        // Fulu commitments live in the block body, not the post-state.
+        std::optional<SignedBeaconBlock> block;
+        const bool fulu = s.fork == Fork::Fulu;
+        if (fulu)
+            block = decode<SignedBeaconBlock>(s, raw);
+        auto columns =
+            files.load(s, post, root, std::min<usize>(128, remaining), fulu ? &*block : nullptr);
         if (columns.empty())
             return {};
         // Only the callback for a verified signed block supplies raw bytes.
         // Check all supplied columns, including extras beyond the recovery threshold.
-        auto block = decode<SignedBeaconBlock>(s, raw);
-        auto result = recover_columns(s, block.message, root, columns.items(), setup);
-        const auto &keys = post.latest_execution_payload_bid.blob_kzg_commitments;
+        if (!block)
+            block = decode<SignedBeaconBlock>(s, raw);
+        auto result = fulu ? recover_fulu_columns(s, *block, root, columns.items(), setup)
+                           : recover_columns(s, block->message, root, columns.items(), setup);
+        const auto &keys = fulu ? block->message.body.blob_kzg_commitments
+                                : post.latest_execution_payload_bid.blob_kzg_commitments;
         ensure(result.blobs.size() == keys.size(), "recovered blob count mismatch");
         for (const auto &blob : result.blobs)
             ensure(blob.size() == width, "wrong recovered blob length");
         remaining -= result.blobs.size();
         ArchivedData retained;
         retained.blobs = std::move(result.blobs);
-        const auto size = column_sidecar_width(s, root, post.slot, keys.items());
+        const auto size = fulu ? fulu_column_sidecar_width(s, root, post.slot, keys.size())
+                               : column_sidecar_width(s, root, post.slot, keys.items());
         for (const auto &column : columns) {
             auto &bytes = retained.columns.at(column.index);
             bytes.reserve(size);

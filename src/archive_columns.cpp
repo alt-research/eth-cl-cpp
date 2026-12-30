@@ -35,7 +35,7 @@ ArchiveColumnFiles::~ArchiveColumnFiles() {
 }
 
 Columns ArchiveColumnFiles::load(const Spec &s, const BeaconState &state, const Root &head,
-                                 usize max_blobs) const {
+                                 usize max_blobs, const SignedBeaconBlock *fulu_block) const {
     const auto name = std::to_string(state.slot) + ".ssz";
     File file{::openat(directory, name.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK)};
     if (file.fd < 0 && errno == ENOENT)
@@ -43,13 +43,17 @@ Columns ArchiveColumnFiles::load(const Spec &s, const BeaconState &state, const 
     struct stat info{};
     ensure(file.fd >= 0 && ::fstat(file.fd, &info) == 0 && S_ISREG(info.st_mode),
            "expected regular archive column file");
-    ensure(s.has(Fork::Gloas) && state.slot && state.latest_block_header.slot == state.slot,
-           "archive columns require a Gloas or later block");
+    ensure((fulu_block ? s.fork == Fork::Fulu && fulu_block->message.slot == state.slot
+                       : s.has(Fork::Gloas)) &&
+               state.slot && state.latest_block_header.slot == state.slot,
+           "archive columns require a verified column block");
     // Check KZG dimensions and the block-specific sidecar width before
     // allocating. Each list entry also contributes a four-byte offset.
-    const auto &keys = state.latest_execution_payload_bid.blob_kzg_commitments;
+    const auto &keys = fulu_block ? fulu_block->message.body.blob_kzg_commitments
+                                  : state.latest_execution_payload_bid.blob_kzg_commitments;
     ensure(keys.size() <= max_blobs, "archive blob capacity exceeded");
-    const auto width = 4 + column_sidecar_width(s, head, state.slot, keys.items());
+    const auto width = 4 + (fulu_block ? fulu_column_sidecar_width(s, head, state.slot, keys.size())
+                                       : column_sidecar_width(s, head, state.slot, keys.items()));
     ensure(info.st_size > 0 && u64(info.st_size) <= max_bytes && u64(info.st_size) % width == 0 &&
                u64(info.st_size) / width <= 128,
            "bad archive column file size");
@@ -81,7 +85,15 @@ Columns ArchiveColumnFiles::load(const Spec &s, const BeaconState &state, const 
 ArchiveColumns::ArchiveColumns(const Spec &s, const Root &genesis, fs::path path, const Kzg &setup)
     : store(s, genesis, max_columns, max_bytes, max_blocks), kzg(setup), files(std::move(path)) {}
 
-void ArchiveColumns::add(const Spec &s, const BeaconState &state, const Root &head) {
+void ArchiveColumns::add(const Spec &s, const BeaconState &state, const Root &head, View raw) {
+    if (s.fork == Fork::Fulu && !raw.empty()) {
+        auto block = decode<SignedBeaconBlock>(s, raw);
+        ensure(block.message.slot == state.slot && state.latest_block_header.slot == state.slot,
+               "wrong Fulu column post-state");
+        auto columns = files.load(s, state, head, s.max_blob_commitments_per_block, &block);
+        store.add_fulu(block, head, columns.items(), kzg);
+        return;
+    }
     auto columns = files.load(s, state, head);
     if (!s.has(Fork::Gloas) || !state.slot || state.latest_block_header.slot != state.slot)
         return;
@@ -92,6 +104,12 @@ void ArchiveColumns::add(const Spec &s, const BeaconState &state, const Root &he
 
 void ArchiveColumns::respond(const ArchiveResponder &branch, rpc::Protocol method, View request,
                              const std::function<void(View)> &send) const {
-    store.respond(method, request, send, [&](u64 slot) { return branch.columns_in_range(slot); });
+    const auto &network = branch.network_spec();
+    store.respond(method, request, send, [&](u64 slot) {
+        // Fulu columns belong directly to replayed blocks, including the tip.
+        // Only Gloas and later require checking which payload the child selected.
+        return network.fork_at(slot / network.slots_per_epoch) == Fork::Fulu ||
+               branch.columns_in_range(slot);
+    });
 }
 } // namespace cl

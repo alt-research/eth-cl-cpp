@@ -73,6 +73,24 @@ bool column_included(const Spec &s, const DataColumnSidecar &c) {
                            c.kzg_commitments_inclusion_proof.items(), 4, 11,
                            c.signed_block_header.message.body_root);
 }
+usize fulu_column_sidecar_width(const Spec &s, const Root &root, u64 slot, usize commitments) {
+    ensure(s.checks_signatures && s.fork == Fork::Fulu && s.slots_per_epoch && slot && root != Root{} &&
+               s.fork_at(slot / s.slots_per_epoch) == Fork::Fulu,
+           "expected an authenticated Fulu column block");
+    ensure(s.number_of_columns == 128 && s.cells_per_ext_blob == 128 &&
+               s.field_elements_per_blob == 4096 && s.field_elements_per_ext_blob == 8192 &&
+               s.field_elements_per_cell == 64 && s.kzg_commitments_inclusion_proof_depth == 4,
+           "unsupported KZG column dimensions");
+    ensure(commitments && commitments <= s.max_blob_commitments_per_block &&
+               commitments <= s.max_blobs(slot / s.slots_per_epoch),
+           "invalid column commitment count");
+    // Index, three offsets, signed header, four siblings, then cells, keys and proofs.
+    constexpr usize fixed = 8 + 3 * 4 + 208 + 4 * 32, row = 2048 + 48 + 48;
+    ensure(commitments <= ((64u << 20) - fixed) / row, "oversized Fulu column");
+    const auto width = fixed + row * commitments;
+    ensure(width <= s.max_payload_size, "wrong Fulu column size");
+    return width;
+}
 bool column_dimensions(const Spec &s, const DataColumnSidecar &c, usize commitments) {
     if (!s.has(Fork::Fulu) || c.index >= s.number_of_columns || commitments == 0 ||
         commitments != c.column.size() || commitments != c.kzg_proofs.size())

@@ -10,4 +10,6 @@ std::vector<u64> custody_columns(const Spec &, u64 group);
 bool blob_included(const Spec &, const BlobSidecar &);
 bool column_included(const Spec &, const DataColumnSidecar &);
 bool column_dimensions(const Spec &, const DataColumnSidecar &, usize commitments);
+// SSZ size including the signed Fulu header and the commitments branch.
+usize fulu_column_sidecar_width(const Spec &, const Root &, u64 slot, usize commitments);
 } // namespace cl
