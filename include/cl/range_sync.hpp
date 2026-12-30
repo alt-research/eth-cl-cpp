@@ -119,6 +119,11 @@ struct RangeSyncResult {
     std::optional<usize> finality_peer;
     std::optional<ColumnSelection> custody_indices;
     std::vector<usize> custody_providers;
+    // In retry_ranges mode, indexed by Status candidate.
+    struct Contribution {
+        usize blocks = 0, columns = 0;
+    };
+    std::vector<Contribution> contributions;
 };
 // Replay a branch into a private state. Publish only after checking the
 // requested slot and both independently supplied target roots.

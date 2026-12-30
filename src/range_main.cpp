@@ -702,6 +702,16 @@ int main(int argc, char *argv[]) {
             std::cout << "range_requests " << result.range_requests << " range_fallbacks "
                       << result.range_fallbacks << " rejected_range_responses "
                       << result.rejected_range_responses << "\n";
+        for (usize i = 0; i < result.contributions.size(); ++i) {
+            const auto &entry = result.contributions[i];
+            if (!entry.blocks && !entry.columns)
+                continue;
+            std::cout << "range_provider " << i << " blocks " << entry.blocks << " columns "
+                      << entry.columns;
+            if (!peers.empty())
+                std::cout << " peer_id " << peers.at(i).peer_id();
+            std::cout << "\n";
+        }
         if (!opts.envelope_peers.empty())
             std::cout << "envelope_requests " << result.envelope_requests << " envelope_fallbacks "
                       << result.envelope_fallbacks << " rejected_envelope_responses "

@@ -7,6 +7,7 @@
 #include <future>
 #include <iostream>
 #include <set>
+#include <sys/stat.h>
 
 using namespace cl;
 namespace {
@@ -151,8 +152,82 @@ std::set<Root> skip_ids(const string &path) {
     return ids;
 }
 
+// Reserve an entire batch before its first datagram. A failed exchange or
+// cache rollback must never make a previously scheduled ID eligible again.
+struct AttemptLog {
+    static constexpr usize width = 67; // 0x, 64 lowercase hex digits, LF
+    int dir = -1, fd = -1;
+    string name;
+    std::set<Root> ids;
+
+    AttemptLog() = default;
+    AttemptLog(const AttemptLog &) = delete;
+    ~AttemptLog() {
+        if (fd >= 0)
+            close(fd);
+        if (dir >= 0)
+            close(dir);
+    }
+    usize size() const {
+        struct stat file{}, entry{};
+        ensure(fstat(fd, &file) == 0 && S_ISREG(file.st_mode) && file.st_nlink == 1 &&
+                   fstatat(dir, name.c_str(), &entry, AT_SYMLINK_NOFOLLOW) == 0 &&
+                   file.st_dev == entry.st_dev && file.st_ino == entry.st_ino &&
+                   file.st_size >= 0 && u64(file.st_size) <= width * PeerDirectory::max_capacity,
+               "invalid or replaced discovery log");
+        return usize(file.st_size);
+    }
+    void load(const fs::path &path) {
+        if (path.empty())
+            return;
+        name = path.filename().string();
+        auto parent = path.has_parent_path() ? path.parent_path() : fs::path(".");
+        dir = open(parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+        ensure(dir >= 0, "cannot open discovery log directory");
+        fd = openat(dir, name.c_str(), O_RDWR | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+        ensure(fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0, "discovery log unavailable or busy");
+        string raw(size(), '\0');
+        ensure(raw.size() % width == 0, "truncated discovery log");
+        for (usize at = 0; at < raw.size();) {
+            auto n = read(fd, raw.data() + at, raw.size() - at);
+            if (n < 0 && errno == EINTR)
+                continue;
+            ensure(n > 0, "cannot read discovery log");
+            at += usize(n);
+        }
+        for (string_view rows(raw); !rows.empty(); rows.remove_prefix(width)) {
+            auto row = rows.substr(0, width);
+            auto bytes = unhex(row.substr(0, width - 1));
+            Root id;
+            ensure(bytes.size() == id.size() && row == hex(bytes) + "\n", "invalid discovery log ID");
+            std::copy(bytes.begin(), bytes.end(), id.begin());
+            ensure(ids.insert(id).second, "duplicate discovery log ID");
+        }
+    }
+    void reserve(std::span<const Enr> batch) {
+        if (fd < 0)
+            return;
+        ensure(size() == width * ids.size(), "discovery log changed");
+        ensure(batch.size() <= PeerDirectory::max_capacity - ids.size(), "discovery log full");
+        string records;
+        for (const auto &target : batch) {
+            ensure(ids.insert(target.node_id).second, "discovery ID already logged");
+            records += hex(target.node_id) + "\n";
+        }
+        for (usize at = 0; at < records.size();) {
+            auto n = write(fd, records.data() + at, records.size() - at);
+            if (n < 0 && errno == EINTR)
+                continue;
+            ensure(n > 0, "cannot append discovery log");
+            at += usize(n);
+        }
+        ensure(fsync(fd) == 0 && fsync(dir) == 0 && size() == width * ids.size(),
+               "cannot sync discovery log");
+    }
+};
+
 Json discover(Imports &inputs, const std::vector<string> &seeds, const discovery::Query &query,
-              usize rounds, const std::set<Root> &skip) {
+              usize rounds, const std::set<Root> &skip, const string &log_path) {
     auto contacts = discovery::checked_seeds(seeds, query);
     const auto &entries = inputs.dir.entries();
     for (usize i = 0; i < contacts.size(); ++i) {
@@ -164,6 +239,9 @@ Json discover(Imports &inputs, const std::vector<string> &seeds, const discovery
                    "stale or conflicting discovery seed");
         }
     }
+    AttemptLog log;
+    log.load(log_path);
+    log.reserve(contacts);
     if (seeds.size() == 1 && rounds == 1)
         return import_lookup(inputs, seeds.front(), discovery::lookup(seeds.front(), query));
 
@@ -208,7 +286,7 @@ Json discover(Imports &inputs, const std::vector<string> &seeds, const discovery
         // Recheck the merged directory between rounds. Never follow an
         // old relay, a conflicted ID or a newer address seen only on disk.
         for (const auto &[id, entry] : entries) {
-            if (entry.conflicted || skip.contains(id) || !announced.contains(entry.text) ||
+            if (entry.conflicted || skip.contains(id) || log.ids.contains(id) || !announced.contains(entry.text) ||
                 std::ranges::find(contacts, id, &Enr::node_id) != contacts.end() ||
                 discovery::contains_endpoint(contacts, entry.enr))
                 continue;
@@ -217,6 +295,8 @@ Json discover(Imports &inputs, const std::vector<string> &seeds, const discovery
             if (batch.size() == seeds.size())
                 break;
         }
+        if (!batch.empty())
+            log.reserve(std::span(contacts).last(batch.size()));
     }
     Json report{{"succeeded", succeeded}, {"failed", contacts.size() - succeeded},
                 {"attempts", std::move(attempts)}};
@@ -232,12 +312,12 @@ int main(int argc, char **argv) {
             std::cout << "beacon-peers [--cache DIR] [--beacon URL ...] [FILE ...]\n"
                          "  [--capacity N] [--limit N] [--role bootnode|consensus|custody]\n"
                          "  [--discover ENR ... (up to 8) [--distances 0,255,256] [--timeout-ms N] [--allow-loopback]]\n"
-                         "  [--discovery-rounds 1..3] [--discovery-skip FILE]\n"
+                         "  [--discovery-rounds 1..3] [--discovery-skip FILE] [--discovery-log FILE]\n"
                          "  [--config YAML] [--epoch N --genesis-root ROOT]\n";
             return 0;
         }
         std::vector<string> files, sources, seeds;
-        string cache_path, config, skip_path, role = "bootnode";
+        string cache_path, config, skip_path, log_path, role = "bootnode";
         discovery::Query query;
         std::optional<Root> genesis;
         std::optional<u64> epoch;
@@ -268,6 +348,8 @@ int main(int argc, char **argv) {
                 rounds = decimal(value);
             else if (key == "--discovery-skip")
                 skip_path = value;
+            else if (key == "--discovery-log")
+                log_path = value;
             else if (key == "--distances")
                 query.distances = distances(value);
             else if (key == "--timeout-ms")
@@ -296,12 +378,25 @@ int main(int argc, char **argv) {
         ensure(limit && limit <= PeerDirectory::max_capacity, "invalid result limit");
         ensure(!seeds.empty() || (!query.loopback_only && !seen.contains("--distances") &&
                                   !seen.contains("--timeout-ms") && !seen.contains("--discovery-rounds") &&
-                                  skip_path.empty()),
+                                  skip_path.empty() && log_path.empty()),
                "discovery options require --discover ENR");
         ensure(rounds && rounds <= 3, "--discovery-rounds must be 1..3");
         ensure(rounds == 1 || std::ranges::any_of(query.distances, [](u16 d) { return d != 0; }),
                "multiple discovery rounds require a nonzero --distances entry");
         ensure(seeds.empty() || sources.empty(), "use --discover and --beacon separately");
+        if (!log_path.empty()) {
+            const auto log = fs::weakly_canonical(fs::absolute(log_path));
+            auto distinct = [&](const fs::path &input) {
+                ensure(input.empty() || log != fs::weakly_canonical(fs::absolute(input)),
+                       "discovery log aliases an input or cache");
+            };
+            distinct(skip_path);
+            distinct(config);
+            for (const auto &file : files)
+                distinct(file);
+            if (!cache_path.empty())
+                distinct(fs::path(cache_path) / "peers.enr");
+        }
         ensure(role == "consensus" || role == "custody" || role == "bootnode", "invalid role");
         const auto kind = role == "consensus" ? PeerRole::Consensus
                           : role == "custody" ? PeerRole::Custody
@@ -324,7 +419,7 @@ int main(int argc, char **argv) {
             inputs.beacon(source);
         Json discovery_result;
         if (!seeds.empty())
-            discovery_result = discover(inputs, seeds, query, rounds, skip_ids(skip_path));
+            discovery_result = discover(inputs, seeds, query, rounds, skip_ids(skip_path), log_path);
         ensure(directory.size(), "no signed records");
         usize quarantined = 0;
         for (const auto &[id, entry] : directory.entries())

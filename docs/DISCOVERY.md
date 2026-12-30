@@ -107,6 +107,41 @@ For `--discovery-rounds 2` or `3`, even a single seed uses the aggregate
 Each entry in `attempts` has a one-based `round` and a `node_id`, including
 failed attempts. Save those IDs to avoid contacting them on a later run.
 
+### Remember discovery attempts across restarts
+
+Pass the same `--discovery-log FILE` on successive runs to exclude earlier
+discovery attempts, including timeouts. For example, after a search with
+`SEED_A`, a new search starting with `SEED_B` can reuse the same log.
+
+```sh
+build/beacon-peers --cache "$DIR" --discover "$SEED_A" --distances 0,255,256 \
+  --discovery-rounds 2 --discovery-log "$DIR/attempts.log"
+build/beacon-peers --cache "$DIR" --discover "$SEED_B" --distances 0,255,256 \
+  --discovery-rounds 2 --discovery-log "$DIR/attempts.log"
+```
+
+Choose a second seed whose discovery ID is absent from the log. A logged
+explicit seed rejects the full batch before any UDP traffic. Logged IDs
+remain ineligible for follow-up even if their ENR sequence changes.
+The log tracks discovery IDs only. The same-socket check spans one run.
+You can also combine the log with a separate read-only `--discovery-skip`
+file. Neither option changes signed directory membership or libp2p selection.
+
+The client locks the log exclusively during discovery and appends the
+scheduled IDs in order. It syncs the file and containing directory before
+starting each round. A crash can therefore reserve IDs before any packets
+leave the host. A timeout or cache rollback keeps the reservations.
+Only complete authenticated replies enter the separate peer cache.
+
+Use a dedicated regular file in an existing directory. The client creates
+the file if absent. An empty file starts a new history. Each entry is
+`0x` followed by 64 lowercase hex digits and LF, with a limit of 65,536
+unique entries. A populated log can also serve as a skip file on another
+run. Duplicate, malformed or incomplete rows, a busy lock, a symbolic or
+hard link, and paths shared with input files or the cache snapshot cause
+an error. Preserve the file across runs and avoid editing or rotating it
+during discovery.
+
 ## Verification and persistence
 
 1. The CLI authenticates the seed before opening a connected UDP socket.
@@ -165,7 +200,9 @@ oversized multipart reply between two full, valid sets.
 The traversal fixture links three authenticated loopback responders.
 It checks a repeated socket under another ID, a link back to the seed,
 the skip list, stale and cache-only records, a partial follow-up timeout
-and rollback on a capacity failure in round two.
+and rollback on a capacity failure in round two. The attempt-log cases
+also cover cross-process exclusion after timeout, relay suppression,
+locking, damaged records, input aliases and retention after cache rollback.
 
 ## Live bootstrap results
 

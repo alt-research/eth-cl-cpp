@@ -86,7 +86,7 @@ def run(args, root):
     def sync(*, peer=None, extras=(), by_head=False, count=2, rejected=0, budget=None, error=None,
              indices=None, fallbacks=2, range_peer=None, column_slots=None, reserves=(),
              selected=1, block_retries=0, split=False, native=(), defer=False,
-             expected_statuses=None, failures=None):
+             expected_statuses=None, failures=None, contributions=None):
         with TemporaryDirectory(dir=root) as folder:
             dest, out = Path(folder) / "archive", Path(folder) / "received.ssz"
             out.write_bytes(anchor)
@@ -144,6 +144,14 @@ def run(args, root):
             if range_peer:
                 require("range_requests 2 range_fallbacks 1 rejected_range_responses 0" in lines, problem)
             if reserves or native:
+                providers = [l.split() for l in lines if l.startswith("range_provider ")]
+                values = [(int(p[1]), int(p[3]), int(p[5])) for p in providers]
+                require(sum(b for _, b, _ in values) == 2 and sum(c for _, _, c in values) == 128,
+                        problem)
+                if contributions is not None:
+                    require(values == contributions, problem)
+                if native:
+                    require(all(p[6:] == ["peer_id", native[int(p[1])][0]] for p in providers), problem)
                 statuses = expected_statuses or (3 if native else len(reserves) + 1)
                 intervals = (2 if split else 1) + block_retries
                 require(f"status_requests {statuses} selected_peer {selected}" in lines and
@@ -247,7 +255,7 @@ def run(args, root):
                (1, RANGE, interval(2, 1), context + frame(last.read_bytes()) + b"\0"),
                (2, RANGE, interval(2, 1), None), (2, BY_RANGE, column_range(2, 1), None)],
               replies=(None, None, None), count=3, selected=2, block_retries=1, split=True,
-              fallbacks=1, rejected=1)
+              fallbacks=1, rejected=1, contributions=[(0, 1, 0), (1, 0, 64), (2, 1, 64)])
 
         # On-demand reserves see only the starting checkpoint, including
         # when a switch occurs inside the second private Chain::apply.
@@ -299,7 +307,7 @@ def run(args, root):
                 script.append((0, column_range(1, 2, second_set), partial))
                 sync(native=records, indices=indices, column_slots=2, count=3,
                      fallbacks=1, rejected=1, selected=3, budget=base + width * 128, defer=True,
-                     failures=[(1, BY_RANGE, 1, 2)])
+                     failures=[(1, BY_RANGE, 1, 2)], contributions=[(0, 2, 0), (3, 0, 128)])
             for trace, expected in zip(traces, [
                     [hello, blocks, (BY_RANGE, column_range(1, 2, first_set))],
                     [hello, (BY_RANGE, column_range(1, 2, second_set))], [],

@@ -286,6 +286,15 @@ range. There is no automatic by-root retry. This mode excludes
 
 ### Retry a Fulu range on another peer
 
+For a successful `--retry-ranges` replay, each `range_provider` line
+shows the candidate index, signed blocks and verified column sidecars
+supplied by that peer. Native requests also include its peer ID. A
+replacement may supply just the columns for blocks downloaded earlier.
+Counts exclude every discarded response, including complete rows from a
+window that had to be retried. The totals must match the replay before
+the client publishes a checkpoint. The `selected_peer` field gives the
+last active peer.
+
 Use `--retry-ranges` with `--column-range-slots N` and at least two
 candidate data peers. Select them using native ENRs, a peer cache or the
 primary Unix socket and `--sync-peer`. This replaces the default one-time

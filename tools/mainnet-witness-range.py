@@ -173,6 +173,63 @@ def previous(path, pin):
     return raw
 
 
+def finished(path, pin):
+    raw = previous(path, pin)
+    row = json.loads(raw.decode("utf-8"), object_pairs_hook=single["unique"],
+                     parse_constant=invalid_constant)
+    require(isinstance(row, dict), "expected a witness range report")
+    if "format" in row:
+        row.pop("format")
+        require(raw == snapshot(row), "invalid progress snapshot")
+    elif "progress_sha256" in row:
+        commitment = row.pop("progress_sha256")
+        require(commitment == sha256(snapshot(row)).hexdigest(), "wrong embedded progress digest")
+    counts = ("first", "last", "blocks", "gas", "transactions", "input_bytes")
+    hashes = ("beacon_sha256", "execution_sha256", "history_sha256", "records_sha256")
+    require(set(row) == {*counts, *hashes, "start", "end", "skipped_slots", "witness_replayed",
+                         "engine_synced"}, "unexpected witness report fields")
+    require(row["witness_replayed"] is True and row["engine_synced"] is False,
+            "expected a completed offline replay")
+    require(all(type(row[k]) is int and 0 <= row[k] < 2**64 for k in counts) and
+            all(isinstance(row[k], str) and re.fullmatch("[0-9a-f]{64}", row[k]) and
+                int(row[k], 16) for k in hashes), "invalid report count or digest")
+    start, end = row["start"], row["end"]
+    for header in (start, end):
+        require(isinstance(header, dict) and
+                set(header) == {*single["FIELDS"], "slot", "state_root", "block_root"} and
+                type(header["slot"]) is int and 0 < header["slot"] < 2**64, "invalid checkpoint")
+        for key, value in header.items():
+            if key == "slot":
+                continue
+            quantity = key in ("number", "gasUsed")
+            pattern = single["QUANTITY" if quantity else "ROOT"]
+            require(isinstance(value, str) and pattern.fullmatch(value) and (quantity or int(value, 16)),
+                    f"invalid checkpoint {key}")
+    skipped, blocks = row["skipped_slots"], row["blocks"]
+    delta = end["slot"] - start["slot"]
+    require(isinstance(skipped, list) and 0 < blocks <= delta <= 8192 and
+            blocks + len(skipped) == delta and
+            all(type(s) is int and start["slot"] < s < end["slot"] for s in skipped) and
+            skipped == sorted(set(skipped)), "invalid slot coverage")
+    require(row["first"] == int(start["number"], 16) + 1 and
+            row["last"] == int(end["number"], 16) and row["last"] - row["first"] + 1 == blocks and
+            row["gas"] >= int(end["gasUsed"], 16) and 0 < row["input_bytes"] <= blocks * LIMIT,
+            "invalid execution coverage")
+    return row
+
+
+def compare(left, left_pin, right, right_pin):
+    a, b = finished(left, left_pin), finished(right, right_pin)
+    binaries = [a.pop("execution_sha256"), b.pop("execution_sha256")]
+    require(binaries[0] != binaries[1], "expected distinct execution binaries")
+    for key in a:
+        require(a[key] == b[key], f"witness reports disagree at {key}")
+    # Comparison only. Never issue a replay result or resumable progress pin.
+    a.pop("witness_replayed")
+    return dict(**a, reports_matched=True, execution_binaries=binaries,
+                report_sha256=[left_pin, right_pin])
+
+
 def publish(path, pin, raw):
     directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
     try:
@@ -259,8 +316,18 @@ def run(args):
     return result
 
 
+def comparison_arguments():
+    parser = argparse.ArgumentParser(prog=f"{sys.argv[0]} compare",
+                                     description="Compare two pinned, completed witness reports")
+    parser.add_argument("left", type=Path)
+    parser.add_argument("left_pin", metavar="LEFT_SHA256")
+    parser.add_argument("right", type=Path)
+    parser.add_argument("right_pin", metavar="RIGHT_SHA256")
+    return parser.parse_args(sys.argv[2:])
+
+
 def arguments():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, epilog="See also: compare --help")
     parser.add_argument("beacon", type=Path)
     parser.add_argument("start", type=Path)
     parser.add_argument("end", type=Path)
@@ -277,6 +344,7 @@ def arguments():
 
 if __name__ == "__main__":
     try:
-        print(json.dumps(run(arguments()), sort_keys=True, separators=(",", ":")))
+        result = compare(**vars(comparison_arguments())) if sys.argv[1:2] == ["compare"] else run(arguments())
+        print(json.dumps(result, sort_keys=True, separators=(",", ":")))
     except (ValueError, OSError, RecursionError, subprocess.SubprocessError) as exc:
         sys.exit(f"mainnet-witness-range: {exc}")

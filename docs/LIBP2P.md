@@ -70,11 +70,51 @@ original block provider. The failed column request closed before its
 first response chunk. Partial response recovery has only been exercised
 in controlled tests.
 
-Two attempts to resume that checkpoint with fresh peers produced no
+Three attempts to resume that checkpoint with fresh peers produced no
 new checkpoint. On the first attempt, one candidate declined Status
 and the data peer sent Goodbye on the column window starting at
 15,985,977. The second attempt exhausted its proof candidates during
-connection setup. Continuous native sync remains open.
+connection setup. The third obtained a proof but lost the last data
+peer during column retrieval.
+
+### Restarting with pinned targets
+
+Two subsequent processes resumed the same chain using target roots
+from the HTTP follower's verified finality updates. They requested
+blocks and 64 columns per blob-bearing block from native peers. Both
+output states matched the follower and Sigma Prime byte for byte.
+
+| End slot | Missed slot | Signed blocks | Columns | Cell proofs | Sync committee participants |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| [15,985,984](results/mainnet-15985984-resume.json) | 15,985,975 | 31 | 1,664 | 13,824 | 499 |
+| [15,986,016](results/mainnet-15986016-resume.json) | 15,985,995 | 31 | 1,792 | 15,104 | 506 |
+
+The discovery log recorded nine attempts in three rounds. Eight
+succeeded. Repeating the seed list failed before another lookup and
+left the log unchanged. In the first range, peer 0 closed during
+Status. Peer 1 supplied the blocks and reset its first column stream
+before any chunks arrived. Peer 2 supplied all 1,664 columns. The
+`range_provider` counts agreed with the archived files. A fresh
+peer served the entire second range without a retry. Both processes
+used externally selected targets and left execution unchecked.
+Continuous native sync remains open.
+
+### Native finality after restart
+
+The [next process](results/mainnet-15986048-native.json) started at
+15,986,016 and obtained a finality proof over libp2p for 15,986,048.
+The proof had 508 participants at signature slot 15,986,130. The HTTP
+follower independently verified the same root with 501 participants
+at signature slot 15,986,113. Both states matched Sigma Prime.
+
+Two of the eight TCP candidates had also participated in this round
+of UDP discovery. The first proof peer supplied the finality update.
+After two failed Status negotiations, peer 5 delivered 32 blocks and
+1,664 columns. It sent Goodbye before the first chunk of the window
+starting at 15,986,046. Peer 6 declined Status. Peer 7 supplied the
+remaining 128 columns. Across 28 blob-bearing blocks the client
+verified 14,208 cell proofs. No data came from HTTP during this native
+request. The client still needs live head tracking and execution sync.
 
 ## Connection behavior
 

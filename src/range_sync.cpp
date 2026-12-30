@@ -242,6 +242,9 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     usize envelope_requests = 0, envelope_fallbacks = 0, rejected_envelopes = 0;
     usize range_requests = 0, range_fallbacks = 0, rejected_ranges = 0;
     usize status_requests = 0, selected_peer = 0;
+    std::vector<RangeSyncResult::Contribution> contributions;
+    if (settings.retry_ranges)
+        contributions.resize(1 + settings.sync_peers.size());
     const RangeExchange *primary = &exchange;
     auto candidate_peer = [&](usize i) -> const RangeExchange & {
         return i ? settings.sync_peers.at(i - 1) : exchange;
@@ -306,6 +309,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                     auto room = settings.max_buffered_bytes - buffered;
                     const auto count = window.rows.back().slot - slot + 1;
                     CustodyMask assigned;
+                    // A later custody stream can invalidate all earlier rows.
+                    std::array<usize, 1 + RangeSyncOptions::max_sync_peers> staged{};
                     // Partition the selection once for this window. Every
                     // provider owes the same indices at every blob slot.
                     for (usize i = 0; i < std::max<usize>(1, custodians.size()); ++i) {
@@ -321,6 +326,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                         provider = custodians.empty() ? selected_peer : custodians[i];
                         const auto *source = &candidate_peer(provider);
                         auto needed = batch.columns.size() * window.rows.size();
+                        staged.at(provider) = needed;
                         auto collect = [&](rpc::Chunk &reply) {
                             ensure(needed, "excess column range response");
                             window.add(s, std::get<DataColumnSidecar>(reply));
@@ -330,6 +336,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                         request({ColumnsByRange, std::move(batch)}, collect, source, &room);
                         ensure(!needed, "incomplete column response");
                     }
+                    for (usize i = 0; i < contributions.size(); ++i)
+                        contributions[i].columns += staged[i];
                 };
                 while (window.rows.empty()) {
                     window.plan(s, unapplied, settings.column_range_slots,
@@ -915,6 +923,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                         }
                     }
                     ensure(valid_target, "range target mismatch");
+                    contributions.at(selected_peer).blocks += fresh.size();
                     for (auto &b : fresh)
                         append(b.hint, b.slot, account(std::move(b.bytes)));
                     break;
@@ -1082,6 +1091,14 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         const bool newer = status.head_slot > target.slot && status.finalized_epoch > local.epoch;
         ensure(!boundary && (same || newer), "advertised finality disagrees with replay");
     }
+    if (settings.retry_ranges) {
+        usize blocks = 0, columns = 0;
+        for (const auto &peer : contributions) {
+            blocks += peer.blocks;
+            columns += peer.columns;
+        }
+        ensure(blocks == chain.blocks && columns == verified_columns, "range provider count mismatch");
+    }
     chain.persist();
     return {std::move(state),
             chain.blocks,
@@ -1106,6 +1123,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             std::move(proof),
             finality_peer,
             selection,
-            std::move(custodians)};
+            std::move(custodians),
+            std::move(contributions)};
 }
 } // namespace cl

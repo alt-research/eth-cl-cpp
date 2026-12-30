@@ -3,7 +3,9 @@
 """Cross-check C++ discv5 against go-ethereum v1.14.5 on IPv4 loopback only."""
 import argparse
 from contextlib import contextmanager
+import fcntl
 import json
+import os
 from pathlib import Path
 import re
 import select
@@ -112,6 +114,11 @@ def policy(binary, oracle, work):
         skip.write_text(imported["peers"][0]["node_id"] + "\n")
         malformed = work / "bad-skip.txt"
         malformed.write_text("0x1234\n")
+        log = work / "attempts.log"
+        original = "0x" + "de" * 32 + "\n"
+        log.write_text(original)
+        link = work / "link.log"
+        link.symlink_to(log)
         invalid = [
             ("loopback without consent", target),
             ("repeated target", [*allowed, *target]),
@@ -124,6 +131,11 @@ def policy(binary, oracle, work):
             ("skip without discovery", ["--discovery-skip", skip]),
             ("denied seed", [*allowed, "--discovery-skip", skip]),
             ("bad discovery skip ID", [*allowed, "--discovery-skip", malformed]),
+            ("log without discovery", ["--discovery-log", log]),
+            ("cache alias", [*allowed, "--discovery-log", saved]),
+            ("input alias", [*allowed, "--discovery-log", source, source]),
+            ("skip alias", [*allowed, "--discovery-log", log, "--discovery-skip", log]),
+            ("log symlink", [*allowed, "--discovery-log", link]),
             ("only self distance", [*allowed, "--discovery-rounds", "2"]),
         ]
         for bad in ("0", "-1", "4", "1x"):
@@ -135,6 +147,20 @@ def policy(binary, oracle, work):
         for name, args in invalid:
             run(binary, cache, *args, reject=name)
             require(saved.read_bytes() == snapshot, f"{name} changed the cache")
+        require(log.read_text() == original and source.read_text() == enr + "\n", "changed a log alias")
+        contact = [*allowed, "--discovery-log", log, "--timeout-ms", "250"]
+        with log.open() as locked:
+            fcntl.flock(locked, fcntl.LOCK_EX)
+            require("busy" in run(binary, cache, *contact, reject="busy discovery log"),
+                    "failed to lock discovery log")
+        os.link(log, work / "hardlink")
+        run(binary, cache, *contact, reject="hard-linked discovery log")
+        (work / "hardlink").unlink()
+        require(log.read_text() == original, "modified busy or shared log")
+        for text in (original[:-1], original * 2, original.upper(), "0x" + "g" * 64 + "\n"):
+            log.write_text(text)
+            run(binary, cache, *contact, reject="damaged discovery log")
+            require(log.read_text() == text, "overwrote damaged discovery log")
         error = run(binary, cache, *(target * 9), "--allow-loopback", reject="too many seeds")
         require("too many discovery seeds" in error and saved.read_bytes() == snapshot,
                 "seed count limit did not apply before lookup")
@@ -146,16 +172,22 @@ def timeout(binary, oracle, cache, expected):
     saved = cache / "peers.enr"
     snapshot = saved.read_bytes()
     with fixture(oracle, silent=True) as (enr, summary):
-        run(binary, cache, "--discover", enr, "--allow-loopback", "--timeout-ms", "3000",
-            reject="silent loopback endpoint")
-    require(summary["received"] >= 1 and not summary["events"], "timeout never reached the silent peer")
+        log = cache / "contacted.log"
+        target = ["--discover", enr, "--allow-loopback", "--timeout-ms", "1000"]
+        run(binary, cache, *target, "--discovery-log", log, reject="silent loopback endpoint")
+        error = run(binary, cache, *target, "--discovery-log", log, reject="retry after timeout")
+        require("discovery ID already logged" in error, "retried a logged seed")
+        run(binary, cache, *target, "--discovery-skip", log, reject="replay log as skip file")
+    require(summary["received"] == 1 and not summary["events"] and
+            log.read_text() == summary["node_id"] + "\n", "timeout missing from discovery log")
     require(saved.read_bytes() == snapshot and run(binary, cache)["peers"] == expected,
             "a failed handshake modified the verified cache")
 
 
 def multiple(binary, oracle, work):
     cache = work / "many"
-    flags = ["--allow-loopback", "--timeout-ms", "1500"]
+    log = work / "many.log"
+    flags = ["--allow-loopback", "--timeout-ms", "1500", "--discovery-log", log]
     # A silent first seed must not prevent either independent exchange.
     # The report order follows the inputs even though the timeout ends last.
     with fixture(oracle, silent=True) as (silent, a), fixture(oracle) as (left, b), \
@@ -163,6 +195,8 @@ def multiple(binary, oracle, work):
         report = run(binary, cache, *flags, "--discover", silent, "--discover", left,
                      "--discover", right)
     require(a["received"] == 1 and not a["events"], "retried the silent seed")
+    initial = [s["node_id"] for s in (a, b, c)]
+    require(log.read_text().splitlines() == initial, "logged wrong targets or order")
     attempts = [{"node_id": a["node_id"], "error": "discovery timeout"}]
     for record, summary in ((left, b), (right, c)):
         match_peer(report, record, summary)
@@ -191,6 +225,8 @@ def multiple(binary, oracle, work):
                     "--discover", second, reject="batch exceeds capacity")
     require("peer directory full" in error and x["events"] == y["events"] == EXCHANGE
             and saved.read_bytes() == snapshot, "published a partial batch on overflow")
+    require(log.read_text().splitlines() == initial + [x["node_id"], y["node_id"]],
+            "capacity failure lost attempted IDs")
 
 
 if __name__ == "__main__":

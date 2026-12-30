@@ -142,6 +142,29 @@ digest. The finished reports matched the uninterrupted runs. The
 regression also rejects a changed cache, a snapshot from a different
 binary and a stale output pin.
 
+### Comparing two completed runs
+
+Use the final snapshots and their separately saved `progress_sha256` pins.
+For example, the [restart record](results/mainnet-15985728-resume.json)
+provides the pins for the native and LEVM snapshots.
+
+```sh
+python3 -B tools/mainnet-witness-range.py compare \
+  "$work/native.json" "$native_pin" "$work/levm.json" "$levm_pin"
+```
+
+Either input may also be a saved JSON stdout report. In that case supply the
+trusted SHA-256 of the exact stdout file, including the trailing newline.
+The command checks both pins, requires complete slot and execution coverage
+and compares every shared field, including both checkpoints, witness records,
+history and totals. The execution binary digests must differ. Establish which
+backends those binaries contain from their build records.
+
+`reports_matched` records agreement between the pinned reports. Comparison
+reads no witnesses, runs neither client and produces no resume pin or Engine
+result. Run `tests/mainnet_witness_range.py compare` with the same four
+arguments to exercise the format and tamper checks.
+
 ## What still prevents a stateful mainnet pair
 
 At eth-cpp revision `eee754b`, the

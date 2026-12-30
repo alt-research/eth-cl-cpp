@@ -14,12 +14,14 @@ The timing tables identify the binaries actually measured.
 The December 30 GCP runs below used the same public input and output state
 within each workload. Both executables had to reject a substituted proposer
 signature and return byte-identical post-state SSZ on every timed attempt.
-The mainnet range starts at slot 15,982,593 and Orb at 13,441. Times include
+The 64-block mainnet range starts at slot 15,982,593, the 32-block
+mainnet range at 15,985,921 and Orb at 13,441. Times include
 reading and writing files. Peak memory is in decimal MB. CPU seconds sum
 user and system time over all threads.
 
 | Workload | C++ binary | Reference | Wall s, C++ / reference | CPU s, C++ / reference | Peak MB, C++ / reference | C++ wall wins |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
+| [32 mainnet, 8 CPUs](results/mainnet-native-rattle-32-x86_64.jsonl) | `100ddc9ebdba` | Rattle v0.5.1 | 8.972 / 8.305 | 51.95 / 28.56 | 573.41 / 1,166.56 | 0/4 |
 | [64 mainnet, 8 CPUs](results/mainnet-verified-rattle-8cpu-x86_64.jsonl) | `100ddc9ebdba` | Rattle v0.5.1 | 10.280 / 10.327 | 54.79 / 30.79 | 587.98 / 1,154.47 | 3/4 |
 | [64 mainnet, 8 CPUs](results/mainnet-read-rattle-8cpu-x86_64.jsonl) | `a518c7fd2b5a` | Rattle v0.5.1 | 11.916 / 13.043 | 63.62 / 42.03 | 588.29 / 1,155.31 | 6/6 |
 | [64 mainnet, 1 CPU](results/mainnet-read-rattle-1cpu-x86_64.jsonl) | `a518c7fd2b5a` | Rattle v0.5.1 | 63.118 / 41.649 | 62.73 / 41.62 | 588.38 / 1,093.55 | 0/2 |
@@ -27,8 +29,12 @@ user and system time over all threads.
 | [64 mainnet, 8 CPUs](results/mainnet-read-prysm-8cpu-x86_64.jsonl) | `a518c7fd2b5a` | Prysm adapter | 12.527 / 73.765 | 65.12 / 98.27 | 588.21 / 3,851.23 | 4/4 |
 | [64 mainnet, 8 CPUs](results/mainnet-read-teku-8cpu-x86_64.jsonl) | `a518c7fd2b5a` | Teku 26.12.1 | 12.124 / 132.113 | — | — | 4/4 |
 
-With `100ddc9ebdba`, the median wall times differed by less than 0.5%.
-C++ used less peak memory and more CPU time in all four pairs. The timing
+On the [32 blocks obtained from mainnet peers](LIBP2P.md#mainnet-proof-and-column-failover),
+Rattle finished first in all four pairs. C++ took 8.0% longer by median
+wall time and used 50.8% less peak memory. Peer downloads and KZG column
+checks happened before timing. The 64-block run with the same C++ binary
+had a median wall time within 0.5% of Rattle. C++ used less peak memory
+and more CPU time in all eight pairs across these two runs. The timing
 covers signed consensus replay only. The [execution witness checks](MAINNET-ENGINE.md)
 used a separate interval and ran outside the benchmark.
 

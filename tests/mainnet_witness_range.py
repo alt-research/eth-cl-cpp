@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import runpy
 from subprocess import CompletedProcess
+import sys
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -152,7 +153,55 @@ def progress_controls(args, root):
     return report
 
 
+def comparison_controls(left, left_pin, right, right_pin):
+    compare = tool["compare"]
+    result = compare(left, left_pin, right, right_pin)
+    require(result["reports_matched"] is True and result["engine_synced"] is False and
+            "progress_sha256" not in result and "witness_replayed" not in result,
+            "comparison claimed a replay")
+    reject("distinct execution binaries", compare, left, left_pin, left, left_pin)
+    reject("progress digest mismatch", compare, left, right_pin, right, right_pin)
+    row = tool["finished"](right, right_pin)
+    with TemporaryDirectory() as tmp:
+        path = Path(tmp) / "copy.json"
+
+        def write(data):
+            path.write_bytes(data)
+            return sha256(data).hexdigest()
+
+        # A snapshot, a standalone run and a progress run's stdout all
+        # describe the same backend when their pins and contents agree.
+        snapshot = tool["snapshot"](row)
+        with_pin = dict(row, progress_sha256=sha256(snapshot).hexdigest())
+        for encoded in (snapshot, json.dumps(row).encode(), json.dumps(with_pin).encode()):
+            actual = compare(left, left_pin, path, write(encoded))
+            require(actual == dict(result, report_sha256=[left_pin, tool["digest"](path)]),
+                    "report normalization differed")
+        for error, changed in (
+            ("completed offline replay", dict(witness_replayed=False)),
+            ("completed offline replay", dict(engine_synced=True)),
+            ("invalid slot coverage", dict(blocks=row["blocks"] - 1)),
+            ("invalid report count", dict(gas=True)),
+            ("invalid execution coverage", dict(first=row["first"] + 1)),
+            ("wrong embedded", dict(progress_sha256="0" * 64)),
+            ("disagree at transactions", dict(transactions=row["transactions"] + 1)),
+            ("disagree at records_sha256", dict(records_sha256="1" * 64)),
+            ("disagree at history_sha256", dict(history_sha256="1" * 64)),
+            ("disagree at start", dict(start=dict(row["start"], state_root="0x" + "1" * 64))),
+        ):
+            pin = write(json.dumps(dict(row, **changed)).encode())
+            reject(error, compare, left, left_pin, path, pin)
+        reject("duplicate JSON key", compare, left, left_pin, path, write(b'{"gas":1,"gas":2}'))
+    require(tool["digest"](left) == left_pin and tool["digest"](right) == right_pin,
+            "report file changed during comparison")
+    return result
+
+
 def main():
+    if sys.argv[1:2] == ["compare"]:
+        report = comparison_controls(**vars(tool["comparison_arguments"]()))
+        print(json.dumps(report, sort_keys=True, separators=(",", ":")))
+        return
     args = tool["arguments"]()
     require(not args.progress and args.max_blocks is None and args.resume_sha256 is None,
             "regression supplies its own temporary progress")

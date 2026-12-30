@@ -65,6 +65,17 @@ python3 -B tests/orb_missed_vote.py build/orb-validator --config "$config" --fix
 
 The regular `orb_probe_empty` and `orb_probe_history` suites also compare unsigned duties against signed votes for two consecutive missed slots (131 and 132) and a missed epoch boundary (8416).
 
+### Validator 45221 at slot 15862
+
+The [public record](results/orb-included-15862.json) shows an attestation
+from committee 0, position 74. The C++ verifier found the vote in
+[block 15863](https://beacon.orb-devnet-1.ethpandaops.io/eth/v1/beacon/headers/15863)
+and checked its ancestry through slot 15864. After finalization the
+verifier reused the saved public state at 15862 and fetched the signed
+descendants by root from slot 15872. The first two blocks matched the
+preliminary capture byte for byte. The public validator record showed
+`active_ongoing` and `slashed=false`. This check covers one duty.
+
 ### Validator 45221 at slot 14773
 
 The [public observer](ORB-OBSERVE.md) saw the same duty at heads 14723

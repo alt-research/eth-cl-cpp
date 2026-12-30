@@ -162,16 +162,21 @@ def multiple(binary, oracle, work):
 
 
 def traversal(binary, oracle, work):
-    for mode in ("walk-two", "walk-three", "walk-stop", "walk-stale", "walk-short"):
+    for mode in ("walk-two", "walk-three", "walk-stop", "walk-logged", "walk-stale", "walk-short"):
         base = [binary, "--cache", work / mode]
-        with fixture(oracle, mode) as meta:
+        log = work / (mode + ".log")
+        previous = []
+        with fixture(oracle, "walk-stop" if mode == "walk-logged" else mode) as meta:
             seed, alias, second, third, leaf = meta["records"]
             count = 2 if mode == "walk-two" else 3
             args = [*base, "--discover", seed["ENR"], "--allow-loopback", "--timeout-ms", "1000",
-                    "--distances", "0,255,256", "--discovery-rounds", str(count)]
+                    "--distances", "0,255,256", "--discovery-rounds", str(count), "--discovery-log", log]
             expected = [seed, alias, second]
             targets = [seed]
-            if mode == "walk-stop":
+            if mode == "walk-logged":
+                previous.append(second["ID"])
+                log.write_text(second["ID"] + "\n")
+            elif mode == "walk-stop":
                 # A skipped ID remains a valid directory entry. The alias
                 # shares the seed's socket and the cache-only third identity
                 # was never returned in a complete reply.
@@ -198,6 +203,8 @@ def traversal(binary, oracle, work):
                     expected.append(leaf)
             report = json.loads(subprocess.check_output(args, timeout=6))
         info = report["discovery"]
+        require(log.read_text().splitlines() == previous + [r["ID"] for r in targets],
+                f"{mode} logged relays that were never queried or lost an attempt")
         failed = int(mode == "walk-short")
         require(info["succeeded"] == len(targets) - failed and info["failed"] == failed and
                 info["rounds"] == len(targets) and
@@ -224,10 +231,13 @@ def traversal(binary, oracle, work):
         saved = base[-1] / "peers.enr"
         snapshot = saved.read_bytes()
         result = subprocess.run([*base, "--discover", seed, "--allow-loopback", "--capacity", "3",
-                                 "--distances", "0,255,256", "--discovery-rounds", "2"],
+                                 "--distances", "0,255,256", "--discovery-rounds", "2",
+                                 "--discovery-log", work / "overflow.log"],
                                 capture_output=True, text=True, timeout=6)
         require(result.returncode == 1 and not result.stdout and "peer directory full" in result.stderr
                 and saved.read_bytes() == snapshot, "published incomplete discovery rounds")
+        require((work / "overflow.log").read_text().splitlines() ==
+                [meta["seed"]["ID"], meta["records"][2]["ID"]], "rolled back discovery log")
 
 
 if __name__ == "__main__":

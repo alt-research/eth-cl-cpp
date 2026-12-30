@@ -1,0 +1,65 @@
+{
+  "network": "orb-devnet-1",
+  "chain_id": 708091751,
+  "beacon_api": "https://beacon.orb-devnet-1.ethpandaops.io/eth/",
+  "validator_index": 45221,
+  "validator_public_key": "0xc1a085532f4dc2f6af76fcd3f56ae2bcfd65855ea946af505b788ea32258e91fad81d1447a214bf9",
+  "validator_status": "active_ongoing",
+  "slashed": false,
+  "execution_optimistic": false,
+  "status": "included_finalized",
+  "vote_slot": 15862,
+  "inclusion_slot": 15863,
+  "through": 15872,
+  "preliminary_utc": "2026-12-30T18:55:03+00:00",
+  "preliminary_output": [
+    "validator 45221 vote_slot 15862 voted_head 0x3cc1d0e1c5fbea295ea42165c092c762442bd2ffb7197501247f63801aaf9a20 data_root 0x5a7a946cc3332f529153ded41f0a6896569290f04b1922fc800198466b2439ad committee 0 position 74 signature_index 221",
+    "inclusion_slot 15863 block_root 0x09dd578731e7f75f5fed3493ca606dd2b78e1132581acfac9afb44cc834e47f1 tip 0xf96faef1dd52c9fbb52dee599359bf7955e20bb81144c1358603b3f4bc0966d6 blocks 2 envelopes 0"
+  ],
+  "checked_utc": "2026-12-30T19:09:01+00:00",
+  "canonical_headers": [
+    {
+      "slot": 15862,
+      "root": "0x3cc1d0e1c5fbea295ea42165c092c762442bd2ffb7197501247f63801aaf9a20",
+      "state_root": "0x512efb983af79bfcf21594858e46f2ec8f8e4419d08c4b08dba501abd223cd4b",
+      "finalized": true
+    },
+    {
+      "slot": 15863,
+      "root": "0x09dd578731e7f75f5fed3493ca606dd2b78e1132581acfac9afb44cc834e47f1",
+      "state_root": "0x0c10bf62aa511aed0abe67a21ac94a09dcfe4c41c53373f31de9ee161162f443",
+      "finalized": true
+    },
+    {
+      "slot": 15864,
+      "root": "0xf96faef1dd52c9fbb52dee599359bf7955e20bb81144c1358603b3f4bc0966d6",
+      "state_root": "0xda9202a3d725381a6d5c56dc61f535d90f853532b6d7222c17086562e6a6076f",
+      "finalized": true
+    },
+    {
+      "slot": 15872,
+      "root": "0xbe3c6ec897b89e7be94603754ed071632656c92246641295a97891532d1a8e1f",
+      "state_root": "0xa4e6b53070772023d1e9820145ffc60c5b133aab37a30f6866bdcd7cf88ffb9d",
+      "finalized": true
+    }
+  ],
+  "config_sha256": "a96e822be5a771d7141a6998a7c622cfdfeb6574c208f5d94a343c99f2c10641",
+  "inclusion_binary_sha256": "cc4274cf06dcb0300961946a7f1fbfab8944eb59cdc82c898fa1915b66cf7384",
+  "post_state_sha256": "5cc24007489b93d287192716d1ebb4adc157a5ed0db25072263eeced7927c491",
+  "blocks_sha256": {
+    "15863": "d1ae63bd7fa5e3dbfd3b6b66e0a1d70c75165cc2696fa46e1c60d4fcfd41b5b9",
+    "15864": "126de4fa89ae5fa99b7f07dc2c3e18d83d172d415dbd81af2a2e41a5aa835b3e",
+    "15865": "1d8e5eb4ae2f1a1e3252e1fce733eccd91a58922fa675714dd9ca3a6e2e0caf7",
+    "15866": "3ecff530a89d0f9a3468a36f874fbb925d5cbf8532338febb1dfb03b0d888213",
+    "15867": "c803341bafc0bf3e0e3975667b4f60f829ab4b2388dce281ddcbce5364dc9bfd",
+    "15868": "4faf6eece10e0a7a5f76bc70a316a6e960004be16a313526e894752ff13e1cc6",
+    "15869": "c796ed2e94bbe5124e350585a0a23ea81ead045874834cdb5264c9deaadf4111",
+    "15870": "cd0a2740e0910a26afd03e301f7510c5f732f23d4cd496ce25d15ac25f648ac4",
+    "15871": "3898e94a0f6928c2a26669b51f2a07fa173d8d99e4d12c4111e607a2391aabe8",
+    "15872": "b3c3d3bc73d994a6dbdc2c83bd1fb87cfa8f6ea022e04a8d783ac968b7618060"
+  },
+  "inclusion_output": [
+    "validator 45221 vote_slot 15862 voted_head 0x3cc1d0e1c5fbea295ea42165c092c762442bd2ffb7197501247f63801aaf9a20 data_root 0x5a7a946cc3332f529153ded41f0a6896569290f04b1922fc800198466b2439ad committee 0 position 74 signature_index 221",
+    "inclusion_slot 15863 block_root 0x09dd578731e7f75f5fed3493ca606dd2b78e1132581acfac9afb44cc834e47f1 tip 0xbe3c6ec897b89e7be94603754ed071632656c92246641295a97891532d1a8e1f blocks 10 envelopes 0"
+  ]
+}
