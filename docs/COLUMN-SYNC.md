@@ -46,6 +46,25 @@ build/beacon follow --state-root "$TRUSTED_STATE_ROOT" \
   --prefetch-columns 2 --out next.ssz --archive-dir archive start.ssz
 ```
 
+### Recover a partial Beacon API reply
+
+With `beacon follow --require-columns SETUP --recover-columns`, a correctly
+encoded list containing 1 to 63 requested indices can trigger one further
+request. The client first verifies all returned cells, then requests the
+same number of other indices as are missing, starting at the lowest unused
+index outside the configured selection. This second request goes to the
+primary source by block root. A truncated SSZ list, duplicate, unexpected
+index or bad proof is fatal. An empty or incomplete second response is
+also fatal.
+
+After authenticating 64 distinct columns, the follower recovers the rows
+with c-kzg, checks each blob commitment and verifies the original selection
+again with the reconstructed columns. The archive retains exactly the
+configured indices. The log records the slot, block root and count under
+`recovered_columns`. Recovery is opt-in and independent of prefetching.
+The [Fulu regression](../tests/follow_fulu_columns.py) compares the resulting
+SSZ with official sidecars and checks the Engine call order and rollback.
+
 ## Offline command
 
 ```sh

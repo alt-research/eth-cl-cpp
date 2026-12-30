@@ -40,6 +40,11 @@ FAULTS = {
     "cell": "invalid column subset KZG proof",
     "proof": "invalid column subset KZG proof",
     "block signature": "invalid BLS signature",
+    "parity proof": "invalid column subset KZG proof",
+    "parity index": "unrequested or repeated column response",
+    "parity incomplete": "wrong column subset response size",
+    "partial duplicate": "unrequested or repeated column response",
+    "partial proof": "invalid column subset KZG proof",
 }
 
 
@@ -97,7 +102,7 @@ def reply(columns, slot, fault):
     return data
 
 
-def trial(args, data, mode, bad_slot=None, fault=None, selection=None):
+def trial(args, data, mode, bad_slot=None, fault=None, selection=None, recover=False):
     """Require out-of-order downloads but in-order authentication and Engine calls."""
     by_root = mode in ("root", "parallel", "disabled")
     concurrent = mode == "parallel"
@@ -111,6 +116,11 @@ def trial(args, data, mode, bad_slot=None, fault=None, selection=None):
         order = sorted(selection) + sorted(set(range(128)) - set(selection))
         columns = {s: [rows[i] for i in order] for s, rows in data.columns.items()}
     routes = {COLUMNS + key + query: s for s, key in ROOTS.items()} if enabled else {}
+    if recover:
+        # Two omitted indices inside a reordered list. Check one further
+        # exact-root query and preserve the initial selection in the archive.
+        extra = columns[2][64:66]
+        spare = COLUMNS + HEAD + "?indices=" + ",".join(str(number(c[:8])) for c in extra)
     header = dict(root=HEAD, canonical=True, header=dict(message=dict(slot="2", state_root=POST)))
     target = json.dumps(dict(data=header, execution_optimistic=False, finalized=True)).encode()
     gets, delivered, calls = [], [], []
@@ -141,12 +151,29 @@ def trial(args, data, mode, bad_slot=None, fault=None, selection=None):
                 if slot == bad_slot and fault == "block signature":
                     body[4] ^= 1
                 return self.send(body)
+            if recover and self.path == spare:
+                rows = extra[::-1]
+                if fault == "parity proof":
+                    rows[0] = rows[0][:-48] + rows[1][-48:]
+                elif fault == "parity index":
+                    rows[0] = columns[2][0]
+                elif fault == "parity incomplete":
+                    rows.pop()
+                return self.send(response(rows, None))
             if self.path not in routes:
                 return self.send_error(404)
             slot = routes[self.path]
             if concurrent and slot == 1 and not second_done.wait(15):
                 return self.send_error(504)
-            if slot == bad_slot and fault == "404":
+            if recover and slot == 2:
+                rows = [c for i, c in enumerate(columns[2][:64]) if i not in (2, 60)]
+                if fault == "partial duplicate":
+                    rows[1] = rows[0]
+                elif fault == "partial proof":
+                    rows[0] = rows[0][:-48] + rows[1][-48:]
+                delivered.append(slot)
+                self.send(response(rows, "reordered"))
+            elif slot == bad_slot and fault == "404":
                 self.send_error(404)
             else:
                 body = reply(columns, slot, fault if slot == bad_slot else None)
@@ -190,6 +217,8 @@ def trial(args, data, mode, bad_slot=None, fault=None, selection=None):
             command.extend(["--archive-dir", history])
         if enabled:
             command.extend(["--require-columns", args.setup])
+        if recover:
+            command.append("--recover-columns")
         if selection is not None:
             command.extend(["--column-indices", ",".join(map(str, selection))])
         if by_root:
@@ -221,6 +250,8 @@ def trial(args, data, mode, bad_slot=None, fault=None, selection=None):
         expected.extend((p, "application/octet-stream") for p, s in routes.items()
                         if concurrent or not bad_slot or s < bad_slot or
                         (s == bad_slot and fault != "block signature"))
+        if recover and not (fault or "").startswith("partial"):
+            expected.append((spare, "application/octet-stream"))
         require(sorted(gets) == sorted(expected), f"{label} unexpected HTTP reads {gets}")
         if by_root:
             require([p for p, _ in gets if p in paths] == list(paths)[::-1],
@@ -241,6 +272,9 @@ def trial(args, data, mode, bad_slot=None, fault=None, selection=None):
                 expected_trace.append(f"verified_columns {s} {ROOTS[s]} count 64 blobs 2")
             expected_trace.append(f"payload {s}")
         lines = result.stdout.splitlines()
+        recovered = [line for line in lines if line.startswith("recovered_columns ")]
+        require(recovered == ([f"recovered_columns 2 {HEAD} count 2"] if recover and not fault else []),
+                f"{label} wrong recovery report")
         trace = [line if line.startswith("verified_columns ") else " ".join(line.split()[:2])
                  for line in lines if line.startswith(("verified_columns ", "payload "))]
         require(trace == expected_trace, f"{label} payload before verification {trace}")
@@ -271,7 +305,8 @@ def bad_selections(args, data):
     flag = "--column-indices"
     good = [flag, ",".join(valid)]
     required = ["--require-columns", args.setup]
-    options = [good, [*required, *good, *good]]
+    options = [good, [*required, *good, *good], ["--recover-columns"],
+               [*required, "--recover-columns", "--recover-columns"]]
     for values in (valid[:-1], valid + ["65"], valid + [""], *(
             valid[:-1] + [last] for last in ("0", "063", "-1", " 63", "128", "63x", "", "+63"))):
         options.append([*required, flag, ",".join(values)])
@@ -294,11 +329,13 @@ def main():
     data = fixture(args)
     bad_selections(args, data)
     tests = [(mode,) for mode in ("numeric", "root", "parallel", "disabled", "no-archive")]
-    tests.extend(("parallel" if fault in ("proof", "signature") else "root", 2, fault)
-                 for fault in FAULTS)
+    tests.extend(("parallel" if fault in ("proof", "signature") else "root", 2, fault, None,
+                  fault.startswith(("partial", "parity"))) for fault in FAULTS)
     tests.extend([("parallel", 1, "proof"), ("direct", 1, "404")])
     parity = list(range(127, 63, -1))
     mixed = list(range(1, 128, 2))
+    tests.extend([("parallel", None, None, None, True), ("root", None, None, parity, True),
+                  ("numeric", None, None, mixed, True)])
     tests.extend([("parallel", None, None, parity), ("numeric", None, None, mixed),
                   ("parallel", 2, "unrequested", parity), ("root", 1, "proof", mixed)])
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
