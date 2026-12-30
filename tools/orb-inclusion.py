@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Collect public evidence of a same-slot Orb vote, then verify it with the C++ client."""
+"""Collect public Orb vote evidence and verify the signed branch with the C++ client."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
@@ -45,6 +45,13 @@ def uint(value):
     return int(value).to_bytes(32, "little")
 
 
+def header_root(slot, proposer, parent, state, body):
+    chunks = [slot, proposer, parent, state, body] + [bytes(32)] * 3
+    while len(chunks) > 1:
+        chunks = [sha256(a + b).digest() for a, b in zip(chunks[::2], chunks[1::2])]
+    return chunks[0]
+
+
 def check_header(response, slot, finalized):
     data = response["data"]
     require(response["execution_optimistic"] is False and data["canonical"] is True,
@@ -52,21 +59,31 @@ def check_header(response, slot, finalized):
     require(not finalized or response["finalized"] is True, "endpoint has not finalized this slot")
     msg = data["header"]["message"]
     require(msg["slot"] == str(slot), "header slot mismatch")
-    chunks = [uint(msg["slot"]), uint(msg["proposer_index"]), root(msg["parent_root"]),
-              root(msg["state_root"]), root(msg["body_root"])] + [bytes(32)] * 3
-    while len(chunks) > 1:
-        chunks = [sha256(a + b).digest() for a, b in zip(chunks[::2], chunks[1::2])]
-    require(chunks[0] == root(data["root"]), "header root mismatch")
+    digest = header_root(uint(msg["slot"]), uint(msg["proposer_index"]), root(msg["parent_root"]),
+                         root(msg["state_root"]), root(msg["body_root"]))
+    require(digest == root(data["root"]), "header root mismatch")
     return data["root"], msg["state_root"]
 
 
-def by_root(folder, vote_head, tip, start, end):
+def check_anchor(raw, slot, head, state):
+    # Orb Izar BeaconState has the slot at byte 40 and its latest header
+    # at 64. A post-block header's zero state root is filled from the
+    # checkpoint commitment. The C++ client checks the complete SSZ root.
+    stamp = slot.to_bytes(8, "little")
+    require(len(raw) >= 176 and raw[40:48] == raw[64:72] == stamp and raw[112:144] == bytes(32),
+            "expected post-block state at window anchor")
+    digest = header_root(stamp + bytes(24), raw[72:80] + bytes(24), raw[80:112],
+                         root(state), raw[144:176])
+    require(digest == root(head), "anchor header differs from checkpoint")
+
+
+def by_root(folder, anchor_head, tip, start, end):
     # The Orb configuration uses Izar from genesis. These fixed fields are
     # retrieval hints. The C++ verifier authenticates every link and signature.
     prefix = 4 + 2264
     expected, ceiling = tip, end + 1
     slots = []
-    while expected != vote_head:
+    while expected != anchor_head:
         require(len(slots) < end - start, "branch does not reach vote")
         raw = get(f"v2/beacon/blocks/{expected}", binary=True)
         require(len(raw) >= prefix + 48 and int.from_bytes(raw[:4], "little") == prefix,
@@ -85,6 +102,13 @@ def by_root(folder, vote_head, tip, start, end):
 def capture(args, folder):
     single = getattr(args, "single_root", None)
     audit = getattr(args, "audit_window", False)
+    anchor = getattr(args, "anchor_slot", None)
+    start = args.slot if anchor is None else anchor
+    require(0 <= args.slot < args.through < 2**64 and args.through - args.slot <= 64,
+            "request between one and 64 child slots")
+    require(anchor is None or audit, "--anchor-slot requires --audit-window")
+    require(0 <= start <= args.slot and args.slot - start <= 32,
+            "window anchor must be within one epoch before the attestation slot")
     if audit:
         require(single is None, "window audit does not accept a single-root filter")
         require(args.through >= (args.slot // 32 + 2) * 32 - 1, "incomplete attestation window")
@@ -100,7 +124,7 @@ def capture(args, folder):
         (folder / name).write_text(json.dumps(response, indent=2) + "\n")
         return checked
 
-    vote_head, state_root = header(args.slot, "vote.json")
+    anchor_head, state_root = header(start, "vote.json" if anchor is None else "anchor.json")
 
     def ssz(route, name, missed=False):
         if name == "state.ssz" and args.state_ssz is not None:
@@ -121,21 +145,26 @@ def capture(args, folder):
             return slot
 
     with ThreadPoolExecutor(4) as pool:
-        state = pool.submit(ssz, f"v2/debug/beacon/states/{args.slot}", "state.ssz")
+        state = pool.submit(ssz, f"v2/debug/beacon/states/{start}", "state.ssz")
         if args.by_root and args.from_capture is None:
             tip, _ = header(args.through, "tip.json")
-            slots = by_root(folder, vote_head, tip, args.slot, args.through)
+            slots = by_root(folder, anchor_head, tip, start, args.through)
         else:
-            slots = [s for s in pool.map(block, range(args.slot + 1, args.through + 1)) if s]
+            slots = [s for s in pool.map(block, range(start + 1, args.through + 1)) if s]
             require(slots, "no child block available")
             require(not args.by_root or slots[-1] == args.through, "missing saved branch tip")
             tip, _ = header(slots[-1], "tip.json")
-        (folder / "state.ssz").write_bytes(state.result())
+        raw = state.result()
+        if anchor is not None:
+            check_anchor(raw, start, anchor_head, state_root)
+        (folder / "state.ssz").write_bytes(raw)
     # If a provider hid an intermediate block, parent linkage fails in C++.
     argv = ["config.yaml", "state.ssz", state_root, str(args.index), str(args.slot),
-            *[f"{s}.ssz" for s in slots], *(["--audit-window"] if audit else ["--vote-head", vote_head]),
+            *[f"{s}.ssz" for s in slots], *(["--audit-window"] if audit else ["--vote-head", anchor_head]),
             "--tip", tip,
             "--pubkey", args.pubkey, "--genesis-root", GENESIS]
+    if anchor is not None:
+        argv.extend(["--anchor-slot", str(anchor)])
     if single is not None:
         argv.extend(["--single-root", single])
     result = subprocess.run([args.binary.resolve(), *argv], cwd=folder, capture_output=True,
@@ -164,13 +193,19 @@ def main():
     saved.add_argument("--from-capture", type=Path,
                        help="reuse saved SSZ while fetching both current canonical headers")
     saved.add_argument("--state-ssz", type=Path,
-                       help="use a saved public vote state and fetch fresh headers and child blocks")
+                       help="use a saved public checkpoint and fetch fresh headers and child blocks")
     parser.add_argument("--by-root", action="store_true",
-                        help="require a block at --through and follow its parent roots to the vote")
+                        help="require a block at --through and follow its parent roots to the checkpoint")
     parser.add_argument("--finalized", action="store_true", help="require finalized API headers")
     parser.add_argument("--audit-window", action="store_true",
                         help="check for any included vote through the end of the following epoch")
+    parser.add_argument("--anchor-slot", action="append", metavar="SLOT",
+                        help="audit from a post-block checkpoint up to 32 slots before --slot")
     args = parser.parse_args()
+    if args.anchor_slot is not None:
+        if len(args.anchor_slot) != 1 or not re.fullmatch("0|[1-9][0-9]{0,19}", args.anchor_slot[0]):
+            parser.error("supply one decimal --anchor-slot")
+        args.anchor_slot = int(args.anchor_slot[0])
     if args.single_root is not None:
         if len(args.single_root) != 1 or not re.fullmatch("0x[0-9a-fA-F]{64}", args.single_root[0]):
             parser.error("supply one 32-byte --single-root with a 0x prefix")

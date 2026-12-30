@@ -94,7 +94,7 @@ The capture driver only makes GET requests to the public Orb Beacon API. It chec
 The C++ program checks the state, genesis validators root, public key, signer set, committee bits, each signed block and the terminal block root. It prints evidence only after the entire branch succeeds. Capture searches at most 64 child slots and skips HTTP 404 responses. Parent linkage detects missing intermediates. Absence from a selected range is inconclusive. The saved `args.json` lists arguments for repeating the check with `build/inclusion` from inside the new directory. The capture excludes execution envelopes. To check them separately, pass the offline CLI an additional `--payload-dir DIR`.
 
 ```sh
-python3 -B tests/inclusion.py build/inclusion --cache build/orb-devnet-1
+python3 -B tests/inclusion.py build/inclusion --beacon build/beacon --cache build/orb-devnet-1
 ```
 
 ### Match the exact signed vote
@@ -105,7 +105,7 @@ The capture driver saves the constraint in `args.json` and the matched root in `
 
 ### Check an entire attestation window
 
-Use `--audit-window` to ask whether any attestation from a duty appears on the checked branch. The helper needs a block and its post-state at the duty slot. Choose a signed tip at or after the last slot of the following epoch, within 64 slots of the duty. For example, this checks a public member of committee zero at genesis.
+Use `--audit-window` to ask whether any attestation from a duty appears on the checked branch. By default the helper starts at the duty block's post-state. Choose a signed tip at or after the last slot of the following epoch, within 64 slots of the duty. For example, this checks a public member of committee zero at genesis.
 
 ```sh
 tools/orb-inclusion.py --config build/orb-devnet-1/cl/config.yaml \
@@ -117,6 +117,14 @@ tools/orb-inclusion.py --config build/orb-devnet-1/cl/config.yaml \
 The C++ verifier checks the public key and committee assignment at the duty slot, verifies the signed transitions through the trusted tip and checks the key again. It includes votes for other heads. Neither `--vote-head` nor `--single-root` is allowed. A complete check writes `window.txt` and exits successfully for either answer. Read `window_included true` or `window_included false` from its first line. An incomplete branch or failed validation produces an error.
 
 The example finds no included vote for position 1. The same fixture includes position 14 in block 3. A negative result applies only to this branch and duty. It cannot tell whether a validator signed or broadcast anything. The helper trusts the endpoint for canonical roots and finality and assumes execution validity and data availability.
+
+### Start an audit before the duty
+
+If the duty block was missed or its debug state has been pruned, add `--anchor-slot N` to `--audit-window`. Choose a slot with a block and post-state at most 32 slots before the duty. The helper checks the canonical header at N, records it in `anchor.json` and downloads the state there. With `--state-ssz`, supply that checkpoint's saved state. For `--from-capture`, repeat the same anchor. The 64-slot limit on `--through` still counts from the duty. With `--finalized`, both the anchor and the terminal header must be finalized.
+
+The offline `build/inclusion` command takes the same `--anchor-slot N` option with the trusted root of that post-state. Include every signed descendant in order, even those preceding the duty. A missing HTTP response alone cannot prove a skipped slot. When a signed child extends an older block across the duty, the verifier advances a copy of the preceding state to the duty slot, checks its root against the child's authenticated history and checks the validator's key and committee there. If the last eligible slot was missed, use a later signed descendant to close the window.
+
+The [offline regression](../tests/inclusion.py) uses `--beacon` to derive the public slot 125 checkpoint from Orb genesis. It verifies a vote for missed duty 131 in block 133, absence for a different validator at missed duty 132 and the full 32-slot lookback at duty 157. For duty 126 the last eligible slot 159 was missed. The branch ending at 158 is incomplete and block 160 closes the window.
 
 ## Test-only signing
 

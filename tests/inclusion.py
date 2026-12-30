@@ -10,7 +10,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 
-from orbit import CONFIG_SHA, GENESIS, GENESIS_SHA, SLOTS, require
+from orbit import CONFIG_SHA, GENESIS, GENESIS_SHA, HEAD, SLOTS, STATE, require
 
 VOTED = "0xf7fe3c94fe4a89b358695ec350f5ac4cd5caa56a0b0339d4226a92b25dfb1e67"
 INCLUDED = "0xccc6d4683347f7a50418befdee70c0594dd6598cb3b763f28eb2b5b51f0ccb2d"
@@ -318,6 +318,12 @@ def run(binary, cache, tmp):
     check(*audit, index="4446", slot="0", error="incomplete attestation window")
     check(*audit, "--audit-window", error="repeated --audit-window")
     check(*audit, error="must start at the attestation slot")
+    check("--anchor-slot", "0", error="--anchor-slot requires --audit-window")
+    check(*audit, "--anchor-slot", error="missing or repeated --anchor-slot")
+    check(*audit, "--anchor-slot", "0", "--anchor-slot", "0", error="repeated --anchor-slot")
+    check(*audit, "--anchor-slot", "1", error="expected post-block state")
+    check(*audit, "--anchor-slot", "2", error="within one epoch")
+    check(*audit, "--anchor-slot", "0", slot="33", error="within one epoch")
     check(*audit, index="12211", slot="0", error="validator key mismatch at attestation slot")
     check("--audit-window", "--tip", TIP, "--pubkey", VALIDATOR_KEY, slot="0",
           error="validator is not assigned")
@@ -340,11 +346,180 @@ def run(binary, cache, tmp):
     print(f"Offline Izar inclusion passed, {checked} matches, {rejected} rejections")
 
 
+def earlier_window(binary, beacon, cache, tmp):
+    from branch_missed import field, number, root
+    from orb_probe_history import committee, data_root
+
+    driver = Path(__file__).resolve().parents[1] / "tools/orb-inclusion.py"
+    spec = importlib.util.spec_from_file_location("capture_earlier", driver)
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    config = cache / "cl/config.yaml"
+    blocks = {s: cache / f"blocks/{s}.ssz" for s in SLOTS}
+    # Read the authenticated branch's parent pointers and the real signed
+    # aggregates independently of the inclusion verifier. Each selected duty
+    # in this fixture has one aggregate with two 128-seat committees.
+    heads, states = {192: HEAD}, {0: GENESIS}
+    votes = {}
+    prior = 0
+    for slot, path in blocks.items():
+        if slot < 125:
+            continue
+        msg = field(path.read_bytes())
+        states[slot] = root(msg, 48)
+        if prior:
+            heads[prior] = root(msg, 16)
+        prior = slot
+        body = field(msg, 80)
+        items = body[number(body, 1360, 4):number(body, 1364, 4)]
+        offsets = [number(items, i, 4) for i in range(0, number(items, 0, 4), 4)] + [len(items)]
+        for a, b in zip(offsets, offsets[1:]):
+            vote = items[a:b]
+            duty = number(vote, 4)
+            if duty not in (126, 128, 131, 132, 157):
+                continue
+            bits = vote[number(vote, 0, 4):number(vote, 132, 4)]
+            require(duty not in votes and number(vote, 136) == 3 and len(bits) == 33 and bits[32] == 1,
+                    "unexpected signed vote layout")
+            seats = [i for i in range(256) if bits[i // 8] & (1 << (i % 8))]
+            votes[duty] = slot, root(vote, 20), data_root(vote[4:132]), seats
+    require(heads[125] == "0xb3a0080b4be1f24801f27fea0f318e79ec97c6cb755ebfd092cc3bb7fd7c8811"
+            and states[192] == STATE and 159 not in blocks, "wrong earlier Orb branch")
+    # Produce genuine headers from checked post-block states, including the
+    # blocks immediately before and after the missed window end at 159.
+    snapshots, headers = {0: cache / "cl/genesis.ssz"}, {}
+    for start, end in ((0, 125), (125, 158), (158, 160), (160, 192)):
+        snapshots[end] = tmp / f"state-{end}.ssz"
+        paths = [file for s, file in blocks.items() if start < s <= end]
+        cmd = [beacon, "blocks", "--config", config, "--threads", "3", "--quiet",
+               "--state-root", states[start], "--target-root", heads[end],
+               "--out", snapshots[end], snapshots[start], *paths]
+        report = subprocess.check_output(cmd, text=True, timeout=180)
+        raw = snapshots[end].read_bytes()
+        require("state_root " + states[end] in report and number(raw, 40) == number(raw, 64) == end,
+                f"wrong checkpoint {end}")
+        msg = dict(slot=str(end), proposer_index=str(number(raw, 72)), parent_root=root(raw, 80),
+                   state_root=states[end], body_root=root(raw, 144))
+        headers[end] = dict(execution_optimistic=False, finalized=True,
+                            data=dict(root=heads[end], canonical=True, header=dict(message=msg)))
+    anchor = snapshots[125].read_bytes()
+    reverse = {r: s for s, r in heads.items()}
+    requests, damaged = [], {}
+
+    def offline(route, binary=False, missed=False):
+        requests.append(route)
+        last = route.split("/")[-1]
+        if route.startswith("v1/beacon/headers/"):
+            return json.dumps(headers[int(last)]).encode()
+        if route == "v2/debug/beacon/states/125":
+            return damaged.get("state", anchor)
+        require(binary and route.startswith("v2/beacon/blocks/"), route)
+        s = int(last) if missed else reverse[last]
+        if s in damaged:
+            return damaged[s]
+        return blocks[s].read_bytes() if s in blocks else None
+
+    tool.get = offline
+
+    def key(index):
+        registry = number(anchor, 176 + 8192 * 64 + 4, 4)
+        at = registry + index * 150 + 1
+        return "0x" + anchor[at:at + 40].hex()
+
+    def window(duty, through, present, by_root):
+        included, voted, digest, selected = votes[duty]
+        members = committee(anchor, duty)
+        seat = next(i for i in range(128, 256) if (i in selected) == present)
+        index = members[seat]
+        args = SimpleNamespace(binary=binary, config=config, slot=duty, index=index, pubkey=key(index),
+                               audit_window=True, anchor_slot=125, through=through, by_root=by_root,
+                               finalized=True, from_capture=None, state_ssz=None)
+        path = tmp / f"duty-{duty}"
+        path.mkdir()
+        requests.clear()
+        result = tool.capture(args, path)
+        slots = [s for s in blocks if 125 < s <= through]
+        if by_root:
+            require([r.split("/")[-1] for r in requests if r.startswith("v2/beacon/blocks/")]
+                    == [heads[s] for s in reversed(slots)], "wrong signed ancestors")
+        last = (duty // 32 + 2) * 32 - 1
+        expected = (f"window_included {str(present).lower()} validator {index} vote_slot {duty} "
+                    f"last_eligible_slot {last} through {through} tip {heads[through]} blocks {len(slots)}\n")
+        if present:
+            sig = sorted(members[i] for i in selected).index(index)
+            expected += (f"validator {index} vote_slot {duty} voted_head {voted} data_root {digest} "
+                         f"committee 1 position {seat - 128} signature_index {sig}\n"
+                         f"inclusion_slot {included} block_root {heads[included]} tip {heads[through]} "
+                         f"blocks {len(slots)} envelopes 0\n")
+        saved = json.loads((path / "args.json").read_bytes())
+        require(result == expected == (path / "window.txt").read_text() and
+                (path / "anchor.json").is_file() and not (path / "verified.txt").exists()
+                and saved[-2:] == ["--anchor-slot", "125"], result)
+        return args, path
+
+    early, _ = window(126, 160, True, False)
+    window(128, 192, True, False)
+    window(132, 192, False, False)
+    window(157, 192, True, False)  # exactly 32 slots after the checkpoint
+    audit, saved = window(131, 192, True, True)
+    requests.clear()
+    refreshed = tmp / "refreshed-anchor"
+    refreshed.mkdir()
+    result = tool.capture(SimpleNamespace(**{**vars(audit), "from_capture": saved}), refreshed)
+    require(result == (saved / "window.txt").read_text() and
+            requests == ["v1/beacon/headers/125", "v1/beacon/headers/192"], "wrong anchor refresh")
+
+    def reject(reason, source=audit, **changes):
+        args = SimpleNamespace(**{**vars(source), **changes})
+        with tempfile.TemporaryDirectory(dir=tmp) as td:
+            try:
+                tool.capture(args, Path(td))
+            except ValueError as exc:
+                require(reason in str(exc) and not (Path(td) / "window.txt").exists(), str(exc))
+                return
+        raise ValueError("accepted invalid audit " + reason)
+
+    reject("requires --audit-window", audit_window=False)
+    reject("within one epoch", anchor_slot=98)
+    reject("within one epoch", anchor_slot=132)
+    reject("64 child slots", through=196)
+    reject("incomplete attestation window", early, through=159)
+    reject("post-block state", state_ssz=snapshots[158])
+    reject("validator key mismatch at attestation slot", pubkey=VALIDATOR_KEY)
+    reject("not assigned", index=early.index, pubkey=early.pubkey)
+    headers[125]["finalized"] = False
+    reject("has not finalized")
+    headers[125]["finalized"] = True
+    headers[192]["execution_optimistic"] = True
+    reject("optimistic")
+    headers[192]["execution_optimistic"] = False
+    damaged["state"] = anchor[:144] + bytes([anchor[144] ^ 1]) + anchor[145:]
+    reject("anchor header differs from checkpoint")
+    damaged["state"] = anchor[:176] + bytes([anchor[176] ^ 1]) + anchor[177:]
+    reject("trusted parent state root mismatch")
+    damaged.clear()
+    damaged[128] = None
+    reject("block does not extend", by_root=False)
+    damaged[128] = blocks[127].read_bytes()
+    reject("block does not extend")
+    damaged[128] = blocks[129].read_bytes()
+    reject("ancestor slot")
+    for s in (127, 192):
+        damaged.clear()
+        raw = blocks[s].read_bytes()
+        damaged[s] = raw[:4] + bytes([raw[4] ^ 1]) + raw[5:]
+        reject("invalid XMSS signature")
+    print("Checked duties 126, 128, 131, 132 and 157 from 125, including the missed cutoff at 159")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--cache", type=Path, default=Path("build/orb-devnet-1"))
+    parser.add_argument("--beacon", type=Path, help="also test earlier window anchors from Orb genesis")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         run(args.binary, args.cache, Path(tmp))
         check_capture(args.binary, args.cache, Path(tmp))
+        if args.beacon:
+            earlier_window(args.binary, args.beacon, args.cache, Path(tmp))
