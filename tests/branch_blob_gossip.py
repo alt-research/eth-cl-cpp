@@ -5,6 +5,7 @@ import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+import os
 from pathlib import Path
 import re
 from struct import unpack_from
@@ -166,9 +167,31 @@ def replay(args, tmp, fork, case, folder, genesis):
         staged.write_bytes(setup)
         require(invoke(packets, flags=flags, compare=True) == expected, "bad setup poisoned next replay")
         staged.write_bytes(wrong)
-        invoke(packets, "wrong KZG trusted setup", flags)
+        invoke(packets, "wrong KZG trusted setup", flags, compare=True)
+        invalid = "invalid KZG trusted setup file"
+        # Some privileged test runners can still read a mode-000 regular file.
+        staged.chmod(0)
+        if not os.access(staged, os.R_OK):
+            invoke(packets, invalid, flags, compare=True)
         staged.unlink()
-        invoke(packets, "invalid KZG trusted setup file", flags)
+        invoke(packets, invalid, flags, compare=True)
+        staged.mkdir()
+        invoke(packets, invalid, flags, compare=True)
+        staged.rmdir()
+        staged.touch()
+        invoke(packets, "wrong KZG trusted setup", flags, compare=True)
+        with staged.open("wb") as file:
+            file.truncate(2 << 20)
+        invoke(packets, "wrong KZG trusted setup", flags, compare=True)
+        with staged.open("ab") as file:
+            file.write(b"\0")
+        invoke(packets, invalid, flags, compare=True)
+        staged.write_bytes(setup)
+        compressed = staged.with_suffix(".ssz_snappy")
+        staged.rename(compressed)
+        invoke(packets, invalid, [*flags[:-1], compressed], compare=True)
+        compressed.rename(staged)
+        require(invoke(packets, flags=flags, compare=True) == expected, "setup recovery failed")
         # Reject after the first successful receipt. The next commands must
         # see neither this rejection nor any of the prior seen sets.
         invoke(packets * 2, DIAGNOSTICS["ignore_already_seen"])

@@ -498,15 +498,31 @@ usize check_blobs(const Spec &s, const Root &id, const SignedBeaconBlockHeader &
     return keys.size();
 }
 
+// Apply the same bounds and diagnostics to standalone and batch commands.
+// Size the opened file and reject a short read or trailing bytes.
+Buffer read_setup(const fs::path &path) {
+    constexpr auto invalid = "invalid KZG trusted setup file";
+    std::error_code ec;
+    ensure(path.extension() != ".ssz_snappy" && fs::is_regular_file(path, ec), invalid);
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    const auto size = input.tellg();
+    ensure(size >= 0 && u64(size) <= (2u << 20), invalid);
+    ensure(size != 0, "wrong KZG trusted setup");
+    input.seekg(0);
+    Buffer bytes(static_cast<usize>(size));
+    ensure(input.read(reinterpret_cast<char *>(bytes.data()), size) &&
+               input.peek() == std::char_traits<char>::eof() && !input.bad(),
+           invalid);
+    return bytes;
+}
+
 // Compare the actual bytes on every request, even for a repeated filename.
 // Only retain a transcript once the pinned digest and c-kzg load have passed.
 struct BatchSetup {
     Buffer transcript;
     std::optional<Kzg> setup;
 
-    const Kzg &get(const fs::path &path) {
-        ensure(fs::file_size(path), "wrong KZG trusted setup");
-        auto bytes = read_limited(path, 2u << 20);
+    const Kzg &get(Buffer bytes) {
         if (setup)
             ensure(bytes == transcript, "wrong KZG trusted setup");
         else {
@@ -586,10 +602,8 @@ std::string replay(const Args &a, BatchSetup *batch) {
     if (blobs)
         ensure(fs::is_directory(a.blob_dir), "expected blob directory");
     if (!a.setup.empty()) {
-        ensure(fs::is_regular_file(a.setup) && a.setup.extension() != ".ssz_snappy" &&
-                   fs::file_size(a.setup) <= (2u << 20),
-               "invalid KZG trusted setup file");
-        kzg = batch ? &batch->get(a.setup) : &local.emplace(a.setup);
+        auto transcript = read_setup(a.setup);
+        kzg = batch ? &batch->get(std::move(transcript)) : &local.emplace(std::move(transcript));
     }
     Execution execute;
     NotifyForkchoice notify;

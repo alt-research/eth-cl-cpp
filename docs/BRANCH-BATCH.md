@@ -5,7 +5,9 @@ over standard input. Use it with trusted local commands and files. It starts
 no listener. Each command must select `--consensus-only` or `--assume-valid`.
 Engine access is disabled before opening any replay or Engine files.
 
-The first successful KZG setup load authenticates the ceremony transcript
+Standalone and batch commands accept a nonempty regular setup file of at
+most 2 MiB. Both check the file size on the open stream and reject short
+reads and extra bytes. The first successful KZG setup load authenticates the ceremony transcript
 and initializes c-kzg. Every subsequent command specifying a setup rereads
 its file and compares every byte with that transcript. A missing or altered
 file fails even at the same path. A command omitting a setup still has no
