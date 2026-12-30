@@ -107,6 +107,8 @@ def suites(args):
             cmd = [args.build, "--vectors", args.vectors, "--setup", args.setup]
             if name == "follow_fulu_columns":
                 cmd.extend(["--jobs", str(min(4, args.threads))])
+            if name == "branch_fork_columns":
+                cmd.extend(["--devnet", args.devnet])
             tasks.insert(index, (name, cmd))
     for name in ("branch_payload_gossip", "branch_aggregate_gossip", "branch_slashing_gossip",
                  "branch_operations_gossip", "branch_bids_gossip"):

@@ -27,8 +27,10 @@ if name == "orb_probe_history":
 if name == "rest_blobs":
     assert sys.argv[1:] == [str(root / "bin"), "--cache", str(root / "capture"),
                            "--columns", str(root / "columns"), "--setup", str(root / "setup")]
-if name.endswith("_fulu_columns"):
+if name.endswith("_fulu_columns") or name in ("rest_follow", "branch_fork_columns"):
     extra = ["--jobs", "1"] if name == "follow_fulu_columns" else []
+    if name == "branch_fork_columns":
+        extra = ["--devnet", str(root / "devnet")]
     assert sys.argv[1:] == [str(root / "bin"), "--vectors", str(root / "vectors"),
                            "--setup", str(root / "setup"), *extra]
 if name == "branch_column_gossip":
@@ -81,6 +83,7 @@ class OrbCache(unittest.TestCase):
                      "orb_probe_empty", "rest_blobs", "branch_operations_gossip", "branch_bids_gossip",
                      "inclusion", "branch_column_gossip", "rest_fulu_columns",
                      "range_fulu_columns", "serve_fulu_columns", "follow_fulu_columns",
+                     "rest_follow", "branch_fork_columns",
                      "deposit_check", "orbit_availability", "build_columns", "build_blob",
                      "range_light", "range_columns", "range_column_selection", "availability_engine"):
             (self.root / "tests" / (name + ".py")).write_text(DRIVER)
@@ -426,6 +429,28 @@ class OrbCache(unittest.TestCase):
         rules = cache.read_text() + "\nif 0:\n    def selected(*args): raise ValueError('new rules')\n"
         edit(cache, rules, rules.replace("if 0:", "if 1:"))
         self.assertIn("new rules", self.invoke("network", executed=[], code=2))
+
+    def test_branch_and_rest_checkpoint_updates(self):
+        root = self.root / "vectors/minimal"
+        fulu = root / "fulu/fork_choice/on_block/pyspec_tests/on_block_peerdas__ok"
+        extra = [root / fork / path for fork in ("gloas", "heze") for path in
+                 ("fork_choice/on_attestation/pyspec_tests/validate_on_attestation_beacon_root_payload_check",
+                  "networking/gossip_data_column_sidecar/pyspec_tests/gossip_data_column_sidecar__valid")]
+        for group in [fulu, *extra]:
+            group.mkdir(parents=True, exist_ok=True)
+        flags = ["--vectors", "vectors"]
+        names = ("rest_follow", "branch_fork_columns")
+        self.invoke(*names, options=flags, executed=names)
+        self.invoke(*names, options=flags, executed=[])
+        for file in (self.build / "beacon-forks", self.root / "devnet/config.yaml",
+                     *(group / "state" for group in extra)):
+            file.write_text("edited")
+            self.invoke(*names, options=flags, executed=["branch_fork_columns"])
+        (self.build / "beacon-rest").write_text("edited")
+        self.invoke(*names, options=flags, executed=["rest_follow"])
+        for file in (self.build / "beacon", self.root / "setup", fulu / "signed-block"):
+            file.write_text("edited")
+            self.invoke(*names, options=flags, executed=names)
 
     def test_column_gossip_and_fulu_archive(self):
         root = self.root / "vectors/minimal"

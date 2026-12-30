@@ -17,6 +17,8 @@ FULU_COLUMNS = {
     "serve_fulu_columns": ("beacon", "range-sync"),
     "rest_fulu_columns": ("beacon", "beacon-rest"),
     "follow_fulu_columns": ("beacon",),
+    "rest_follow": ("beacon", "beacon-rest"),
+    "branch_fork_columns": ("beacon", "beacon-forks"),
 }
 EXTENDED_COLUMNS = ("parent", "block", "envelope", "columns", "parent-envelope", "parent-columns")
 COLUMN_FILES = {
@@ -53,6 +55,11 @@ def vectors(base, name):
         return
     if name in FULU_COLUMNS:
         yield fulu / "fork_choice/on_block/pyspec_tests/on_block_peerdas__ok"
+        if name == "branch_fork_columns":
+            for fork in ("gloas", "heze"):
+                path = base / "minimal" / fork
+                yield path / "fork_choice/on_attestation/pyspec_tests/validate_on_attestation_beacon_root_payload_check"
+                yield path / "networking/gossip_data_column_sidecar/pyspec_tests/gossip_data_column_sidecar__valid"
         return
     if name == "branch_bids_gossip":
         for topic in ("proposer_preferences", "execution_payload_bid"):

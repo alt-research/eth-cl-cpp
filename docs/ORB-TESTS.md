@@ -51,7 +51,7 @@ The `branch_gossip` suite compares [gossip packet replay](BRANCH-REPLAY.md#repla
 - `izar_envelope` [assembles execution payload envelopes](IZAR-ENVELOPE.md) from checked blocks and execution requests and verifies the archived signatures.
 - `inclusion` checks signed Izar votes, participant bits and branch anchors. It repeats the audit from an earlier signed checkpoint across missed slots and checks that a signed descendant closes the inclusion window.
 
-The full run has 71 suites. Add the following options to the command above with the extended column capture to enable all 32 optional suites.
+The full run has 73 suites. Add the following options to the command above with the extended column capture to enable all 34 optional suites.
 
 | Option | Additional checks |
 | --- | --- |
@@ -68,6 +68,8 @@ The full run has 71 suites. Add the following options to the command above with 
 With `--vectors`, `branch_bids_gossip` checks 49 upstream [preference and bid verdicts](BRANCH-REPLAY.md#replaying-gossip-packets) and 25 inactive-builder cases without overriding finality. With `--columns`, `rest_blobs` also checks which [data column sidecars](REST.md#data-column-sidecars) are available and compares filtered JSON and SSZ responses.
 
 `--vectors` also runs `rest_fulu_columns` on the signed Fulu PeerDAS history and `branch_column_gossip` on Fulu and Izar messages. The latter uses up to four workers, capped by `--threads`. If `--missed` includes `state-8416.ssz`, it also checks a delivered Orb envelope against missing and malformed saved columns after receiving the complete subset via gossip.
+
+The [continuous REST test](REST.md#follow-finalized-checkpoints) uses the Fulu fixture to update a running server while readers check SSZ. The `branch_fork_columns` test covers Fulu availability, Gloas and Heze signed envelopes, missed slots and a Gloas devnet bid with missing columns.
 
 The same signed Fulu fixture drives `serve_fulu_columns`, `follow_fulu_columns` and `range_fulu_columns`. They check [sparse custody](COLUMN-RESPONDER.md#offline-checks), [HTTP verification before Engine submission](COLUMN-SYNC.md#check-columns-during-follow) and [peer retries with an exact byte budget](RANGE-CLI.md#fulu-range-check).
 
