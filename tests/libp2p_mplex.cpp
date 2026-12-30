@@ -259,6 +259,33 @@ void subscription() {
     s.check({0, 1, '0', 13, 0, 3, 0});
 }
 
+void subscription_half_close() {
+    Script s;
+    Buffer received;
+    Mplex mux(s.transport(), [&] {
+        return [&](View bytes, bool eof) -> InboundReply {
+            received.insert(received.end(), bytes.begin(), bytes.end());
+            return {{}, eof, false, {}, true};
+        };
+    }, true);
+    mux.open();
+    s.input = {1, 1, 7, 3, 0,       // negotiation, then peer closes its write half
+               0, 0, 2, 1, 8,       // reverse stream 0 and its first message
+               2, 1, 10, 4, 0};     // publication and end of reverse stream
+    Bytes<1> answer;
+    mux.read_exact(answer);
+    ensure(answer[0] == 7, "lost mplex negotiation bytes");
+    mux.pump_inbound();
+    ensure(!mux.read(answer), "expected mplex half-close");
+    mux.pump_inbound();
+    mux.pump_inbound();
+    mux.write(Bytes<1>{9});
+    mux.pump_inbound();
+    mux.pump_inbound();
+    ensure(received == Buffer{8, 10}, "mplex half-close interrupted reverse stream");
+    s.check({0, 1, '0', 2, 1, 9, 3, 0});
+}
+
 void subscription_limits() {
     auto receive = [] {
         return [](View, bool eof) -> InboundReply { return {{}, eof, false, {}, true}; };
@@ -290,7 +317,7 @@ void subscription_limits() {
         }
         rejects([&] { receiver.pump_inbound(); }, "unexpected inbound streaming");
     }
-    for (unsigned fault = 0; fault < 6; ++fault) {
+    for (unsigned fault = 0; fault < 7; ++fault) {
         Script p;
         Mplex receiver(p.transport(), receive, true);
         receiver.open();
@@ -306,16 +333,23 @@ void subscription_limits() {
         receiver.read_exact(byte);
         if (fault == 0)
             p.input.insert(p.input.end(), {9, 1, 42});
-        if (fault == 1 || fault == 2 || fault == 4)
-            p.input.insert(p.input.end(), {u8(fault == 2 ? 13 : 11), 0});
-        if (fault == 4)
+        if (fault == 1 || fault == 4 || fault == 6) {
+            p.input.insert(p.input.end(), {11, 0});
             ensure(!receiver.read(byte), "unexpected mplex data before close");
+        }
+        if (fault == 1)
+            p.input.insert(p.input.end(), {11, 0}); // duplicate half-close
+        if (fault == 2 || fault == 6)
+            p.input.insert(p.input.end(), {13, 0});
+        if (fault == 4)
+            p.input.insert(p.input.end(), {9, 1, 42});
         if (fault == 5) {
             p.input.insert(p.input.end(), {0, 0, 2, 1, 9, 6, 0});
             receiver.pump_inbound();
             receiver.pump_inbound();
         }
-        rejects([&] { receiver.pump_inbound(); }, fault == 2 || fault == 5 ? "reset" : "subscription");
+        const auto error = fault == 2 || fault == 5 || fault == 6 ? "reset" : "subscription";
+        rejects([&] { receiver.pump_inbound(); }, error);
         rejects([&] { receiver.open(); }, "failed mplex session");
     }
 }
@@ -478,6 +512,7 @@ int main() {
         inbound_resets();
         inbound_bounds();
         subscription();
+        subscription_half_close();
         subscription_limits();
         reuse();
         maximum_id();

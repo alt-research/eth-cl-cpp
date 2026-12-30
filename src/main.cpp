@@ -16,6 +16,7 @@ beacon blocks [options] STATE BLOCK [BLOCK ...]
 beacon slots [options] STATE TARGET_SLOT
 beacon follow [options] STATE --source URL [--watch]
 beacon engine --execution-endpoint URL --execution-jwt-secret FILE [--state-root HASH STATE]
+beacon execution-header --state-root HASH [--history-from SLOT] [--threads N] STATE
 beacon execution-target --state-root HASH [--threads N] STATE FORK:FINALITY_UPDATE.ssz
   --config FILE         network config.yaml (default mainnet)
   --hegota-devnet-0     legacy Heze v1.7.0-beta.6 registration format
@@ -58,6 +59,55 @@ static u64 decimal(std::string_view arg, const char *error = "invalid numeric ar
     return n;
 }
 #ifdef CL_NETWORK
+static BeaconState mainnet_checkpoint(Spec &network, const fs::path &path, const Root &trusted) {
+    auto state = load_state_file(network, path);
+    ensure(state.genesis_time == 1606824023 &&
+               hex(state.genesis_validators_root) ==
+                   "0x4b363db94e286120d76eb905340fdd4e54bfe9f06bf33ff6cf5ad27f511bfe95",
+           "execution target requires an Ethereum mainnet checkpoint");
+    ensure(hash_tree_root(network, state) == trusted, "trusted state root mismatch");
+    return state;
+}
+
+// Bind an offline EL replay to a separately trusted, post-block CL state.
+// This mode never obtains the state root or establishes finality itself.
+static void execution_header(const fs::path &checkpoint, const Root &trusted,
+                             std::optional<u64> history_from) {
+    Spec network;
+    auto state = mainnet_checkpoint(network, checkpoint, trusted);
+    const auto &h = state.latest_execution_payload_header;
+    ensure(network.fork == Fork::Fulu && state.latest_block_header.slot == state.slot &&
+               state.latest_block_header.state_root == Root{} && h.block_number &&
+               h.block_hash != Root{} && h.parent_hash != Root{} && h.state_root != Root{} &&
+               h.receipts_root != Root{} && h.gas_used <= h.gas_limit &&
+               h.timestamp == add(state.genesis_time, multiply(state.slot, network.slot_duration_ms) / 1000),
+           "expected a Fulu mainnet post-block execution header");
+    const auto block = latest_root(network, state, trusted);
+    std::string history;
+    if (history_from) {
+        const auto length = network.slots_per_historical_root;
+        ensure(*history_from < state.slot && state.slot - *history_from <= length,
+               "requested history outside beacon block root window");
+        // A repeated root is a missed slot. The terminal block itself is
+        // not in the historical ring until the next process_slot.
+        history = ",\"history\":[";
+        for (auto slot = *history_from; slot < state.slot; ++slot) {
+            const auto &root = state.block_roots.value_at(usize(slot % length));
+            ensure(root != Root{}, "missing historical beacon block root");
+            if (slot != *history_from)
+                history += ',';
+            history += '"' + hex(root) + '"';
+        }
+        history += ']';
+    }
+    std::cout << "{\"slot\":" << state.slot << ",\"state_root\":\"" << hex(trusted)
+              << "\",\"block_root\":\"" << hex(block) << "\",\"number\":\"0x" << std::hex
+              << h.block_number << "\",\"hash\":\"" << hex(h.block_hash) << "\",\"parentHash\":\""
+              << hex(h.parent_hash) << "\",\"stateRoot\":\"" << hex(h.state_root)
+              << "\",\"gasUsed\":\"0x" << h.gas_used << "\",\"receiptsRoot\":\""
+              << hex(h.receipts_root) << '"' << history << "}\n";
+}
+
 // The archive importer needs a trusted height and hash before it requests
 // blocks. Only the finalized execution branch commits to these two fields.
 // Never substitute the attested head or a peer-supplied block number.
@@ -76,12 +126,7 @@ static void execution_target(const fs::path &checkpoint, const Root &trusted, st
            "cannot read finality update");
     Spec network;
     auto update = read_light_finality_ssz(network, schema, raw);
-    auto state = load_state_file(network, checkpoint);
-    ensure(state.genesis_time == 1606824023 &&
-               hex(state.genesis_validators_root) ==
-                   "0x4b363db94e286120d76eb905340fdd4e54bfe9f06bf33ff6cf5ad27f511bfe95",
-           "execution target requires an Ethereum mainnet checkpoint");
-    ensure(hash_tree_root(network, state) == trusted, "trusted state root mismatch");
+    auto state = mainnet_checkpoint(network, checkpoint, trusted);
     using namespace std::chrono;
     const auto ms = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
     ensure(ms >= 0 && u64(ms) / 1000 >= state.genesis_time, "invalid finality clock");
@@ -126,16 +171,24 @@ int main(int argc, char *argv[]) {
         fs::path config, post_block, column_setup;
         std::vector<std::string> files;
         std::optional<Root> expected, target_root;
+        std::optional<u64> history_from;
         for (int i = 2; i < argc; ++i) {
             std::string flag = argv[i];
             if (mode == "execution-target" && flag.starts_with("-"))
                 ensure(flag == "--threads" || flag == "--state-root",
                        "execution-target accepts only --state-root and --threads");
+            if (mode == "execution-header" && flag.starts_with("-"))
+                ensure(flag == "--threads" || flag == "--state-root" || flag == "--history-from",
+                       "execution-header accepts only --state-root, --history-from and --threads");
             auto value = [&]() {
                 ensure(++i < argc, "missing option value");
                 return std::string(argv[i]);
             };
-            if (flag == "--config")
+            if (flag == "--history-from") {
+                ensure(mode == "execution-header" && !history_from,
+                       "expected one --history-from in execution-header");
+                history_from = decimal(value(), "invalid history slot");
+            } else if (flag == "--config")
                 config = value();
             else if (flag == "--hegota-devnet-0")
                 hegota = true;
@@ -286,6 +339,13 @@ int main(int argc, char *argv[]) {
         ensure(!opts.forkchoice_timeout_ms || opts.update_forkchoice,
                "--forkchoice-timeout-ms requires --update-forkchoice");
 #ifdef CL_NETWORK
+        if (mode == "execution-header") {
+            where = mode;
+            ensure(files.size() == 1 && expected && *expected != Root{},
+                   "execution-header requires --state-root and one checkpoint");
+            execution_header(files[0], *expected, history_from);
+            return 0;
+        }
         if (mode == "execution-target") {
             where = mode;
             ensure(files.size() == 2 && expected && *expected != Root{},

@@ -1673,6 +1673,22 @@ with serve("--state-root", state_root, "--block", signed, before) as port:
         with concurrent.futures.ThreadPoolExecutor(5) as clients:
             result = list(clients.map(data, ["beacon/headers/head"] * 12))
             assert all(x == item for x in result)
+
+
+def state_resources(alias):
+    route = f"v1/beacon/states/{alias}/"
+    paths = ("root", "fork", "finality_checkpoints", "randao", "committees?slot=16",
+             "sync_committees", "ptc", "proposer_lookahead", "validators/0", "validators?id=0,1",
+             "validator_balances?id=0,1", "pending_deposits", "pending_partial_withdrawals",
+             "pending_consolidations", "builder_pending_payments", "builder_pending_withdrawals")
+    values = {path: request(route + path)[0] for path in paths}
+    ids = ["0", "1"]
+    for path, query in (("validators", {"ids": ids}), ("validator_balances", ids),
+                        ("validator_identities", ids), ("builders", {})):
+        values["POST " + path] = post(route + path, query)
+    return values
+
+
 if args.replay_fork:
     with tempfile.TemporaryDirectory() as tmp:
         # A signed envelope can establish the local payload commitment even
@@ -1953,6 +1969,14 @@ def update_checks(fork, attested, signature, periods, digest=None):
     if digest:
         assert finalized_header["slot"] == "72"
         assert finality == {k: v for k, v in objects[-1]["data"].items() if not k.startswith("next_sync_")}
+        # Bind the retained state to the finality proof from the upstream
+        # archive. Altair has no execution layer to mark optimistic.
+        retained = request("v1/beacon/states/finalized/root")[0]
+        assert retained["finalized"] and retained["data"] == {"root": finalized_header["state_root"]}
+        assert request("v1/beacon/states/72/root")[0] == retained
+        if fork == "altair":
+            assert retained["execution_optimistic"] is False
+        request("v1/beacon/states/finalized/ptc", 400)
         if args.light_checkpoint:
             route = "v2/debug/beacon/states/"
             raw, headers = request(route + finalized_header["state_root"], Accept=binary_type)
@@ -2113,7 +2137,28 @@ if args.replay_fork:
         reject(*prefix, "--archive-range", first, before)
         cached = first / "blocks" / f"{15:020}.ssz"
         reject("--state-root", state_root, "--archive-light", before)
+        # Compare the historical view against the same slot as an independent
+        # checkpoint. The later replay supplies only the new finality evidence.
+        independent = root / "independent.ssz"
+        independent.write_bytes(fork_state)
+        with serve("--state-root", fork_root, independent) as port:
+            expected = state_resources("head")
+            assert expected["root"]["data"]["root"] == fork_root and not expected["root"]["finalized"]
+            expected = {key: {**value, "finalized": True} for key, value in expected.items()}
+            balances = post(balances_path, ["0", "1"], Accept=binary_type)
+            look = request("v1/beacon/states/head/proposer_lookahead", Accept=binary_type)[0]
         with serve(*prefix, *ranges, "--archive-light", before) as port:
+            with concurrent.futures.ThreadPoolExecutor(6) as clients:
+                samples = list(clients.map(state_resources, ["16", "finalized", fork_root] * 2))
+                assert all(sample == expected for sample in samples)
+            assert post(balances_path.replace("head", "16"), ["0", "1"], Accept=binary_type) == balances
+            raw, headers = request("v1/beacon/states/finalized/proposer_lookahead", Accept=binary_type)
+            assert raw == look and headers["Eth-Consensus-Version"] == "gloas"
+            assert data("beacon/states/head/root") == {"root": state_root}
+            assert data("beacon/states/head/finality_checkpoints") != expected["finality_checkpoints"]["data"]
+            request("v1/beacon/states/finalized/randao?epoch=4", 400)
+            for unavailable in ("15", "17", "justified", finalized, zero):
+                request(f"v1/beacon/states/{unavailable}/root", 404)
             update_checks("gloas", 38, 39, 1)
             if args.light and args.light_checkpoint:
                 light_checkpoint_checks(root, blocks)
@@ -2230,6 +2275,7 @@ if args.replay_fork:
             for route in (*latest_routes, updates_route + "?start_period=0&count=1"):
                 request(route, 404)
             request("v1/beacon/headers/16", 404)
+            assert state_resources("finalized") == expected
             assert request(envelope_path + "16", Accept=binary_type)[0] == original
             assert request(envelope_path + finalized)[0] == request(envelope_path + "finalized")[0]
             assert request(envelope_path + "finalized")[0]["finalized"] is True

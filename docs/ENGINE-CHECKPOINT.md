@@ -18,6 +18,10 @@ A match establishes that the Engine reported the expected canonical block and an
 
 ## Derive a mainnet execution target
 
+For a bounded [offline execution replay](MAINNET-ENGINE.md), use two
+trusted Fulu states and the matching execution witnesses. That check
+can run before a writable mainnet database is available.
+
 `beacon execution-target` reads a local mainnet Beacon state and one
 SSZ `LightClientFinalityUpdate` from Capella through Fulu. Pin the
 state root independently and use the fork of the update. This Bash

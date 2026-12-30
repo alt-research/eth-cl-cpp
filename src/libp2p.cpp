@@ -179,6 +179,8 @@ struct Session {
                            error.what() + " (accepted chunks " + std::to_string(replies) + ")";
             if (!started && dynamic_cast<const MuxDisconnect *>(&error))
                 throw RangeDisconnected(message);
+            if (!started && dynamic_cast<const rpc::multistream::Unsupported *>(&error))
+                throw rpc::multistream::Unsupported(message);
             throw Invalid(message);
         } catch (...) {
             // Never reconnect under a successful Status from another session.

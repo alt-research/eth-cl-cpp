@@ -5,6 +5,11 @@
 // multistream-select v1, for already established, bidirectional byte streams.
 // read_exact must leave coalesced request or response bytes in the stream.
 namespace cl::rpc::multistream {
+// All offers were explicitly refused before any request was sent. Invalid
+// greetings, malformed tokens and transport failures are separate errors.
+struct Unsupported : Invalid {
+    using Invalid::Invalid;
+};
 inline constexpr std::string_view version = "/multistream/1.0.0";
 inline constexpr usize token_limit = 1024, offer_limit = 32;
 inline void append_token(Buffer &out, std::string_view token) {
@@ -57,7 +62,7 @@ template <class Stream> Protocol select(const Stream &stream, std::span<const Pr
             return method;
         ensure(result == "na", "unexpected multistream response");
     }
-    throw Invalid("no mutual multistream protocol");
+    throw Unsupported("no mutual multistream protocol");
 }
 
 template <class Stream> Protocol negotiate(const Stream &stream, std::span<const Protocol> methods) {

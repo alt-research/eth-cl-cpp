@@ -97,6 +97,12 @@ struct RangeSyncOptions {
     // data source. Retry a failed forward RPC on the next peer, retaining
     // the original proof, target, selection and completed replay.
     bool retry_ranges = false;
+    // With retries enabled, negotiate each reserve only after the previous
+    // provider fails. Never advertise a partially replayed checkpoint.
+    bool defer_reserves = false;
+    // Rejected Status and staged range exchanges, including the last
+    // failure when no replacement remains. Slot and count are zero for Status.
+    std::function<void(usize, rpc::Protocol, u64, u64, std::string_view)> rejected_peer;
 };
 struct RangeSyncResult {
     BeaconState state;

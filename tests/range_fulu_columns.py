@@ -62,6 +62,7 @@ def check_arguments(binary):
     reject("--stream-socket", "primary", option, "2", reason=option)
     for flags in ([], [option, "2"], [option, "2", "--sync-peer", "other", "--range-peer", "third"]):
         reject(*forward, *flags, "--retry-ranges", reason="--retry-ranges")
+    reject(*forward, option, "2", "--defer-reserves", reason="--defer-reserves requires")
 
 
 def run(args, root):
@@ -84,7 +85,8 @@ def run(args, root):
 
     def sync(*, peer=None, extras=(), by_head=False, count=2, rejected=0, budget=None, error=None,
              indices=None, fallbacks=2, range_peer=None, column_slots=None, reserves=(),
-             selected=1, block_retries=0, split=False, native=()):
+             selected=1, block_retries=0, split=False, native=(), defer=False,
+             expected_statuses=None, failures=None):
         with TemporaryDirectory(dir=root) as folder:
             dest, out = Path(folder) / "archive", Path(folder) / "received.ssz"
             out.write_bytes(anchor)
@@ -104,6 +106,8 @@ def run(args, root):
                 argv += ["--retry-ranges"]
                 for path in reserves:
                     argv += ["--sync-peer", path]
+            if defer:
+                argv += ["--defer-reserves"]
             if split:
                 argv += ["--slots-per-request", "1"]
             if column_slots is not None:
@@ -119,6 +123,12 @@ def run(args, root):
             result = subprocess.run(argv, text=True, capture_output=True, timeout=120)
             problem = f"range requester exited {result.returncode} {result.stdout} {result.stderr}"
             require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, problem)
+            if failures is not None:
+                seen = [line.split(" reason ")[0] for line in result.stderr.splitlines()
+                        if line.startswith("rejected_peer ")]
+                expected = [f"rejected_peer {i} protocol {proto[1:-1].decode()} start {slot} count {n}"
+                            for i, proto, slot, n in failures]
+                require(seen == expected, problem)
             if error:
                 require(result.returncode == 1 and error in result.stderr, problem)
                 require(out.read_bytes() == anchor and "verified_columns" not in result.stdout
@@ -134,7 +144,7 @@ def run(args, root):
             if range_peer:
                 require("range_requests 2 range_fallbacks 1 rejected_range_responses 0" in lines, problem)
             if reserves or native:
-                statuses = 3 if native else len(reserves) + 1
+                statuses = expected_statuses or (3 if native else len(reserves) + 1)
                 intervals = (2 if split else 1) + block_retries
                 require(f"status_requests {statuses} selected_peer {selected}" in lines and
                         f"range_requests {intervals} range_fallbacks {block_retries} "
@@ -239,6 +249,31 @@ def run(args, root):
               replies=(None, None, None), count=3, selected=2, block_retries=1, split=True,
               fallbacks=1, rejected=1)
 
+        # On-demand reserves see only the starting checkpoint, including
+        # when a switch occurs inside the second private Chain::apply.
+        hello = (status, local_status)
+        def deferred(trace, extras, **kwargs):
+            steps = [(0, *hello, None), *trace]
+            with scripted_peers(peer, None, extras, steps) as (primary, others):
+                sync(peer=primary, reserves=others, column_slots=2, defer=True, **kwargs)
+
+        deferred([(0, *blocks, None), (0, *batch, None)], 2, selected=0,
+                 count=1, fallbacks=0, expected_statuses=1, failures=[])
+        deferred([(0, RANGE, interval(1, 1), None), (0, BY_RANGE, column_range(1, 1), None),
+                  (0, RANGE, interval(2, 1), None), (0, BY_RANGE, column_range(2, 1), b""),
+                  (1, *hello, pruned), (2, *hello, None), (2, BY_RANGE, column_range(2, 1), None)],
+                 3, selected=2, split=True, count=3, fallbacks=1, rejected=1, expected_statuses=3,
+                 failures=[(0, BY_RANGE, 2, 1), (1, status, 0, 0)])
+        deferred([(0, *blocks, b""), (1, *hello, None), (1, *blocks, None), (1, *batch, prefix),
+                  (2, *hello, None), (2, *batch, None)], 2, selected=2, count=2, block_retries=1,
+                 fallbacks=1, rejected=1, failures=[(0, RANGE, 1, 2), (1, BY_RANGE, 1, 2)])
+        deferred([(0, *blocks, None), (0, *batch, prefix), (1, *hello, b""), (2, *hello, None),
+                  (2, *batch, b"")], 2, error="incomplete column response",
+                 failures=[(0, BY_RANGE, 1, 2), (1, status, 0, 0), (2, BY_RANGE, 1, 2)])
+        # A clean but invalid KZG proof is fatal even with an undialed spare.
+        deferred([(0, *blocks, None), (0, *batch, prefix + context + frame(changed(columns[2][63], -1)))],
+                 1, error="invalid column subset KZG proof", failures=[])
+
         if args.native_libp2p:
             from libp2p_replay import service
 
@@ -263,8 +298,8 @@ def run(args, root):
                 partial = b"".join(context + frame(columns[1][i]) for i in second_set)
                 script.append((0, column_range(1, 2, second_set), partial))
                 sync(native=records, indices=indices, column_slots=2, count=3,
-                     fallbacks=1, rejected=1, selected=3, budget=base + width * 128)
-            hello = (status, local_status)
+                     fallbacks=1, rejected=1, selected=3, budget=base + width * 128, defer=True,
+                     failures=[(1, BY_RANGE, 1, 2)])
             for trace, expected in zip(traces, [
                     [hello, blocks, (BY_RANGE, column_range(1, 2, first_set))],
                     [hello, (BY_RANGE, column_range(1, 2, second_set))], [],

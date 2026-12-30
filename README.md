@@ -45,6 +45,12 @@ through slot 15,985,696. One batched column request covered the four
 slots. The output matched an independent checkpoint download. This
 range did not check execution or follow the unfinalized head.
 
+In a separate [stateless mainnet replay](docs/MAINNET-ENGINE.md), the
+C++ client authenticated the beacon history between slots 15,985,600
+and 15,985,728. Both eth-cpp execution backends verified the 125 linked
+payloads and 40,028 transactions from cached witnesses. This leaves
+the writable mainnet Engine and persistent execution state outstanding.
+
 ## Run
 
 Start with a trusted SSZ state and a network config from an independent source. The default preset and fork schedule are for mainnet. Use a matching Ethereum `config.yaml` on other networks. The loader reads fork epochs, versions and blob and gas limit schedules. A custom network file needs to declare each active fork. Inputs ending in `.ssz_snappy` use raw Snappy. Saved states are uncompressed SSZ.
@@ -104,12 +110,12 @@ Add [`--column-peer PATH`](docs/RANGE-CLI.md#additional-column-peers) to a socke
 
 ## Hegotá devnet 1 with eth-cpp
 
-The [paired test](docs/HEGOTA-1.md) starts at genesis, crosses the Heze and Bogotá fork at slot 640 and checks 17 execution restarts through slot 1,856. For the last 1,056 slots native libp2p supplied the signed blocks, payload envelopes and all 67,328 data column sidecars. The finalized targets came from the public Beacon API.
+The [paired test](docs/HEGOTA-1.md) starts at genesis, crosses the Heze and Bogotá fork at slot 640 and checks 18 execution restarts through slot 2,112. For the last 1,312 slots native libp2p supplied the signed blocks, payload envelopes and all 83,712 data column sidecars. The finalized targets came from the public Beacon API.
 
 ## Replay Orbit with eth-cpp
 
 The [native Orb run](docs/ORBIT.md#native-continuation-from-14784) used the
-public peer's custody assignments for paired replay from 14,784 through 14,912.
+public peer's custody assignments for paired replay from 14,784 through 14,976.
 Use [`--column-indices custody`](docs/RANGE-CLI.md#select-column-indices)
 to derive indices from a signed node record.
 

@@ -20,15 +20,21 @@ user and system time over all threads.
 
 | Workload | C++ binary | Reference | Wall s, C++ / reference | CPU s, C++ / reference | Peak MB, C++ / reference | C++ wall wins |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
+| [64 mainnet, 8 CPUs](results/mainnet-verified-rattle-8cpu-x86_64.jsonl) | `100ddc9ebdba` | Rattle v0.5.1 | 10.280 / 10.327 | 54.79 / 30.79 | 587.98 / 1,154.47 | 3/4 |
 | [64 mainnet, 8 CPUs](results/mainnet-read-rattle-8cpu-x86_64.jsonl) | `a518c7fd2b5a` | Rattle v0.5.1 | 11.916 / 13.043 | 63.62 / 42.03 | 588.29 / 1,155.31 | 6/6 |
 | [64 mainnet, 1 CPU](results/mainnet-read-rattle-1cpu-x86_64.jsonl) | `a518c7fd2b5a` | Rattle v0.5.1 | 63.118 / 41.649 | 62.73 / 41.62 | 588.38 / 1,093.55 | 0/2 |
 | [32 Orb, 8 CPUs](results/orb-read-rattle-8cpu-x86_64.jsonl) | `a518c7fd2b5a` | Rattle v0.5.1 | 0.553 / 1.438 | 1.35 / 1.79 | 35.67 / 50.83 | 8/8 |
 | [64 mainnet, 8 CPUs](results/mainnet-read-prysm-8cpu-x86_64.jsonl) | `a518c7fd2b5a` | Prysm adapter | 12.527 / 73.765 | 65.12 / 98.27 | 588.21 / 3,851.23 | 4/4 |
 | [64 mainnet, 8 CPUs](results/mainnet-read-teku-8cpu-x86_64.jsonl) | `a518c7fd2b5a` | Teku 26.12.1 | 12.124 / 132.113 | — | — | 4/4 |
 
-On eight CPUs the new checkpoint reader delivered 5.37 versus 4.91 mainnet
+With `100ddc9ebdba`, the median wall times differed by less than 0.5%.
+C++ used less peak memory and more CPU time in all four pairs. The timing
+covers signed consensus replay only. The [execution witness checks](MAINNET-ENGINE.md)
+used a separate interval and ran outside the benchmark.
+
+On eight CPUs the `a518c7fd2b5a` reader delivered 5.37 versus 4.91 mainnet
 blocks/s and 57.84 versus 22.25 Orb blocks/s against Rattle. Rattle used
-less mainnet CPU time in all six pairs. The new C++ build used 51.4% more
+less mainnet CPU time in all six pairs. That C++ build used 51.4% more
 CPU time and 49.1% less peak memory. On one CPU, Rattle won both pairs,
 finishing in 41.65 s against 63.12 s. Cold public-key checks remain a major
 cost. Each new key goes through individual blst validation. Orb uses a

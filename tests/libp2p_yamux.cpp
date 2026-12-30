@@ -275,6 +275,45 @@ void subscription() {
     s.check(expected);
 }
 
+void subscription_half_close() {
+    // FIN can share the final protocol answer or arrive in its own
+    // WindowUpdate or empty DATA. The reverse stream still carries gossip.
+    for (unsigned mode = 0; mode < 3; ++mode) {
+        Script s;
+        Buffer expected, received;
+        Yamux mux(s.io(), [&] {
+            return [&](View bytes, bool eof) -> InboundReply {
+                received.insert(received.end(), bytes.begin(), bytes.end());
+                return {{}, eof, false, {}, true};
+            };
+        }, true);
+        mux.open();
+        frame(expected, update, syn, 1);
+        payload(s.input, mode ? ack : ack | fin, 1, Bytes<1>{7});
+        Bytes<1> answer;
+        mux.read_exact(answer);
+        ensure(answer[0] == 7, "lost yamux negotiation bytes");
+        if (mode) {
+            frame(s.input, mode == 1 ? update : 0, fin, 1);
+            mux.pump_inbound();
+        }
+        ensure(!mux.read(answer), "expected yamux half-close");
+        // Credit for our writes can still arrive after the peer's FIN.
+        frame(s.input, update, 0, 1, 1024);
+        mux.pump_inbound();
+        payload(s.input, syn, 2, Bytes<1>{8});
+        frame(expected, update, ack, 2);
+        mux.pump_inbound();
+        mux.write(Bytes<1>{9});
+        payload(expected, 0, 1, Bytes<1>{9});
+        payload(s.input, fin, 2, Bytes<1>{10});
+        frame(expected, update, fin, 2);
+        mux.pump_inbound();
+        ensure(received == Buffer{8, 10}, "yamux half-close interrupted reverse stream");
+        s.check(expected);
+    }
+}
+
 void subscription_limits() {
     auto receive = [] {
         return [](View, bool eof) -> InboundReply { return {{}, eof, false, {}, true}; };
@@ -308,7 +347,7 @@ void subscription_limits() {
         }
         rejects([&] { receiver.pump_inbound(); }, "unexpected inbound streaming");
     }
-    for (unsigned fault = 0; fault < 6; ++fault) {
+    for (unsigned fault = 0; fault < 7; ++fault) {
         Script p;
         Yamux receiver(p.io(), receive, true);
         receiver.open();
@@ -319,18 +358,25 @@ void subscription_limits() {
         receiver.open();
         frame(p.input, update, rst, 1); // harmless late control for status
         receiver.pump_inbound();
-        payload(p.input, fault == 4 ? ack | fin : ack, 3, pattern(fault == 3 ? 2 : 1));
+        payload(p.input, fault == 4 || fault == 6 ? ack | fin : ack, 3, pattern(fault == 3 ? 2 : 1));
         receiver.read_exact(byte);
-        if (fault == 0)
+        if (fault == 0 || fault == 4)
             payload(p.input, 0, 3, byte);
-        if (fault == 1 || fault == 2)
-            frame(p.input, update, fault == 1 ? fin : rst, 3);
+        if (fault == 1) {
+            frame(p.input, update, fin, 3);
+            receiver.pump_inbound();
+            frame(p.input, update, fin, 3); // duplicate half-close
+        }
+        if (fault == 2 || fault == 6)
+            frame(p.input, update, rst, 3);
         if (fault == 5) {
             payload(p.input, syn, 2, byte);
             receiver.pump_inbound();
             frame(p.input, update, rst, 2);
         }
-        rejects([&] { receiver.pump_inbound(); }, fault == 2 || fault == 5 ? "reset" : "subscription");
+        const auto error = fault == 1 ? "after FIN" :
+                           fault == 2 || fault == 5 || fault == 6 ? "reset" : "subscription";
+        rejects([&] { receiver.pump_inbound(); }, error);
         rejects([&] { receiver.open(); }, "failed yamux session");
     }
 }
@@ -550,6 +596,7 @@ int main() {
         incoming();
         incoming_limits();
         subscription();
+        subscription_half_close();
         subscription_limits();
         large_reply();
         bulk_reply();

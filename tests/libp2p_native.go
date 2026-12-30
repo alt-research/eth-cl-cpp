@@ -559,14 +559,14 @@ func (r *requests) meshHandler(fork []byte, files []string, fault string) networ
 }
 
 func main() {
-	const usage = "libp2p-native ARCHIVE_SOCKET FORK_ID_HEX [--request-hashes] [--mplex | --both] [--ipv6] [--custody-groups COUNT] [--reciprocal [--announce-topics]] [--reset-range | --goodbye-range | --partial-range] [--mesh FILE ... [--router | --mesh-fault topic|from|prune|premature]]"
+	const usage = "libp2p-native ARCHIVE_SOCKET FORK_ID_HEX [--request-hashes] [--mplex | --both] [--ipv6] [--custody-groups COUNT] [--reciprocal [--announce-topics]] [--no-finality] [--reset-range | --goodbye-range | --partial-range] [--mesh FILE ... [--router | --mesh-fault topic|from|prune|premature]]"
 	if len(os.Args) < 3 {
 		log.Fatal(usage)
 	}
 	flags := map[string]bool{"--request-hashes": false, "--mplex": false, "--both": false,
 		"--reset-range": false, "--goodbye-range": false, "--partial-range": false, "--announce-topics": false,
 		"--ipv6": false, "--reciprocal": false, "--mesh": false, "--mesh-fault": false, "--router": false,
-		"--custody-groups": false}
+		"--custody-groups": false, "--no-finality": false}
 	values := make(map[string]string)
 	var blocks []string
 	for args := os.Args[3:]; len(args) > 0; args = args[1:] {
@@ -673,6 +673,9 @@ func main() {
 		"execution_payload_envelopes_by_range/1", "execution_payload_envelopes_by_root/1",
 		"light_client_bootstrap/1", "light_client_updates_by_range/1",
 		"light_client_finality_update/1", "light_client_optimistic_update/1"} {
+		if flags["--no-finality"] && name == "light_client_finality_update/1" {
+			continue
+		}
 		method := protocol.ID(req + name + codec)
 		server.SetStreamHandler(method, func(stream network.Stream) {
 			if (interrupt || flags["--reset-range"]) && method == req+"beacon_blocks_by_range/2"+codec {

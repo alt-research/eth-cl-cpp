@@ -56,7 +56,8 @@ def inspect_proof(peer, blocks):
     return raw, participants
 
 
-def native_split(binary, peer, common, start, out, expected, verified, fault=None, mux="--both"):
+def native_split(binary, peer, common, start, out, expected, verified, fault=None, mux="--both",
+                 fixed_proof=False):
     # Two independent go-libp2p hosts use different keys.
     # Their backing archive is the same signed test chain. Each also opens
     # reciprocal streams before answering the requester's Status.
@@ -69,12 +70,21 @@ def native_split(binary, peer, common, start, out, expected, verified, fault=Non
         _, proof_id, proof_enr, _ = first.split()
         _, data_id, data_enr, _ = second.split()
         require(proof_id != data_id, "expected different proof and data identities")
-        mode = "--peer-finality" if fault else "--split-finality"
+        mode = "--peer-finality" if fault and not fixed_proof else "--split-finality"
         args = [*common, mode, "--peer-enr", proof_enr, "--peer-enr", data_enr,
                 "--allow-loopback", "--out", out, start]
         checked = subprocess.run(args, text=True, capture_output=True, timeout=90)
         lines = checked.stdout.splitlines()
-        if fault == "--partial-range":
+        if fixed_proof:
+            require(checked.returncode == 1 and not checked.stdout and not out.exists() and
+                    "no mutual multistream protocol" in checked.stderr, checked)
+        elif fault == "--no-finality":
+            require(checked.returncode == 0 and verified in lines and
+                    "status_requests 2 selected_peer 1" in lines and
+                    f"libp2p_peer {data_id}" in lines and "libp2p_finality_peer" not in checked.stdout and
+                    "exchanges 6 peak_buffered_bytes " in checked.stdout and out.read_bytes() == expected,
+                    checked)
+        elif fault == "--partial-range":
             require(checked.returncode == 1 and not checked.stdout and not out.exists() and
                     "peer Goodbye (reason 0)" in checked.stderr and
                     "accepted chunks 0" in checked.stderr, checked)
@@ -86,11 +96,14 @@ def native_split(binary, peer, common, start, out, expected, verified, fault=Non
                     "status_requests 2 selected_peer 1" in lines and out.read_bytes() == expected, checked)
     proof_methods = ["status/2", "light_client_finality_update/1"]
     data_methods = ["status/2", "beacon_blocks_by_range/2", "execution_payload_envelopes_by_root/1"]
-    if fault:
-        proof_methods.append("beacon_blocks_by_range/2")
-    if fault == "--partial-range":
-        data_methods = []
+    if fault == "--no-finality":
+        proof_methods = ["status/2"]
+        data_methods.insert(1, "light_client_finality_update/1")
     elif fault:
+        proof_methods.append("beacon_blocks_by_range/2")
+    if fixed_proof or fault == "--partial-range":
+        data_methods = []
+    elif fault and fault != "--no-finality":
         require("exchanges 6 peak_buffered_bytes " in checked.stdout, checked)
     for trace, methods in ((proof_log, proof_methods), (data_log, data_methods)):
         require(trace.result() == [f"{i} /eth2/beacon_chain/req/{m}/ssz_snappy 1\n"
@@ -135,9 +148,11 @@ def exercise(build, data, tmp, native=None):
                       "--current-slot", "39", "--state-root", trusted[15]]
             native_split(native, peer, common, states[15], tmp / "native.ssz", expected, verified)
             for mux in ("--both", "--mplex"):
-                for fault in ("--reset-range", "--goodbye-range", "--partial-range"):
+                for fault in ("--reset-range", "--goodbye-range", "--partial-range", "--no-finality"):
                     native_split(native, peer, common, states[15], tmp / f"{fault}{mux}.ssz",
                                  expected, verified, fault, mux)
+                native_split(native, peer, common, states[15], tmp / f"fixed{mux}.ssz",
+                             expected, verified, "--no-finality", mux, fixed_proof=True)
         advertised = GLOAS + TARGET + u64(2) + bytes.fromhex(TIP[2:]) + u64(39) + u64(1)
         proof_step = (0, FINAL, b"", None)
         advance = (0, RANGE, interval(16, 1), None)

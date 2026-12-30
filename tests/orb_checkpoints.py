@@ -21,10 +21,10 @@ PAIRED_ENDS = (*range(12160, 13441, 64), 13472, 13536, 13600, 13696, 13792, 1382
 HASH = re.compile(r"0x[0-9a-f]{64}")
 # Native target slot, signed blocks, blob-bearing envelopes and cell proofs.
 NATIVE = ((14816, 27, 24, 12736), (14822, 6, 7, 3200), (14848, 26, 27, 12032),
-          (14880, 25, 25, 13312), (14912, 29, 30, 14720))
+          (14880, 25, 25, 13312), (14912, 29, 30, 14720), (14976, 55, 51, 26048))
 SKIPPED_BIDS = {9386, 9696, 10247, 10338, 10467, 10728, 11034, 11089, 11113, 11371,
                 11390, 11592, 11639, 11809, 13187, 13373, 13555, 13962, 14130, 14342,
-                14541, 14641}
+                14541, 14641, 14974}
 
 
 def paired_checkpoints(path):
@@ -64,6 +64,8 @@ def paired_checkpoints(path):
 def native_checkpoint(previous, end, blocks, requests, proofs):
     data = json.loads(CHECKPOINTS.with_name(f"orb-{end}-native.json").read_text())
     result = data["result"]
+    children = blocks - sum(previous["slot"] < n < end for n in SKIPPED_BIDS)
+    envelopes = children + (previous["slot"] not in SKIPPED_BIDS)
     require(data["network"] == "orb-devnet-1" and data["execution_checked"] is True and
             data["public_header_match"] is True and data["public_execution_match"] is True and
             data["block_and_envelope_source"] == "native libp2p" and
@@ -75,7 +77,7 @@ def native_checkpoint(previous, end, blocks, requests, proofs):
     require(len(indices) == 64 and all(type(i) is int and 0 <= i < 128 for i in indices) and
             indices == sorted(set(indices)) and indices[0] < 64 <= indices[-1] and
             result["verified_columns"] == [str(requests * 64), "column_requests", str(requests)] and
-            result["blocks"] == [str(blocks), "envelopes", str(blocks + 1), "engine", "enabled"],
+            result["blocks"] == [str(blocks), "envelopes", str(envelopes), "engine", "enabled"],
             f"wrong native counts or column selection at {end}")
     peer, = result["libp2p_peer"]
     if end >= 14822:
@@ -85,19 +87,21 @@ def native_checkpoint(previous, end, blocks, requests, proofs):
                 "custody selection differs from the explicit native selection")
     if end >= 14848:
         require(result["custody_providers"] == ["1"], "wrong native custody provider count")
-    # The requests left safe and finalized unset. The restarted Engine must
-    # still expose the anchor's labels, not the zero hashes in the request.
+    # Through 14,912 a zero fork-choice label preserved the existing label.
+    # At 14,976 finality advances to the previous range's execution head.
     labels = data["labels_after_restart"]
     height, root = labels["latest"]
     zero = "0x" + "00" * 32
-    require(type(height) is int and height == previous["latest"] + blocks and
-            result["execution_head"] == [root, "safe", zero, "finalized", zero] and
-            labels["safe"] == labels["finalized"] == previous["labels"]["finalized"],
+    requested = previous["execution_hash"] if end == 14976 else zero
+    final = previous["labels"]["latest" if end == 14976 else "finalized"]
+    require(type(height) is int and height == previous["latest"] + envelopes - 1 and
+            result["execution_head"] == [root, "safe", requested, "finalized", requested] and
+            labels["safe"] == labels["finalized"] == final,
             f"wrong native execution labels at {end}")
     state, = result["state_root"]
     block, = result["block_root"]
     return dict(slot=end, state=state, block=block, sha256=data["output_sha256"],
-                blocks=blocks, envelopes=blocks, latest=height, execution_hash=root, labels=labels,
+                blocks=blocks, envelopes=children, latest=height, execution_hash=root, labels=labels,
                 peer=peer, indices=indices, column_lists=requests, proofs=proofs)
 
 
@@ -165,13 +169,15 @@ def native_inventory(folder, blocks, a, b):
             f'wrong native blocks after {a["slot"]}')
     roots[a["slot"]] = head
     envelopes = folder / "envelopes"
-    require(set(envelopes.iterdir()) == {envelopes / f"{slot}.ssz" for slot in roots},
+    chosen = sorted(n for n in roots if n == b["slot"] or n not in SKIPPED_BIDS)
+    require(len(chosen) == b["envelopes"] + (a["slot"] not in SKIPPED_BIDS) and
+            set(envelopes.iterdir()) == {envelopes / f"{slot}.ssz" for slot in chosen},
             f'wrong native envelope inventory at {b["slot"]}')
     # Native sync imported the anchor bid too. Its signed envelope is not
     # consumed by offline blocks, but its execution hash links to the child.
     parent = a["execution_hash"]
     columns, proofs = set(), 0
-    for height, slot in enumerate(sorted(roots), a["latest"] + 1):
+    for height, slot in enumerate(chosen, a["latest"] + 1):
         raw = (envelopes / f"{slot}.ssz").read_bytes()
         msg, = unpack_from("<I", raw)
         payload = msg + unpack_from("<I", raw, msg)[0]

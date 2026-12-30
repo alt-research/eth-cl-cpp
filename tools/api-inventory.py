@@ -203,7 +203,8 @@ def dispatch(text):
                 add(constants[name] + "{id}", method)
         elif name == "validator_envelope_route" and "return validator_envelope(" in body:
             add(constants[name] + "{slot}/{beacon_block_root}")
-        elif name == "states_route" and 'matches(split(path, "/"), true)' in body:
+        elif (name == "states_route" and 'const auto id = split(path, "/");' in body
+              and "!matches(id, true)" in body):
             base = constants[name] + "{state}/"
             for literal, segment, response in conditions(body, 12):
                 if literal and "/" not in segment:

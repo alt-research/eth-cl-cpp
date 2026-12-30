@@ -191,7 +191,10 @@ void Mplex::next_frame(bool inbound_only) const {
             ensure(id == stream_, "wrong mplex stream");
             if (tag == receiver_reset)
                 throw MuxDisconnect("mplex stream reset");
-            ensure(!inbound_only, "unexpected data or close on mplex subscription");
+            // GossipSub publications arrive on the peer's separate stream.
+            // Closing its unused write half leaves our writer available.
+            ensure(!inbound_only || (tag == receiver_close && !received_close_),
+                   "unexpected data or duplicate close on mplex subscription");
             if (tag == receiver_close) {
                 received_close_ = true;
                 return;
@@ -209,7 +212,7 @@ void Mplex::next_frame(bool inbound_only) const {
 }
 
 void Mplex::pump_inbound() const try {
-    ensure(opened_ && !failed_ && !sent_close_ && !received_close_ && !remaining_,
+    ensure(opened_ && !failed_ && !sent_close_ && !remaining_,
            "inactive or undrained mplex subscription");
     next_frame(true);
 } catch (...) {

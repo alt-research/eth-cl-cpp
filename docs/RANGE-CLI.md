@@ -75,6 +75,12 @@ signature against the trusted state. It rechecks the peer's advertised head
 and finality against the resulting target. An invalid proof ends the run.
 Status alone cannot select a target.
 
+A Status-compatible peer may explicitly decline the optional finality
+protocol with a multistream \`na\`. Only when this happens before sending
+the request does \`--peer-finality\` try the next candidate with a fresh
+Status. A malformed negotiation, reset, empty update or invalid proof
+is fatal. With \`--split-finality\`, the dedicated proof peer stays fixed.
+
 By default, for forward sync with `--peer-finality` or `--finality-source`, the first
 block peer may send a reset, GOAWAY or Goodbye before the first block
 response byte, or return an empty first
@@ -283,6 +289,17 @@ selected indices** even if the initial group split them among several
 peers. This extra negotiation can increase startup latency. If no reserve
 qualifies, the original peers can still complete the run.
 
+Add `--defer-reserves` to wait until a transfer fails before opening a
+connection to a spare. A successful run with one full custodian then
+requires just one Status, even with eight candidates. This avoids leaving
+standby connections idle during replay. Recovery incurs the cost of
+negotiating a fresh connection. The replacement must still meet the
+original history floor, the same custody selection and every finality
+check. The client advertises the initial checkpoint even when a column
+request fails during a block transition. It checks the new Status against
+the locally available history and rejects a previously checkable epoch
+that has since fallen outside the retained history.
+
 On a failed block stream or an incomplete column window, the client
 discards the entire affected response, including any rows from other
 custodians in that window. It retries the same request interval and fixed
@@ -295,6 +312,11 @@ Proof, replay, KZG, storage and Engine failures remain fatal.
 `selected_peer` and `libp2p_peer` identify the last selected data source.
 `custody_providers` counts the current assignment. `range_fallbacks` and
 `column_fallbacks` count switches on block and column requests respectively.
+In either retry mode, stderr reports each rejected exchange with a
+zero-based `rejected_peer` index, protocol ID, requested start and count
+and a reason. Status uses zero for both range fields. A failure fetching
+partial rows identifies the custodian that served those rows. A rejected
+attempt cannot contribute any row to the replacement response.
 
 ### Select column indices
 

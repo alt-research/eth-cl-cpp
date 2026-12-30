@@ -180,7 +180,7 @@ void Yamux::pump_inbound() const {
 void Yamux::pump(Wait mode) const try {
     const bool inbound_only = mode == Wait::Inbound;
     if (inbound_only)
-        ensure(stream_ && !failed_ && !sent_fin_ && !received_fin_ && pending_.empty(),
+        ensure(stream_ && !failed_ && !sent_fin_ && pending_.empty(),
                "inactive or undrained yamux subscription");
     // Bound the number of control frames processed without making progress
     // on the caller's operation. The IO deadline also covers partial headers.
@@ -216,8 +216,11 @@ void Yamux::pump(Wait mode) const try {
             ensure(type == window || !value, "invalid yamux reset payload");
             throw MuxDisconnect("yamux stream reset (value " + std::to_string(value) + ")");
         }
-        ensure(!inbound_only || (type == window && !(flags & fin)),
-               "unexpected data or close on yamux subscription");
+        // GossipSub uses a separate stream in each direction. After
+        // negotiation the peer may finish its unused write half, either
+        // on a WindowUpdate or on an empty DATA frame. We still send GRAFT.
+        ensure(!inbound_only || type == window || (!value && (flags & fin)),
+               "unexpected data on yamux subscription");
         if (flags & ack) {
             ensure(!acknowledged_, "duplicate yamux ACK");
             acknowledged_ = true;

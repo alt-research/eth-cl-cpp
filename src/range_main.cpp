@@ -206,6 +206,7 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
                            (forward Req/Resp with --require-columns)
   --retry-ranges           preflight spare Status peers for Fulu block and
                            column ranges (requires --column-range-slots)
+  --defer-reserves         dial each spare on failure only (with --retry-ranges)
   --column-source URL      retrieve SSZ columns from one Beacon API by block root
                            (remote requester with --require-columns, no --column-peer)
   --recover-columns        repair a partial HTTP set with verified spare columns
@@ -322,6 +323,8 @@ int main(int argc, char *argv[]) {
                 setup = value();
             else if (flag == "--retry-ranges")
                 opts.retry_ranges = true;
+            else if (flag == "--defer-reserves")
+                opts.defer_reserves = true;
             else if (flag == "--column-range-slots") {
                 opts.column_range_slots = number(value());
                 ensure(opts.column_range_slots && opts.column_range_slots <= 128,
@@ -383,6 +386,7 @@ int main(int argc, char *argv[]) {
         targets.validate();
         ensure(!targets.enabled() || (!listener && endpoint.empty()), "conflicting stream modes");
         const bool remote = targets.enabled() || !endpoint.empty();
+        ensure(!opts.defer_reserves || opts.retry_ranges, "--defer-reserves requires --retry-ranges");
         ensure(!opts.retry_ranges || (opts.column_range_slots && range_peers.empty() &&
                                        (targets.enabled() || !sync_peers.empty())),
                "--retry-ranges requires --column-range-slots and alternative Status peers without "
@@ -632,6 +636,13 @@ int main(int argc, char *argv[]) {
             opts.envelope_peers.emplace_back(fallback(path, rpc::Protocol::PayloadsByRoot));
         RangeTarget target = prove ? RangeTarget{} : RangeTarget{*slot, *head, *state_root};
         opts.check_status = true;
+        if (opts.retry_ranges)
+            opts.rejected_peer = [](usize index, rpc::Protocol method, u64 first, u64 count,
+                                    std::string_view why) {
+                std::cerr << "rejected_peer " << index << " protocol " << rpc::id(method)
+                          << " start " << first << " count " << count << " reason "
+                          << why.substr(0, 512) << "\n";
+            };
         if (!engine.engine.empty())
             opts.execute =
                 engine_client(engine, false, engine.update_forkchoice ? &opts.notify : nullptr);

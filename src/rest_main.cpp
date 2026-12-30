@@ -29,6 +29,7 @@
 #include <cstdlib>
 #include <iostream>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <set>
 #include <thread>
@@ -654,6 +655,9 @@ struct Snapshot {
         Buffer bytes;
     };
     std::optional<ArchivedState> finalized_state;
+    mutable std::once_flag finalized_once;
+    mutable std::unique_ptr<const Snapshot> finalized_view;
+    bool historical = false;
     std::optional<ArchiveResponder> archive;
     std::optional<ForkChoiceDebug> debug;
     std::map<u64, ArchivedData> archive_data;
@@ -721,12 +725,7 @@ struct Snapshot {
     Root attester_anchor, proposer_anchor, proposer_v2_anchor;
     Json proposers;
     std::optional<Json> next_proposers;
-    Snapshot(const Spec &s, const NetworkIdentity &identity, Buffer bytes, const Root &expected,
-             std::optional<Buffer> signed_block, const std::optional<ArchiveInput> &history,
-             std::optional<EngineReceipt> receipt = {}, const StaticInputs &inputs = {})
-        : spec(s), spec_json(render_spec(s, identity)), state_bytes(std::move(bytes)),
-          execution(receipt) {
-        auto state = load_state(spec, state_bytes);
+    void identify(const BeaconState &state, const Root &expected) {
         state_root = hash_tree_root(spec, state);
         ensure(state_root == expected, "trusted state root mismatch");
         slot = state.slot;
@@ -748,6 +747,23 @@ struct Snapshot {
         finality = {{"previous_justified", checkpoint(state.previous_justified_checkpoint)},
                     {"current_justified", checkpoint(justified)},
                     {"finalized", checkpoint(finalized)}};
+    }
+    // Only a state resource can select this view. Its parent owns the SSZ
+    // and supplies the finality evidence, independent of the older state's
+    // own checkpoints. Do not inherit head duties, pool or execution receipts.
+    Snapshot(const Spec &s, const ArchivedState &post) : historical(true), spec(s) {
+        auto state = load_state(spec, post.bytes);
+        identify(state, post.root);
+        index_duties(state, false);
+        retain_state(state);
+    }
+    Snapshot(const Spec &s, const NetworkIdentity &identity, Buffer bytes, const Root &expected,
+             std::optional<Buffer> signed_block, const std::optional<ArchiveInput> &history,
+             std::optional<EngineReceipt> receipt = {}, const StaticInputs &inputs = {})
+        : spec(s), spec_json(render_spec(s, identity)), state_bytes(std::move(bytes)),
+          execution(receipt) {
+        auto state = load_state(spec, state_bytes);
+        identify(state, expected);
 
         // A state alone contains the unsigned header. Never invent the signature.
         index_duties(state, !inputs.attestations.empty());
@@ -807,6 +823,9 @@ struct Snapshot {
                 }
             }
         }
+        retain_state(state);
+    }
+    void retain_state(BeaconState &state) {
         validators = std::move(state.validators);
         balances = std::move(state.balances);
         if (spec.has(Fork::Electra)) {
@@ -1863,16 +1882,31 @@ struct Snapshot {
             return parse_root(id) == (state ? state_root : block_root);
         return decimal(id) == n;
     }
+    bool retained_state(string_view id) const {
+        if (!finalized_state || id == "head")
+            return false;
+        const auto &post = *finalized_state;
+        if (id == "genesis")
+            return post.slot == 0;
+        if (id == "finalized" || id == "justified") {
+            // A block before a missed boundary slot is not the state at
+            // that boundary, even if the checkpoint names the same block.
+            const auto &c = id == "finalized" ? finalized : justified;
+            return c.root == finalized.root && post.slot == multiply(c.epoch, spec.slots_per_epoch);
+        }
+        return id.starts_with("0x") ? parse_root(id) == post.root : decimal(id) == post.slot;
+    }
+    bool state_finalized() const { return historical || at_checkpoint(finalized, true); }
     Response view(const Json &data, bool state) const {
         return Response::json({{"data", data},
                                {"execution_optimistic", optimistic},
-                               {"finalized", at_checkpoint(finalized, state)}});
+                               {"finalized", state ? state_finalized() : at_checkpoint(finalized, false)}});
     }
     string start_list(bool versioned = false) const {
         string prefix = R"({"execution_optimistic":)";
         prefix += optimistic ? "true" : "false";
         prefix += R"(,"finalized":)";
-        prefix += at_checkpoint(finalized, true) ? "true" : "false";
+        prefix += state_finalized() ? "true" : "false";
         if (versioned)
             prefix += R"(,"version":")" + string(names[usize(spec.fork)]) + '"';
         prefix += R"(,"data":[)";
@@ -2192,7 +2226,7 @@ struct Snapshot {
         out += R"(,"execution_optimistic":)";
         out += optimistic ? "true" : "false";
         out += R"(,"finalized":)";
-        out += at_checkpoint(finalized, true) ? "true}" : "false}";
+        out += state_finalized() ? "true}" : "false}";
         return result;
     }
     Response collection(const Request &req, std::optional<string_view> body, ValidatorQuery kind) const {
@@ -2887,19 +2921,12 @@ struct Snapshot {
             path.remove_prefix(string_view("/eth/v2/debug/beacon/states/").size());
             if (matches(path, true))
                 return binary(req, state_bytes);
-            if (finalized_state) {
+            if (retained_state(path)) {
                 const auto &post = *finalized_state;
-                // The finalized epoch can start with missed slots. An older
-                // post-block state must not answer for that epoch boundary.
-                if ((path.starts_with("0x") && parse_root(path) == post.root) ||
-                    path == std::to_string(post.slot) ||
-                    (path == "finalized" &&
-                     post.slot == multiply(finalized.epoch, spec.slots_per_epoch))) {
-                    auto response = binary(req, post.bytes);
-                    if (response.ssz)
-                        response.version = names[usize(post.fork)];
-                    return response;
-                }
+                auto response = binary(req, post.bytes);
+                if (response.ssz)
+                    response.version = names[usize(post.fork)];
+                return response;
             }
             return Response::error(404, "State unavailable");
         }
@@ -2955,8 +2982,17 @@ struct Snapshot {
         }
         if (path.starts_with(states_route)) {
             path.remove_prefix(states_route.size());
-            if (!matches(split(path, "/"), true))
-                return Response::error(404, "State unavailable");
+            const auto id = split(path, "/");
+            if (!historical && !matches(id, true)) {
+                if (!retained_state(id))
+                    return Response::error(404, "State unavailable");
+                // Resolve the ID once against the terminal checkpoint. Keep the
+                // derived indexes alive through the last streamed response byte.
+                std::call_once(finalized_once, [this] {
+                    finalized_view = std::make_unique<const Snapshot>(spec, *finalized_state);
+                });
+                return finalized_view->get(req, body, el_offline);
+            }
             if (path == "ptc")
                 return ptc(req);
             if (path == "builders")

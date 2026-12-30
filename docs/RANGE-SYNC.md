@@ -8,6 +8,9 @@ pass `RangeTarget{}`, set an independent clock and select either
 Use `finality_reader` to verify a Beacon API proof. The result then contains
 the verified header, signature slot and participation count. A stale proof,
 wrong clock, conflicting Status or incomplete stream cannot publish a target.
+In `peer_finality` mode a clean multistream refusal of the optional proof
+method can move selection to another Status candidate before sending any
+request for the proof. A fixed `split_finality` provider cannot be replaced.
 
 ## Connect a request stream
 
@@ -49,6 +52,9 @@ inclusion branch and KZG proofs against each replayed block. It cannot
 publish a prefix if a later block or sidecar fails.
 
 Set `RangeSyncOptions::retry_ranges` to preflight [replacement peers](RANGE-CLI.md#retry-a-fulu-range-on-another-peer).
+With `defer_reserves` the client negotiates a replacement only on failure.
+The optional `rejected_peer` callback reports each failed Status or staged
+range exchange before advancing to another candidate.
 The client stages the full block response and retries a failed exchange
 before updating the parent cursor. For a failed column window it releases
 all rows before allocating the replacement window. Each reserve gets one

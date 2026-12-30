@@ -383,7 +383,7 @@ def paired(args, tmp):
             rows.append(dict(end=previous["slot"], block=previous["block"], blocks=previous["blocks"],
                              envelopes=previous["envelopes"] + 1, cell_proofs=previous["proofs"],
                              verified_columns=64 * previous["column_lists"]))
-        require(len(rows) == {14880: 43, 14912: 44}[args.paired_through] and
+        require(len(rows) == {14880: 43, 14912: 44, 14976: 45}[args.paired_through] and
                 cut["end"] == 14784 and rows[-1]["end"] == args.paired_through,
                 "wrong native Orb ranges")
         changes = ["--column-indices-from", "14784", ",".join(map(str, previous["indices"]))]
@@ -469,7 +469,7 @@ if __name__ == "__main__":
     parser.add_argument("--paired-archive", type=Path, action="append")
     parser.add_argument("--paired-states", type=Path)
     parser.add_argument("--paired-retained", type=Path)
-    parser.add_argument("--paired-through", type=int, choices=(12352, 14880, 14912), default=12352)
+    parser.add_argument("--paired-through", type=int, choices=(12352, 14880, 14912, 14976), default=12352)
     parser.add_argument("--config", type=Path)
     args = parser.parse_args()
     if not any((args.devnet, args.orb, args.vectors, args.paired_archive)):

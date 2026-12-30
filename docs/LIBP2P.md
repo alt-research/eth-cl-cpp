@@ -28,6 +28,19 @@ Choose a new output path. The peer cannot supply the trust anchors. The requeste
 
 ### Choosing a negotiation clock
 
+When `--retry-ranges` is enabled, add `--defer-reserves` to keep unused
+peers disconnected until needed. Each candidate is dialed at most once.
+See [range recovery](RANGE-CLI.md#retry-a-fulu-range-on-another-peer) for
+the custody requirements and failure diagnostics.
+
+One public mainnet candidate negotiated Status but explicitly declined
+the light finality method at a checkpoint of 15,985,792. That attempt
+published nothing. A regression now runs Go peers on Yamux and Mplex
+with the first peer omitting this method. In `--peer-finality` mode,
+the next peer must pass Status and supply the signed update before
+replay. In `--split-finality` mode, the first peer's refusal remains
+fatal. The replacement path has been checked on loopback.
+
 With `--wall-clock`, `range-sync` computes the slot from the checkpoint's genesis time, the configured slot duration in milliseconds and the local Unix time. It checks the clock again on receipt of Status. A peer can advance while the connection opens. The requester rejects a clock earlier than the target, a clock that goes backwards during negotiation, a change in fork or fork digest, or a peer head beyond the observed slot.
 
 The clock determines the negotiation fork and request limits. Each historical response still needs its own fork context. The peer must advertise compatible finality and either the requested tip or a later head. In Status v2 the block provider's earliest available slot must also be at or before the target. A proof-only peer may have pruned the blocks. A later head never replaces either trusted target root.
@@ -66,6 +79,11 @@ Ethereum requests require a write half-close. Unsupported offers receive `na` du
 
 A malformed Goodbye resets its stream. A valid Goodbye ends the session on both multiplexers, even if the other side closes before receiving the reply. Yamux GOAWAY also reports its reason code. With `--peer-finality` or `--finality-source`, these explicit disconnects allow the same first-range handoff as a reset. The requester never redials the departing peer. Once a single response byte arrives, any disconnect is fatal. The requester has no listening socket, peer-facing block or column server, QUIC transport, persistent identity or automatic peer maintenance.
 
+[Lighthouse](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/beacon_node/lighthouse_network/src/rpc/methods.rs#L257-L277)
+and [Prysm](https://github.com/OffchainLabs/prysm/blob/24cc458b58fcd0a5c054d9f7f0313974d06ec1f4/beacon-chain/p2p/types/rpc_goodbye_codes.go#L11-L36)
+use reason 129 for too many connected peers and 3 for a generic fault.
+These codes alone cannot identify a faulty request or the remote client.
+
 During range sync the requester accepts only subscription changes on the
 GossipSub stream, with at most 64 KiB, 64 frames and 500 active topics.
 On success, `libp2p_remote_topics N frames M` reports changes received
@@ -79,6 +97,15 @@ and a subsequent unsubscribe, leaving two topics across two frames.
 In a [`beacon-forks` event log](BRANCH-REPLAY.md#receiving-blocks-from-a-peer), replace up to 32 block file events in distinct slots with `SLOT OFFSET_MS mesh_block`. The event takes no filename. Select one peer with `--peer-enr "$ENR"` or `--peer-cache "$DIR" --peer-id "$ID"`. Batch mode disables peer access.
 
 The requester authenticates the peer and exchanges Status using its checked local head. The two peers open separate `/meshsub/1.1.0` streams on the same connection. The requester subscribes to `beacon_block` for the scheduled fork digest and sends GRAFT once the peer has advertised a matching subscription. Every scheduled receive reuses those streams. A matching PRUNE, an unsubscribe or a publication before GRAFT ends the run. The receiver accepts one anonymous publication per publishing RPC and checks each signed block through [consensus gossip and fork choice](../src/branch_main.cpp) before advancing. The peer's Status cannot choose the target.
+
+After negotiation, a peer can close its unused write half of the requester's
+outbound mesh stream. The requester can still send its subscription and
+GRAFT there and receive publications on the peer's separate stream.
+[Yamux](../tests/libp2p_yamux.cpp) accepts FIN with the final negotiation
+bytes, on an empty DATA frame or on a window update.
+[Mplex](../tests/libp2p_mplex.cpp) accepts a receiver close. Both reject a
+second close, unsolicited data on that stream and a reset even after the
+half-close. Early EOF on the publication stream still fails the subscription.
 
 * The connection admits one inbound mesh stream with a shared 16 MiB receive budget and a limit of 64 GossipSub RPCs. `--peer-timeout-ms` covers connection setup, Status, negotiation and all scheduled receives, including intervening processing. The default is 15,000 ms and the accepted range is 1 to 300,000 ms.
 * On public addresses, the local wall clock must place the requested slot at the current or next slot with the same fork digest. Receipt must occur in the requested slot at or after the event offset. The following observation must allow for the actual receipt time. `--allow-loopback` confines the connection to loopback and uses the event log clock for fixture replay.

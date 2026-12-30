@@ -3,6 +3,7 @@
 #include "cl/column_subset.hpp"
 #include "cl/light.hpp"
 #include "cl/light_binary.hpp"
+#include "cl/multistream.hpp"
 #include "cl/sidecars.hpp"
 #include "block_spool.hpp"
 #include "follow_columns.hpp"
@@ -134,6 +135,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                (settings.column_range_slots <= 128 && settings.require_columns && !settings.by_head &&
                 !settings.column_source && settings.column_peers.empty()),
            "invalid --column-range-slots configuration");
+    ensure(!settings.defer_reserves || settings.retry_ranges,
+           "--defer-reserves requires --retry-ranges");
     ensure(!settings.retry_ranges ||
                (settings.column_range_slots && settings.range_peers.empty() &&
                 settings.sync_peers.size() > usize(settings.split_finality)),
@@ -241,7 +244,10 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     };
     std::vector<usize> reserves;
     usize used = 0;
+    std::function<void()> prepare_reserve;
     auto replace_source = [&] {
+        if (used == reserves.size() && prepare_reserve)
+            prepare_reserve();
         if (used == reserves.size())
             return false;
         selected_peer = reserves[used++];
@@ -291,6 +297,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                                   std::span<const Pubkey> keys, const SignedBeaconBlockHeader *fulu,
                                   const ColumnSink &save) {
             if (settings.column_range_slots) {
+                usize provider = selected_peer;
                 auto download = [&] {
                     auto room = settings.max_buffered_bytes - buffered;
                     const auto count = window.rows.back().slot - slot + 1;
@@ -307,7 +314,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                             }
                         if (batch.columns.empty())
                             continue;
-                        const auto *source = custodians.empty() ? primary : &candidate_peer(custodians[i]);
+                        provider = custodians.empty() ? selected_peer : custodians[i];
+                        const auto *source = &candidate_peer(provider);
                         auto needed = batch.columns.size() * window.rows.size();
                         auto collect = [&](rpc::Chunk &reply) {
                             ensure(needed, "excess column range response");
@@ -324,13 +332,16 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                                 settings.max_buffered_bytes - buffered);
                     try {
                         download();
-                    } catch (const Invalid &) {
-                        if (!replace_source())
-                            throw;
+                    } catch (const Invalid &failure) {
+                        if (settings.rejected_peer)
+                            settings.rejected_peer(provider, ColumnsByRange, slot,
+                                                   window.rows.back().slot - slot + 1, failure.what());
                         // Drop all rows, even complete responses from other
                         // members of the old custody group. Charge a fresh
                         // budget only after releasing the previous window.
                         window = {};
+                        if (!replace_source())
+                            throw;
                         ++rejected;
                         ++fallbacks;
                     }
@@ -489,15 +500,22 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             select_finality(std::move(cert), clock());
         }
     }
-    auto select_peer = [&](usize first) {
-        // The requester only retains the trusted anchor, without a signed block.
+    // A deferred dial can happen inside Chain::apply, before KZG or Engine
+    // validation. Advertise only the original trusted checkpoint. Never
+    // expose this private intermediate state as our head or history floor.
+    const auto initial_slot = state.slot;
+    const auto initial_head = chain.head;
+    const auto initial_head_slot = state.latest_block_header.slot;
+    const auto initial_finality = state.finalized_checkpoint;
+    usize next_reserve = 0;
+    auto select_peer = [&](usize first, bool reserve_only = false) {
         const auto &genesis = state.genesis_validators_root;
-        const auto &cp = state.finalized_checkpoint;
+        const auto &cp = initial_finality;
         auto method = network.has(Fork::Fulu) ? StatusV2 : StatusV1;
-        wire::Status local{fork_digest(network, epoch, genesis), cp.root, cp.epoch, chain.head,
-                           state.latest_block_header.slot,       {}};
+        wire::Status local{fork_digest(network, epoch, genesis), cp.root, cp.epoch, initial_head,
+                           initial_head_slot, {}};
         if (method == StatusV2)
-            local.earliest_available_slot = state.slot + 1;
+            local.earliest_available_slot = initial_slot + 1;
         auto validate = [&](const wire::Status &remote, bool proof_only) {
             std::optional<u64> pending;
             const auto received = clock();
@@ -533,6 +551,9 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                     pending = slot;
                 else if (state.slot - slot <= spec.slots_per_historical_root)
                     known = chain.step.block_root_at(slot);
+                else if (reserve_only && (slot >= initial_slot ||
+                                          initial_slot - slot <= spec.slots_per_historical_root))
+                    incompatible("checkpoint no longer retained");
             }
             rpc::check_peer(network, genesis, observed_epoch, remote, known);
             if (remote.finalized_epoch < cp.epoch ||
@@ -561,10 +582,12 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         };
         // Commit no history floor or deferred finality claim before clean
         // EOF. Even a valid first Status may be followed by a stream error.
-        custodians.clear();
-        selection.reset();
+        if (!reserve_only) {
+            custodians.clear();
+            selection.reset();
+        }
         CustodyMask covered;
-        bool ready = false;
+        bool ready = reserve_only;
         for (usize i = first; i <= settings.sync_peers.size(); ++i) {
             const auto &peer = candidate_peer(i);
             const bool proof_only = settings.split_finality && !i;
@@ -601,27 +624,46 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                         },
                         &peer);
                 }
-            } catch (const Invalid &) {
+            } catch (const Invalid &failure) {
+                if (settings.rejected_peer)
+                    settings.rejected_peer(i, method, 0, 0, failure.what());
                 if (proof_only || (!ready && i == settings.sync_peers.size()))
                     throw;
                 continue;
             }
             if (ready) {
-                if (candidate.earliest_available_slot.value_or(0) > state.slot + 1)
+                if (candidate.earliest_available_slot.value_or(0) > initial_slot + 1) {
+                    if (settings.rejected_peer)
+                        settings.rejected_peer(i, method, 0, 0, "reserve history pruned");
                     continue;
+                }
                 reserves.push_back(i);
                 claims.push_back({candidate, pending});
+                if (reserve_only) {
+                    next_reserve = i + 1;
+                    return;
+                }
                 continue;
             }
             if (custodians.empty())
                 primary = &peer;
             if (native_proof && !proof) {
-                // The proof never falls back. Retain it only after clean EOF.
+                // A peer can explicitly decline this optional protocol
+                // before the request is sent. No proof bytes, Status claims
+                // or custody from that unselected peer enter the replay.
                 std::optional<LightClientFinalityUpdate> reply;
-                request({LightFinality}, [&](rpc::Chunk &chunk) {
-                    ensure(!reply, "multiple range finality updates");
-                    reply.emplace(std::get<LightClientFinalityUpdate>(std::move(chunk)));
-                });
+                try {
+                    request({LightFinality}, [&](rpc::Chunk &chunk) {
+                        ensure(!reply, "multiple range finality updates");
+                        reply.emplace(std::get<LightClientFinalityUpdate>(std::move(chunk)));
+                    });
+                } catch (const rpc::multistream::Unsupported &failure) {
+                    if (settings.rejected_peer)
+                        settings.rejected_peer(i, LightFinality, 0, 0, failure.what());
+                    if (proof_only || reply || i == settings.sync_peers.size())
+                        throw;
+                    continue;
+                }
                 ensure(reply.has_value(), "missing range finality update");
                 auto schema = spec.fork_at(reply->attested_header.beacon.slot / spec.slots_per_epoch);
                 auto update = expand_light_update(spec.at(schema), std::move(*reply));
@@ -654,13 +696,20 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 opts.column_indices = settings.peer_column_indices[i];
             if (!settings.retry_ranges)
                 return;
+            if (settings.defer_reserves) {
+                next_reserve = i + 1;
+                return;
+            }
             ready = true;
         }
         ensure(ready, "insufficient custody coverage after Status");
+        next_reserve = settings.sync_peers.size() + 1;
     };
     if (settings.check_status || settings.current_slot || settings.slot_clock ||
         !settings.sync_peers.empty() || !advertised.empty())
         select_peer(0);
+    if (settings.defer_reserves)
+        prepare_reserve = [&] { select_peer(next_reserve, true); };
     const auto target_spec = spec.at(spec.fork_at(target.slot / spec.slots_per_epoch));
     ensure(!settings.column_range_slots ||
                (anchor_spec.fork == Fork::Fulu && target_spec.fork == Fork::Fulu),
@@ -841,10 +890,13 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                             ensure(!fresh.empty() || count < target.slot - cursor,
                                    "required range block unavailable");
                             break;
-                        } catch (const Invalid &) {
+                        } catch (const Invalid &failure) {
+                            if (settings.rejected_peer)
+                                settings.rejected_peer(selected_peer, BlocksByRange, cursor + 1,
+                                                       count, failure.what());
+                            fresh.clear();
                             if (!replace_source())
                                 throw;
-                            fresh.clear();
                             valid_target = true;
                             ++range_requests;
                             ++range_fallbacks;
