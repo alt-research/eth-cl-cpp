@@ -160,6 +160,13 @@ void set_threads(unsigned n) {
 // including on a failed signature check. The caller runs one slice too.
 namespace {
 using Work = std::function<void(usize, usize)>;
+// The caller's slice must not overwrite its active pool's job. The other
+// slices must not create private pools and multiply the worker budget.
+thread_local bool in_slice = false;
+struct SliceGuard {
+    SliceGuard() { in_slice = true; }
+    ~SliceGuard() { in_slice = false; }
+};
 class Pool {
     std::vector<std::thread> threads;
     std::mutex mutex;
@@ -178,6 +185,7 @@ class Pool {
             worker.join();
     }
     void slice(usize i) {
+        SliceGuard guard;
         const usize n = threads.size() + 1;
         try {
             (*work)(length *i / n, length * (i + 1) / n);
@@ -236,7 +244,7 @@ class Pool {
 } // namespace
 void parallel_for(usize n, const Work &f) {
     const auto count = workers.load();
-    if (count == 1 || n <= 1) {
+    if (in_slice || count == 1 || n <= 1) {
         f(0, n);
         return;
     }

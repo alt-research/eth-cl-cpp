@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/node.hpp"
 #include "cl/execution.hpp"
+#include <atomic>
 #include <iostream>
 #include <numeric>
+#include <thread>
 
 using namespace cl;
 template <class F> void rejects(F f) {
@@ -716,7 +718,40 @@ void check_root_history() {
         check(child, plain);
     }
 }
+void check_nested_workers() {
+    constexpr usize count = 4;
+    set_threads(count);
+    const auto owner = std::this_thread::get_id();
+    struct NestedFailure {
+        usize index;
+    };
+    // One outer index per slice. Exercise a normal run after each failure.
+    for (usize fail : {count, usize(0), count, count - 1, count}) {
+        std::array<std::atomic<unsigned>, count> calls{};
+        bool failed = false;
+        try {
+            parallel_for(count, [&](usize lo, usize hi) {
+                const auto thread = std::this_thread::get_id();
+                ensure(hi == lo + 1 && (thread == owner) == (lo == 0), "wrong outer slice");
+                parallel_for(13, [&, lo, thread](usize start, usize end) {
+                    ensure(std::this_thread::get_id() == thread && start == 0 && end == 13,
+                           "nested dispatch escaped its slice");
+                    ++calls.at(lo);
+                    if (lo == fail)
+                        throw NestedFailure{lo};
+                });
+            });
+        } catch (const NestedFailure &e) {
+            ensure(e.index == fail, "wrong nested exception");
+            failed = true;
+        }
+        ensure(failed == (fail < count), "nested exception propagation");
+        for (const auto &n : calls)
+            ensure(n == 1, "nested callback skipped or repeated");
+    }
+}
 void check_workers() {
+    check_nested_workers();
     for (unsigned threads : {1, 4, 7}) {
         set_threads(threads);
         for (usize n : {1, 7, 32, 65537, 131085, 131086}) {
