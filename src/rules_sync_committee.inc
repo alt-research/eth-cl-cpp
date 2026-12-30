@@ -31,9 +31,10 @@ std::pair<u64, u64> Step::sync_rewards() {
 }
 
 void Step::process_sync_aggregate(const SyncAggregate &aggregate) {
-    auto committee = this->state.current_sync_committee.pubkeys.to_vec();
+    const auto &committee = this->state.current_sync_committee.pubkeys.items();
     const auto &bits = aggregate.sync_committee_bits;
     std::vector<Pubkey> participants;
+    participants.reserve(bits.count());
     u64 i = 0;
     while (i < committee.size()) {
         if (bits.get(i)) {

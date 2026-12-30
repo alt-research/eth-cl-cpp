@@ -11,34 +11,36 @@ std::vector<u64> Step::attesters(const Attestation &attestation) {
     const auto &data = attestation.data;
     const auto &bits = attestation.aggregation_bits;
     std::vector<u64> attesters;
-    u64 offset = 0;
-    if (this->s.has(Fork::Electra)) {
-        u64 limit = this->s.has(Fork::Gloas) ? 2 : 1;
-        ensure(data.index < limit, "an attestation's index is too large");
-        auto count = attestation.committee_bits.size();
-        u64 index = 0;
-        while (index < count) {
-            if (attestation.committee_bits.get(index)) {
-                auto committee = this->committee(data.slot, static_cast<u64>(index));
-                auto before = attesters.size();
-                for (const auto &member : committee) {
-                    if (bits.get(offset)) {
-                        attesters.push_back(member);
-                    }
-                    offset = saturating_add(offset, 1);
-                }
-                ensure(attesters.size() > before, "nobody in a committee attested");
-            }
-            index += 1;
+    const bool multi = s.has(Fork::Electra);
+    if (multi)
+        ensure(data.index < (s.has(Fork::Gloas) ? 2u : 1u), "an attestation's index is too large");
+
+    // Resolve the epoch once. No further cache lookup can evict the borrowed
+    // committees while we select participants from their contiguous slices.
+    const Committees *group = nullptr;
+    usize offset = 0;
+    auto select = [&](u64 index) {
+        if (!group) {
+            group = &committees(divide(data.slot, s.slots_per_epoch));
+            attesters.reserve(bits.count());
         }
+        ensure(index < group->per_slot, "there is no such committee");
+        const auto members = group->get(s, data.slot, index);
+        ensure(members.size() <= bits.size() - offset, "an attestation's bits don't fit its committees");
+        const auto before = attesters.size();
+        for (auto member : members)
+            if (bits.get(offset++))
+                attesters.push_back(member);
+        if (multi)
+            ensure(attesters.size() > before, "nobody in a committee attested");
+    };
+    if (multi) {
+        const auto &selected = attestation.committee_bits;
+        for (usize i = 0; i < selected.size(); ++i)
+            if (selected.get(i))
+                select(i);
     } else {
-        auto committee = this->committee(data.slot, data.index);
-        while (offset < committee.size()) {
-            if (bits.get(offset)) {
-                attesters.push_back(committee[offset]);
-            }
-            offset += 1;
-        }
+        select(data.index);
     }
     ensure(bits.size() == offset, "an attestation's bits don't fit its committees");
     sort_unique(attesters);

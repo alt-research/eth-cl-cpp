@@ -138,6 +138,53 @@ void check_epoch_rewards(Fork fork, usize count) {
     }
 }
 
+void check_committee_selection() {
+    for (auto fork : {Fork::Deneb, Fork::Fulu, Fork::Izar}) {
+        const Spec s(true, fork);
+        auto state = zero<BeaconState>(s);
+        Shared shared;
+        Committees group{0, state.genesis_validators_root, 4, {}};
+        // Nine members put the second selected committee across a byte boundary.
+        for (u64 i = 4 * s.slots_per_epoch * 9; i > 0; --i)
+            group.members.push_back(i - 1);
+        shared.cache.push_back(std::move(group));
+        Step step(s, state, shared);
+        Attestation vote{};
+        const bool multi = s.has(Fork::Electra);
+        if (multi) {
+            vote.committee_bits = Bits<Shape::CommitteeBits>::zeros(4);
+            vote.committee_bits.set(0, true);
+            vote.committee_bits.set(2, true);
+        } else {
+            vote.data.index = 2;
+        }
+        auto &bits = vote.aggregation_bits;
+        bits = Bits<Shape::AggregationBits>::zeros(multi ? 18 : 9);
+        bits.set(0, true);
+        bits.set(8, true);
+        auto first = step.committee(0, multi ? 0 : 2);
+        std::vector<u64> want{first[0], first[8]};
+        if (multi) {
+            rejects([&] { step.attesters(vote); });
+            bits.set(9, true);
+            want.push_back(step.committee(0, 2)[0]);
+        }
+        std::sort(want.begin(), want.end());
+        ensure(step.attesters(vote) == want, "wrong participants across committee boundaries");
+        auto length = bits.size();
+        bits = Bits<Shape::AggregationBits>::zeros(length - 1);
+        bits.set(0, true);
+        if (multi)
+            bits.set(9, true);
+        rejects([&] { step.attesters(vote); });
+        bits = Bits<Shape::AggregationBits>::zeros(length + 1);
+        bits.set(0, true);
+        if (multi)
+            bits.set(9, true);
+        rejects([&] { step.attesters(vote); });
+    }
+}
+
 void check_signer_cache() {
     Pubkey key;
     blst_p1_affine_compress(key.data(), blst_p1_affine_generator());
@@ -1114,6 +1161,7 @@ int main() {
         check_plain_edits();
         check_epoch_snapshots();
         check_checkpoint_writer();
+        check_committee_selection();
         check_signer_cache();
         check_signer_reduction();
         std::cout << "Execution headers, SSZ, hashing, workers, shuffle and rejection checks passed\n";
