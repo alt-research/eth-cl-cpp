@@ -150,6 +150,27 @@ void boundaries(const fs::path &minimal) {
     bad = update;
     bad["data"]["attested_header"]["beacon"]["body_root"] = std::string(64, '0');
     invalid(bad, "accepted bytes without 0x prefix");
+    {
+        auto committee = update;
+        auto &item = committee["data"]["next_sync_committee"]["pubkeys"].at(0);
+        const auto key = "0xAb" + std::string(93, '0') + "F";
+        item = key;
+        auto decoded = read_light_updates_json(s, committee.dump());
+        const auto &first_key = decoded.at(0).second.next_sync_committee.pubkeys.at(0);
+        ensure(first_key[0] == 0xab && first_key[47] == 0x0f, "wrong mixed-case key bytes");
+        item = key.substr(0, key.size() - 1);
+        invalid(committee, "accepted odd-length key");
+        item = key + "00";
+        invalid(committee, "accepted oversized key");
+        item = "0xG" + key.substr(3);
+        invalid(committee, "accepted invalid high nibble");
+        item = key.substr(0, key.size() - 1) + "g";
+        invalid(committee, "accepted invalid low nibble");
+        item = key.substr(0, key.size() - 2) + "\xc3\xa9";
+        invalid(committee, "accepted non-ASCII key bytes");
+        item = 123;
+        invalid(committee, "accepted numeric key");
+    }
     bad = update;
     bad["data"]["sync_aggregate"]["sync_committee_bits"] = "0x00";
     invalid(bad, "accepted short committee bits");

@@ -2,6 +2,7 @@
 #include "cl/light_json.hpp"
 #include "cl/io.hpp"
 #include <json.hpp>
+#include <array>
 #include <charconv>
 #include <set>
 
@@ -37,10 +38,13 @@ std::string_view string_value(const Json &value) {
     ensure(value.is_string(), "expected a string in light client JSON");
     return value.get_ref<const std::string &>();
 }
-Buffer binary(const Json &value) {
+std::string_view hex_string(const Json &value) {
     auto encoded = string_value(value);
     ensure(encoded.starts_with("0x"), "expected 0x-prefixed bytes");
-    return unhex(encoded);
+    return encoded;
+}
+Buffer binary(const Json &value) {
+    return unhex(hex_string(value));
 }
 Root base_fee(std::string_view digits) {
     // JSON uses unsigned decimal, SSZ stores uint256 in little-endian order.
@@ -64,8 +68,30 @@ void read(const Spec &, const Json &value, u64 &out) {
     auto parsed = std::from_chars(digits.data(), end, out);
     ensure(parsed.ec == std::errc{} && parsed.ptr == end, "invalid light client uint64");
 }
-template <usize N> void read(const Spec &spec, const Json &value, Bytes<N> &out) {
-    Codec<Bytes<N>>::read(spec, binary(value), out);
+// A mainnet committee has 512 fixed-size keys. Decode directly into each
+// field instead of growing and copying a temporary buffer for every key.
+constexpr auto hex_digits = [] {
+    std::array<u8, 256> table{};
+    table.fill(0xff);
+    for (u8 i = 0; i < 10; ++i)
+        table['0' + i] = i;
+    for (u8 i = 0; i < 6; ++i)
+        table['a' + i] = table['A' + i] = u8(i + 10);
+    return table;
+}();
+template <usize N> void read(const Spec &, const Json &value, Bytes<N> &out) {
+    static_assert(std::is_base_of_v<Plain<Bytes<N>>, Codec<Bytes<N>>>);
+    const auto digits = hex_string(value).substr(2);
+    ensure(digits.size() == 2 * N, "wrong SSZ field size");
+    // Accumulate errors before shifting so either nibble can invalidate a byte.
+    u8 check = 0;
+    for (usize i = 0; i < N; ++i) {
+        const auto hi = hex_digits[u8(digits[2 * i])];
+        const auto lo = hex_digits[u8(digits[2 * i + 1])];
+        check |= hi | lo;
+        out[i] = u8((hi << 4) | lo);
+    }
+    ensure(check < 16, "invalid hex");
 }
 template <Shape S> void read(const Spec &spec, const Json &value, Bits<S> &out) {
     Codec<Bits<S>>::read(spec, binary(value), out);
@@ -76,11 +102,11 @@ template <class T, Shape S> void read(const Spec &spec, const Json &value, Seq<T
     } else {
         ensure(value.is_array(), "expected a light client vector");
         bounds(S, spec).check(value.size());
-        for (auto &item : value) {
-            T element{};
-            read(spec, item, element);
-            out.push_back(std::move(element));
-        }
+        std::vector<T> elements(value.size());
+        usize index = 0;
+        for (const auto &item : value)
+            read(spec, item, elements[index++]);
+        out.replace(std::move(elements));
     }
 }
 // Follow the production container visitor so fork-specific branch lengths

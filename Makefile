@@ -50,6 +50,8 @@ $(BUILD)/tests/light_json.o: CPPFLAGS += -I.deps -I.deps/yaml/include
 $(BUILD)/tests/light_json.o: .deps/json.hpp | .deps/yaml.ready
 $(BUILD)/light-json-test: $(BASE) $(BUILD)/src/light_json.o $(BUILD)/tests/light_json.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
+$(BUILD)/light-json-bench: $(BASE) $(BUILD)/src/light_json.o $(BUILD)/tests/light_json_bench.o $(LIBS)
+	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 .PHONY: test-light-json
 LIGHT_JSON_VECTORS ?= ../eth-cl-refs/vectors/tests
 test-light-json: $(BUILD)/light-json-test $(BUILD)/light
