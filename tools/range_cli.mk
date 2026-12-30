@@ -16,12 +16,15 @@ $(BUILD)/libp2p-yamux-test: $(BUILD)/src/libp2p_yamux.o $(BUILD)/tests/libp2p_ya
 	$(CXX) $(LDFLAGS) -pthread $^ -o $@
 $(BUILD)/libp2p-mplex-test: $(BUILD)/src/libp2p_mplex.o $(BUILD)/tests/libp2p_mplex.o
 	$(CXX) $(LDFLAGS) -pthread $^ -o $@
+$(BUILD)/libp2p-control-test: $(BASE) $(addprefix $(BUILD)/src/,proof.o wire.o reqresp.o libp2p_control.o) $(BUILD)/tests/libp2p_control.o $(LIBS)
+	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 .PHONY: test-libp2p
 test: test-libp2p
-test-libp2p: $(BUILD)/libp2p-noise-test $(BUILD)/libp2p-yamux-test $(BUILD)/libp2p-mplex-test
+test-libp2p: $(BUILD)/libp2p-noise-test $(BUILD)/libp2p-yamux-test $(BUILD)/libp2p-mplex-test $(BUILD)/libp2p-control-test
 	$(BUILD)/libp2p-noise-test
 	$(BUILD)/libp2p-yamux-test
 	$(BUILD)/libp2p-mplex-test
+	$(BUILD)/libp2p-control-test
 
 $(BUILD)/libp2p-peer: tests/libp2p_peer.go $(PRYSM)/go.mod $(PRYSM)/go.sum
 	@mkdir -p $(@D)

@@ -3,6 +3,7 @@
 #include <iostream>
 
 using namespace cl;
+using cl::p2p::InboundReply;
 using cl::p2p::Mplex;
 namespace {
 void rejects(auto fn, std::string_view reason) {
@@ -89,6 +90,133 @@ void varint(Buffer &out, u64 n) {
         n /= 128;
         out.push_back(n ? low + 128 : low);
     } while (n);
+}
+
+void interleaved() {
+    Script s;
+    usize opened = 0;
+    Mplex mux(s.transport(), [&] {
+        const usize index = opened++;
+        return [index, seen = Buffer{}](View bytes, bool eof) mutable -> InboundReply {
+            seen.insert(seen.end(), bytes.begin(), bytes.end());
+            if (index == 1) {
+                ensure(!eof && seen == Buffer{'I'}, "Identify received stream name or late frame");
+                return {{'i'}, true};
+            }
+            ensure(index == 0 && !seen.empty(), "unexpected inbound callback");
+            if (eof) {
+                ensure(bytes.empty() && seen == Buffer{'s', 't'}, "incomplete inbound request");
+                return {{'o', 'k'}, true};
+            }
+            ensure(bytes.size() == 1, "unexpected request fragment");
+            if (seen.size() == 1)
+                return {{'S'}}; // protocol negotiation, keep reading until peer EOF
+            return {};
+        };
+    });
+    mux.open();
+    mux.close_write();
+    s.input = {0, 1, '0', 8, 2, 'i', 'd', // peer streams 0 and 1, names excluded from callbacks
+               2, 1, 's', 1, 1, 'a',      // inbound negotiation, outbound reply on the same ID
+               10, 1, 'I',                // finish early on peer stream 1
+               10, 1, 'x', 12, 0, 14, 0,  // in-flight bytes, close and reset after our close
+               2, 0, 3, 0};               // empty data is not EOF; our first reply ends
+    Bytes<1> byte;
+    ensure(mux.read(byte) == 1 && byte[0] == 'a' && !mux.read(byte), "mixed mplex directions");
+    Buffer expected{0, 1, '0', 4, 0, 1, 1, 'S', 9, 1, 'i', 11, 0};
+    s.check(expected);
+    // Peer stream 0 survives the end of our first request. Our new stream
+    // uses the same numeric ID as the already retired peer stream 1.
+    mux.open();
+    mux.close_write();
+    s.input.insert(s.input.end(), {2, 1, 't', 4, 0, 9, 1, 'b', 11, 0});
+    ensure(mux.read(byte) == 1 && byte[0] == 'b' && !mux.read(byte), "lost second mplex reply");
+    expected.insert(expected.end(), {8, 1, '1', 12, 0, 1, 2, 'o', 'k', 3, 0});
+    s.check(expected);
+    ensure(opened == 2, "inbound mplex handler was recreated");
+}
+
+void inbound_resets() {
+    Script s;
+    usize opened = 0, calls = 0;
+    Mplex mux(s.transport(), [&]() -> p2p::InboundStream {
+        const usize id = opened++;
+        if (id == 3)
+            return {}; // declined by the factory
+        return [&, id](View bytes, bool eof) -> InboundReply {
+            ++calls;
+            if (!id) {
+                ensure(eof && bytes.empty(), "missing empty inbound EOF");
+                return {}; // incomplete request on EOF
+            }
+            ensure(!eof && bytes.size() == 1, "unexpected callback after reset");
+            if (id == 1)
+                return {{42}, true, true}; // reset wins, even over a complete reply
+            ensure(id == 2, "refused stream was dispatched");
+            return {}; // peer resets while the handler is still waiting
+        };
+    });
+    mux.open();
+    s.input = {0, 0, 4, 0,                      // early close
+               8, 0, 10, 1, 1, 10, 1, 2, 12, 0, // local reset, more bytes, remote close
+               16, 0, 18, 1, 3, 22, 0, 20, 0,   // remote reset, late close
+               24, 0, 26, 1, 4, 30, 0,          // declined stream
+               1, 1, 99, 3, 0};
+    Bytes<1> byte;
+    ensure(mux.read(byte) == 1 && byte[0] == 99 && !mux.read(byte), "inbound reset leaked");
+    ensure(opened == 4 && calls == 3, "incorrect mplex reset handling");
+    s.check({0, 1, '0', 5, 0, 13, 0, 29, 0});
+}
+
+void inbound_bounds() {
+    Script s;
+    usize opened = 0;
+    Mplex mux(s.transport(), [&] {
+        ++opened;
+        return [](View bytes, bool eof) -> InboundReply {
+            ensure(bytes.empty() && eof, "unexpected callback");
+            return {{7}, true};
+        };
+    });
+    mux.open();
+    for (u8 i = 0; i < 9; ++i)
+        s.input.insert(s.input.end(), {u8(i * 8), 0});
+    // Refuse the ninth concurrent peer request, then reuse capacity after
+    // the peer resets ID 0. A new ID must get a fresh decoder.
+    s.input.insert(s.input.end(), {6, 0, 72, 0, 76, 0, 3, 0});
+    Bytes<1> byte;
+    ensure(!mux.read(byte) && opened == 9, "inbound mplex concurrency limit");
+    s.check({0, 1, '0', 69, 0, 73, 1, 7, 75, 0});
+
+    Script large;
+    usize calls = 0;
+    Mplex bounded(large.transport(), [&] {
+        return [&](View data, bool eof) -> InboundReply {
+            ensure(!eof && !data.empty(), "unexpected over-limit callback");
+            ++calls;
+            if (data[0] == 1)
+                return {Buffer(65537, 9), true};
+            if (data[0] == 2)
+                return {Buffer(4077, 5), true};
+            ensure(data.size() == 65536, "wrong exact-limit input");
+            return {};
+        };
+    });
+    bounded.open();
+    large.input = {0, 0, 2};
+    varint(large.input, 65536);
+    large.input.resize(large.input.size() + 65536);
+    large.input.insert(large.input.end(), {2, 1, 0, 4, 0,      // too many bytes across fragments
+                                           8, 0, 10, 1, 1,     // oversized response
+                                           16, 0, 18, 1, 2,    // reply spanning two frames
+                                           1, 1, 88, 3, 0});
+    ensure(bounded.read(byte) == 1 && byte[0] == 88 && !bounded.read(byte) && calls == 3,
+           "incorrect inbound mplex byte limit");
+    Buffer expected{0, 1, '0', 5, 0, 13, 0, 17};
+    varint(expected, 4076);
+    expected.insert(expected.end(), 4076, 5);
+    expected.insert(expected.end(), {17, 1, 5, 19, 0});
+    large.check(expected);
 }
 
 void reuse() {
@@ -222,11 +350,14 @@ void failures() {
 int main() {
     try {
         directions();
+        interleaved();
+        inbound_resets();
+        inbound_bounds();
         reuse();
         maximum_id();
         large_frames();
         failures();
-        std::cout << "Mplex stream direction, reuse, fragmentation, resets and bounds checked\n";
+        std::cout << "Mplex inbound requests, stream reuse, fragmentation, resets and bounds checked\n";
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';
         return 1;

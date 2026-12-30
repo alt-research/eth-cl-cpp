@@ -16,6 +16,8 @@ class Noise {
     ~Noise();
     Noise(const Noise &) = delete;
     Noise &operator=(const Noise &) = delete;
+    // The marshalled public identity sent in this connection's handshake.
+    View local_identity() const;
     void write(View) const;
     void read_exact(std::span<u8>) const;
 };

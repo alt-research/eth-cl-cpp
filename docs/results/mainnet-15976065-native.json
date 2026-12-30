@@ -1,0 +1,31 @@
+{
+  "network": "mainnet",
+  "date_utc": "2026-12-30",
+  "platform": "Linux x86_64",
+  "range_sync_sha256": "5f6c3e08f20503cf3b0c7328bd2969581fb627524b90fd7af0a26e33be322906",
+  "setup_sha256": "d39b9f2d047cc9dca2de58f264b6a09448ccd34db967881a6713eacacf0f26b7",
+  "trusted_anchor": {
+    "slot": 15976032,
+    "state_root": "0xb1a31a6ceb11dad12b2097b5c1be68f6134c8546b6da7a3c090bd0d5da1905af",
+    "sha256": "5ca9ae13942e033da3d9ccf780306a8f1c0fa5c2e046738cb3a39ad327ae68b2"
+  },
+  "trusted_target": {
+    "slot": 15976065,
+    "block_root": "0xb877eab56c50c92437c91f8bd9912697b985223a2699038ba6da86dff06b5689",
+    "state_root": "0x4080d54d1c2da185ea1937a883a26d38b957f77e32a3d640700c41c2d37d4da6"
+  },
+  "transport": "native TCP libp2p",
+  "peer_id": "16Uiu2HAmCZX6v7XonuAcKUFcwX65EjN6EcbWfcun8wpdjv36EWAk",
+  "status_requests": 1,
+  "wall_clock": true,
+  "slots_per_request": 64,
+  "exchanges": 2,
+  "blocks": 33,
+  "peak_buffered_bytes": 9637781,
+  "column_source": "https://ethereum-beacon-api.publicnode.com",
+  "column_requests": 27,
+  "verified_columns": 1728,
+  "execution_checked": false,
+  "output_sha256": "004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46",
+  "byte_identical_to_reference": true
+}

@@ -18,7 +18,9 @@ struct Targets {
 
 // A lazy, single-connection requester. sync_range validates the trusted
 // checkpoint before its initial Status and chooses among known identities.
-RangeExchange requester(const Enr &peer, bool loopback, u64 timeout_ms, usize max_payload);
+RangeExchange requester(const Enr &peer, bool loopback, u64 timeout_ms,
+                        const Spec &network, const Root &genesis, u64 now,
+                        std::function<u64()> slot_clock = {});
 // For light bootstraps and backfill, check compatibility before the first
 // data request. Range sync has its own target and ancestry checks.
 void handshake(const RangeExchange &, const Spec &, const Root &genesis, u64 now,

@@ -55,6 +55,12 @@ struct RangeSyncOptions {
     // during negotiation advances to another candidate.
     static constexpr usize max_sync_peers = 7;
     std::vector<RangeExchange> sync_peers;
+    // Optional live clock instead of a fixed current_slot. Sample again
+    // when Status arrives, rejecting rollback or a change of network digest.
+    std::function<u64()> slot_clock;
+    // Optional dedicated SSZ column service. The block peer still supplies
+    // the signed branch. The size bound includes the SSZ list offsets.
+    std::function<Buffer(const Root &, std::span<const u64>, usize)> column_source;
 };
 struct RangeSyncResult {
     BeaconState state;

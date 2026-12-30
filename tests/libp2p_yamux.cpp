@@ -3,6 +3,7 @@
 #include <iostream>
 
 using namespace cl;
+using cl::p2p::InboundReply;
 using cl::p2p::Yamux;
 namespace {
 // go-yamux/v5 v5.1.0 spec.md and const.go. Construct the peer's bytes
@@ -117,6 +118,113 @@ Buffer pattern(usize n) {
     return bytes;
 }
 
+void incoming() {
+    Script s;
+    Buffer expected;
+    usize opened = 0, calls = 0;
+    Yamux mux(s.io(), [&] {
+        return [&, id = u8(++opened), saved = Buffer{}](View bytes, bool eof) mutable -> InboundReply {
+            ++calls;
+            saved.insert(saved.end(), bytes.begin(), bytes.end());
+            if (saved.empty())
+                return {}; // Incomplete request at EOF.
+            if (saved.front() == 0xff)
+                return {{99}, true, true}; // Reset must suppress even a final reply.
+            if (eof || saved.front() == 0xfe)
+                return {std::move(saved), true};
+            return {{id}}; // Incremental negotiation before reading the rest.
+        };
+    });
+    mux.open();
+    mux.close_write();
+    frame(expected, update, syn, 1);
+    frame(expected, update, fin, 1);
+    frame(s.input, update, syn, 2, 1024);
+    frame(expected, update, ack, 2);
+    payload(s.input, 0, 2, Bytes<1>{11});
+    payload(expected, 0, 2, Bytes<1>{1});
+    payload(s.input, syn | fin, 4, Bytes<2>{22, 23});
+    frame(expected, update, ack, 4);
+    payload(expected, 0, 4, Bytes<2>{22, 23});
+    frame(expected, update, fin, 4);
+    payload(s.input, ack | fin, 1, Bytes<1>{42});
+    Bytes<1> one;
+    ensure(mux.read(one) == 1 && one[0] == 42 && !mux.read(one), "mixed peer request and reply");
+    s.check(expected);
+
+    // The unfinished peer decoder survives the change of outbound ID.
+    mux.open();
+    frame(expected, update, syn, 3);
+    payload(s.input, 0, 2, Bytes<1>{12});
+    payload(expected, 0, 2, Bytes<1>{1});
+    frame(s.input, update, fin, 2);
+    payload(expected, 0, 2, Bytes<2>{11, 12});
+    frame(expected, update, fin, 2);
+    // Finish before the peer. Data in flight, late FIN and RST must not
+    // call a retired decoder, consume the next request, or elicit more replies.
+    payload(s.input, syn, 6, Bytes<1>{0xfe});
+    frame(expected, update, ack, 6);
+    payload(expected, 0, 6, Bytes<1>{0xfe});
+    frame(expected, update, fin, 6);
+    payload(s.input, fin, 6, Bytes<1>{44});
+    frame(s.input, update, rst, 6, UINT32_MAX);
+    payload(s.input, syn, 8, Bytes<1>{0xff});
+    frame(expected, update, ack, 8);
+    frame(expected, update, rst, 8);
+    payload(s.input, 0, 8, Bytes<1>{55});
+    frame(s.input, update, rst, 8);
+    // A peer reset carrying bytes must be drained without reporting EOF.
+    frame(s.input, update, syn, 10);
+    frame(expected, update, ack, 10);
+    payload(s.input, rst, 10, Bytes<1>{66});
+    frame(s.input, update, syn | fin, 12);
+    frame(expected, update, ack, 12);
+    frame(expected, update, rst, 12);
+    payload(s.input, ack | fin, 3, Bytes<1>{43});
+    ensure(mux.read(one) == 1 && one[0] == 43 && !mux.read(one), "lost reply after inbound reset");
+    ensure(opened == 6 && calls == 7, "unexpected decoder lifetime");
+    s.check(expected);
+}
+
+void incoming_limits() {
+    Script s;
+    Buffer expected;
+    auto reply = pattern(32 * 1024);
+    usize opened = 0, calls = 0;
+    Yamux mux(s.io(), [&] {
+        ++opened;
+        return [&](View, bool) -> InboundReply {
+            ++calls;
+            return {reply};
+        };
+    });
+    mux.open();
+    frame(expected, update, syn, 1);
+    for (u32 id = 2; id <= 18; id += 2) {
+        frame(s.input, update, syn, id);
+        frame(expected, update, id == 18 ? rst : ack, id);
+    }
+    frame(s.input, update, rst, 2, UINT32_MAX);
+    frame(s.input, update, syn, 20); // Reset released a decoder.
+    frame(expected, update, ack, 20);
+    payload(s.input, 0, 20, pattern(65537));
+    frame(expected, update, rst, 20);
+    // Two fragmented replies fit. Reject the third before sending any of it.
+    for (usize i = 0; i < 3; ++i) {
+        payload(s.input, 0, 4, Bytes<1>{42});
+        if (i == 2)
+            frame(expected, update, rst, 4);
+        else {
+            payload(expected, 0, 4, View(reply).first(16384));
+            payload(expected, 0, 4, View(reply).last(16384));
+        }
+    }
+    frame(s.input, update, ack | fin, 1);
+    Bytes<1> one;
+    ensure(!mux.read(one) && opened == 9 && calls == 3, "inbound yamux limits");
+    s.check(expected);
+}
+
 void large_reply() {
     Script s;
     Yamux mux(s.io());
@@ -152,7 +260,9 @@ void large_reply() {
 
 void blocked_writer() {
     Script s;
-    Yamux mux(s.io());
+    Yamux mux(s.io(), [] {
+        return [](View, bool eof) -> InboundReply { return {{88}, eof}; };
+    });
     Buffer expected;
     mux.open();
     frame(expected, update, syn, 1);
@@ -166,6 +276,7 @@ void blocked_writer() {
     // Wait for credit with a partially consumed reply buffered. The peer
     // finishes its half and grants additional credit after FIN.
     payload(s.input, fin, 1, View(reply).last(credit / 2));
+    frame(s.input, update, syn | fin, 2);
     frame(s.input, update, 0, 1, credit);
     frame(s.input, update, 0, 1, 1);
     mux.write(View(request).subspan(credit));
@@ -173,8 +284,12 @@ void blocked_writer() {
     mux.read_exact(std::span(result).subspan(credit / 2));
     ensure(result == reply && !mux.read(result), "buffered reply lost during write");
     for (usize off = 0; off < 2 * credit; off += 16384) {
-        if (off == credit)
+        if (off == credit) {
             frame(expected, update, 0, 1, credit / 2);
+            frame(expected, update, ack, 2);
+            payload(expected, 0, 2, Bytes<1>{88});
+            frame(expected, update, fin, 2);
+        }
         payload(expected, 0, 1, View(request).subspan(off, 16384));
     }
     payload(expected, 0, 1, View(request).last(1));
@@ -211,6 +326,7 @@ void failures() {
     malformed(update, ack, 1, UINT32_MAX, "send window");
     malformed(0, ack, 1, credit + 1, "receive window");
     malformed(0, syn, 2, credit + 1, "inbound yamux window");
+    malformed(update, syn | ack, 2, 0, "unexpected inbound yamux ACK");
     malformed(0, 0, 2, 1, "unknown inbound");
     malformed(0, 0, 1, 1, "missing yamux ACK");
     malformed(0, ack, 1, 42, "transport truncated");
@@ -225,6 +341,10 @@ void failures() {
         frame(b, update, syn, 2);
         frame(b, update, syn, 2);
     }, "duplicate inbound");
+    bad([](Buffer &b) {
+        frame(b, update, syn | fin, 2);
+        frame(b, 0, 0, 2, 1);
+    }, "inbound yamux window");
     bad([](Buffer &b) {
         for (u32 i = 1; i <= 65; ++i)
             frame(b, update, syn, i * 2);
@@ -253,6 +373,8 @@ void failures() {
 int main() {
     try {
         sequential();
+        incoming();
+        incoming_limits();
         large_reply();
         blocked_writer();
         failures();

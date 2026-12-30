@@ -157,6 +157,8 @@ def replay(args, tmp):
                     "--mplex" if args.mplex else "--both"]
             if args.ipv6:
                 host.append("--ipv6")
+            if args.reciprocal:
+                host.append("--reciprocal")
             with service(host) as (first, trace):
                 tag, peer_id, enr, _ = first.split()
                 require(tag == "ready" and enr.startswith("enr:"), "bad listener greeting")
@@ -186,6 +188,8 @@ def main():
     parser.add_argument("--by-head", action="store_true")
     parser.add_argument("--mplex", action="store_true", help="only offer Mplex on the Go host")
     parser.add_argument("--ipv6", action="store_true", help="use the IPv6 loopback interface")
+    parser.add_argument("--reciprocal", action="store_true",
+                        help="require peer-initiated control exchanges before the first Status reply")
     for option in ("--config", "--setup", "--columns"):
         parser.add_argument(option, type=Path)
     args = parser.parse_args()

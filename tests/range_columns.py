@@ -4,14 +4,17 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import shutil
 from struct import pack
 import subprocess
 from tempfile import TemporaryDirectory
+from threading import Thread
 
 from orbit import require
-from orbit_availability import ANCHOR, BLOCK, POST, ROOTS, check_archived_columns, public_columns, trial
+from orbit_availability import (ANCHOR, BLOCK, COLUMNS, ERRORS, POST, ROOTS, check_archived_columns,
+                                public_columns, response, trial)
 from range_light import (ENVELOPES, HEAD, INVALID_REQUEST, PING, RANGE, VERSION, frame, invalid_request,
                          method, query, scripted_peers, serve)
 from range_peer import ORB_FORK_ID, exchange, process
@@ -187,9 +190,7 @@ def bridge_test(executable, peer, sync):
                         require(digest == sha256(frame(roots)).hexdigest(), "wrong envelope roots")
 
 
-def native_test(executable, peer, state, sync):
-    from libp2p_replay import service
-
+def block_requests(state, head):
     # Mainnet-preset Izar BeaconState. Follow the fixed SSZ fields through
     # both root rings, three list offsets, randao, slashings, two participation
     # offsets, justification bits and the two justified checkpoints.
@@ -203,6 +204,14 @@ def native_test(executable, peer, state, sync):
     # Status v2 puts the finalized root before its epoch. The unsigned
     # checkpoint is the local head but only its successor is available.
     status = PREFIX[1:] + checkpoint[8:] + checkpoint[:8] + parent + pack("<QQ", 7813, 7814)
+    block = ((HEAD, frame(child + pack("<Q", 1))) if head else
+             (RANGE, frame(pack("<QQQ", 7814, 1, 1))))
+    return [(method("status", 2), frame(status)), block, (ENVELOPES, frame(parent + child))]
+
+
+def native_test(executable, peer, state, sync):
+    from libp2p_replay import service
+
     for head, mux in ((False, "--both"), (True, "--mplex")):
         server = [executable, peer, ORB_FORK_ID, mux, "--request-hashes"]
         with service(server) as (ready, trace):
@@ -210,14 +219,76 @@ def native_test(executable, peer, state, sync):
             require(tag == "ready" and record.startswith("enr:") and record != wrong,
                     "bad native column peer fixture")
             sync("native libp2p", native=(identity, record), head=head)
-        block = ((HEAD, frame(child + pack("<Q", 1))) if head else
-                 (RANGE, frame(pack("<QQQ", 7814, 1, 1))))
-        requests = [(method("status", 2), frame(status)), block, (ENVELOPES, frame(parent + child)),
-                    (BY_ROOT, request(7813)), (BY_ROOT, request(7814))]
+        requests = block_requests(state, head) + [(BY_ROOT, request(slot)) for slot in ROOTS]
         expected = [f"{n} {proto[1:-1].decode()} {sha256(body).hexdigest()} 1\n"
                     for n, (proto, body) in enumerate(requests, 1)]
         rows = trace.result()
         require(rows == expected, f"wrong {mux} request order, bytes or connection: {rows!r}")
+
+
+def http_columns(peer, state, sync, columns, base, *, head=False, split=False, bad_slot=None, fault=None):
+    # Only serve the requested SSZ subset. A parity query reverses both the
+    # CLI selection and reply order, independent of the canonical GET order.
+    indices = range(64, 128) if head else range(64)
+    room = 16 * (len(columns[7814][0]) + 4) if split else None
+    routes, seen = {}, []
+    for slot, root in ROOTS.items():
+        count = room // (len(columns[slot][0]) + 4) if room else 64
+        for start in range(0, 64, count):
+            batch = indices[start:start + count]
+            path = COLUMNS + root + "?indices=" + ",".join(map(str, batch))
+            routes[path] = slot, batch
+        if slot == bad_slot:
+            break
+    require(not split or len(routes) == 8, "unexpected HTTP column batches")
+
+    class Source(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+        timeout = 15
+
+        def log_message(self, *_):
+            pass
+
+        def do_GET(self):
+            seen.append((self.path, self.headers.get("Accept")))
+            if self.path not in routes:
+                return self.send_error(400)
+            slot, batch = routes[self.path]
+            mode = fault if slot == bad_slot else "reordered"
+            if mode == "404":
+                return self.send_error(404)
+            body = response([columns[slot][i] for i in batch], mode)
+            self.send_response(200)
+            self.send_header("Content-Type", "application/octet-stream")
+            self.send_header("Eth-Consensus-Version", "izar")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    # Account for every stream separately from the HTTP requests. There
+    # must be no ReqResp fallback, even when the API response is invalid.
+    steps = [(0, proto, body, None) for proto, body in block_requests(state, head)]
+    with ThreadingHTTPServer(("127.0.0.1", 0), Source) as server:
+        url = f"http://127.0.0.1:{server.server_port}"
+        thread = Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+        thread.start()
+        try:
+            if not (head or split or fault):
+                with scripted_peers(peer, None, 0, []) as (primary, _):
+                    sync("source without KZG", peer=primary, column_source=url, requests=0,
+                         error="--column-source")
+                    sync("source and column peer", peer=primary, column_source=url,
+                         extras=[primary.with_name("extra")], error="--column-source")
+                require(not seen, "invalid options contacted column source")
+            with scripted_peers(peer, None, 0, steps) as (primary, _):
+                sync(f"HTTP columns {bad_slot} {fault}", peer=primary, head=head,
+                     column_source=url, requests=len(routes), indices=indices[::-1] if head else None,
+                     budget=base + room if split else None, error=ERRORS.get(fault))
+        finally:
+            server.shutdown()
+            thread.join()
+    expected = [(path, "application/octet-stream") for path in routes]
+    require(seen == expected, f"wrong HTTP column requests {seen}")
 
 
 def run(args, tmp):
@@ -251,7 +322,7 @@ def run(args, tmp):
     server = [*common, *verification, "--archive-columns", directory]
 
     def sync(name, *, peer=None, native=None, head=False, budget=None, requests=2, error=None, local=directory,
-             extras=(), fallbacks=0, rejected=0, indices=None):
+             extras=(), fallbacks=0, rejected=0, indices=None, column_source=None):
         with TemporaryDirectory(dir=tmp) as work:
             out, dest = Path(work) / "checkpoint.ssz", Path(work) / "received"
             shutil.copyfile(state, out)
@@ -259,6 +330,8 @@ def run(args, tmp):
                    "--archive-dir", dest]
             if requests:
                 cmd += verification
+            if column_source:
+                cmd += ["--column-source", column_source]
             if indices is not None:
                 cmd += ["--column-indices", ",".join(map(str, indices))]
             if budget:
@@ -298,8 +371,11 @@ def run(args, tmp):
                         "status_requests 1 selected_peer 0" in proc.stdout.splitlines(), problem)
             exchanges = int(proc.stdout.split("exchanges ")[1].split()[0])
             peak = int(proc.stdout.split("peak_buffered_bytes ")[1].split()[0])
-            require(exchanges == requests + 3 and
+            require(exchanges == (3 if column_source else requests + 3) and
                     (not budget or peak <= budget), problem)
+            if column_source:
+                # The largest HTTP reply includes the outer SSZ list offsets.
+                require(peak == (budget or base + 64 * (len(columns[7814][0]) + 4)), problem)
             received, = (dest / "ranges").iterdir()
             expected = columns if indices is None else {
                 slot: [rows[i] for i in sorted(indices)] for slot, rows in columns.items()
@@ -318,6 +394,12 @@ def run(args, tmp):
         sync("without column checks", peer=peer, requests=0)
         sync("forward", peer=peer)
         sync("by head", peer=peer, head=True)
+        http_columns(peer, state, sync, columns, base)
+        http_columns(peer, state, sync, columns, base, head=True)
+        http_columns(peer, state, sync, columns, base, split=True)
+        for slot, fault in ((7813, "404"), (7814, "proof"), (7814, "root"),
+                            (7814, "duplicate"), (7814, "truncated")):
+            http_columns(peer, state, sync, columns, base, bad_slot=slot, fault=fault)
         if args.libp2p:
             bridge_test(args.libp2p, peer, sync)
         if args.native_libp2p:
@@ -353,6 +435,7 @@ def run(args, tmp):
     sync("missing terminal columns", error="incomplete column response")
     print("Orb 7813–7814 confirmed both payloads and 128 columns over forward and by-head streams.")
     print("Repeated the HTTP archive byte-for-byte and reused its checked columns directly.")
+    print("Verified HTTP sidecars with three block streams, parity indices, split requests and rollback.")
     print("Checked range replies, reordered columns, bounded requests and failed sync rollback.")
     print("Checked missing-only column retries, corrupt stream replacement and peer exhaustion.")
     if args.libp2p:

@@ -9,6 +9,10 @@ constexpr u8 data = 0, window = 1, ping = 2, go_away = 3;
 constexpr u16 syn = 1, ack = 2, fin = 4, rst = 8;
 constexpr u32 initial_window = 256 * 1024, max_window = 16 * 1024 * 1024;
 constexpr usize header_size = 12, chunk = 16 * 1024;
+// Never extend an inbound stream's initial credit. Across the session this
+// bounds all DATA (even in-flight refused bytes) to 16 MiB, replies to 4 MiB.
+constexpr usize inbound_ids = 64, active_limit = 8, message_limit = 64 * 1024;
+static_assert(message_limit <= initial_window);
 
 u32 word(const u8 *bytes) {
     return (u32(bytes[0]) << 24) | (u32(bytes[1]) << 16) | (u32(bytes[2]) << 8) | bytes[3];
@@ -21,7 +25,7 @@ void put(u8 *bytes, u32 n) {
 }
 } // namespace
 
-Yamux::Yamux(const IO &io) : io_(io) {
+Yamux::Yamux(const IO &io, InboundFactory incoming) : io_(io), incoming_(std::move(incoming)) {
     ensure(io_.write && io_.read_exact, "missing yamux transport");
 }
 
@@ -73,31 +77,73 @@ void Yamux::close_write() const {
     sent_fin_ = true;
 }
 
-void Yamux::refuse(u8 type, u16 flags, u32 id, u32 value) const {
+void Yamux::incoming_frame(u8 type, u16 flags, u32 id, u32 value) const {
     ensure(!(flags & ack), "unexpected inbound yamux ACK");
-    auto it = std::find_if(refused_.begin(), refused_.end(), [id](auto item) { return item.id == id; });
+    auto it = std::ranges::find(inbound_, id, &Inbound::id);
     if (flags & syn) {
-        ensure(it == refused_.end(), "duplicate inbound yamux stream");
-        ensure(refused_.size() < 64, "too many inbound yamux streams");
-        refused_.push_back({id, initial_window});
-        it = refused_.end() - 1;
-        send(window, rst, id, 0);
+        ensure(it == inbound_.end(), "duplicate inbound yamux stream");
+        ensure(inbound_.size() < inbound_ids, "too many inbound yamux streams");
+        InboundStream handler;
+        auto active = [](const Inbound &s) { return bool(s.handle); };
+        if (incoming_ && usize(std::ranges::count_if(inbound_, active)) < active_limit)
+            handler = incoming_();
+        inbound_.push_back({id, initial_window, initial_window, std::move(handler)});
+        it = inbound_.end() - 1;
+        send(window, it->handle ? ack : rst, id, 0);
     }
-    ensure(it != refused_.end(), "unknown inbound yamux stream");
-    // Drain only bytes permitted before our RST, including an unsolicited
-    // Identify multistream handshake. Never return these bytes to the caller.
+    ensure(it != inbound_.end(), "unknown inbound yamux stream");
+    auto reset = [&] {
+        it->handle = {};
+        send(window, rst, id, 0);
+    };
+    // A reset aborts the decoder without reporting a clean EOF. A DATA
+    // reset still has a payload to drain; WindowUpdate's value is an error.
+    if (flags == rst)
+        it->handle = {};
+    Buffer input;
     if (type == data) {
         ensure(value <= it->remaining, "inbound yamux window exceeded");
         it->remaining -= value;
-        Bytes<4096> discard;
-        while (value) {
-            auto n = std::min(usize(value), discard.size());
-            io_.read_exact(std::span(discard).first(n));
-            value -= u32(n);
+        if (it->handle && initial_window - it->remaining > message_limit)
+            reset();
+        if (it->handle && value) {
+            input.resize(value);
+            io_.read_exact(input);
+        } else {
+            Bytes<4096> discard;
+            while (value) {
+                auto n = std::min(usize(value), discard.size());
+                io_.read_exact(std::span(discard).first(n));
+                value -= u32(n);
+            }
         }
+    } else if (it->handle) {
+        ensure(value <= max_window - it->credit, "inbound yamux send window exceeded");
+        it->credit += value;
     }
     if (flags & (fin | rst))
         it->remaining = 0;
+    const bool eof = flags & fin;
+    if (!it->handle || (input.empty() && !eof))
+        return;
+    auto reply = it->handle(input, eof);
+    if (reply.reset || (eof && !reply.finish) || reply.data.size() > message_limit - it->sent)
+        return reset();
+    // All replies together fit the initial send window, so this cannot
+    // recursively pump frames or block the outbound RPC waiting for credit.
+    ensure(reply.data.size() <= it->credit, "insufficient inbound yamux send credit");
+    it->credit -= u32(reply.data.size());
+    it->sent += reply.data.size();
+    View bytes = reply.data;
+    while (!bytes.empty()) {
+        auto n = std::min(chunk, bytes.size());
+        send(data, 0, id, u32(n), bytes.first(n));
+        bytes = bytes.subspan(n);
+    }
+    if (reply.finish) {
+        it->handle = {};
+        send(window, fin, id, 0);
+    }
 }
 
 void Yamux::pump(bool need_credit) const try {
@@ -122,7 +168,7 @@ void Yamux::pump(bool need_credit) const try {
         }
         ensure(id && flags <= rst, "invalid yamux stream header");
         if (!(id & 1)) {
-            refuse(type, flags, id, value);
+            incoming_frame(type, flags, id, value);
             continue;
         }
         if (id != stream_) {

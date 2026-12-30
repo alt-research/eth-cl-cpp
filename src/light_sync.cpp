@@ -248,6 +248,10 @@ class StreamSource {
                 page.push_back(std::move(chunk));
             });
             response.finish();
+        } catch (const rpc::InvalidResponseHeader &) {
+            // A complete invalid header is a protocol failure even when
+            // we reject it before reading the rest of the packet.
+            throw;
         } catch (const Invalid &) {
             if (decoding || !fallback)
                 throw;
@@ -268,7 +272,7 @@ class StreamSource {
     }
 
   public:
-    StreamSource(const Spec &s, const Root &genesis, u64 epoch, const fs::path &path, u64 timeout_ms,
+    StreamSource(const Spec &s, const Root &genesis, u64 now, const fs::path &path, u64 timeout_ms,
                  const LightStreamOptions &opts)
         : remaining(opts.max_bytes) {
         ensure(timeout_ms && timeout_ms <= 300000, "invalid stream timeout");
@@ -280,23 +284,24 @@ class StreamSource {
             p2p::Targets targets;
             targets.records.push_back(*opts.peer_enr);
             targets.loopback = opts.allow_loopback;
-            const auto peers = targets.resolve(s, epoch, genesis);
+            const auto peers = targets.resolve(s, now / s.slots_per_epoch, genesis);
             ensure(opts.genesis_block && *opts.genesis_block != Root{},
                    "native light sync requires --genesis-block-root");
             genesis_block = opts.genesis_block;
             // Keep one lazy session for all four RPCs. No dial until the
             // action plan has been parsed and the configuration checked.
             providers.push_back(
-                p2p::requester(peers.front(), targets.loopback, timeout_ms, s.max_payload_size));
+                p2p::requester(peers.front(), targets.loopback, timeout_ms, s, genesis, now));
             return;
         }
         ensure(!opts.allow_loopback, "--allow-loopback requires --peer-enr");
         ensure(valid_socket_path(path), "invalid stream socket path");
         ensure(opts.peers.size() <= LightStreamOptions::max_extra_peers, "too many light peers");
         auto add = [&](const fs::path &endpoint) {
-            providers.emplace_back([endpoint, timeout_ms, &s](rpc::Protocol method, View request,
-                                                             const std::function<void(View)> &receive) {
-                stream_exchange(endpoint, timeout_ms, s, method, request, receive);
+            providers.emplace_back([endpoint, timeout_ms, &s, genesis](rpc::Protocol method,
+                                                                      View request,
+                                                                      const auto &receive) {
+                stream_exchange(endpoint, timeout_ms, s, genesis, method, request, receive);
             });
         };
         add(path);
@@ -403,7 +408,7 @@ LightHeads sync_light_stream(const Spec &s, const Root &genesis, const Root &tru
     ensure(fork < Fork::Izar, "Izar has no sync committee updates");
     ensure(fork >= Fork::Altair, "sync committees require Altair");
     const auto network = s.at(fork);
-    StreamSource source(network, genesis, epoch, path, timeout_ms, opts);
+    StreamSource source(network, genesis, now, path, timeout_ms, opts);
     return verify_light(source, network, genesis, trusted, now, actions);
 }
 } // namespace cl

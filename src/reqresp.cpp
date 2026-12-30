@@ -82,13 +82,10 @@ void validate_columns(const Spec &s, std::span<const u64> indices) {
 void check_status(Protocol p, const wire::Status &status) {
     ensure(status.earliest_available_slot.has_value() == (p == StatusV2), "wrong status version");
 }
-struct Length {
-    u64 min, max;
-};
-Length exact(u64 n) {
+PayloadBounds exact(u64 n) {
     return {n, n};
 }
-Length request_length(const Spec &s, Protocol p) {
+PayloadBounds request_length(const Spec &s, Protocol p) {
     switch (p) {
     case StatusV1:
         return exact(84);
@@ -392,7 +389,12 @@ template <class T> u64 shortest(const Spec &s) {
     auto n = Codec<T>::fixed(s);
     return n == dynamic ? encode(s, zero<T>(s)).size() : n;
 }
-Length response_length(const Spec &s, Protocol p) {
+Fork response_fork(Protocol p, const Spec &s, const Root &genesis, const Bytes<4> &digest) {
+    if (has_context(p))
+        return digest_fork(s, digest, genesis);
+    return legacy(p) ? Fork::Phase0 : s.fork;
+}
+PayloadBounds response_length(const Spec &s, Protocol p) {
     if (p == StatusV1 || p == StatusV2 || p == Ping || p == Goodbye)
         return request_length(s, p);
     if (metadata(p))
@@ -529,6 +531,16 @@ bool contains(Range r, u64 value) {
     return value >= r.start && value - r.start < r.count;
 }
 } // namespace
+
+PayloadBounds response_bounds(Protocol p, const Spec &network, const Root &genesis,
+                              const Bytes<4> &digest) try {
+    auto s = network.at(response_fork(p, network, genesis, digest));
+    auto bounds = response_length(s, p);
+    bounds.max = std::min(bounds.max, s.max_payload_size);
+    return bounds;
+} catch (const Invalid &e) {
+    throw InvalidResponseHeader(e.what());
+}
 
 Response::Response(const Spec &s, const Root &g, Request q)
     : network(s), genesis(g), query(std::move(q)), maximum(query.limit(s)) {
@@ -669,9 +681,8 @@ Chunk Response::read(View &input, ReadOptions options) {
             ensure(data.size() >= 4, "missing response context");
             std::copy_n(data.begin(), 4, digest.begin());
             data = data.subspan(4);
-            s.fork = digest_fork(network, digest, genesis);
-        } else if (legacy(p))
-            s.fork = Fork::Phase0;
+        }
+        s.fork = response_fork(p, network, genesis, digest);
         auto l = response_length(s, p);
         auto limit = std::min(l.max, s.max_payload_size);
         if (options.remaining)

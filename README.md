@@ -36,6 +36,8 @@ Both build profiles use sccache when available. The [development build](docs/DEV
 
 Use [`beacon-peers`](docs/PEER-DIRECTORY.md) to verify signed bootnode lists, import Beacon API identities and select candidates for a specific fork. The [C++ discv5 client](docs/DISCOVERY.md) can query one explicit signed seed over UDP and retain authenticated discovery results. Pass selected IDs from that cache or signed ENRs to the [native libp2p requester](docs/LIBP2P.md) for checkpoint-to-checkpoint sync.
 
+The [public mainnet run](docs/results/mainnet-15976065-native.json) downloaded 33 signed blocks from one authenticated native peer and verified 1,728 sidecars from a [separate Beacon API](docs/RANGE-CLI.md#fetch-columns-from-a-beacon-api). A [read-only retention planner](docs/ARCHIVE-RETENTION.md) checks which archived ranges precede a verified restart point.
+
 ## Run
 
 Start with a trusted SSZ state and a network config from an independent source. The default preset and fork schedule are for mainnet. Use a matching Ethereum `config.yaml` on other networks. The loader reads fork epochs, versions and blob and gas limit schedules. A custom network file needs to declare each active fork. Inputs ending in `.ssz_snappy` use raw Snappy. Saved states are uncompressed SSZ.

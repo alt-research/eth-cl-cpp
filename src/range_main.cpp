@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/light_req.hpp"
 #include "cl/archive_columns.hpp"
+#include "cl/beacon_http.hpp"
 #include "cl/range_sync.hpp"
 #include "libp2p.hpp"
 #include "local_stream.hpp"
@@ -132,7 +133,7 @@ void serve(int fd, const ArchivePeer &peer, u64 timeout_ms) {
 }
 
 void transfer(const ArchivePeer &peer, rpc::Protocol method, View request,
-              const std::function<void(View)> &receive, usize maximum, u64 timeout_ms) {
+              const std::function<void(View)> &receive, u64 timeout_ms) {
     SocketPair sockets;
     auto end = Clock::now() + std::chrono::milliseconds(timeout_ms);
     Stream client(sockets.fd[0], end), server(sockets.fd[1], end);
@@ -149,7 +150,8 @@ void transfer(const ArchivePeer &peer, rpc::Protocol method, View request,
     });
     try {
         client.send_request(method, request);
-        stream_detail::read_responses(client, method, maximum, receive);
+        stream_detail::read_responses(client, method, peer.blocks.network_spec(), peer.genesis,
+                                      receive);
     } catch (...) {
         // Drop the client endpoint before joining. A pending write on
         // Darwin can otherwise poll until the full deadline after shutdown.
@@ -199,12 +201,16 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --archive-light          also serve verified light client updates and bootstraps (server only)
   --archive-columns DIR    serve checked data column lists from DIR/SLOT.ssz
   --require-columns FILE   verify 64 columns per blob-bearing block or selected bid
+  --column-source URL      retrieve SSZ columns from one Beacon API by block root
+                           (remote requester with --require-columns, no --column-peer)
   --column-indices LIST    64 distinct comma-separated indices in 0..127,
                            default 0..63 (requester with --require-columns)
   --state-root HASH        trusted starting state root
   --target-slot N          required final block slot
   --current-slot N         trusted negotiation clock at or after the selected tip
                            (remote requester or --serve-fd)
+  --wall-clock             derive current slot from checkpoint genesis and local time
+                           (remote requester only, incompatible with --current-slot)
   --target-root HASH       required final block root
   --target-state-root HASH required final state root
   --config FILE            network config.yaml (default mainnet)
@@ -234,8 +240,9 @@ int main(int argc, char *argv[]) {
         Options engine;
         p2p::Targets targets;
         fs::path config, endpoint, column_dir, setup;
+        std::string column_source;
         std::optional<int> listener;
-        bool collect_light = false;
+        bool collect_light = false, wall_clock = false;
         std::vector<fs::path> files, sync_peers, column_peers, head_peers, envelope_peers, range_peers;
         std::optional<Root> trusted, head, state_root;
         std::optional<u64> slot;
@@ -272,6 +279,8 @@ int main(int argc, char *argv[]) {
                 targets.ids.emplace_back(value());
             else if (flag == "--allow-loopback")
                 targets.loopback = true;
+            else if (flag == "--wall-clock")
+                wall_clock = true;
             else if (flag == "--sync-peer")
                 add_peer(sync_peers, RangeSyncOptions::max_sync_peers, "too many sync peers",
                          "invalid sync peer path");
@@ -293,6 +302,8 @@ int main(int argc, char *argv[]) {
                 column_dir = value();
             else if (flag == "--require-columns")
                 setup = value();
+            else if (flag == "--column-source")
+                column_source = checked_beacon_base(value(), "invalid --column-source URL");
             else if (flag == "--column-indices")
                 opts.column_indices = parse_column_indices(value());
             else if (flag == "--serve-fd") {
@@ -343,6 +354,11 @@ int main(int argc, char *argv[]) {
         targets.validate();
         ensure(!targets.enabled() || (!listener && endpoint.empty()), "conflicting stream modes");
         const bool remote = targets.enabled() || !endpoint.empty();
+        ensure(!wall_clock || (remote && !listener && !opts.current_slot),
+               "--wall-clock requires a remote requester without --current-slot");
+        ensure(column_source.empty() ||
+                   (remote && !listener && !setup.empty() && column_peers.empty()),
+               "--column-source requires a remote requester with --require-columns and no --column-peer");
         ensure(!opts.column_indices || (!listener && !setup.empty()),
                "--column-indices requires --require-columns in requester mode");
         if (opts.current_slot) {
@@ -412,6 +428,14 @@ int main(int argc, char *argv[]) {
         auto spec = config.empty() ? Spec{} : read_network(text(config));
         auto initial = read_file(files.front());
         auto state = load_state(spec, initial);
+        if (wall_clock) {
+            opts.slot_clock = [origin = state.genesis_time, duration = spec.slot_duration_ms] {
+                using namespace std::chrono;
+                auto ms = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+                ensure(ms >= 0 && u64(ms) / 1000 >= origin && duration, "invalid range slot clock");
+                return (u64(ms) - origin * 1000) / duration;
+            };
+        }
         ensure(listener || *slot > state.slot, "target must be after the checkpoint");
         auto ranges = std::span(files).subspan(1);
         auto protect = [&](const fs::path &source) {
@@ -477,17 +501,20 @@ int main(int argc, char *argv[]) {
                                      const std::function<void(View)> &receive) {
             if (peer)
                 transfer({*peer, genesis, nullptr, columns ? &*columns : nullptr}, method, request,
-                         receive, spec.max_payload_size, timeout);
+                         receive, timeout);
             else
-                stream_exchange(endpoint, timeout, spec, method, request, receive);
+                stream_exchange(endpoint, timeout, spec, genesis, method, request, receive);
         };
         std::vector<Enr> peers;
         if (targets.enabled()) {
             ensure(spec.slots_per_epoch, "invalid epoch length");
-            auto epoch = opts.current_slot.value_or(*slot) / spec.slots_per_epoch;
-            peers = targets.resolve(spec.at(spec.fork_at(epoch)), epoch, genesis);
+            auto now = opts.slot_clock ? opts.slot_clock() : opts.current_slot.value_or(*slot);
+            auto epoch = now / spec.slots_per_epoch;
+            auto network = spec.at(spec.fork_at(epoch));
+            peers = targets.resolve(network, epoch, genesis);
             for (usize i = 0; i < peers.size(); ++i) {
-                auto rpc = p2p::requester(peers[i], targets.loopback, timeout, spec.max_payload_size);
+                auto rpc = p2p::requester(peers[i], targets.loopback, timeout, network, genesis, now,
+                                         opts.slot_clock);
                 if (!i)
                     exchange = std::move(rpc);
                 else
@@ -495,16 +522,20 @@ int main(int argc, char *argv[]) {
             }
         }
         auto fallback = [&](const fs::path &path, std::optional<rpc::Protocol> allowed) {
-            return [path, allowed, timeout, &spec](rpc::Protocol method, View request,
-                                                   const std::function<void(View)> &receive) {
+            return [path, allowed, timeout, &spec, genesis](rpc::Protocol method, View request,
+                                                           const std::function<void(View)> &receive) {
                 ensure(!allowed || method == *allowed, "unexpected fallback peer protocol");
-                stream_exchange(path, timeout, spec, method, request, receive);
+                stream_exchange(path, timeout, spec, genesis, method, request, receive);
             };
         };
         for (const auto &path : sync_peers)
             opts.sync_peers.emplace_back(fallback(path, std::nullopt));
         for (const auto &path : column_peers)
             opts.column_peers.emplace_back(fallback(path, rpc::Protocol::ColumnsByRoot));
+        if (!column_source.empty())
+            opts.column_source = [&](const Root &root, std::span<const u64> indices, usize limit) {
+                return beacon_columns(column_source, root, indices, limit, long(timeout));
+            };
         for (const auto &path : head_peers)
             opts.head_peers.emplace_back(fallback(path, rpc::Protocol::BlocksByHead));
         for (const auto &path : range_peers)

@@ -25,6 +25,12 @@ A responder uses its own `Response` and calls `write` for each chunk. A failure 
 
 Pass `rpc::ReadOptions` as the second argument to `Response::read` to bound a series of responses or keep the original SSZ. Use `{.remaining = &budget, .ssz = &bytes}` with a `usize` and a `Buffer`. Either pointer may be omitted. The decoder checks the declared uncompressed length against the budget before decompression. Only an accepted success chunk debits the budget and replaces the buffer. A peer error or rejected chunk leaves both unchanged. [Range sync](RANGE-SYNC.md) uses the bytes to avoid serializing decoded blocks and envelopes again. [Backfill](BACKFILL.md#fetch-a-historical-branch) shares one budget across streams.
 
+## Transport checks
+
+The [stream reader](../src/local_stream.hpp) for Unix sockets and native libp2p checks each success chunk's declared SSZ length against `rpc::response_bounds` before reading its compressed body. It derives the bounds from the method, network and fork context. Status v1 requires 84 bytes and v2 requires 92. Error payloads are limited to the smaller of 256 bytes and the network payload cap. Range sync requires clean EOF after a valid Status reply before selecting that peer. A peer's finality claim cannot replace the trusted roots.
+
+The [native requester](LIBP2P.md#peer-initiated-control-streams) can receive a separate Status on the same connection while its own request is pending. It also serves Ethereum Ping and fork-appropriate Metadata. After protocol negotiation, each of these incoming requests must fit in 256 framed bytes and end with a write half-close. The requester checks an incoming Status against the negotiation fork, local clock and known finality before replying with its original local Status. Only the reply to the outbound request enters peer selection. See [clock selection](LIBP2P.md#choosing-a-negotiation-clock) for `range-sync --wall-clock`.
+
 ## Coverage
 
 - Status v1 and v2, Ping, Goodbye and Metadata v1 through v4. Metadata requests have no body.
@@ -45,6 +51,8 @@ build/reqresp ../eth-cl-refs
 The first command exercises synthetic chains through Izar and corrupts the stream, fork context, ancestry, requested identifiers and proof paths. It checks both sides of the Electra fork and a Fulu blob parameter change. The optional second command reads Lighthouse and Lodestar compatibility messages from `rattle/crates/reqresp/tests/messages.rs` at the revision in [references.tsv](../tools/references.tsv).
 
 The [multistream-select adapter](../include/cl/multistream.hpp) negotiates these protocol strings on a bidirectional byte stream. The dialer can try an ordered list of methods. The responder selects from its own allowlist. See the [range interoperability test](RANGE-CLI.md#independent-libp2p-transport-check) for the Go peer comparison.
+
+Run `make -j4 test-libp2p` for [incoming control tests](../tests/libp2p_control.cpp), including fragmented offers, simultaneous requests, incompatible Status messages and clock rollback. The [native loopback replay](LIBP2P.md#checked-replays) uses `tests/libp2p_replay.py --reciprocal` to require successful exchanges in both directions before the archive replies.
 
 ## Direct client fixtures
 

@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"context"
 	"crypto/ecdsa"
+	"crypto/rand"
 	"crypto/sha256"
+	"encoding/binary"
 	"encoding/hex"
 	"fmt"
 	"io"
@@ -15,6 +17,7 @@ import (
 	"net"
 	"os"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -24,6 +27,7 @@ import (
 	ethcrypto "github.com/ethereum/go-ethereum/crypto"
 	"github.com/ethereum/go-ethereum/p2p/enode"
 	"github.com/ethereum/go-ethereum/p2p/enr"
+	"github.com/golang/snappy"
 	libp2p "github.com/libp2p/go-libp2p"
 	mplex "github.com/libp2p/go-libp2p-mplex"
 	"github.com/libp2p/go-libp2p/core/crypto"
@@ -31,10 +35,140 @@ import (
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/libp2p/go-libp2p/p2p/muxer/yamux"
+	idpb "github.com/libp2p/go-libp2p/p2p/protocol/identify/pb"
 	"github.com/libp2p/go-libp2p/p2p/security/noise"
 	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
 	ms "github.com/multiformats/go-multistream"
+	"google.golang.org/protobuf/proto"
 )
+
+const (
+	identify = "/ipfs/id/1.0.0"
+	echo     = "/ipfs/ping/1.0.0"
+	req      = "/eth2/beacon_chain/req/"
+	codec    = "/ssz_snappy"
+	status1  = req + "status/1" + codec
+	status2  = req + "status/2" + codec
+	ping     = req + "ping/1" + codec
+	meta2    = req + "metadata/2" + codec
+	meta3    = req + "metadata/3" + codec
+	meta4    = req + "metadata/4" + codec
+)
+
+func bounded(r io.Reader, limit int, label protocol.ID) []byte {
+	raw, err := io.ReadAll(io.LimitReader(r, int64(limit)+1))
+	if err != nil || len(raw) > limit {
+		log.Fatalf("invalid or oversized %s stream: %v", label, err)
+	}
+	return raw
+}
+
+// Use the exact connection that delivered Status. Host.NewStream could
+// wait for the background Identify exchange or choose a different connection.
+func roundTrip(ctx context.Context, conn network.Conn, id protocol.ID, body []byte, limit int) []byte {
+	stream, err := conn.NewStream(ctx)
+	if err != nil {
+		log.Fatalf("opening reciprocal %s: %v", id, err)
+	}
+	defer stream.Close()
+	deadline, _ := ctx.Deadline()
+	if err := stream.SetDeadline(deadline); err != nil {
+		log.Fatalf("setting %s deadline: %v", id, err)
+	}
+	offers := []protocol.ID{id}
+	if id == ping {
+		// Require a clean 'na' and fallback on this same stream.
+		offers = []protocol.ID{req + "ping/99" + codec, id}
+	}
+	selected, err := ms.SelectOneOf(offers, stream)
+	if err != nil || selected != id || stream.SetProtocol(id) != nil {
+		log.Fatalf("negotiating reciprocal %s: %v", id, err)
+	}
+	if _, err := io.Copy(stream, bytes.NewReader(body)); err != nil || stream.CloseWrite() != nil {
+		log.Fatalf("sending reciprocal %s", id)
+	}
+	return bounded(stream, limit, id)
+}
+
+// Each control message here has a one-byte canonical SSZ length prefix.
+// Decode through Go Snappy to check framing and CRC independently of C++.
+func decodeControl(id protocol.ID, frame []byte, size int) []byte {
+	if len(frame) < 2 || int(frame[0]) != size || len(frame)-1 > snappy.MaxEncodedLen(size) {
+		log.Fatalf("wrong SSZ size for %s", id)
+	}
+	raw := bounded(snappy.NewReader(bytes.NewReader(frame[1:])), size, id)
+	if len(raw) != size {
+		log.Fatalf("short SSZ body for %s", id)
+	}
+	return raw
+}
+
+// Keep the initial archive response pending until the dialer has served
+// all reverse streams, including a crossed Status with its own local view.
+func reciprocal(conn network.Conn, id protocol.ID, request []byte) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	size := 84
+	protocols := []string{identify, echo, string(id), ping, meta2}
+	if id == status2 {
+		size = 92
+		protocols = append(protocols, meta3)
+	}
+	status := decodeControl(id, request, size)
+	raw := roundTrip(ctx, conn, identify, nil, 8192)
+	length, n := binary.Uvarint(raw)
+	var info idpb.Identify
+	if n <= 0 || length != uint64(len(raw)-n) || proto.Unmarshal(raw[n:], &info) != nil {
+		log.Fatal("invalid length-delimited Identify message")
+	}
+	key, err := crypto.MarshalPublicKey(conn.RemotePublicKey())
+	if err != nil || !bytes.Equal(info.GetPublicKey(), key) || info.GetAgentVersion() != "eth-cl-cpp/1" {
+		log.Fatal("Identify agent or Noise identity mismatch")
+	}
+	for _, name := range protocols {
+		if !slices.Contains(info.GetProtocols(), name) {
+			log.Fatalf("Identify did not advertise %s", name)
+		}
+	}
+	challenge := make([]byte, 32)
+	if _, err := rand.Read(challenge); err != nil ||
+		!bytes.Equal(roundTrip(ctx, conn, echo, challenge, 32), challenge) {
+		log.Fatal("wrong libp2p Ping response")
+	}
+
+	var wg sync.WaitGroup
+	check := func(method protocol.ID, payload, want []byte) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			reply := roundTrip(ctx, conn, method, payload, 2+snappy.MaxEncodedLen(len(want)))
+			if len(reply) == 0 || reply[0] != 0 ||
+				!bytes.Equal(decodeControl(method, reply[1:], len(want)), want) {
+				log.Fatalf("wrong reciprocal %s response", method)
+			}
+		}()
+	}
+	// Send a nonzero remote sequence. The response must be the dialer's
+	// own sequence, consistent with all its advertised Metadata versions.
+	var query bytes.Buffer
+	query.WriteByte(8)
+	w := snappy.NewBufferedWriter(&query)
+	if _, err := w.Write(binary.LittleEndian.AppendUint64(nil, 1)); err != nil || w.Close() != nil {
+		log.Fatal("could not encode Ethereum Ping")
+	}
+	check(id, request, status)
+	check(ping, query.Bytes(), make([]byte, 8))
+	check(meta2, nil, make([]byte, 17))
+	if id == status2 {
+		check(meta3, nil, make([]byte, 25))
+	}
+	if slices.Contains(info.GetProtocols(), meta4) {
+		izar := make([]byte, 24)
+		izar[8] = 1
+		check(meta4, nil, izar)
+	}
+	wg.Wait()
+}
 
 func signedRecord(key *ecdsa.PrivateKey, port uint16, fork []byte, ipv6 bool) string {
 	var record enr.Record
@@ -60,22 +194,24 @@ func signedRecord(key *ecdsa.PrivateKey, port uint16, fork []byte, ipv6 bool) st
 // Number connections by first use. The same peer can reconnect, so the
 // remote peer ID alone would not establish reuse across distinct streams.
 type requests struct {
-	mu      sync.Mutex
-	serials map[string]int
-	count   int
-	local   string
-	muxer   protocol.ID
+	mu         sync.Mutex
+	serials    map[string]int
+	count      int
+	local      string
+	muxer      protocol.ID
+	reciprocal bool
 }
 
-func (r *requests) next(conn network.Conn) (int, int) {
+func (r *requests) next(conn network.Conn) (int, int, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	id := conn.ID()
-	if r.serials[id] == 0 {
+	first := r.serials[id] == 0
+	if first {
 		r.serials[id] = len(r.serials) + 1
 	}
 	r.count++
-	return r.count, r.serials[id]
+	return r.count, r.serials[id], first
 }
 
 func (r *requests) forward(stream network.Stream, method protocol.ID, archive string, trace bool) {
@@ -91,6 +227,19 @@ func (r *requests) forward(stream network.Stream, method protocol.ID, archive st
 		!strings.HasPrefix(conn.RemoteMultiaddr().String(), r.local) || conn.ID() == "" {
 		log.Fatal("unexpected inbound libp2p stream")
 	}
+	n, serial, first := r.next(conn)
+	var input io.Reader = stream
+	if r.reciprocal && first {
+		if method != status1 && method != status2 {
+			log.Fatal("reciprocal checks require an initial Status")
+		}
+		if stream.SetDeadline(time.Now().Add(15*time.Second)) != nil {
+			log.Fatal("cannot set initial Status deadline")
+		}
+		request := bounded(stream, 1+snappy.MaxEncodedLen(92), method)
+		reciprocal(conn, method, request)
+		input = bytes.NewReader(request)
+	}
 	socket, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: archive, Net: "unix"})
 	if err != nil {
 		log.Fatal("cannot open archive socket")
@@ -104,7 +253,6 @@ func (r *requests) forward(stream network.Stream, method protocol.ID, archive st
 		log.Fatal("archive rejected negotiated protocol")
 	}
 
-	n, serial := r.next(conn)
 	done := make(chan error, 1)
 	go func() {
 		_, err := io.Copy(stream, socket)
@@ -114,10 +262,9 @@ func (r *requests) forward(stream network.Stream, method protocol.ID, archive st
 		done <- err
 	}()
 	// Hash only the request payload after both protocol negotiations.
-	var input io.Reader = stream
 	digest := sha256.New()
 	if trace {
-		input = io.TeeReader(stream, digest)
+		input = io.TeeReader(input, digest)
 	} else {
 		fmt.Println(n, method, serial)
 	}
@@ -133,11 +280,12 @@ func (r *requests) forward(stream network.Stream, method protocol.ID, archive st
 }
 
 func main() {
-	const usage = "libp2p-native ARCHIVE_SOCKET FORK_ID_HEX [--request-hashes] [--mplex | --both] [--ipv6]"
+	const usage = "libp2p-native ARCHIVE_SOCKET FORK_ID_HEX [--request-hashes] [--mplex | --both] [--ipv6] [--reciprocal]"
 	if len(os.Args) < 3 {
 		log.Fatal(usage)
 	}
-	flags := map[string]bool{"--request-hashes": false, "--mplex": false, "--both": false, "--ipv6": false}
+	flags := map[string]bool{"--request-hashes": false, "--mplex": false, "--both": false,
+		"--ipv6": false, "--reciprocal": false}
 	for _, arg := range os.Args[3:] {
 		if seen, known := flags[arg]; !known || seen {
 			log.Fatal(usage)
@@ -172,7 +320,7 @@ func main() {
 	if err != nil || !bytes.Equal(pub, ethcrypto.CompressPubkey(&key.PublicKey)) {
 		log.Fatal("ENR identity and libp2p identity differ")
 	}
-	options := []libp2p.Option{libp2p.Identity(identity), libp2p.ListenAddrStrings(localTCP+"0"),
+	options := []libp2p.Option{libp2p.Identity(identity), libp2p.ListenAddrStrings(localTCP + "0"),
 		libp2p.Transport(tcp.NewTCPTransport), libp2p.Security(noise.ID, noise.New),
 		libp2p.DisableRelay(), libp2p.DisableMetrics(), libp2p.DisableIdentifyAddressDiscovery()}
 	// Offer mplex first in dual mode to exercise the dialer's Yamux preference.
@@ -198,13 +346,14 @@ func main() {
 	if err != nil || port == 0 {
 		log.Fatal("missing loopback TCP port")
 	}
-	r := &requests{serials: make(map[string]int), local: localTCP, muxer: expected}
+	r := &requests{serials: make(map[string]int), local: localTCP, muxer: expected,
+		reciprocal: flags["--reciprocal"]}
 	for _, name := range []string{"status/1", "status/2", "beacon_blocks_by_range/2", "beacon_blocks_by_root/2",
 		"beacon_blocks_by_head/1", "data_column_sidecars_by_root/1", "data_column_sidecars_by_range/1",
 		"execution_payload_envelopes_by_range/1", "execution_payload_envelopes_by_root/1",
 		"light_client_bootstrap/1", "light_client_updates_by_range/1",
 		"light_client_finality_update/1", "light_client_optimistic_update/1"} {
-		method := protocol.ID("/eth2/beacon_chain/req/" + name + "/ssz_snappy")
+		method := protocol.ID(req + name + codec)
 		server.SetStreamHandler(method, func(stream network.Stream) {
 			r.forward(stream, method, os.Args[1], trace)
 		})

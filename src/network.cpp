@@ -254,6 +254,20 @@ Buffer beacon_query(const std::string &url, bool binary, const std::string &body
     thread_local Http client;
     return client.request(url, binary, body, {}, false, timeout_ms);
 }
+Buffer beacon_columns(const std::string &base, const Root &root, std::span<const u64> indices,
+                      usize limit, long timeout_ms) {
+    ensure(!indices.empty() && indices.size() <= follow_column_count && limit &&
+               limit <= (64u << 20), "invalid column request bounds");
+    auto url = base + "/eth/v1/debug/beacon/data_column_sidecars/" + hex(root);
+    for (usize i = 0; i < indices.size(); ++i) {
+        ensure(indices[i] < follow_column_limit && (!i || indices[i] > indices[i - 1]),
+               "invalid column request order");
+        url += i ? "," : "?indices=";
+        url += std::to_string(indices[i]);
+    }
+    thread_local Http client;
+    return client.request(url, true, {}, {}, false, timeout_ms, nullptr, limit);
+}
 void submit_izar_attestation(const std::string &url, View bytes, long timeout_ms) {
     ensure(!bytes.empty(), "empty attestation");
     Http client;

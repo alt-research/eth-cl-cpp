@@ -144,13 +144,17 @@ class Stream {
     }
 };
 
-// Both a Unix socket and an authenticated Yamux stream terminate exactly
-// one RPC response. Frame boundaries are independent of transport reads.
+// A Unix socket or a negotiated libp2p stream terminates exactly one RPC
+// response. Frame boundaries are independent of transport reads.
 template <class Reader>
-void read_responses(const Reader &stream, rpc::Protocol method, usize maximum,
+void read_responses(const Reader &stream, rpc::Protocol method, const Spec &network, const Root &genesis,
                     const std::function<void(View)> &receive) {
     Bytes<1> status;
     Buffer raw;
+    // Adjacent chunks usually share a fork. Keep one set of bounds scoped
+    // to this stream, including its genesis, schedule and negotiated method.
+    Bytes<4> previous{};
+    std::optional<rpc::PayloadBounds> bounds;
     while (stream.read(status)) {
         raw.assign(1, status[0]);
         usize limit = 16; // status, fork context and up to ten varint bytes
@@ -161,8 +165,9 @@ void read_responses(const Reader &stream, rpc::Protocol method, usize maximum,
             stream.read_exact(std::span(raw).subspan(offset));
             return View(raw).subspan(offset);
         };
+        Bytes<4> digest{};
         if (!status[0] && rpc::has_context(method))
-            take(4);
+            std::copy_n(take(4).begin(), 4, digest.begin());
         u64 left = 0;
         for (unsigned i = 0;; ++i) {
             auto b = take(1)[0];
@@ -171,11 +176,21 @@ void read_responses(const Reader &stream, rpc::Protocol method, usize maximum,
             if (!(b & 128))
                 break;
         }
-        ensure(left <= (status[0] ? std::min<usize>(maximum, 256) : maximum),
+        const auto maximum = network.max_payload_size;
+        ensure(left <= (status[0] ? std::min<u64>(maximum, 256) : maximum),
                "response exceeds payload limit");
-        if (!status[0] && (method == rpc::Protocol::StatusV1 || method == rpc::Protocol::StatusV2))
-            ensure(left == (method == rpc::Protocol::StatusV1 ? 84u : 92u),
-                   "wrong status length");
+        if (!status[0]) {
+            if (!bounds || previous != digest) {
+                bounds = rpc::response_bounds(method, network, genesis, digest);
+                previous = digest;
+            }
+            if (left < bounds->min || left > bounds->max) {
+                const bool handshake =
+                    method == rpc::Protocol::StatusV1 || method == rpc::Protocol::StatusV2;
+                throw rpc::InvalidResponseHeader(handshake ? "wrong status length"
+                                                          : "invalid payload length");
+            }
+        }
         limit = raw.size() + 32 + left + left / 6;
         // Locate the end of one Snappy stream without assuming socket
         // read boundaries. The codec independently checks the frame,
@@ -209,13 +224,13 @@ void read_responses(const Reader &stream, rpc::Protocol method, usize maximum,
 
 // Negotiate one protocol on a fresh Unix socket. The timeout covers the
 // entire exchange. Each complete frame is borrowed only during receive().
-inline void stream_exchange(const fs::path &path, u64 timeout_ms, const Spec &s, rpc::Protocol method,
-                            View request, const std::function<void(View)> &receive) {
+inline void stream_exchange(const fs::path &path, u64 timeout_ms, const Spec &s, const Root &genesis,
+                            rpc::Protocol method, View request, const std::function<void(View)> &receive) {
     stream_detail::LocalSocket socket(::socket(AF_UNIX, SOCK_STREAM, 0));
     auto end = stream_detail::Clock::now() + std::chrono::milliseconds(timeout_ms);
     stream_detail::Stream client(socket.fd, end);
     client.connect_local(path);
     client.send_request(method, request);
-    stream_detail::read_responses(client, method, s.max_payload_size, receive);
+    stream_detail::read_responses(client, method, s, genesis, receive);
 }
 } // namespace cl

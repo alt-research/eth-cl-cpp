@@ -25,6 +25,18 @@ Provide independently trusted roots and a target slot containing a block. Supply
 
 The peer replays the archive before serving. The client independently loads the same anchor, requests blocks and envelopes, verifies signed transitions and checks both final roots. Reported exchanges count request attempts, including fallback and column requests. Peak buffered bytes count the client's queued SSZ data.
 
+## Fetch columns from a Beacon API
+
+With `--require-columns SETUP`, a native libp2p or Unix socket requester
+can add `--column-source https://ethereum-beacon-api.publicnode.com`.
+The selected peer still supplies Status, blocks and signed envelopes.
+Only sidecars come from the Beacon API. Each query names the authenticated
+block root and exact indices. The requester verifies the SSZ list, block
+association and KZG proofs before passing the payload to the Engine.
+The buffer budget includes four bytes per SSZ list offset and may split the
+64 indices over several requests. The option excludes `--column-peer`,
+local archives and serving mode. Missing, extra or malformed sidecars end the run.
+
 ## Choose a primary peer by Status
 
 A requester can give up to seven alternative Unix sockets with repeated

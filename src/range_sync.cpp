@@ -46,6 +46,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         ensure(bool(peer), "missing column exchange");
     ensure(settings.column_peers.empty() || settings.require_columns,
            "column peers require a KZG setup");
+    ensure(!settings.column_source || (settings.require_columns && settings.column_peers.empty()),
+           "a dedicated column source requires KZG and no column peers");
     ensure(settings.head_peers.size() <= RangeSyncOptions::max_head_peers, "too many range head peers");
     ensure(settings.head_peers.empty() || settings.by_head, "head peers require by-head sync");
     for (const auto &peer : settings.head_peers)
@@ -61,7 +63,9 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     ensure(settings.output.extension() != ".ssz_snappy", "range checkpoint is uncompressed SSZ");
     // Negotiate under the trusted clock's fork and request bounds. Each
     // response still uses the fork digest and schema at its own slot.
-    const auto now = settings.current_slot.value_or(target.slot);
+    ensure(!settings.slot_clock || !settings.current_slot, "conflicting negotiation clocks");
+    const auto now =
+        settings.slot_clock ? settings.slot_clock() : settings.current_slot.value_or(target.slot);
     ensure(now >= target.slot, "current slot precedes target");
     const auto epoch = now / spec.slots_per_epoch;
     const auto network = spec.at(spec.fork_at(epoch));
@@ -145,12 +149,30 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                                   const ColumnSink &save) {
             const auto width = fulu ? fulu_column_sidecar_width(s, root, slot, keys.size())
                                     : column_sidecar_width(s, root, slot, keys);
-            const auto capacity = (settings.max_buffered_bytes - buffered) / width;
+            auto room = settings.max_buffered_bytes - buffered;
+            const auto capacity = settings.column_source
+                                      ? std::min<usize>(room, 64u << 20) / (width + 4)
+                                      : room / width;
             ensure(capacity, "column exceeds range sync buffer limit");
             constexpr usize needed = follow_column_count;
             for (usize start = 0; start < needed;) {
                 auto count = std::min(needed - start, capacity);
                 const auto requested = std::span(opts.column_indices).subspan(start, count);
+                if (settings.column_source) {
+                    ++column_requests;
+                    const auto limit = count * (width + 4);
+                    auto raw = settings.column_source(root, requested, limit);
+                    ensure(!raw.empty(), "required data columns unavailable");
+                    ensure(raw.size() <= limit, "oversized column subset response");
+                    peak = std::max(peak, buffered + raw.size());
+                    auto batch = verify_column_subset(s, root, slot, keys, requested, raw,
+                                                      *settings.require_columns, fulu);
+                    if (save)
+                        save(batch.items());
+                    verified_columns += count;
+                    start += count;
+                    continue;
+                }
                 std::array<bool, follow_column_limit> missing{};
                 for (auto index : requested)
                     missing[index] = true;
@@ -216,7 +238,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
 
     std::optional<wire::Status> advertised;
     std::optional<u64> checkpoint_slot;
-    if (settings.check_status || settings.current_slot || !settings.sync_peers.empty()) {
+    if (settings.check_status || settings.current_slot || settings.slot_clock ||
+        !settings.sync_peers.empty()) {
         // The requester only retains the trusted anchor, without a signed block.
         const auto &genesis = state.genesis_validators_root;
         const auto &cp = state.finalized_checkpoint;
@@ -227,7 +250,22 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             local.earliest_available_slot = state.slot + 1;
         auto validate = [&](const wire::Status &remote) {
             std::optional<u64> pending;
-            ensure(remote.head_slot <= now, "range peer does not advertise selected target");
+            const auto received = settings.slot_clock ? settings.slot_clock() : now;
+            ensure(received >= now, "range Status clock moved backwards");
+            auto observed_epoch = received / spec.slots_per_epoch;
+            ensure(spec.fork_at(observed_epoch) == network.fork &&
+                       fork_digest(network, observed_epoch, genesis) == local.fork_digest,
+                   "range Status fork changed during negotiation");
+            auto incompatible = [&](const char *reason) {
+                throw Invalid(std::string("range peer does not advertise selected target (") + reason +
+                              ", head " + std::to_string(remote.head_slot) + ", clock " +
+                              std::to_string(received) + ", target " + std::to_string(target.slot) +
+                              ", finalized epoch " + std::to_string(remote.finalized_epoch) +
+                              ", earliest " + (remote.earliest_available_slot
+                                  ? std::to_string(*remote.earliest_available_slot) : "unknown") + ")");
+            };
+            if (remote.head_slot > received)
+                incompatible("future head");
             std::optional<Root> known;
             if (remote.finalized_epoch == cp.epoch)
                 known = cp.root;
@@ -247,15 +285,17 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 else if (state.slot - slot <= spec.slots_per_historical_root)
                     known = chain.step.block_root_at(slot);
             }
-            rpc::check_peer(network, genesis, epoch, remote, known);
+            rpc::check_peer(network, genesis, observed_epoch, remote, known);
             const bool same_tip = remote.head_slot == target.slot && remote.head_root == target.block;
             const bool later_tip = remote.head_slot > target.slot && remote.head_root != Root{} &&
                                    remote.head_root != target.block;
-            ensure(
-                (same_tip || later_tip) && remote.finalized_epoch >= cp.epoch &&
-                    remote.finalized_epoch <= remote.head_slot / spec.slots_per_epoch &&
-                    (!remote.earliest_available_slot || *remote.earliest_available_slot <= target.slot),
-                "range peer does not advertise selected target");
+            if (!same_tip && !later_tip)
+                incompatible("wrong head");
+            if (remote.finalized_epoch < cp.epoch ||
+                remote.finalized_epoch > remote.head_slot / spec.slots_per_epoch)
+                incompatible("finalized epoch outside range");
+            if (remote.earliest_available_slot && *remote.earliest_available_slot > target.slot)
+                incompatible("history pruned");
             return pending;
         };
         // Commit no history floor or deferred finality claim before clean

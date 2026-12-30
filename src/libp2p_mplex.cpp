@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "libp2p_mplex.hpp"
+#include <utility>
 
 namespace cl::p2p {
 namespace {
@@ -8,10 +9,11 @@ namespace {
 constexpr u8 new_stream = 0, receiver_data = 1, initiator_data = 2, receiver_close = 3,
              initiator_close = 4, receiver_reset = 5, initiator_reset = 6;
 constexpr usize message_limit = 1 << 20, chunk = 4096 - 20;
+constexpr usize peer_limit = 64 << 10, session_limit = 2 * message_limit;
 constexpr u64 last_id = (u64(1) << 60) - 1;
 } // namespace
 
-Mplex::Mplex(const IO &io) : io_(io) {
+Mplex::Mplex(const IO &io, InboundFactory incoming) : io_(io), incoming_(std::move(incoming)) {
     ensure(io_.write && io_.read_exact, "missing mplex transport");
 }
 
@@ -81,9 +83,85 @@ u64 Mplex::number() const {
     throw Invalid("mplex varint overflow");
 }
 
+void Mplex::deliver(PeerStream &peer, View input, bool eof) const {
+    auto reply = peer.handler(input, eof);
+    if (reply.reset || (eof && !reply.finish) || reply.data.size() > peer_limit - peer.sent ||
+        reply.data.size() > session_limit - reply_bytes_) {
+        peer.handler = {};
+        send(peer.id, receiver_reset);
+        return;
+    }
+    peer.sent += reply.data.size();
+    reply_bytes_ += reply.data.size();
+    View output(reply.data);
+    while (!output.empty()) {
+        auto n = std::min(output.size(), chunk);
+        send(peer.id, receiver_data, output.first(n));
+        output = output.subspan(n);
+    }
+    if (reply.finish) {
+        peer.handler = {};
+        send(peer.id, receiver_close);
+    }
+}
+
+void Mplex::inbound(u64 id, u8 tag, usize length) const {
+    // Mplex has no flow control. Bound all peer streams together, including
+    // ignored names and bytes sent before a refusal could reach the peer.
+    ensure(++peer_frames_ <= 4096, "mplex inbound frame limit exceeded");
+    ensure(length <= session_limit - peer_bytes_, "mplex discard limit exceeded");
+    peer_bytes_ += length;
+    auto it = std::ranges::find(peers_, id, &PeerStream::id);
+    if (tag == new_stream) {
+        ensure(it == peers_.end(), "duplicate inbound mplex stream");
+        ensure(peers_.size() < 64, "too many inbound mplex streams");
+        peers_.push_back({id, {}});
+        it = peers_.end() - 1;
+    } else
+        ensure(it != peers_.end(), "unknown inbound mplex stream");
+
+    auto &peer = *it;
+    if (tag == initiator_reset) {
+        peer.handler = {};
+        return;
+    }
+    if (tag == initiator_close) {
+        if (peer.handler)
+            deliver(peer, {}, true);
+        return;
+    }
+    if (tag == initiator_data && peer.handler) {
+        if (!length)
+            return;
+        if (length <= peer_limit - peer.received) {
+            Buffer bytes(length);
+            io_.read_exact(bytes);
+            peer.received += length;
+            deliver(peer, bytes, false);
+            return;
+        }
+        peer.handler = {};
+        send(id, receiver_reset);
+    }
+
+    // Never deliver a stream name or payload belonging to a retired ID.
+    Bytes<4096> discard;
+    for (usize left = length; left;) {
+        const auto n = std::min(left, discard.size());
+        io_.read_exact(std::span(discard).first(n));
+        left -= n;
+    }
+    if (tag == new_stream) {
+        if (incoming_ && length <= peer_limit &&
+            std::ranges::count_if(peers_, [](const auto &p) { return bool(p.handler); }) < 8)
+            peer.handler = incoming_();
+        if (!peer.handler)
+            send(id, receiver_reset);
+    }
+}
+
 void Mplex::next_frame() const {
-    // Mplex has no flow control. Bound both control traffic between reads
-    // and total bytes discarded for unsolicited streams in this session.
+    // Also bound control traffic without progress on our own request.
     for (usize i = 0; i < 256; ++i) {
         const auto header = number();
         const auto id = header >> 3;
@@ -108,25 +186,7 @@ void Mplex::next_frame() const {
             return;
         }
 
-        // Refuse Identify and other peer-initiated streams. Account for the
-        // name and any data sent before the peer can observe our reset.
-        const bool known = std::ranges::find(refused_, id) != refused_.end();
-        if (tag == new_stream) {
-            ensure(!known, "duplicate inbound mplex stream");
-            ensure(refused_.size() < 64, "too many inbound mplex streams");
-            refused_.push_back(id);
-        } else
-            ensure(known, "unknown inbound mplex stream");
-        ensure(length <= 2 * message_limit - discarded_, "mplex discard limit exceeded");
-        discarded_ += usize(length);
-        Bytes<4096> discard;
-        while (length) {
-            const auto n = std::min(usize(length), discard.size());
-            io_.read_exact(std::span(discard).first(n));
-            length -= n;
-        }
-        if (tag == new_stream)
-            send(id, receiver_reset);
+        inbound(id, tag, usize(length));
     }
     throw Invalid("excess mplex control frames");
 }

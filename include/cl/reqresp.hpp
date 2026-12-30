@@ -12,6 +12,12 @@ struct InvalidRequest : Invalid {
     using Invalid::Invalid;
 };
 
+// A complete response header with an invalid context or declared SSZ size.
+// Distinct from an interrupted stream even when no payload bytes were read.
+struct InvalidResponseHeader : Invalid {
+    using Invalid::Invalid;
+};
+
 enum class Protocol {
     StatusV1,
     StatusV2,
@@ -40,6 +46,11 @@ enum class Protocol {
 std::string_view id(Protocol);
 Protocol protocol(std::string_view);
 bool has_context(Protocol);
+struct PayloadBounds {
+    u64 min, max;
+};
+// Success chunks only. The method determines whether the digest is present.
+PayloadBounds response_bounds(Protocol, const Spec &, const Root &genesis, const Bytes<4> &digest);
 // Verify the handshake against the wall clock and any locally finalized root
 // known for the advertised epoch. A peer's head may still be behind a fork.
 void check_peer(const Spec &, const Root &genesis, u64 current_epoch, const wire::Status &,

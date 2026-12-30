@@ -392,6 +392,19 @@ void exercise(const fs::path &data, bool orb) {
     const auto prior = peer.status_calls;
     reject("", "current slot precedes target", near, resume_root);
     ensure(peer.status_calls == prior, "contacted peer with invalid clock");
+    config.slot_clock = [&] { return end; };
+    reject("", "conflicting negotiation clocks", near, resume_root);
+    config.current_slot.reset();
+    usize samples = 0;
+    config.slot_clock = [&] { return samples++ ? end - 1 : end; };
+    reject("", "clock moved backwards", near, resume_root);
+    // The peer's head at end is one slot in the future when the download
+    // starts. Only a second clock sample may allow it through Status.
+    samples = 0;
+    config.slot_clock = [&] { return samples++ ? end : end - 1; };
+    reject("short history", "history pruned", near, resume_root);
+    ensure(samples == 2, "did not resample the range clock at Status");
+    config.slot_clock = {};
     config.current_slot = end;
     before = peer.block_calls;
     reject("digest", "fork digest", near, resume_root);

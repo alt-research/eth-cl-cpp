@@ -152,7 +152,8 @@ void check(int argc, char **argv) {
         RangeExchange connection;
         RangeExchange exchange = [&](rpc::Protocol method, View request, const auto &receive) {
             if (!native)
-                return stream_exchange(path, timeout_ms, network, method, request, receive);
+                return stream_exchange(path, timeout_ms, network, state.genesis_validators_root,
+                                       method, request, receive);
             // sync_backfill authenticates the complete registry before the
             // first exchange. Only then use its genesis root and clock to
             // resolve the single requested peer. Reuse it across both methods.
@@ -164,8 +165,8 @@ void check(int argc, char **argv) {
                 auto peers = targets.resolve(current, epoch, state.genesis_validators_root);
                 ensure(peers.size() == 1, "expected one backfill peer");
                 identity = peers.front().peer_id();
-                connection = p2p::requester(peers.front(), targets.loopback, timeout_ms,
-                                            network.max_payload_size);
+                connection = p2p::requester(peers.front(), targets.loopback, timeout_ms, current,
+                                            state.genesis_validators_root, slot);
                 const auto schema = network.at(network.fork_at(state.slot / network.slots_per_epoch));
                 const auto &cp = state.finalized_checkpoint;
                 ensure(state.slot < UINT64_MAX, "invalid registry slot");
@@ -176,10 +177,11 @@ void check(int argc, char **argv) {
             connection(method, request, receive);
         };
         auto fallback = [&](fs::path peer, rpc::Protocol allowed) {
-            return [peer, allowed, &network, timeout_ms](rpc::Protocol method, View request,
-                                                         const auto &receive) {
+            return [peer, allowed, &network, &state, timeout_ms](rpc::Protocol method, View request,
+                                                                const auto &receive) {
                 ensure(method == allowed, "unexpected fallback peer protocol");
-                stream_exchange(peer, timeout_ms, network, method, request, receive);
+                stream_exchange(peer, timeout_ms, network, state.genesis_validators_root, method,
+                                request, receive);
             };
         };
         for (const auto &peer : heads)

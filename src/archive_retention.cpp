@@ -1,0 +1,260 @@
+// SPDX-License-Identifier: GPL-3.0-only
+// Read-only inventory of a dedicated, offline archive snapshot.
+#include "cl/archive_req.hpp"
+#include "cl/node.hpp"
+#include <charconv>
+#include <iostream>
+
+using namespace cl;
+namespace {
+constexpr usize max_ranges = 4096, max_slots = 131072;
+constexpr char usage[] =
+    "archive-retention --config FILE --archive-dir DIR --state-root HASH "
+    "--retain-state-root HASH --target-root HASH INITIAL.ssz RETAINED.ssz";
+
+Root parse_root(std::string_view value) {
+    auto bytes = unhex(value);
+    ensure(bytes.size() == 32 && chunk(bytes) != Root{}, "expected a nonzero 32-byte root");
+    return chunk(bytes);
+}
+u64 number(std::string_view text) {
+    u64 n{};
+    auto end = text.data() + text.size();
+    auto result = std::from_chars(text.data(), end, n);
+    ensure(result.ec == std::errc{} && result.ptr == end, "invalid archive slot");
+    return n;
+}
+
+struct Stamp {
+    u64 bytes;
+    fs::file_time_type modified;
+    bool operator==(const Stamp &) const = default;
+};
+Stamp inspect(const fs::path &path, u64 limit) {
+    ensure(fs::is_regular_file(fs::symlink_status(path)) && path.extension() != ".ssz_snappy",
+           "expected an uncompressed regular file");
+    auto n = fs::file_size(path);
+    ensure(n && n <= limit, "file outside retention size limits");
+    return {n, fs::last_write_time(path)};
+}
+struct Segment {
+    fs::path path;
+    u64 first{}, last{}, bytes{};
+    Stamp manifest{};
+    std::map<u64, Stamp> blocks, envelopes;
+    bool operator==(const Segment &) const = default;
+};
+void directory(const fs::path &path) {
+    ensure(fs::is_directory(fs::symlink_status(path)), "expected a real archive directory");
+}
+// ArchiveResponder verifies the referenced objects. Also reject unlisted
+// files, alternate branches, staging trees and unsupported sidecar stores.
+std::vector<Segment> inventory(const fs::path &dir, u64 start, u64 limit) {
+    directory(dir);
+    for (const auto &entry : fs::directory_iterator(dir))
+        ensure(entry.path().filename() == "ranges", "expected only ranges in offline archive");
+    directory(dir / "ranges");
+    std::vector<fs::path> paths;
+    for (const auto &entry : fs::directory_iterator(dir / "ranges")) {
+        ensure(paths.size() < max_ranges, "too many archive ranges");
+        paths.push_back(entry.path());
+    }
+    ensure(!paths.empty(), "empty archive");
+    std::sort(paths.begin(), paths.end());
+    std::vector<Segment> parts;
+    u64 anchor = start;
+    for (const auto &path : paths) {
+        directory(path);
+        auto name = path.filename().string();
+        ensure(name.size() == 108 && name[20] == '-' && name[41] == '-', "invalid range name");
+        auto &part = parts.emplace_back();
+        part.path = path;
+        part.first = number(name.substr(0, 20));
+        part.last = number(name.substr(21, 20));
+        ensure(anchor < part.first && part.first <= part.last && part.last - start <= max_slots,
+               "overlapping or oversized archive history");
+        for (const auto &entry : fs::directory_iterator(path)) {
+            auto file = entry.path().filename();
+            ensure(file == "manifest.tsv" || file == "blocks" || file == "envelopes",
+                   "unsupported archive entry");
+        }
+        auto account = [&](const fs::path &file, u64 cap) {
+            auto stamp = inspect(file, cap);
+            ensure(fs::hard_link_count(file) == 1, "shared archive file");
+            part.bytes = add(part.bytes, stamp.bytes);
+            return stamp;
+        };
+        for (bool block : {true, false}) {
+            auto objects = path / (block ? "blocks" : "envelopes");
+            directory(objects);
+            for (const auto &entry : fs::directory_iterator(objects)) {
+                auto file = entry.path();
+                auto stem = file.stem().string();
+                auto slot = number(stem);
+                ensure(file.extension() == ".ssz" &&
+                           (block ? stem.size() == 20 && part.first <= slot && slot <= part.last
+                                  : stem == std::to_string(slot) &&
+                                        (slot == anchor || part.blocks.contains(slot))),
+                       "unlisted archive object");
+                auto &index = block ? part.blocks : part.envelopes;
+                ensure(index.emplace(slot, account(file, limit)).second, "duplicate archive object");
+            }
+        }
+        part.manifest = account(path / "manifest.tsv", 512 * (part.blocks.size() + 2));
+        anchor = part.last;
+    }
+    return parts;
+}
+
+// The block at an epoch boundary may be the last block before a missed
+// slot. Its first actual child must then be strictly after the boundary.
+u64 witness(const ArchiveResponder &archive, const Checkpoint &cp, u64 width, u64 start, u64 at) {
+    auto slot = archive.block_slot(cp.root);
+    auto child = archive.block_slot(cp.root, true);
+    auto boundary = multiply(cp.epoch, width);
+    ensure(cp.epoch && slot && *slot > start && *slot <= boundary && boundary < at && child &&
+               *child > boundary,
+           "missing signed finalized checkpoint witness");
+    return *slot;
+}
+
+struct Inputs {
+    fs::path config, dir, initial, retained;
+    Root start_root, retained_root, target;
+};
+void plan(const Inputs &in) {
+    const auto config = inspect(in.config, 1 << 20);
+    const auto initial = inspect(in.initial, 1ull << 30);
+    const auto retained = inspect(in.retained, 1ull << 30);
+    auto network = read_network(text(in.config));
+    ensure(network.checks_signatures && network.slots_per_epoch && network.max_payload_size &&
+               network.max_payload_size <= (64u << 20),
+           "invalid archive network");
+    auto start = load_state(network, read_file(in.initial));
+    const u64 anchor = start.slot;
+    auto restart = network;
+    auto state = load_state(restart, read_file(in.retained));
+    const u64 cut = state.slot;
+    ensure(start.latest_block_header.slot == anchor && cut > anchor &&
+               state.latest_block_header.slot == cut && state.latest_block_header.state_root == Root{},
+           "expected a later post-block checkpoint");
+    ensure(hash_tree_root(restart, state) == in.retained_root, "retained state root mismatch");
+    const auto head = latest_root(restart, state, in.retained_root);
+    auto parts = inventory(in.dir, anchor, network.max_payload_size);
+    std::vector<fs::path> paths;
+    usize cut_index = parts.size(), blocks = 0;
+    for (const auto &part : parts) {
+        if (part.last == cut)
+            cut_index = paths.size();
+        paths.push_back(part.path);
+        blocks += part.blocks.size();
+    }
+    ensure(cut_index + 1 < parts.size(), "retained checkpoint must end a nonterminal range");
+    const auto tip = parts.back().last;
+    Checkpoint final{}, first_final{};
+    u64 first_observed = 0;
+    usize seen = 0;
+    ArchiveResponder archive(network, std::move(start), in.start_root, in.target, paths,
+                             [&](const Spec &, const BeaconState &post, const Root &, View) {
+                                 ++seen;
+                                 ensure(final.epoch <= post.finalized_checkpoint.epoch,
+                                        "archive finality moved backwards");
+                                 final = post.finalized_checkpoint;
+                                 if (post.slot >= cut && !first_observed &&
+                                     (final.epoch || final.root != Root{})) {
+                                     first_final = final;
+                                     first_observed = post.slot;
+                                 }
+                             });
+    ensure(seen == blocks, "unlisted archive blocks");
+    ensure(archive.block_slot(head) == cut, "retained checkpoint is off the selected branch");
+    auto finalized = witness(archive, final, network.slots_per_epoch, anchor, tip);
+    ensure(cut <= finalized, "retained checkpoint is not finalized");
+
+    // Require local signed evidence for all selected ePBS payloads, including
+    // one recovered as the anchor envelope in the following range.
+    if (anchor && network.has(Fork::Gloas) && archive.columns_in_range(anchor))
+        ensure(parts.front().envelopes.contains(anchor), "missing signed anchor envelope");
+    for (usize i = 0; i < parts.size(); ++i) {
+        const auto &part = parts[i];
+        for (const auto &block : part.blocks) {
+            const auto slot = block.first;
+            if (network.fork_at(slot / network.slots_per_epoch) < Fork::Gloas ||
+                (slot != tip && !archive.columns_in_range(slot)))
+                continue;
+            ensure(part.envelopes.contains(slot) ||
+                       (slot == part.last && i + 1 < parts.size() &&
+                        parts[i + 1].envelopes.contains(slot)),
+                   "missing signed payload envelope");
+        }
+    }
+
+    // Keep the first post-genesis finality witness Chain::remember_checkpoint
+    // can need at or after restart, even if it predates the retained state.
+    auto oldest = witness(archive, first_final, network.slots_per_epoch, anchor, first_observed);
+    auto keep = std::min(cut, oldest);
+    ensure(keep == cut || first_observed - keep <= network.slots_per_historical_root,
+           "restart finality witness outside block root history");
+    ArchiveResponder suffix(restart, std::move(state), in.retained_root, in.target,
+                            std::span(paths).subspan(cut_index + 1));
+    ensure(suffix.block_slot(in.target) == tip, "restart did not reproduce archive tip");
+    ensure(config == inspect(in.config, 1 << 20) && initial == inspect(in.initial, 1ull << 30) &&
+               retained == inspect(in.retained, 1ull << 30) &&
+               parts == inventory(in.dir, anchor, network.max_payload_size),
+           "archive inputs changed during replay");
+
+    usize candidates = 0;
+    u64 candidate_bytes = 0, retained_bytes = 0;
+    for (const auto &part : parts) {
+        if (part.last < keep) {
+            ++candidates;
+            candidate_bytes = add(candidate_bytes, part.bytes);
+        } else
+            retained_bytes = add(retained_bytes, part.bytes);
+    }
+    std::cout << "mode plan\ntarget_slot " << tip << " target_root " << hex(in.target)
+              << "\nfinalized_epoch " << final.epoch << " finalized_slot " << finalized
+              << " finalized_root " << hex(final.root) << "\nrestart_slot " << cut
+              << " restart_root " << hex(head) << " keep_from_block " << keep
+              << "\ncandidate_ranges " << candidates << " candidate_bytes " << candidate_bytes
+              << " retained_ranges " << parts.size() - candidates << " retained_bytes "
+              << retained_bytes << "\naction\trange\tblocks\tenvelopes\tbytes\n";
+    for (const auto &part : parts)
+        std::cout << (part.last < keep ? "candidate" : "retain") << '\t'
+                  << part.path.filename().string() << '\t' << part.blocks.size() << '\t'
+                  << part.envelopes.size() << '\t' << part.bytes << '\n';
+}
+} // namespace
+
+int main(int argc, char **argv) try {
+    if (argc == 2 && std::string_view(argv[1]) == "--help") {
+        std::cout << usage << "\nRead-only. Use a dedicated offline archive snapshot.\n";
+        return 0;
+    }
+    std::map<std::string_view, std::string_view> flags;
+    std::vector<fs::path> files;
+    for (int i = 1; i < argc; ++i) {
+        std::string_view arg = argv[i];
+        if (!arg.starts_with("-"))
+            files.emplace_back(arg);
+        else {
+            ensure((arg == "--config" || arg == "--archive-dir" || arg == "--state-root" ||
+                    arg == "--retain-state-root" || arg == "--target-root") &&
+                       ++i < argc && *argv[i] && flags.emplace(arg, argv[i]).second,
+                   "unknown, missing or duplicate retention option");
+        }
+    }
+    ensure(flags.size() == 5 && files.size() == 2, usage);
+    auto dir = fs::path(flags.at("--archive-dir"));
+    if (dir.filename().empty())
+        dir = dir.parent_path();
+    ensure(dir.has_filename() && dir.filename() != "." && dir.filename() != "..",
+           "expected a dedicated archive directory");
+    set_threads(2);
+    plan({fs::path(flags.at("--config")), dir, files[0], files[1],
+          parse_root(flags.at("--state-root")), parse_root(flags.at("--retain-state-root")),
+          parse_root(flags.at("--target-root"))});
+} catch (const std::exception &error) {
+    std::cerr << "archive-retention: " << error.what() << '\n';
+    return 1;
+}

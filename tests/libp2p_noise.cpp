@@ -273,6 +273,13 @@ void exercise() {
     Peer other;
     Noise second(other.stream(), other.expected);
     ensure(peer.client_id != other.client_id, "reused client identity");
+    for (const auto &[connection, remote] : {std::pair{&session, &peer}, std::pair{&second, &other}}) {
+        auto identity = connection->local_identity();
+        ensure(identity.size() == 37 &&
+                   std::ranges::equal(identity.first(4), Bytes<4>{8, 2, 18, 33}) &&
+                   std::ranges::equal(identity.subspan(4), remote->client_id),
+               "Identify public key differs from Noise handshake");
+    }
     Buffer input(2 * 65519 + 13);
     for (usize i = 0; i < input.size(); ++i)
         input[i] = u8(i);

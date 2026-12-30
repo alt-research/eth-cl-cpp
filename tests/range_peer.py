@@ -136,6 +136,7 @@ def orb_prefix(args, peer, checkpoint, tmp):
 
     attempt("strict", [], error=rejected, existing=True)
     attempt("early-clock", ["--current-slot", "134"], error="current slot precedes target")
+    attempt("both-clocks", [*clock, "--wall-clock"], error="--wall-clock requires")
     attempt("future-peer", ["--current-slot", "191", "--by-head"], error=rejected)
     attempt("duplicate", [*clock, *clock], error="duplicate option")
     attempt("invalid", ["--current-slot", "-1"], error="invalid numeric argument")
@@ -144,6 +145,7 @@ def orb_prefix(args, peer, checkpoint, tmp):
     attempt("wrong-state", [*clock, "--by-head"], state=STATE_130, error="target mismatch")
     attempt("range", clock)
     attempt("head", ["--current-slot", "193", "--by-head"])
+    attempt("live-clock", ["--wall-clock"])
     print("Orb peer at 192 served both walks from 130 to 135 with skipped bid 133", flush=True)
 
 

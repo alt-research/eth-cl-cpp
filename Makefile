@@ -17,7 +17,7 @@ CXXFLAGS += -Wall -Wextra
 YAML := $(addprefix $(BUILD)/yaml/,api.o loader.o parser.o reader.o scanner.o)
 BASE := $(addprefix $(BUILD)/src/,hash.o io.o config.o transition.o consensus.o genesis.o sidecars.o izar.o keccak.o) $(YAML)
 EXECUTION := $(BUILD)/src/execution.o
-LIBP2P_OBJS := $(addprefix $(BUILD)/src/,libp2p.o libp2p_noise.o libp2p_yamux.o libp2p_mplex.o enr.o peer_directory.o)
+LIBP2P_OBJS := $(addprefix $(BUILD)/src/,libp2p.o libp2p_control.o libp2p_noise.o libp2p_yamux.o libp2p_mplex.o enr.o peer_directory.o)
 LIBS := $(BLST)/libblst.a $(TREE)/build/lib/libhashtree.a
 
 .DEFAULT_GOAL := all
@@ -225,6 +225,7 @@ $(eval $(call register_test,orb-watch,orb-watch-test))
 
 include tools/ptc_sign.mk
 include tools/archive_req.mk
+include tools/archive_retention.mk
 include tools/izar_pool.mk
 include tools/range_sync.mk
 
@@ -237,6 +238,7 @@ orb-tests: $(addprefix $(BUILD)/,beacon beacon-peers beacon-rest light orb-valid
   beacon-forks prune-test)
 
 include tools/range_cli.mk
+include tools/gossipsub.mk
 include tools/ptc_pool.mk
 include tools/build_payload.mk
 include tools/izar_proposal.mk

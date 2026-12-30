@@ -1,0 +1,300 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "cl/gossipsub.hpp"
+#include "cl/io.hpp"
+#include "cl/light.hpp"
+#include "cl/wire.hpp"
+#include <iostream>
+
+using namespace cl;
+namespace gs = cl::p2p::gossipsub;
+namespace {
+constexpr u64 epoch = 419072;
+constexpr std::string_view name = "/eth2/8c9f62fe/voluntary_exit/ssz_snappy";
+const Root mainnet_genesis = chunk(unhex("4b363db94e286120d76eb905340fdd4e54bfe9f06bf33ff6cf5ad27f511bfe95"));
+const auto exit_topic = wire::Topic::parse(name);
+const auto packed = unhex("700007fe0100ba0100"); // 112 copies of 0x07, using two overlapping copies.
+
+template <class F> void reject(F f) {
+    try {
+        f();
+    } catch (const Invalid &) {
+        return;
+    }
+    throw Invalid("accepted invalid GossipSub input");
+}
+void text_bytes(Buffer &out, std::string_view text) {
+    out.insert(out.end(), text.begin(), text.end());
+}
+Buffer prefix(usize n) {
+    Buffer out;
+    do {
+        const auto digit = n % 128;
+        n /= 128;
+        out.push_back(u8(digit + (n ? 128 : 0)));
+    } while (n);
+    return out;
+}
+Buffer sized(View bytes) {
+    auto out = prefix(bytes.size());
+    append(out, bytes);
+    return out;
+}
+Buffer record(u8 tag, View bytes) {
+    Buffer out{tag};
+    append(out, sized(bytes));
+    return out;
+}
+Buffer named(u8 tag, std::string_view text) {
+    Buffer bytes;
+    text_bytes(bytes, text);
+    return record(tag, bytes);
+}
+Buffer one_sub(std::string_view topic) {
+    Buffer sub{8, 1};
+    append(sub, named(0x12, topic));
+    return sized(record(0x0a, sub));
+}
+Buffer one_msg(std::string_view topic, View data) {
+    auto msg = record(0x12, data);
+    append(msg, named(0x22, topic));
+    return sized(record(0x12, msg));
+}
+void interoperability(const gs::Codec &codec) {
+    // Rattle bin/beacon/src/tests/waiting.rs, many_nodes_behind_a_private_address_are_heard:
+    // a framed SubOpts followed by a separate anonymous publication of 112
+    // equal bytes. Pin the mainnet BPO digest and supply a raw Snappy encoding
+    // independently of the writer under test. No consensus signature is implied.
+    ensure(gs::protocol == "/meshsub/1.1.0", "wrong mesh protocol");
+    auto join = unhex("2e0a2c08011228");
+    text_bytes(join, name);
+    auto publish = unhex("3712351209700007fe0100ba01002228");
+    text_bytes(publish, name);
+    const gs::Rpc subscription{{{true, exit_topic}}, {}};
+    const gs::Rpc message{{}, {{exit_topic, packed}}};
+    ensure(codec.decode(join) == subscription && codec.encode(subscription) == join,
+           "subscription protobuf differs");
+    ensure(codec.decode(publish) == message && codec.encode(message) == publish,
+           "anonymous publication protobuf differs");
+    const Spec fulu(false, Fork::Fulu);
+    auto data = codec.decode(publish).publish.front().data;
+    auto packet = wire::receive(fulu, mainnet_genesis, epoch, name, data);
+    ensure(encode(fulu, std::get<SignedVoluntaryExit>(packet.object)) == Buffer(112, 7),
+           "changed raw Snappy publication");
+
+    // A different Snappy block encoding of the same SSZ has the same ID.
+    Buffer literal{112, 0xf0, 111};
+    literal.insert(literal.end(), 112, 7);
+    auto other = codec.decode(one_msg(name, literal));
+    ensure(other.publish.front().data == literal &&
+               wire::gossip_id(fulu, name, literal) == wire::gossip_id(fulu, name, data),
+           "GossipSub transport changed the message ID");
+    // Protobuf allows opposite field order, including an explicit false flag.
+    auto unsub = named(0x12, name);
+    append(unsub, Buffer{8, 0});
+    auto reverse = named(0x22, name);
+    append(reverse, record(0x12, packed));
+    auto mixed = record(0x12, reverse);
+    append(mixed, record(0x0a, unsub));
+    const gs::Rpc expected{{{false, exit_topic}}, {{exit_topic, packed}}};
+    ensure(codec.decode(sized(mixed)) == expected && codec.decode(codec.encode(expected)) == expected,
+           "mixed RPC or unsubscribe mismatch");
+}
+void streaming(const gs::Codec &codec) {
+    const gs::Rpc rpc{{{true, exit_topic}, {false, exit_topic}}, {{exit_topic, packed}}};
+    auto raw = codec.encode(rpc);
+    ensure(raw[0] & 128, "expected multibyte frame length");
+    auto stream = codec;
+    for (usize i = 0; i < raw.size(); ++i) {
+        View one = View(raw).subspan(i, 1);
+        auto response = stream.next(one);
+        ensure(one.empty() && bool(response) == (i + 1 == raw.size()), "fragment consumed incorrectly");
+        if (response)
+            ensure(*response == rpc, "fragmented RPC differs");
+    }
+    auto second = one_sub(name);
+    auto together = raw;
+    append(together, second);
+    View input = together;
+    ensure(stream.next(input) == rpc && std::ranges::equal(input, second), "ate next RPC");
+    ensure(stream.next(input) == codec.decode(second) && input.empty(), "lost second RPC");
+    ensure(!stream.next(input), "empty read returned data");
+    stream.finish();
+    reject([&] { stream.next(input); });
+    reject([&] { codec.decode(together); });
+    for (usize n = 1; n < raw.size(); ++n) {
+        auto partial = codec;
+        auto truncated = View(raw).first(n);
+        reject([&] { partial.decode(truncated); });
+        ensure(!partial.next(truncated) && truncated.empty(), "exposed partial frame");
+        reject([&] { partial.finish(); });
+    }
+
+    // A supported update followed by a ControlMessage must fail atomically.
+    // Mesh maintenance is outside this codec's supported subset.
+    auto unsupported = second;
+    unsupported.front() += 2;
+    append(unsupported, Buffer{0x1a, 0});
+    reject([&] { codec.decode(unsupported); });
+    auto failed = codec;
+    View bad = unsupported;
+    reject([&] { failed.next(bad); });
+    input = second;
+    reject([&] { failed.next(input); });
+    reject([&] { failed.finish(); });
+}
+void malformed(const gs::Codec &codec) {
+    for (auto hex : {"", "00", "0100", "020a00", "021200", "021a00", "022200", "01ff", "020a01",
+                     "030a0108", "ffffffff10", "808080808000", "8000", "030a8000", "030a8100"})
+        reject([&] { codec.decode(unhex(hex)); });
+    auto sub = one_sub(name);
+    auto overlong = unhex("ae00");
+    append(overlong, View(sub).subspan(1));
+    reject([&] { codec.decode(overlong); });
+    auto bad_size = unhex("2f0aac00");
+    append(bad_size, View(sub).subspan(3));
+    reject([&] { codec.decode(bad_size); });
+    for (auto start : {"", "0802", "088000", "08000801", "1001", "08011200"}) {
+        auto bytes = unhex(start);
+        append(bytes, named(0x12, name));
+        reject([&] { codec.decode(sized(record(0x0a, bytes))); });
+    }
+    auto data = record(0x12, packed);
+    auto topic = named(0x22, name);
+    auto msg = data;
+    append(msg, topic);
+    reject([&] { codec.decode(sized(record(0x12, data))); });
+    reject([&] { codec.decode(sized(record(0x12, topic))); });
+    // Phase 0 p2p-interface StrictNoSign forbids fields 1, 3, 5 and 6,
+    // including their empty encodings. Include unknown and repeated fields.
+    for (auto extra : {Buffer{0x0a, 0}, Buffer{0x1a, 0}, Buffer{0x2a, 0}, Buffer{0x32, 0},
+                       Buffer{0x2a, 1, 1}, Buffer{0x3a, 0}, Buffer{0x10, 0}, data, topic}) {
+        append(extra, msg);
+        reject([&] { codec.decode(sized(record(0x12, extra))); });
+    }
+    for (const auto &bad : {Buffer{}, Buffer{0}, Buffer{112, 2, 0, 0}, unhex("700007fe0100ba010000"),
+                            unhex("6f0007fe0100b60100"), unhex("710007fe0100be0100")}) {
+        reject([&] { codec.decode(one_msg(name, bad)); });
+        reject([&] { codec.encode(gs::Rpc{{}, {{exit_topic, bad}}}); });
+    }
+    reject([&] { codec.decode(one_msg("/eth2/8c9f62fe/beacon_block/ssz_snappy", packed)); });
+}
+void topics(const gs::Codec &codec) {
+    for (auto topic : {"/eth2/8c9f62fe/unknown/ssz_snappy", "/eth2/8C9F62FE/voluntary_exit/ssz_snappy",
+                       "/eth2/8c9f62ff/voluntary_exit/ssz_snappy", "/eth2/8c9f62fe/voluntary_exit/ssz",
+                       "/eth2/8c9f62fe/beacon_attestation_00/ssz_snappy",
+                       "/eth2/8c9f62fe/beacon_attestation_64/ssz_snappy",
+                       "/eth2/8c9f62fe/data_column_sidecar_128/ssz_snappy",
+                       "/eth2/8c9f62fe/blob_sidecar_0/ssz_snappy",
+                       "/eth2/8c9f62fe/execution_payload/ssz_snappy"}) {
+        reject([&] { codec.decode(one_sub(topic)); });
+        reject([&] { codec.decode(one_msg(topic, packed)); });
+    }
+    auto column = wire::Topic{exit_topic.digest, wire::Kind::Column, 127};
+    const gs::Rpc join{{{true, column}}, {}};
+    auto frame = codec.encode(join);
+    ensure(codec.decode(frame) == join, "last column subnet");
+    ++column.subnet;
+    reject([&] { codec.encode(gs::Rpc{{{true, column}}, {}}); });
+    // Both epochs are Fulu. The topic digest changed at a blob parameter update.
+    gs::Codec earlier(Spec{}, mainnet_genesis, epoch - 1);
+    reject([&] { earlier.decode(frame); });
+    reject([&] { earlier.encode(join); });
+    reject([&] { gs::Codec(Spec{}, Root{}, epoch).decode(frame); });
+    Spec izar;
+    izar.epochs[usize(Fork::Heze)] = 505605;
+    izar.epochs[usize(Fork::Izar)] = 505610;
+    gs::Codec late(izar, mainnet_genesis, 505610);
+    auto digest = fork_digest(izar, 505610, mainnet_genesis);
+    const gs::Rpc bids{{{true, {digest, wire::Kind::Bid}}}, {}};
+    ensure(late.decode(late.encode(bids)) == bids, "Izar bid subscription");
+    auto retired = wire::Topic{digest, wire::Kind::Exit};
+    reject([&] { late.decode(one_sub(retired.name())); });
+    reject([&] { late.encode(gs::Rpc{{}, {{retired, packed}}}); });
+}
+void limits(const gs::Codec &codec) {
+    // max_message_size() includes the varint. Exercise its boundary from
+    // the prefix alone without allocating a maximum-sized body.
+    constexpr usize limit = 10485760 + 10485760 / 6 + 32 + 1024;
+    ensure(codec.max_message_size() == limit, "mainnet message size");
+    auto partial = codec;
+    auto prefix_only = prefix(limit - 4);
+    View in = prefix_only;
+    ensure(prefix_only.size() == 4 && !partial.next(in), "rejected exact frame limit");
+    reject([&] { partial.finish(); });
+    for (auto bad : {prefix(limit - 3), unhex("8080808080"), unhex("8000"), unhex("00")}) {
+        auto reader = codec;
+        View raw = bad;
+        reject([&] { reader.next(raw); });
+    }
+    reject([&] { codec.encode({}); });
+    // Prysm pubsub_filter_test.go checks the topic limit and one past it.
+    gs::Rpc many;
+    many.subscriptions.resize(500, {true, exit_topic});
+    ensure(codec.decode(codec.encode(many)) == many, "500 subscriptions");
+    many.subscriptions.push_back({false, exit_topic});
+    reject([&] { codec.encode(many); });
+    auto record_bytes = one_sub(name);
+    Buffer body;
+    for (usize i = 0; i < 501; ++i)
+        append(body, View(record_bytes).subspan(1));
+    reject([&] { codec.decode(sized(body)); });
+    many.subscriptions.clear();
+    many.publish.resize(gs::Codec::max_publications, {exit_topic, packed});
+    ensure(codec.decode(codec.encode(many)) == many, "publication limit");
+    many.publish.push_back({exit_topic, packed});
+    reject([&] { codec.encode(many); });
+    record_bytes = one_msg(name, packed);
+    body.clear();
+    for (usize i = 0; i <= gs::Codec::max_publications; ++i)
+        append(body, View(record_bytes).subspan(1));
+    reject([&] { codec.decode(sized(body)); });
+
+    Spec small;
+    small.max_payload_size = 112;
+    gs::Codec tiny(small, mainnet_genesis, epoch);
+    ensure(tiny.max_message_size() == (1u << 20), "minimum message size");
+    const gs::Rpc pair{{}, {{exit_topic, packed}, {exit_topic, packed}}};
+    reject([&] { tiny.decode(codec.encode(pair)); });
+    reject([&] { tiny.encode(pair); });
+    // 49 and 50 Snappy literal tags for the same 112 bytes. Only the
+    // first fits 32 + 112 + floor(112/6) bytes compressed.
+    for (usize count : {49, 50}) {
+        Buffer literal{112};
+        for (usize i = 0; i < count; ++i) {
+            const auto n = 112 * (i + 1) / count - 112 * i / count;
+            literal.push_back(u8((n - 1) << 2));
+            literal.insert(literal.end(), n, 7);
+        }
+        const gs::Rpc expected{{}, {{exit_topic, literal}}};
+        const auto raw = one_msg(name, literal);
+        ensure(codec.decode(raw) == expected, "wrong Snappy limit fixture");
+        if (count == 49)
+            ensure(tiny.decode(raw) == expected && tiny.encode(expected) == raw, "compressed limit");
+        else {
+            reject([&] { tiny.decode(raw); });
+            reject([&] { tiny.encode(expected); });
+        }
+    }
+    small.max_payload_size = 111;
+    reject([&] { gs::Codec(small, mainnet_genesis, epoch).decode(one_msg(name, packed)); });
+    small.max_payload_size = 0;
+    reject([&] { gs::Codec invalid(small, mainnet_genesis, epoch); });
+    small.max_payload_size = (64u << 20) + 1;
+    reject([&] { gs::Codec invalid(small, mainnet_genesis, epoch); });
+}
+} // namespace
+
+int main() try {
+    const gs::Codec codec(Spec{}, mainnet_genesis, epoch);
+    interoperability(codec);
+    streaming(codec);
+    malformed(codec);
+    topics(codec);
+    limits(codec);
+    std::cout << "GossipSub v1.1 subscriptions and anonymous publications passed "
+                 "(mesh control unsupported)\n";
+    return 0;
+} catch (const std::exception &e) {
+    std::cerr << "gossipsub-test: " << e.what() << '\n';
+    return 1;
+}

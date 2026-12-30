@@ -2,6 +2,7 @@
 #include "cl/reqresp.hpp"
 #include "cl/multistream.hpp"
 #include "cl/light.hpp"
+#include "../src/local_stream.hpp"
 #include <charconv>
 #include <iostream>
 #include <cctype>
@@ -98,6 +99,98 @@ Spec schedule() {
         s.epochs[usize(f)] = usize(f) * 2;
     s.blob_schedule = {{13, 12}};
     return s;
+}
+void stream_bounds(const Spec &s) {
+    struct Reader {
+        mutable View input;
+        void read_exact(std::span<u8> dest) const {
+            if (dest.size() > input.size())
+                throw std::runtime_error("read Snappy body after invalid header");
+            std::copy_n(input.begin(), dest.size(), dest.begin());
+            input = input.subspan(dest.size());
+        }
+        usize read(std::span<u8> dest) const {
+            if (input.empty())
+                return 0;
+            read_exact(dest);
+            return dest.size();
+        }
+    };
+    const Root genesis{0x72};
+    auto digest = [&](Fork f) { return fork_digest(s, s.start_of(f), genesis); };
+    auto header = [](View context, u64 size, u8 code = 0) {
+        Buffer out{code};
+        append(out, context);
+        while (size >= 128) {
+            out.push_back(u8(size | 128));
+            size >>= 7;
+        }
+        out.push_back(u8(size));
+        return out;
+    };
+    auto early = [&](Protocol p, Buffer prefix, std::string_view reason = "invalid payload length",
+                     Buffer first = {}) {
+        auto expected = first.empty() ? 0u : 1u;
+        append(first, prefix);
+        Reader reader{first};
+        usize delivered = 0;
+        try {
+            stream_detail::read_responses(reader, p, s, genesis, [&](View) { ++delivered; });
+        } catch (const Invalid &error) {
+            ensure(reason == error.what() && reader.input.empty() && delivered == expected,
+                   "wrong early response rejection");
+            ++rejected;
+            return;
+        }
+        throw Invalid("invalid stream header accepted");
+    };
+    auto chunk = [&](View context, usize size, u8 code = 0) {
+        auto out = header(context, size, code);
+        append(out, wire::frame(Buffer(size)));
+        return out;
+    };
+    // This reader only frames the payload. The typed codec separately
+    // validates its contents, request association, order and cardinality.
+    auto accepted = [&](Protocol p, std::initializer_list<Buffer> frames) {
+        Buffer input;
+        for (const auto &frame : frames)
+            append(input, frame);
+        auto next = frames.begin();
+        stream_detail::read_responses(Reader{input}, p, s, genesis, [&](View raw) {
+            ensure(next != frames.end() && std::ranges::equal(raw, *next++), "wrong response frame");
+        });
+        ensure(next == frames.end(), "missing response frame");
+    };
+    early(StatusV1, header({}, 85), "wrong status length");
+    early(StatusV2, header({}, 91), "wrong status length");
+    early(Ping, header({}, 7));
+    early(MetadataV4, header({}, 25));
+    early(BlocksByRange, header({}, 257, 2), "response exceeds payload limit");
+    early(BlocksByRange, header(digest(Fork::Deneb), s.max_payload_size + 1),
+          "response exceeds payload limit");
+    accepted(StatusV2, {chunk({}, 92)});
+    accepted(BlocksByRange, {chunk({}, 256, 2)});
+    accepted(BlocksByRange, {chunk({}, 0, 2)});
+    auto phase0 = s.at(Fork::Phase0);
+    const auto minimum = encode(phase0, zero<SignedBeaconBlock>(phase0)).size();
+    early(BlocksByRangeV1, header({}, minimum - 1));
+    accepted(BlocksByRootV1, {chunk({}, minimum)});
+    auto deneb = s.at(Fork::Deneb);
+    const auto blob = encode(deneb, zero<BlobSidecar>(deneb)).size();
+    early(BlobsByRoot, header(digest(Fork::Deneb), blob + 1));
+    early(BlobsByRoot, header(digest(Fork::Fulu), blob), "wrong blob context");
+    early(BlobsByRoot, header(fork_digest(s, s.start_of(Fork::Deneb), {}), blob),
+          "unrecognized fork digest");
+    auto gloas = s.at(Fork::Gloas);
+    const auto column = encode(gloas, zero<DataColumnSidecar>(gloas)).size();
+    early(ColumnsByRange, header(digest(Fork::Gloas), column - 1));
+    early(PayloadsByRoot, header(digest(Fork::Fulu), 100), "wrong payload context");
+    const auto lo = encode(deneb, zero<LightClientOptimisticUpdate>(deneb)).size();
+    const auto hi = lo + deneb.max_extra_data_bytes;
+    auto first = chunk(digest(Fork::Deneb), lo);
+    early(LightOptimistic, header(digest(Fork::Deneb), hi + 1));
+    early(LightOptimistic, header(digest(Fork::Izar), lo), "wrong light context", first);
+    accepted(LightOptimistic, {first, chunk(digest(Fork::Deneb), hi)});
 }
 void exchange(const Spec &s, Request q, std::initializer_list<Chunk> chunks) {
     auto data = q.write(s);
@@ -464,6 +557,7 @@ int main(int argc, char **argv) {
         auto s = schedule();
         checksums();
         negotiation();
+        stream_bounds(s);
         requests(s);
         range_tests(s);
         data_tests(s);

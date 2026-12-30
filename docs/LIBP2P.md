@@ -1,5 +1,7 @@
 # Native libp2p requests
 
+The [GossipSub v1.1 codec](../include/cl/gossipsub.hpp) handles length-prefixed subscriptions and anonymous publications, including fragmented streams. It checks fork-specific topics, raw Snappy size limits and SSZ types. Run `make test-gossipsub` for the codec tests. It rejects mesh control records and has no active mesh or connection to live fork choice.
+
 The C++ requester opens one outbound TCP connection to a named Ethereum peer. It authenticates the peer against its signed Ethereum node record (ENR), exchanges Status, then opens a fresh stream for each request. This supports a bounded [range sync](RANGE-CLI.md), [light client sync](LIGHT-REQ.md) or [historical backfill](BACKFILL.md). The requester uses OpenSSL 3. Only the interoperability tests need Go.
 
 ## Pull a trusted range
@@ -19,9 +21,15 @@ Choose a new output path. The peer cannot supply the trust anchors. The requeste
 
 * To use the [signed directory](PEER-DIRECTORY.md), replace `--peer-enr "$ENR"` with `--peer-cache "$DIR" --peer-id "$ID"`. Use the directory written by `beacon-peers --cache "$DIR"`. The requester takes a read-only snapshot and rechecks the signatures, quarantine, consensus role and fork. It contacts only the requested identities.
 * Repeat either `--peer-id` or `--peer-enr` to select up to eight distinct candidates in the order given. Use one source type per run. An invalid record or endpoint fails input validation. A failed connection or Status exchange can advance to the next candidate. After selection the entire range stays on one connection. A later transport error ends the run.
-* The clock defaults to the target slot. Set `--current-slot` for a peer ahead of the chosen tip. Its Status must be consistent with the negotiation fork and local finality checks. A newer head alone cannot authenticate a historical target.
+* The clock defaults to the target slot. Supply `--current-slot N` to set a fixed ceiling for the peer's head. For a moving head, replace that option with `--wall-clock`. This option works with a native peer or `--stream-socket` in requester mode. It requires an accurate local system clock.
 * Add `--by-head` for descending ancestry requests. The peer must support that method. The default uses forward ranges.
 * The command prints the selected `libp2p_peer`, total `status_requests` and zero-based `selected_peer`. Error messages identify the connection stage, protocol and number of accepted response chunks. A reset fails the stream even after a complete chunk.
+
+### Choosing a negotiation clock
+
+With `--wall-clock`, `range-sync` computes the slot from the checkpoint's genesis time, the configured slot duration in milliseconds and the local Unix time. It checks the clock again on receipt of Status. A peer can advance while the connection opens. The requester rejects a clock earlier than the target, a clock that goes backwards during negotiation, a change in fork or fork digest, or a peer head beyond the observed slot.
+
+The clock determines the negotiation fork and request limits. Each historical response still needs its own fork context. The peer must advertise compatible finality and either the requested tip or a later head. In Status v2 the earliest available slot must also be at or before the target. A later head never replaces either trusted target root.
 
 ## Connection behavior
 
@@ -32,7 +40,29 @@ The [TCP implementation](../src/libp2p.cpp) follows the [consensus networking sp
 3. Offer [Yamux](../src/libp2p_yamux.cpp) first and [Mplex](../src/libp2p_mplex.cpp) second. Negotiate the Ethereum protocol on each stream, write the request and close the write half. The deadline covers setup, negotiation and reply processing for that request. The receiver bounds framing and reads through clean EOF.
 4. Start with Status v1 before Fulu or v2 from Fulu. A light-only client supplies its network's genesis block root and advertises slot zero before bootstrap. Backfill derives its head and finality from the trusted registry. The archive responder and Unix socket modes remain available separately.
 
-Peer-initiated streams are refused. The requester has no QUIC transport, inbound server, persistent identity, automatic peer maintenance or live gossip. A public mainnet peer authenticated and negotiated Yamux and Status v2 on December 30. It reset the stream before any Status chunk was accepted. The reason remains unknown. No checkpoint was written.
+### Peer-initiated control streams
+
+While processing an outbound request, both multiplexers can serve [control streams](../src/libp2p_control.cpp) that the peer opens on the same authenticated connection. This also works while the first outbound Status is waiting for its reply.
+
+| Peer request | Local reply |
+| --- | --- |
+| Identify `/ipfs/id/1.0.0` | The connection's Noise-authenticated public identity, agent `eth-cl-cpp/1` and supported control protocols. The requester advertises no listening addresses. |
+| libp2p Ping `/ipfs/ping/1.0.0` | Echo each complete 32-byte challenge. |
+| Ethereum Status | Check the peer's fork digest, head and finality, then return the local Status used to open this session. An incoming Status cannot satisfy the outbound handshake or select a branch. |
+| Ethereum Ping | Return the local metadata sequence number, currently zero. |
+| Ethereum Metadata | Serve v1, adding v2 from Altair, v3 from Fulu and v4 from Izar. Downloading columns creates no custody claim. |
+
+Ethereum requests require a write half-close. Unsupported offers receive `na` during negotiation. Malformed control requests reset that stream. Each multiplexer tracks up to 64 peer-initiated stream IDs per connection, with at most eight active handlers. Each handler can receive and send up to 64 KiB per direction. The outbound request deadline still applies. Exceeding session limits or violating mux framing can terminate the connection.
+
+The requester has no listening socket, peer-facing block or column server, QUIC transport, persistent identity, automatic peer maintenance or live gossip.
+
+## Public mainnet observations
+
+On December 30, before support for peer-initiated streams, a public peer authenticated and negotiated Yamux and Status v2. It reset the stream before the requester accepted a Status chunk.
+
+With control streams enabled, a run using a fixed `--current-slot` decoded Status and rejected the advertised range. A run using `--wall-clock` passed Status and received a range of signed blocks. A stream send failed during RPC negotiation for the first `DataColumnSidecarsByRoot` request. The cause remains unknown. None of these runs published a checkpoint or demonstrated a complete public sync.
+
+A subsequent [public mainnet replay](results/mainnet-15976065-native.json) used the same authenticated peer for Status and signed blocks. It used `--wall-clock --slots-per-request 64` and a separate [HTTP column source](RANGE-CLI.md#fetch-columns-from-a-beacon-api). The requester verified 33 signed blocks and 1,728 sidecars. The saved checkpoint at slot 15,976,065 matched the reference file byte for byte. The operator supplied the start and target roots. Execution, peer-only availability and independent head selection remain unverified in this run.
 
 ## Checked replays
 
@@ -44,16 +74,22 @@ make build/libp2p-native PRYSM=../eth-cl-refs/prysm
 python3 -B tests/libp2p_replay.py build "$START" "$EXPECTED" "$RANGE" \
   --anchor-root "$START_STATE_ROOT" --target-root "$BLOCK_ROOT" \
   --state-root "$POST_STATE_ROOT" --slot "$TARGET_SLOT" --fork-id "$FORK_ID" \
-  --setup "$SETUP" --columns "$RANGE/columns" --checkpoint next.ssz
+  --setup "$SETUP" --columns "$RANGE/columns" --checkpoint next.ssz --reciprocal
 ```
 
 Use a saved [archive range](ARCHIVE.md) with the expected manifest and columns. Supply the ENR fork ID as 16 bytes of hex without the prefix. The mainnet runs used `8c9f62fe0700000000b7070000000000`. The [driver](../tests/libp2p_replay.py) checks each connection, method sequence, block and sidecar counts, peer ID and final SSZ bytes.
 
-| Mainnet replay | Transport | Signed blocks | Sidecars | Cell proofs | Streams |
+With `--reciprocal` the Go host holds the first Status request while it opens streams back to the C++ requester on the same connection. It checks Identify and libp2p Ping, then sends Ethereum Status, Ping and Metadata requests concurrently. The host compares the Identify key with the Noise peer identity, checks the protocol list and verifies the returned bytes before forwarding the original Status. The stream counts below include only the C++ requester's outbound archive RPCs.
+
+| Mainnet replay | Transport | Signed blocks | Sidecars | Cell proofs | Outbound streams |
 | --- | --- | ---: | ---: | ---: | ---: |
 | 15982592 → 15982656, `--by-head --mplex` | IPv4, Mplex | 64 | 3,520 | 25,408 | 60 |
 | 15982656 → 15982688, `--ipv6` | IPv6, Yamux | 32 | 1,792 | 14,656 | 31 |
 
-The second process loaded the first checkpoint and connected to a new identity. Both checkpoints matched the independent SigP states byte for byte. The [transport record](results/mainnet-15982688-libp2p.json) links to the [earlier proof and capture](results/mainnet-15982688-finality.json). The earlier follower checked sync committee finality. The transport replay used those trusted roots, archived mainnet data and no execution client.
+The second process loaded the first checkpoint and connected to a new identity. Both checkpoints matched the independent SigP states byte for byte. The [original transport record](results/mainnet-15982688-libp2p.json) predates the reciprocal checks and links to the [earlier proof and capture](results/mainnet-15982688-finality.json). The earlier follower checked sync committee finality. The transport replay used those trusted roots, archived mainnet data and no execution client.
 
-Six [Orb runner suites](ORB-TESTS.md#verified-coverage-on-december-30-2026) exercised the native transport, including paired execution against a disposable Bogota-capable `eth-cpp`. The column test checked each request hash and both payloads at slots 7813 and 7814 using 128 sidecars per run.
+The GCP loopback runs with reciprocal checks passed all three groups.
+
+* Four replays of the 39-block devnet history under AddressSanitizer and UndefinedBehaviorSanitizer covered Yamux and Mplex over both IPv4 and IPv6.
+* The two archived mainnet ranges above repeated successfully with KZG verification across the restart through slot 15,982,688.
+* All six [Orb runner suites](ORB-TESTS.md#verified-coverage-on-december-30-2026) passed, including paired execution against a disposable Bogota-capable `eth-cpp`. The column test checked each request hash and both payloads at slots 7813 and 7814 using 128 sidecars per run.

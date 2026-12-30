@@ -275,7 +275,7 @@ Buffer sign_identity(const Key &id, View message) {
     der.resize(length);
     return der;
 }
-Buffer identity_payload(View local_static) {
+Buffer identity_payload(View local_static, Buffer &public_identity) {
     // Ethereum requires secp256k1 libp2p identities on both sides of XX.
     Key id(EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", "secp256k1"), EVP_PKEY_free);
     Bytes<65> pub;
@@ -286,8 +286,10 @@ Buffer identity_payload(View local_static) {
            "Noise identity generation failed");
     auto signature = sign_identity(id, signed_data(local_static));
     // PublicKey{Type: Secp256k1, Data: compressed point}.
-    Buffer payload{0x0a, 37, 0x08, 2, 0x12, 33, u8(2 + (pub.back() & 1))};
-    append(payload, View(pub).subspan(1, 32));
+    public_identity = {0x08, 2, 0x12, 33, u8(2 + (pub.back() & 1))};
+    append(public_identity, View(pub).subspan(1, 32));
+    Buffer payload{0x0a, u8(public_identity.size())};
+    append(payload, public_identity);
     payload.push_back(0x12);
     payload.push_back(u8(signature.size()));
     append(payload, signature);
@@ -300,7 +302,7 @@ struct Noise::State {
     Cipher outbound, inbound;
     std::mutex writer, reader;
     std::atomic<bool> failed{false};
-    Buffer buffered;
+    Buffer buffered, identity;
     usize offset = 0;
 
     State(const IO &stream, const Bytes<33> &expected) : io(stream) {
@@ -325,7 +327,7 @@ struct Noise::State {
         auto pub = public_key(local);
         auto third = xx.encrypt(pub); // -> s, se
         xx.dh(local, remote);
-        append(third, xx.encrypt(identity_payload(pub)));
+        append(third, xx.encrypt(identity_payload(pub, identity)));
         expand(xx.chaining.bytes, {}, outbound.key.bytes, inbound.key.bytes);
         send_frame(io, third);
     }
@@ -334,6 +336,7 @@ struct Noise::State {
 Noise::Noise(const IO &io, const Bytes<33> &expected_key)
     : state(std::make_unique<State>(io, expected_key)) {}
 Noise::~Noise() = default;
+View Noise::local_identity() const { return state->identity; }
 
 void Noise::write(View input) const {
     auto &s = *state;

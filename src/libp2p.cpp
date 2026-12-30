@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "libp2p.hpp"
 #include "cl/light.hpp"
+#include "libp2p_control.hpp"
 #include "libp2p_mplex.hpp"
 #include "libp2p_noise.hpp"
 #include "libp2p_yamux.hpp"
@@ -93,16 +94,19 @@ struct Connection {
         stage = "Noise handshake";
         return channel(tcp);
     }
-    Mux multiplex(const char *&stage) {
+    Mux multiplex(const char *&stage, InboundFactory incoming) {
         stage = "muxer negotiation";
         if (negotiate(noise, {"/yamux/1.0.0", "/mplex/6.7.0"}) == "/yamux/1.0.0")
-            return Mux(std::in_place_type<Yamux>, channel(noise));
-        return Mux(std::in_place_type<Mplex>, channel(noise));
+            return Mux(std::in_place_type<Yamux>, channel(noise), std::move(incoming));
+        return Mux(std::in_place_type<Mplex>, channel(noise), std::move(incoming));
     }
     Connection(const Endpoint &endpoint, const Bytes<33> &key, Clock::time_point end,
-               const char *&stage)
+               const char *&stage, const Spec &network, const Root &genesis, u64 now,
+               rpc::Protocol method, View request, const std::function<u64()> &slot_clock)
         : socket(::socket(endpoint.ipv4 ? AF_INET : AF_INET6, SOCK_STREAM, 0)),
-          tcp(socket.fd, end), noise(upgrade(endpoint, stage), key), mux(multiplex(stage)) {}
+          tcp(socket.fd, end), noise(upgrade(endpoint, stage), key),
+          mux(multiplex(stage, control_streams(network, genesis, now, method, request,
+                                              noise.local_identity(), slot_clock))) {}
     Connection(const Connection &) = delete;
 };
 
@@ -110,13 +114,17 @@ struct Session {
     Endpoint endpoint;
     Bytes<33> key;
     u64 timeout;
-    usize maximum;
+    Spec network;
+    Root genesis;
+    u64 now;
+    std::function<u64()> slot_clock;
     std::unique_ptr<Connection> active;
     bool failed = false;
 
-    Session(const Enr &e, bool loopback, u64 timeout_ms, usize payload)
-        : endpoint(e, loopback), key(e.public_key), timeout(timeout_ms), maximum(payload) {
-        ensure(timeout && timeout <= 300000 && maximum && maximum <= (64u << 20),
+    Session(const Enr &e, bool loopback, u64 timeout_ms, const Spec &s, const Root &root, u64 slot)
+        : endpoint(e, loopback), key(e.public_key), timeout(timeout_ms), network(s), genesis(root),
+          now(slot) {
+        ensure(timeout && timeout <= 300000 && s.max_payload_size && s.max_payload_size <= (64u << 20),
                "invalid libp2p request limits");
     }
     void exchange(rpc::Protocol method, View request, const std::function<void(View)> &receive) {
@@ -128,7 +136,8 @@ struct Session {
             if (!active) {
                 ensure(method == rpc::Protocol::StatusV1 || method == rpc::Protocol::StatusV2,
                        "first libp2p request must be Status");
-                active = std::make_unique<Connection>(endpoint, key, end, stage);
+                active = std::make_unique<Connection>(endpoint, key, end, stage, network, genesis,
+                                                      now, method, request, slot_clock);
             } else
                 active->tcp.set_deadline(end);
             std::visit([&](auto &mux) {
@@ -139,7 +148,7 @@ struct Session {
                 mux.write(request);
                 mux.close_write();
                 stage = "response";
-                read_responses(mux, method, maximum, [&](View packet) {
+                read_responses(mux, method, network, genesis, [&](View packet) {
                     receive(packet);
                     ++replies;
                 });
@@ -198,8 +207,10 @@ std::vector<Enr> Targets::resolve(const Spec &s, u64 epoch, const Root &genesis)
     return result;
 }
 
-RangeExchange requester(const Enr &peer, bool loopback, u64 timeout_ms, usize max_payload) {
-    auto session = std::make_shared<Session>(peer, loopback, timeout_ms, max_payload);
+RangeExchange requester(const Enr &peer, bool loopback, u64 timeout_ms, const Spec &network,
+                        const Root &genesis, u64 now, std::function<u64()> slot_clock) {
+    auto session = std::make_shared<Session>(peer, loopback, timeout_ms, network, genesis, now);
+    session->slot_clock = std::move(slot_clock);
     return [session](rpc::Protocol method, View request, const std::function<void(View)> &receive) {
         session->exchange(method, request, receive);
     };
@@ -221,15 +232,7 @@ void handshake(const RangeExchange &peer, const Spec &s, const Root &genesis, u6
         auto chunk = response.read(packet);
         auto remote = std::get_if<wire::Status>(&chunk);
         ensure(remote && packet.empty(), "expected a single peer Status");
-        std::optional<Root> known;
-        if (!remote->finalized_epoch)
-            known = Root{};
-        else if (remote->finalized_epoch == local.finalized_epoch)
-            known = local.finalized_root;
-        rpc::check_peer(s, genesis, epoch, *remote, known);
-        ensure(remote->head_slot <= now &&
-                   remote->finalized_epoch <= remote->head_slot / s.slots_per_epoch,
-               "invalid peer Status head");
+        check_status_head(s, genesis, now, local, *remote);
     });
     response.finish();
 }
