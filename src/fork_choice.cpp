@@ -330,21 +330,29 @@ void ForkChoice::attest(const SingleAttestation &a) {
     st.settle();
     record_vote(head, d, indexed.attesting_indices.items());
 }
-void ForkChoice::vote(const Attestation &a, BeaconState *included) {
+void ForkChoice::attest(const Attestation &a) {
     const auto &d = a.data;
-    const auto i = vote_head(d, included != nullptr);
+    const auto i = vote_head(d, false);
     Shared shared;
-    std::vector<u64> ids;
-    if (included) {
-        ids = Step(spec, *included, shared).attesters(a);
-    } else {
-        Step st(spec, checkpoint(d.target), shared);
-        auto indexed = st.index_attestation(a);
-        st.check_indexed_attestation(indexed);
-        st.settle();
-        ids = indexed.attesting_indices.items();
+    Step st(spec, checkpoint(d.target), shared);
+    auto indexed = st.index_attestation(a);
+    st.check_indexed_attestation(indexed);
+    st.settle();
+    record_vote(i, d, indexed.attesting_indices.items());
+}
+void ForkChoice::included_votes(const BeaconBlock &b, BeaconState &post, Shared &shared) {
+    if (b.body.attestations.empty())
+        return;
+    Step st(spec, post, shared);
+    for (const auto &a : b.body.attestations.items()) {
+        try {
+            const auto i = vote_head(a.data, true);
+            const auto ids = st.attesters(a);
+            record_vote(i, a.data, ids);
+        } catch (const Invalid &) {
+            // A valid included vote may name a branch still unknown locally.
+        }
     }
-    record_vote(i, d, ids);
 }
 void ForkChoice::record_vote(usize i, const AttestationData &d, std::span<const u64> ids) {
     for (auto id : ids) {
@@ -381,13 +389,8 @@ void ForkChoice::block(const SignedBeaconBlock &signed_block, bool available,
     auto root = hash_tree_root(spec, b);
     if (contains(root)) {
         // A previously unknown vote target may now be present.
-        auto &known = entries[find(root)].state;
-        for (auto &a : b.body.attestations.items()) {
-            try {
-                vote(a, &known);
-            } catch (const Invalid &) {
-            }
-        }
+        Shared shared;
+        included_votes(b, entries[find(root)].state, shared);
         return;
     }
     auto parent = find(b.parent_root);
@@ -407,9 +410,9 @@ void ForkChoice::block(const SignedBeaconBlock &signed_block, bool available,
         kind = b.body.signed_execution_payload_bid.message.parent_block_hash == prev.execution ? 1 : 0;
         ensure(!kind || prev.payload, "missing parent payload");
     }
-    Shared cache;
+    Shared shared;
     auto state = transition_state(parent);
-    Step transition(spec, state, cache);
+    Step transition(spec, state, shared);
     transition.apply(signed_block);
     bool syncing = false;
     if (transition.payload_request) {
@@ -443,18 +446,17 @@ void ForkChoice::block(const SignedBeaconBlock &signed_block, bool available,
         auto &target = entries[find(a.data.beacon_block_root)];
         if (a.data.slot != target.state.slot)
             continue;
-        Step st(spec, entries.back().state, cache);
+        Step st(spec, entries.back().state, shared);
         for (auto member : st.payload_attesters(a))
             record(target, member, a.data);
     }
     for (auto &slashing : b.body.attester_slashings.items())
         stop(slashing);
-    for (auto &a : b.body.attestations.items()) {
-        try {
-            vote(a, &entries.back().state);
-        } catch (const Invalid &) { /* Valid in a block, but its branch may be unknown locally. */
-        }
-    }
+    // Rebind to the stored post-state after the move. Cached committees own
+    // their indices and are keyed by epoch and decision root, but omit the fork.
+    if (transition.s.fork != spec.fork)
+        shared.cache.clear();
+    included_votes(b, entries.back().state, shared);
 }
 void ForkChoice::remember(const Root &root, const BeaconBlock &block, BeaconState &&state, usize parent,
                           usize kind, bool timely) {

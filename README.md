@@ -173,9 +173,15 @@ checkpoint and final state and requires rejection of a substituted proposer
 signature. The results cover offline replay. Public head sync and execution
 use additional network and storage paths.
 
+The [performance comparison](docs/PERFORMANCE-COVERAGE.md) includes CPU time,
+peak memory, empty-slot commands, fork choice and areas without comparable
+measurements. The scripts below verify the stored samples offline.
+
 ```sh
 python3 -B tests/compare_mainnet.py
 python3 -B tests/compare_metrics.py
+python3 -B tests/compare_performance.py
+python3 -B tests/compare_empty_slots.py
 ```
 
 ## Reproduce the checks

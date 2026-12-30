@@ -257,7 +257,7 @@ int main(int argc, char *argv[]) {
                 try {
                     if (!config.empty())
                         s = read_network(text(config));
-                    return load_state(s, read_file(files.front()));
+                    return load_state_file(s, files.front());
                 } catch (const std::exception &) {
                     throw Invalid("cannot load Engine checkpoint or configuration");
                 }
@@ -293,7 +293,7 @@ int main(int argc, char *argv[]) {
             enable_hegota_devnet_0(s);
         where = files[0];
         auto start = std::chrono::steady_clock::now();
-        auto state = load_state(s, read_file(where));
+        auto state = load_state_file(s, where);
         if (!post_block.empty()) {
             ensure(expected.has_value(), "--post-block-state requires --state-root");
             opts.resume_after = state.slot;

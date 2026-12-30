@@ -74,6 +74,7 @@ using NotifyForkchoice = std::function<void(const Spec &, const ForkchoiceUpdate
 using Execution = std::function<void(const Spec &, const NewPayloadRequest &)>;
 u64 read_slot(View data, usize offset);
 BeaconState load_state(Spec &, View);
+BeaconState load_state_file(Spec &, const fs::path &);
 Root restore_post_block(Spec &, BeaconState &, const Root &trusted, const fs::path &, u64 max_gap);
 void save_state(const fs::path &, const Spec &, const BeaconState &);
 Root latest_root(const Spec &, const BeaconState &, const Root &);

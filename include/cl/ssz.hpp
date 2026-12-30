@@ -412,6 +412,38 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
         usize k = Codec<T>::fixed(s);
         return k == dynamic ? dynamic : k * b.limit;
     }
+    // Decode into private rows so no mutable aliases can escape the SSZ reader.
+    // Both validator schemas consist entirely of fixed-width plain fields.
+    template <class Take>
+    static void read_registry(const Spec &s, usize bytes, L &x, Take take)
+        requires(Track && S == Shape::Registry && std::is_same_v<T, Validator>)
+    {
+        const usize width = Codec<T>::fixed(s);
+        ensure(width && width != dynamic && bytes % width == 0, "truncated SSZ element");
+        const usize n = bytes / width;
+        bounds(S, s).check(n);
+        L fresh;
+        auto &rows = fresh.write();
+        // Pending deposits can append validators on the first epoch boundary.
+        // Leave up to one batch free to avoid copying the entire registry then.
+        constexpr usize batch_size = 4096;
+        rows.reserve(n + std::min(batch_size, n / 64));
+        while (rows.size() < n) {
+            const usize count = std::min(batch_size, n - rows.size());
+            View batch = take(count * width);
+            ensure(batch.size() == count * width, "truncated validator batch");
+            auto get = [&]<class F>(F &field, const char *) {
+                static_assert(std::is_base_of_v<Plain<F>, Codec<F>>);
+                ensure(batch.size() >= sizeof(F), "truncated validator field");
+                Codec<F>::read(s, batch.first(sizeof(F)), field);
+                batch = batch.subspan(sizeof(F));
+            };
+            for (usize i = 0; i < count; ++i)
+                T::visit(s, rows.emplace_back(), get);
+            ensure(batch.empty(), "wrong checkpoint validator size");
+        }
+        x = std::move(fresh);
+    }
     static void read(const Spec &s, View data, L &x) {
         auto b = bounds(S, s);
         usize k = Codec<T>::fixed(s), n = 0;
@@ -562,16 +594,26 @@ struct Layout : Gaps {
         size += k == dynamic ? 4 : k;
     }
 };
-struct Reader : Gaps {
+struct MemoryFields {
+    View data;
+    usize size() const { return data.size(); }
+    template <class T> void read(const Spec &s, usize offset, usize length, T &x) {
+        Codec<T>::read(s, data.subspan(offset, length), x);
+    }
+};
+// The same offset checks delimit fields in a contiguous buffer and in a
+// sequential checkpoint stream. Only the fixed section must be resident.
+template <class Fields> struct Reader : Gaps {
     const Spec &s;
     View data;
+    Fields fields;
     usize pos = 0, head = 0, tail = 0;
     void *deferred = nullptr;
-    void (*read_field)(const Spec &, View, void *) = nullptr;
+    void (*read_field)(const Spec &, Fields &, usize, usize, void *) = nullptr;
     void flush(usize next) {
-        ensure(next >= tail && next <= data.size(), "bad SSZ container offsets");
+        ensure(next >= tail && next <= fields.size(), "bad SSZ container offsets");
         if (deferred)
-            read_field(s, data.subspan(tail, next - tail), deferred);
+            read_field(s, fields, tail, next - tail, deferred);
         else
             ensure(next == head, "noncanonical SSZ head");
         tail = next;
@@ -582,8 +624,8 @@ struct Reader : Gaps {
             flush(offset_at(data, pos));
             pos += 4;
             deferred = &x;
-            read_field = [](const Spec &spec, View v, void *p) {
-                Codec<T>::read(spec, v, *static_cast<T *>(p));
+            read_field = [](const Spec &spec, Fields &source, usize offset, usize length, void *p) {
+                source.read(spec, offset, length, *static_cast<T *>(p));
             };
         } else {
             ensure(k <= data.size() - pos, "missing SSZ field");
@@ -647,7 +689,7 @@ template <class T> struct Codec {
     static void read(const Spec &s, View data, T &x) {
         auto l = layout(s, x);
         ensure(data.size() >= l.size, "truncated SSZ container");
-        Reader r{{}, s, data, 0, l.size, l.size};
+        Reader<MemoryFields> r{{}, s, data, {data}, 0, l.size, l.size};
         T::visit(s, x, r);
         r.flush(data.size());
     }

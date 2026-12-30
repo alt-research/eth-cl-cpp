@@ -3,6 +3,7 @@
 #include "cl/execution.hpp"
 #include <atomic>
 #include <cstdlib>
+#include <fstream>
 #include <iostream>
 #include <numeric>
 #include <thread>
@@ -15,6 +16,77 @@ template <class F> void rejects(F f) {
         return;
     }
     throw Invalid("bad input was accepted");
+}
+
+void check_checkpoint_reader(const fs::path &file, const Spec &s, const Buffer &raw) {
+    // The slot must determine the schema even if the caller last read another fork.
+    const auto initial = s.at(s.fork == Fork::Phase0 ? Fork::Izar : Fork::Phase0);
+    auto buffered_spec = initial, file_spec = initial;
+    const auto expected = load_state(buffered_spec, raw);
+    auto loaded = load_state_file(file_spec, file);
+    ensure(buffered_spec.fork == s.fork && file_spec.fork == s.fork && loaded == expected &&
+               encode(s, loaded) == raw && hash_tree_root(s, loaded) == hash_tree_root(s, expected),
+           "file checkpoint differs from buffered checkpoint");
+    if (s.fork != Fork::Fulu && s.fork != Fork::Izar)
+        return;
+
+    // The first deposit after restart must not copy the whole registry.
+    const auto *rows = loaded.validators.data();
+    loaded.validators.push_back(expected.validators[0]);
+    auto updated = expected.validators;
+    updated.push_back(expected.validators[0]);
+    ensure(rows == loaded.validators.data() &&
+               hash_tree_root(s, loaded.validators) == hash_tree_root(s, updated),
+           "checkpoint registry reallocated or returned a stale root on append");
+
+    const auto invalid = file.parent_path() / "invalid.ssz";
+    auto reject_both = [&](View bytes) {
+        std::ofstream out(invalid, std::ios::binary);
+        out.write(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+        out.close();
+        ensure(bool(out), "cannot write invalid checkpoint fixture");
+        auto a = initial, b = initial;
+        rejects([&] { load_state(a, bytes); });
+        rejects([&] { load_state_file(b, invalid); });
+    };
+
+    // historical_roots follows the two fixed root vectors. Heze removed
+    // eth1_data, the eth1_data_votes offset and eth1_deposit_index.
+    const usize first = 48 + Codec<ForkRecord>::fixed(s) + Codec<BeaconBlockHeader>::fixed(s) +
+                        2 * s.slots_per_historical_root * 32;
+    const usize registry = first + 4 + (s.has(Fork::Heze) ? 0 : Codec<Eth1Data>::fixed(s) + 4 + 8);
+    const usize head = Codec<BeaconState>::layout(s, expected).size;
+    const usize begin = offset_at(raw, registry), end = offset_at(raw, registry + 4);
+    const auto width = Codec<Validator>::fixed(s);
+    const auto n = expected.validators.size();
+    ensure(offset_at(raw, first) == head && begin > head && n > 4096 &&
+               end == begin + n * width && end <= raw.size(),
+           "unexpected checkpoint layout");
+    for (auto size : {usize(47), head - 1, end - 1, raw.size() - 1})
+        reject_both(View(raw).first(size));
+    auto bad = raw;
+    auto bad_offset = [&](usize pos, usize value) {
+        offset_to(bad, pos, value);
+        reject_both(bad);
+        offset_to(bad, pos, offset_at(raw, pos));
+    };
+    bad_offset(first, head + 1);
+    bad_offset(registry + 4, begin - 1);
+    bad_offset(registry + 4, end - 1);
+    bad_offset(registry + 4, raw.size() + 1);
+    // The four trailing epochs follow the slashed flag in both schemas.
+    for (auto row : {usize(4095), usize(4096), n - 1}) {
+        const auto flag = begin + (row + 1) * width - 33;
+        bad[flag] = 2;
+        reject_both(bad);
+        bad[flag] = raw[flag];
+    }
+    auto wrong = expected;
+    wrong.fork.current_version[0] ^= 1;
+    reject_both(encode(s, wrong));
+    wrong.fork = expected.fork;
+    wrong.balances.push_back(0);
+    reject_both(encode(s, wrong)); // Valid SSZ, inconsistent validator and balance counts.
 }
 
 void check_checkpoint_writer() {
@@ -30,7 +102,16 @@ void check_checkpoint_writer() {
     auto file = tmp.path / "state.ssz";
     for (auto fork : FORKS) {
         Spec s(true, fork);
+        std::iota(s.epochs.begin(), s.epochs.end(), u64(0));
         auto state = zero<BeaconState>(s);
+        const auto previous = fork == Fork::Phase0 ? fork : FORKS[usize(fork) - 1];
+        state.slot = s.start_of(fork) * s.slots_per_epoch + 1;
+        state.fork = {s.version(previous), s.version(fork), s.start_of(fork)};
+        if (fork == Fork::Fulu || fork == Fork::Izar)
+            state.historical_roots.push_back(Root{42}); // A nonempty list before the registry.
+        if (fork == Fork::Izar)
+            state.attesting_sets.set(0, AttestingSet{state.fork.epoch, std::vector<u64>{0, 4096},
+                                                     std::vector<u64>{1, 4095}, 4});
         if (s.has(Fork::Bellatrix) && !s.has(Fork::Gloas))
             state.latest_execution_payload_header.extra_data.push_back(42);
         // Exercise empty lists, exact batches and a one-record final batch.
@@ -39,7 +120,7 @@ void check_checkpoint_writer() {
             Validator v{};
             v.pubkey[0] = u8(i);
             v.withdrawal_credentials[31] = u8(i + 1);
-            v.effective_balance = 32000000000ULL + i;
+            v.effective_balance = (24 + i % 9) * s.effective_balance_increment;
             if (s.has(Fork::Izar) && i % 3) {
                 auto fields = std::make_shared<IzarValidator>();
                 fields->version = u8(i);
@@ -62,6 +143,7 @@ void check_checkpoint_writer() {
         auto expected = encode(s, state);
         save_state(file, s, state);
         ensure(read_file(file) == expected, "streamed checkpoint differs from SSZ");
+        check_checkpoint_reader(file, s, expected);
         if (fork == Fork::Phase0) {
             auto target = tmp.path / "directory";
             fs::create_directory(target);
@@ -76,6 +158,7 @@ void check_checkpoint_writer() {
         }
         if (fork == Fork::Fulu) {
             s.validator_registry_limit = n - 1;
+            rejects([&] { load_state_file(s, file); });
             rejects([&] { save_state(file, s, state); });
             ensure(read_file(file) == expected, "invalid registry replaced a checkpoint");
         }

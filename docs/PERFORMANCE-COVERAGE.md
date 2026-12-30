@@ -1,0 +1,134 @@
+# What the client comparisons cover
+
+The [paired replay results](RESULTS.md#comparing-client-commands-on-eight-cpus)
+measure signed blocks from a saved checkpoint. They cover elapsed time and,
+where available, process CPU time and peak resident memory. The [single-block
+commands](RESULTS.md#signed-mainnet-block-15976033) include startup and writing
+a full state. Neither experiment establishes which node keeps up best under
+live peer, execution, validator and API load.
+
+## Signed block replay
+
+The December 30 GCP runs below used the same public input and output state
+within each workload. Both executables had to reject a substituted proposer
+signature and return byte-identical post-state SSZ on every timed attempt.
+The mainnet range starts at slot 15,982,593 and Orb at 13,441. Times include
+reading and writing files. Peak memory is in decimal MB. CPU seconds sum
+user and system time over all threads.
+
+| Workload | C++ binary | Reference | Wall s, C++ / reference | CPU s, C++ / reference | Peak MB, C++ / reference | C++ wall wins |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| [64 mainnet, 8 CPUs](results/mainnet-read-rattle-8cpu-x86_64.jsonl) | `a518c7fd2b5a` | Rattle v0.5.1 | 11.916 / 13.043 | 63.62 / 42.03 | 588.29 / 1,155.31 | 6/6 |
+| [64 mainnet, 1 CPU](results/mainnet-read-rattle-1cpu-x86_64.jsonl) | `a518c7fd2b5a` | Rattle v0.5.1 | 63.118 / 41.649 | 62.73 / 41.62 | 588.38 / 1,093.55 | 0/2 |
+| [32 Orb, 8 CPUs](results/orb-read-rattle-8cpu-x86_64.jsonl) | `a518c7fd2b5a` | Rattle v0.5.1 | 0.553 / 1.438 | 1.35 / 1.79 | 35.67 / 50.83 | 8/8 |
+| [64 mainnet, 8 CPUs](results/mainnet-committee-prysm-8cpu-x86_64.jsonl) | `a0e263f61e84` | Prysm adapter | 15.262 / 74.256 | 77.58 / 98.46 | 876.76 / 3,847.64 | 4/4 |
+| [64 mainnet, 8 CPUs](results/mainnet-15982656-teku-8cpu-x86_64.jsonl) | `415e63ee0a34` | Teku 26.12.1 | 17.003 / 115.447 | — | — | 4/4 |
+
+On eight CPUs the new checkpoint reader delivered 5.37 versus 4.91 mainnet
+blocks/s and 57.84 versus 22.25 Orb blocks/s against Rattle. Rattle used
+less mainnet CPU time in all six pairs. The new C++ build used 51.4% more
+CPU time and 49.1% less peak memory. On one CPU, Rattle won both pairs,
+finishing in 41.65 s against 63.12 s. Cold public-key checks remain a major
+cost. Each new key goes through individual blst validation. Orb uses a
+different signature scheme.
+
+The [mainnet baseline](results/mainnet-current-rattle-8cpu-x86_64.jsonl)
+with C++ `071070c1a067` lost three of four pairs before the change.
+Its [Orb baseline](results/orb-current-rattle-8cpu-x86_64.jsonl) won eight
+of eight. To isolate the [checkpoint changes](RESULTS.md#reading-the-mainnet-checkpoint),
+compare builds within their own alternating pairs. These guests are shared.
+Prysm and Teku measurements used earlier C++ builds. The Prysm adapter
+checks the proposer before calling the transition API. Teku includes JVM
+and Docker startup. The launcher's process counters do not measure that
+container. Earlier, different fixtures include both a
+[Hoodi loss](results/release-hoodi.jsonl) and a
+[Sepolia win](results/release-sepolia.jsonl) against Rattle.
+
+## Advancing one empty epoch
+
+All four commands read the same mainnet state at 15,976,032 and wrote
+the same synthetic state after 32 empty slots. The benchmark used the
+pre-change C++ executable `071070c1a067`, one excluded warm-up and four
+rotating timed rounds on CPUs 0–7. Every output matched the pinned SHA-256.
+This includes startup, an epoch transition and SSZ I/O. It excludes block
+and signature processing. Lighthouse and Teku include Docker startup.
+
+| [Command](results/mainnet-empty-32-8cpu-x86_64.jsonl) | Median | Observed range | Time / C++ time |
+| --- | ---: | ---: | ---: |
+| C++ beacon | 3.323 s | 3.224–3.559 s | 1.00× |
+| Lighthouse lcli v8.3.3 | 16.564 s | 15.848–17.238 s | 4.98× |
+| Nimbus ncli | 22.680 s | 22.012–23.537 s | 6.82× |
+| Teku 26.12.0 | 31.363 s | 29.960–34.718 s | 9.44× |
+
+For the [runner](../tools/compare-empty-slots.py), put the pinned
+`anchor.ssz` and `config.yaml` in the input directory. Use the same ncli
+and local container images as the [signed single-block comparison](RESULTS.md#signed-mainnet-block-15976033).
+
+```sh
+taskset -c 0-7 python3 -B tools/compare-empty-slots.py "$input" --cpp build/beacon --nimbus "$ncli" --runs 4
+```
+
+## Included attestations and fork choice
+
+Fork choice reuses one committee calculation across votes included in the
+same block. Standalone votes still undergo independent signature checks.
+A duplicate block retries votes for targets that may have become known.
+Each timed command produced the same observation trace as its reference.
+
+| Whole command on eight CPUs | Median before / after | Peak MB before / after | Faster pairs |
+| --- | ---: | ---: | ---: |
+| [Orb, 177 blocks and 176 envelopes](results/branch-read-blocks-8cpu-x86_64.jsonl) | 4.325 / 3.845 s | 105.34 / 105.96 | 6/6 |
+| [Orb, 451 single votes](results/branch-read-singles-8cpu-x86_64.jsonl) | 0.214 / 0.187 s | 38.70 / 38.70 | 5/6 |
+| [Fulu, signed mainnet block 15,982,657](results/branch-fulu-included-8cpu-x86_64.jsonl) | 3.036 / 2.862 s | 748.72 / 748.76 | 2/4 |
+
+Orb replay assumed valid execution and available data. The singles case
+includes two blocks and its results cannot isolate included votes. The
+mainnet test used consensus only and assumed data availability. Both builds
+had the same 512 MiB limit for signed checkpoint anchors. They differed
+only in the fork-choice implementation. Three aggregates voting for the
+anchor carried 19,953, 1,224 and 29 participant bits. CPU time fell from
+5.44 to 5.13 seconds, but wall wins split evenly.
+
+Run the [Fulu comparison](../tests/branch_mainnet_bench.py) with the public
+checkpoint at 15,982,656 and the two archive ranges ending at 15,982,656
+and 15,982,688. Verify the stored measurements without those fixtures using
+the last two commands.
+
+```sh
+taskset -c 0-7 python3 -B tests/branch_mainnet_bench.py "$before" "$after" "$config" "$state" "$first" "$second" --pairs 4
+python3 -B tests/compare_performance.py
+python3 -B tests/compare_empty_slots.py
+```
+
+## C++ component measurements
+
+These are earlier Linux x86-64 runs. Each row compares two C++ builds or
+settings on the same input. Times are medians. The rows have different
+workloads and cannot be added to estimate a slot budget.
+
+| Workload | Comparison | Measured change | Boundary |
+| --- | --- | --- | --- |
+| [Orb fork choice](results/branch-blocks-x86_64.jsonl) | Before and after sharing registry rows and caching committee calculations | 17.644 → 13.521 s and 1,193.6 → 461.0 MiB peak RSS | 192 slots with pruning, 177 blocks and 176 envelopes. Assumed valid execution and available data. |
+| [Orb individual votes](results/branch-singles-x86_64.jsonl) | Same two builds | 2,848.9 → 438.3 ms | Entire replay of 451 reconstructed votes, two blocks and two envelopes. |
+| [KZG column verification](results/column-bench-x86_64.jsonl) | One → 16 columns per call | 115.490 → 27.594 ms | Four workers verifying the same 512 cells. Excludes fetching and setup. |
+| [SSZ Snappy framing](results/wire-x86_64.jsonl) | Earlier → optimized framing | 852.67 → 69.15 ms | Encode, decode and compare 117,712,768 bytes in memory. Excludes network and consensus checks. |
+| [Light client HTTP](results/light-transport-x86_64.json) | JSON → SSZ | 30.858 → 28.439 ms | Four loopback requests including verification on the Ethrex Sepolia capture. |
+| [Light client polling](results/ethrex-poll-x86_64.jsonl) | Eight fresh processes → one session | 32 → 18 requests and 432,160 → 68,804 SSZ body bytes | Repeated signed heads. Excludes HTTP headers. Ethrex supplied fixtures for both light client tests. |
+
+## What remains unmeasured across clients
+
+| Area | Evidence in this checkout | Missing comparison |
+| --- | --- | --- |
+| Public mainnet sync | [Two consecutive 32-block ranges](results/mainnet-15983424-native.json) used native peer blocks and HTTP finality and columns. Both checkpoints matched the HTTP follower. Two peer-finality attempts accepted zero block chunks. | Time to an independent head with execution enabled, steady-state lag and recovery after peer loss. |
+| Engine and restart | [27 Orb restarts](results/orb-12064-paired.jsonl) with eth-cpp covered 1,728 signed blocks and 105,280 sidecars. [One attempt timed out](ORBIT.md) before fork-choice confirmation and needed a retry. | Mainnet execution sync, Engine latency distribution and recovery time under equivalent load. |
+| Discovery and gossip | [Discovery queries](results/discovery-2026-12-30.json) returned signed records. [Four loopback replays](results/mainnet-15982657-mesh.jsonl) delivered one archived proposal through Yamux or Mplex. | Persistent peer retention, bandwidth, propagation delay and fork-choice latency under competing branches. |
+| Beacon REST | [64 of 94 operations routed](BEACON-API-COVERAGE.md). [216 of 251 historical requests](UPSTREAM-REST.md) matched Nimbus or Lodestar expectations against Grandine genesis. | Equivalent endpoints at equal concurrency, requests per second, errors and p50/p95/p99 latency while syncing. |
+| Validator duties | For Orb validator 45221 the [12,949 vote was absent](results/orb-missed-12949.json) and the [13,441 vote was included at 13,442](results/orb-included-13441.json). | Representative duty counts, inclusion delays, missed proposals and signing latency. Two observations cannot establish a success rate. |
+| Storage and pruning | [In-memory pruning](PRUNING.md) retained 60 of 178 entries after the 192-slot replay with identical terminal roots. [Archive retention](ARCHIVE-RETENTION.md) produces an offline plan. | Disk growth per day, write amplification, compaction stalls, restart time and peak memory during stalled finality. |
+| Conformance | [96,365 release cases and 1,587 supplemental checks](CONFORMANCE.md) passed. [Upstream fixtures](results/client-audit-76.txt) test selected compatibility cases. | Full upstream suites and equal-work timings for individual verification paths. Passing a fixture gives no speed ranking. |
+
+For a node comparison, fix the checkpoint, fork, CPU quota, peer inputs,
+execution backend, availability policy and request mix. Verify equivalent
+outputs and rejection behavior before timing. Report cold start separately
+from sustained operation and count failed requests and missed slots alongside
+successful latency samples.

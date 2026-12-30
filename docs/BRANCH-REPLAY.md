@@ -56,7 +56,7 @@ Each line has a decimal receipt slot, milliseconds into the slot, and an operati
 
 An `observe_head` row omits `index`, `source_epoch`, `target_epoch` and `target_root`. Confirmation and pruning still run. Both terminal root checks apply unless you select `--observe-mesh`. Use `observe_head` for slots where the head is older than the state’s historical window and an `observe` would fail. Any voting observation still requires a recent head.
 
-The log accepts at most 8 MiB, 65,536 events, 4,096 bytes per line and 8,192 consecutive slots. Decoded event inputs and saved sidecar responses share a 1 GiB budget. Each input state is limited to 128 MiB for file replay or 512 MiB with a selected peer. For the retained entry limit, divide 2 GiB by the larger input state size, reserve one entry for a missed boundary if applicable, then cap the count at 256. This estimate cannot bound process RSS. An observation that needs an execution payload timestamp fails if the only available hash is from EL genesis.
+The log accepts at most 8 MiB, 65,536 events, 4,096 bytes per line and 8,192 consecutive slots. Decoded event inputs and saved sidecar responses share a 1 GiB budget. Each input state is limited to 512 MiB with a signed checkpoint anchor or a selected peer. File replay from genesis retains its 128 MiB limit. For the retained entry limit, divide 2 GiB by the larger input state size, reserve one entry for a missed boundary if applicable, then cap the count at 256. This estimate cannot bound process RSS. An observation that needs an execution payload timestamp fails if the only available hash is from EL genesis.
 
 ## Receiving one block from a peer
 

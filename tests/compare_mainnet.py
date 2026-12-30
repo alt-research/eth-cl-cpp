@@ -128,14 +128,14 @@ def verify_save(name, state, digest):
           summary["speedup"] == medians["previous_cpp"] / medians["cpp"], "incorrect save summary")
 
 
-def verify_pairs(path, digest, count, kind, rounds):
+def verify_pairs(path, digest, count, kind, rounds, threads=8):
     raw = path.read_bytes()
     check(hashlib.sha256(raw).hexdigest() == digest, f"changed timing log {path.name}")
     cfg, *rows, summary = map(json.loads, raw.splitlines())
-    check(cfg["threads"] == 8 and cfg["blocks"] == count and len(rows) == 2 * rounds,
+    check(cfg["threads"] == threads and cfg["blocks"] == count and len(rows) == 2 * rounds,
           "wrong workload")
     if "cpus" in cfg:
-        check(cfg["cpus"] == list(range(8)), "wrong CPU set")
+        check(cfg["cpus"] == list(range(threads)), "wrong CPU set")
     clients = list(cfg["binaries"])
     check(len(clients) == 2 and clients[0] == "cpp", "wrong binaries")
     control = cfg["signature_control"]

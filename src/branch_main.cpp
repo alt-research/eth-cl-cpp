@@ -652,7 +652,9 @@ std::string replay(const Args &a, BatchSetup *batch) {
     ensure(s.checks_signatures && s.slots_per_epoch && s.slot_duration_ms && s.max_payload_size &&
                s.max_payload_size <= (64u << 20),
            "expected signed replay network");
-    const auto state_limit = a.peer.enabled() ? 512u << 20 : 128u << 20;
+    // A mainnet epoch checkpoint already exceeds 300 MiB. File replay
+    // authenticates its anchor block and state just as peer replay does.
+    const auto state_limit = (a.peer.enabled() || !a.anchor_block.empty()) ? 512u << 20 : 128u << 20;
     auto bytes = read_limited(a.state_file, state_limit, true);
     const auto slot = read_slot(bytes, 40);
     if (a.anchor_block.empty())

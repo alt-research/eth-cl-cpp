@@ -1,5 +1,8 @@
 # Verification and timings
 
+See the [performance comparison](PERFORMANCE-COVERAGE.md) for CPU scaling,
+memory, empty slots, signed replay, fork choice and gaps in live-node coverage.
+
 The measurements below were taken on December 29 and 30, 2026. They cover state transition and signed block replay from an existing checkpoint. The separate framing and HTTP tests describe their input and timing boundaries. No timing here measures public peer sync, disk database compaction, validator production or a live execution client.
 
 ## Comparing client commands on eight CPUs
@@ -13,6 +16,9 @@ output. The guests were shared. Compare the two times within a row.
 
 | Workload and reference | C++ build | C++ median | Reference median | Faster C++ pairs |
 | --- | --- | ---: | ---: | ---: |
+| 64 mainnet blocks, [Rattle v0.5.1](results/mainnet-read-rattle-8cpu-x86_64.jsonl) | `a518c7fd2b5a` | 11.916 s | 13.043 s | 6/6 |
+| 64 mainnet blocks, [Rattle v0.5.1](results/mainnet-current-rattle-8cpu-x86_64.jsonl) | `071070c1a067` | 15.034 s | 14.956 s | 1/4 |
+| 32 signed Orb blocks, [Rattle v0.5.1](results/orb-read-rattle-8cpu-x86_64.jsonl) | `a518c7fd2b5a` | 0.553 s | 1.438 s | 8/8 |
 | 64 mainnet blocks, [Rattle v0.5.1](#selecting-committee-members) | `a0e263f61e84` | 12.405 s | 12.860 s | 6/6 |
 | 64 mainnet blocks, [Rattle v0.5.1](#streaming-mainnet-checkpoints) | `aea8e497ac98` | 12.744 s | 13.096 s | 10/12 |
 | 64 mainnet blocks, [Prysm transition adapter](results/mainnet-committee-prysm-8cpu-x86_64.jsonl) | `a0e263f61e84` | 15.262 s | 74.256 s | 4/4 |
@@ -35,6 +41,47 @@ Prysm used a small adapter that checks the proposer before calling its
 transition API. Teku includes Docker and JVM startup. See the separate
 [single-block comparison](#signed-mainnet-block-15976033) for Nimbus and
 Lighthouse. Live head sync and validator performance remain unmeasured.
+
+### Reading the mainnet checkpoint
+
+The beacon command reads the fixed SSZ section once, processes variable
+fields in offset order and decodes validators in batches of 4,096. It
+keeps the usual fork checks, canonical field decoding and registry bounds.
+The other variable fields use one reusable buffer. Snappy inputs still
+use the buffered decoder. The on-disk checkpoint format is unchanged.
+
+The signed mainnet fixture grew from 2,428,440 to 2,428,443 validators.
+At exact capacity the first new validator forced the vector to copy the
+whole registry. The final reader leaves space for up to 4,096 new rows.
+The [unit tests](../tests/unit.cpp) compare file and buffered decoding on
+all ten forks and check rejected inputs, append behavior and state roots.
+
+Each row below uses four alternating pairs on CPUs 0–7 with the same
+pre-change binary `071070c1a067` as the reference. Values show the candidate
+first. Load includes the initial state root and chain initialization.
+
+| Signed mainnet replay | Load s | Wall s | CPU s | Peak MB | Wall wins |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Batch reads, exact capacity](results/mainnet-read-first-previous-8cpu-x86_64.jsonl) | 0.783 / 1.222 | 12.253 / 12.694 | 63.90 / 64.56 | 903.51 / 877.05 | 4/4 |
+| [Batch reads with space for deposits](results/mainnet-read-previous-8cpu-x86_64.jsonl) | 0.808 / 1.303 | 12.039 / 12.906 | 64.13 / 64.99 | 588.34 / 876.74 | 4/4 |
+
+The second change reduced peak memory by 32.9% and elapsed time by 6.7%
+against its paired baseline. CPU time improved by only 1.3%. The earlier
+trial with exact capacity also ran against Rattle on
+[mainnet](results/mainnet-read-first-rattle-8cpu-x86_64.jsonl) and
+[Orb](results/orb-read-first-rattle-8cpu-x86_64.jsonl). Its mainnet peak
+memory regression is why that version was superseded.
+
+An independent guest ran [eight empty-epoch pairs](results/mainnet-read-8cpu-x86_64.jsonl)
+from the same starting state at 15,982,592 without saving state. The
+synthetic block and state roots matched in warm-up and each pair. Peak
+RSS fell from 794.51 to 490.59 MB, compared with an increase from 794.48
+to 821.16 MB in the [first trial](results/mainnet-read-first-8cpu-x86_64.jsonl).
+The guest was shared and baseline timing varied considerably between runs.
+
+```sh
+taskset -c 0-7 python3 -B tools/compare-epoch.py build/beacon "$previous" "$config" "$state" 15982624 --threads 8 --pairs 8
+```
 
 ### Selecting committee members
 

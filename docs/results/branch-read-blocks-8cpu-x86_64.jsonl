@@ -1,0 +1,8 @@
+{"case": "blocks", "platform": "Linux-7.0.0-1021-gcp-x86_64-with-glibc2.39", "blocks": 177, "envelopes": 176, "votes": 0, "observations": 192, "trace": "2323bc6ea3db3e4e1cdc48a44580d5ff1f31ed1d2b30908977eee45edbd1f2d3", "binaries": {"before": "14d0f80ae8aa2e525dbe6faa33c0db1398f337289e702c599853914d62329cfb", "after": "c3738375d3874c97e7703f58fd3771d7c56d1cde09dafbe20d802ff7e5ceeb4a"}}
+{"pair": 1, "before": {"seconds": 4.477608228997269, "peak_bytes": 105652224}, "after": {"seconds": 3.8239596519997576, "peak_bytes": 106143744}}
+{"pair": 2, "after": {"seconds": 3.7321428270006436, "peak_bytes": 106348544}, "before": {"seconds": 4.359635143999185, "peak_bytes": 105222144}}
+{"pair": 3, "before": {"seconds": 4.285817173004034, "peak_bytes": 105406464}, "after": {"seconds": 3.938505106998491, "peak_bytes": 105828352}}
+{"pair": 4, "after": {"seconds": 3.8661041849991307, "peak_bytes": 105287680}, "before": {"seconds": 4.165799570000672, "peak_bytes": 105271296}}
+{"pair": 5, "before": {"seconds": 4.289550371999212, "peak_bytes": 104890368}, "after": {"seconds": 4.097955135999655, "peak_bytes": 106086400}}
+{"pair": 6, "after": {"seconds": 3.7749676599996747, "peak_bytes": 105766912}, "before": {"seconds": 4.489649283998006, "peak_bytes": 105476096}}
+{"medians": {"before": {"seconds": 4.3245927579991985, "peak_bytes": 105338880.0}, "after": {"seconds": 3.845031918499444, "peak_bytes": 105957376.0}}}

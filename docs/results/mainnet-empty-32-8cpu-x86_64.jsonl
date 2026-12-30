@@ -1,0 +1,22 @@
+{"inputs": {"config.yaml": "018d5589e77de9732a03aa82f52ad8a62d19032c4cc7e134fc28b2cd604f3ed5", "anchor.ssz": "5ca9ae13942e033da3d9ccf780306a8f1c0fa5c2e046738cb3a39ad327ae68b2"}, "start": 15976032, "slot": 15976064, "state_root": "0xf4d414a6b42892f962b7d24843312d900c167cc63add921280c4cb886e4b518a", "post_ssz": "12b5c916324affbf585ebcbb4775d09bc72e4a62379e66b22dbc05e16cc665bd", "clients": ["cpp", "nimbus", "lighthouse", "teku"], "binaries": {"cpp": "071070c1a0675fb7adf77e184b7267c62a13b6dad2a570d4c8fbb2ec2fa0b530", "nimbus": "b768a6186ea9b8af5824ff8048472bcd9f0187581c3cfb2a2f045ea76e7ccd16", "lighthouse": "sha256:26ebcfa658206d882e58111f11a164104c3d12ab0597470ed7e29ae90ba89828", "teku": "sha256:9f9c274f3c28aa5ad10877d2d2394c69bfba55fbc8cf840b66207250930359b2"}, "images": {"lighthouse": "sigp/lcli:v8.3.3", "teku": "consensys/teku:26.12.0"}, "cpus": [0, 1, 2, 3, 4, 5, 6, 7], "cpp_threads": 8, "runs": 4}
+{"client": "cpp", "warmup": "ssz", "post": "12b5c916324affbf585ebcbb4775d09bc72e4a62379e66b22dbc05e16cc665bd"}
+{"client": "nimbus", "warmup": "ssz", "post": "12b5c916324affbf585ebcbb4775d09bc72e4a62379e66b22dbc05e16cc665bd"}
+{"client": "lighthouse", "warmup": "ssz", "post": "12b5c916324affbf585ebcbb4775d09bc72e4a62379e66b22dbc05e16cc665bd"}
+{"client": "teku", "warmup": "ssz", "post": "12b5c916324affbf585ebcbb4775d09bc72e4a62379e66b22dbc05e16cc665bd"}
+{"run": 1, "client": "cpp", "seconds": 3.559078925056383, "post": "12b5c916324affbf585ebcbb4775d09bc72e4a62379e66b22dbc05e16cc665bd"}
+{"run": 1, "client": "nimbus", "seconds": 22.01234800508246, "post": "12b5c916324affbf585ebcbb4775d09bc72e4a62379e66b22dbc05e16cc665bd"}
+{"run": 1, "client": "lighthouse", "seconds": 15.848007017979398, "post": "12b5c916324affbf585ebcbb4775d09bc72e4a62379e66b22dbc05e16cc665bd"}
+{"run": 1, "client": "teku", "seconds": 31.24724062590394, "post": "12b5c916324affbf585ebcbb4775d09bc72e4a62379e66b22dbc05e16cc665bd"}
+{"run": 2, "client": "nimbus", "seconds": 23.53707216202747, "post": "12b5c916324affbf585ebcbb4775d09bc72e4a62379e66b22dbc05e16cc665bd"}
+{"run": 2, "client": "lighthouse", "seconds": 16.392729422077537, "post": "12b5c916324affbf585ebcbb4775d09bc72e4a62379e66b22dbc05e16cc665bd"}
+{"run": 2, "client": "teku", "seconds": 31.479709939914756, "post": "12b5c916324affbf585ebcbb4775d09bc72e4a62379e66b22dbc05e16cc665bd"}
+{"run": 2, "client": "cpp", "seconds": 3.22355090000201, "post": "12b5c916324affbf585ebcbb4775d09bc72e4a62379e66b22dbc05e16cc665bd"}
+{"run": 3, "client": "lighthouse", "seconds": 16.735037176054902, "post": "12b5c916324affbf585ebcbb4775d09bc72e4a62379e66b22dbc05e16cc665bd"}
+{"run": 3, "client": "teku", "seconds": 29.960173064027913, "post": "12b5c916324affbf585ebcbb4775d09bc72e4a62379e66b22dbc05e16cc665bd"}
+{"run": 3, "client": "cpp", "seconds": 3.284062433987856, "post": "12b5c916324affbf585ebcbb4775d09bc72e4a62379e66b22dbc05e16cc665bd"}
+{"run": 3, "client": "nimbus", "seconds": 22.704398098983802, "post": "12b5c916324affbf585ebcbb4775d09bc72e4a62379e66b22dbc05e16cc665bd"}
+{"run": 4, "client": "teku", "seconds": 34.71784170309547, "post": "12b5c916324affbf585ebcbb4775d09bc72e4a62379e66b22dbc05e16cc665bd"}
+{"run": 4, "client": "cpp", "seconds": 3.362595784943551, "post": "12b5c916324affbf585ebcbb4775d09bc72e4a62379e66b22dbc05e16cc665bd"}
+{"run": 4, "client": "nimbus", "seconds": 22.6564232170349, "post": "12b5c916324affbf585ebcbb4775d09bc72e4a62379e66b22dbc05e16cc665bd"}
+{"run": 4, "client": "lighthouse", "seconds": 17.238470493000932, "post": "12b5c916324affbf585ebcbb4775d09bc72e4a62379e66b22dbc05e16cc665bd"}
+{"median_seconds": {"cpp": 3.3233291094657034, "nimbus": 22.68041065800935, "lighthouse": 16.56388329906622, "teku": 31.36347528290935}}

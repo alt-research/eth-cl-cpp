@@ -14,12 +14,66 @@ u64 read_slot(View data, usize offset) {
     std::memcpy(&n, data.data() + offset, 8);
     return n;
 }
-BeaconState load_state(Spec &s, View data) {
-    s.fork = s.fork_at(read_slot(data, 40) / s.slots_per_epoch);
-    auto state = decode<BeaconState>(s, data);
+namespace {
+void check_checkpoint(const Spec &s, const BeaconState &state) {
     ensure(state.fork.current_version == s.version(s.fork),
            "checkpoint fork version differs from config");
     check_state(s, state);
+}
+struct FileFields {
+    std::ifstream &input;
+    usize length;
+    Buffer scratch{};
+    usize size() const { return length; }
+    View take(usize n) {
+        scratch.resize(n);
+        if (n)
+            ensure(bool(input.read(reinterpret_cast<char *>(scratch.data()), n)), "read failed");
+        return scratch;
+    }
+    template <class T> void read(const Spec &s, usize, usize n, T &x) {
+        if constexpr (std::is_same_v<T, Validators>)
+            Codec<T>::read_registry(s, n, x, [this](usize bytes) { return take(bytes); });
+        else
+            Codec<T>::read(s, take(n), x);
+    }
+};
+} // namespace
+BeaconState load_state(Spec &s, View data) {
+    s.fork = s.fork_at(read_slot(data, 40) / s.slots_per_epoch);
+    auto state = decode<BeaconState>(s, data);
+    check_checkpoint(s, state);
+    return state;
+}
+BeaconState load_state_file(Spec &s, const fs::path &file) {
+    if (file.extension() == ".ssz_snappy")
+        return load_state(s, read_file(file));
+    std::ifstream input(file, std::ios::binary | std::ios::ate);
+    if (!input)
+        throw std::runtime_error("cannot open " + file.string());
+    const auto size = input.tellg();
+    ensure(size >= 48 && size <= UINT32_MAX, "invalid checkpoint size");
+    const auto length = static_cast<usize>(size);
+    input.seekg(0);
+    // The slot precedes the fork-specific fields. Read it from the same
+    // descriptor and buffer as the rest of the fixed section.
+    Buffer head(48);
+    ensure(bool(input.read(reinterpret_cast<char *>(head.data()), 48)), "missing SSZ slot");
+    s.fork = s.fork_at(read_slot(head, 40) / s.slots_per_epoch);
+    BeaconState state{};
+    const auto width = Codec<BeaconState>::layout(s, state).size;
+    ensure(width >= head.size() && width <= length, "truncated SSZ container");
+    head.resize(width);
+    ensure(bool(input.read(reinterpret_cast<char *>(head.data() + 48), width - 48)), "read failed");
+    Reader<FileFields> r{{}, s, head, {input, length}, 0, width, width};
+    BeaconState::visit(s, state, r);
+    r.flush(length);
+    ensure(r.pos == width && input.peek() == EOF && !input.bad(), "wrong checkpoint size");
+#ifdef CL_FIXTURE_AUDIT
+    extern void record_fixture(const fs::path &);
+    record_fixture(file);
+#endif
+    check_checkpoint(s, state);
     return state;
 }
 namespace {
@@ -171,7 +225,7 @@ Root restore_post_block(Spec &s, BeaconState &state, const Root &trusted, const 
                state.latest_execution_payload_bid.block_hash != state.latest_block_hash,
            "expected a pending bid after missed slots");
     auto post_spec = s;
-    auto post = load_state(post_spec, read_file(file));
+    auto post = load_state_file(post_spec, file);
     auto root = hash_tree_root(post_spec, post);
     ensure(post_spec.has(Fork::Gloas) && post.slot == header.slot &&
                post.slot == post.latest_block_header.slot &&
