@@ -218,6 +218,20 @@ Supply each archive once. If all the ranges share one archive, use a single `--a
 
 The C++ [validator history check](ORB-VALIDATOR.md#audit-a-validator-across-epochs) independently replayed the two intervals from 8,320 to 10,976 and 10,976 to 12,064 using the same public anchors and tips. It verified four assignments for index 45221 at 8,915, 9,909, 10,510 and 10,850. None appeared in their complete eligible windows. No other duties were assigned to this index in epochs 260 through 377. These historical observations say nothing about later duties.
 
+### Paired replay with data availability after slot 12,064
+
+On December 30, 2026 the Linux C++ pair started from the checked state and execution database at 12,064. One 224-slot advance timed out waiting for the final Engine update after payload 11,768. The consensus client published no checkpoint. A timeout leaves the Engine outcome uncertain. We set that database aside and repeated the interval from a fresh copy of the original seed in three shorter runs.
+
+Each run used the [public Orb Beacon API](https://beacon.orb-devnet-1.ethpandaops.io/eth/v1/beacon/headers/12288), `--by-root`, `--finalized-slot`, `--retry-envelopes`, `--require-columns` and `--recover-columns`. The client required 64 verified columns for each selected blob-bearing payload and shared one archive across restarts. The Engine ran with Bogotá active from time zero. Each run checked the block and state roots against a fresh canonical, finalized header. After each restart, eth-cpp returned the same latest, safe and finalized heights and hashes it reported before shutdown.
+
+| End slot | Blocks | Envelopes | Verified columns | Cell proofs | EL latest | EL safe and finalized |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 12,160 | 94 | 95 | 5,824 | 42,496 | 11,640 | 11,576 |
+| 12,224 | 64 | 65 | 3,840 | 28,544 | 11,704 | 11,640 |
+| 12,288 | 63 | 64 | 4,032 | 28,800 | 11,767 | 11,704 |
+
+The [checkpoint record](results/orb-12064-paired.jsonl) counts verification work per process, including rechecked anchor bids. The terminal bid at 12,288 still needed a child to select execution block 11,768. A separate eth-cl-rattle v0.5.1 replay used the same archived blocks and envelopes, starting each range from its own preceding output. Its SSZ matched the C++ pair byte for byte at all three checkpoints. The public service returned HTTP 403 for the historical state at 12,160. The three comparisons use Rattle and the public header roots. Finality still depends on the public source.
+
 ## Independent replay
 
 Build this repository and [eth-cpp at 330108f](https://github.com/jiayaoqijia/eth-cpp/tree/330108f8ceb96b09094b6ac0c923bea8e18b43d9). The second argument is the execution repo containing `build/eth-cpp` and `tools/orbit.py`.
