@@ -19,7 +19,7 @@ constexpr auto usage = R"(beacon-forks --config FILE --events FILE
              (--genesis-state-root ROOT | --anchor-state-root ROOT --anchor-block FILE)
              [--post-block-state FILE] [--hegota-devnet-0]
              --target-block-root ROOT --target-state-root ROOT
-             (--assume-available | --require-columns SETUP --column-dir DIR)
+             (--assume-available [--kzg-setup FILE] | --require-columns SETUP --column-dir DIR)
              (--assume-valid | --consensus-only |
               --engine http://127.0.0.1:PORT --jwt FILE [--bogota-time SEC])
              STATE.ssz
@@ -31,10 +31,12 @@ Each line contains
   SLOT OFFSET_MS observe|observe_head
 Gossip requires a full /eth2/.../ssz_snappy topic and one raw Snappy block.
 Use beacon_block, execution_payload, beacon_attestation_<subnet>, beacon_aggregate_and_proof,
-attester_slashing, payload_attestation_message, proposer_preferences, execution_payload_bid,
-proposer_slashing, bls_to_execution_change,
+attester_slashing, payload_attestation_message, data_column_sidecar_<subnet>,
+proposer_preferences, execution_payload_bid, proposer_slashing, bls_to_execution_change,
 sync_committee_<subnet> or sync_committee_contribution_and_proof. Ignored messages fail replay.
-The last six topics only update gossip tracking and can precede slot 1 at genesis.
+The last seven topics only update gossip tracking and can precede slot 1 at genesis.
+Column gossip requires --kzg-setup or the setup from --require-columns. A valid
+gossip packet never substitutes for the availability checks in --column-dir.
 Use execution_payload gossip to supply the signed parent gas limit for a bid.
 Current-slot attestation gossip counts from the next logged slot only.
 Use a raw envelope event for a missed boundary's earlier anchor.
@@ -117,7 +119,7 @@ Args parse(int argc, char **argv) {
             a.post_block = argv[i];
         else if (flag == "--events")
             a.events = argv[i];
-        else if (flag == "--require-columns")
+        else if (flag == "--require-columns" || flag == "--kzg-setup")
             a.setup = argv[i];
         else if (flag == "--column-dir")
             a.column_dir = argv[i];
@@ -144,9 +146,11 @@ Args parse(int argc, char **argv) {
                flags.contains("--target-block-root") && flags.contains("--target-state-root"),
            usage);
     const bool assume = flags.contains("--assume-available");
-    ensure(assume || !a.setup.empty() || !a.column_dir.empty(),
+    const bool strict = flags.contains("--require-columns");
+    ensure(!strict || !flags.contains("--kzg-setup"), "--kzg-setup conflicts with --require-columns");
+    ensure(assume || strict || !a.column_dir.empty(),
            "--assume-available is required unless both --require-columns and --column-dir are supplied");
-    ensure(assume == a.setup.empty() && assume == a.column_dir.empty(),
+    ensure(assume != strict && assume == a.column_dir.empty(),
            "supply --assume-available or both --require-columns and --column-dir");
     const bool engine = !a.engine.engine.empty();
     ensure(engine || !a.engine.bogota_time, "--bogota-time requires --engine");
@@ -208,12 +212,13 @@ struct Event {
     std::string operation, topic;
     fs::path file;
 };
-// These messages are checked against the current head. They do not change
-// block weights or apply operations to a state outside a signed block.
+// These messages only update gossip tracking. They do not change block
+// weights or apply operations to a state outside a signed block.
 bool auxiliary(wire::Kind kind) {
     using wire::Kind;
     return kind == Kind::SyncMessage || kind == Kind::Contribution || kind == Kind::Change ||
-           kind == Kind::ProposerSlashing || kind == Kind::Preferences || kind == Kind::Bid;
+           kind == Kind::ProposerSlashing || kind == Kind::Preferences || kind == Kind::Bid ||
+           kind == Kind::Column;
 }
 bool observation(std::string_view op) {
     return op == "observe" || op == "observe_head";
@@ -221,7 +226,7 @@ bool observation(std::string_view op) {
 
 // Check the complete sequence and all receipt times before contacting an Engine.
 std::vector<Event> schedule(const fs::path &file, const Spec &s, const Root &genesis, u64 origin,
-                            u64 first) {
+                            u64 first, bool has_setup) {
     auto bytes = read_limited(file, 8u << 20);
     std::istringstream input(std::string(bytes.begin(), bytes.end()));
     std::vector<Event> events;
@@ -248,6 +253,8 @@ std::vector<Event> schedule(const fs::path &file, const Spec &s, const Root &gen
             ensure(bool(row >> topic >> path), "expected gossip topic and Snappy file");
             const auto parsed = wire::Topic::parse(topic);
             using wire::Kind;
+            ensure(parsed.kind != Kind::Column || has_setup,
+                   "unsupported branch gossip topic without --kzg-setup or --require-columns");
             ensure(!genesis_packet || auxiliary(parsed.kind), "unsupported genesis gossip topic");
             ensure(parsed.kind == Kind::Block || parsed.kind == Kind::Payload ||
                        parsed.kind == Kind::Vote || parsed.kind == Kind::Aggregate ||
@@ -300,12 +307,13 @@ SignedExecutionPayloadEnvelope read_envelope(const Spec &s, View raw, u64 curren
     return decode<SignedExecutionPayloadEnvelope>(s, raw);
 }
 
-wire::GossipObject read_event(const Spec &s, const Event &event, Gossip &gossip, usize &remaining) {
+wire::GossipObject read_event(const Spec &s, const Event &event, Gossip &gossip, const Kzg *setup,
+                              usize &remaining) {
     if (!event.topic.empty()) {
         auto raw = read_gossip(event.file, s.max_payload_size, remaining);
         gossip.time_ms(event.time_ms);
         try {
-            auto packet = gossip.receive(event.slot / s.slots_per_epoch, event.topic, raw);
+            auto packet = gossip.receive(event.slot / s.slots_per_epoch, event.topic, raw, setup);
             if (auto *proof = std::get_if<SignedAggregateAndProof>(&packet.object))
                 return std::move(proof->message.aggregate);
             return std::move(packet.object);
@@ -462,7 +470,8 @@ void replay(const Args &a) {
     }
     ensure(!s.has(Fork::Gloas) || (s.ptc_seats() && s.ptc_seats() <= 4096),
            "invalid payload committee size");
-    ensure(s.fork == Fork::Izar || a.setup.empty(), "--require-columns requires Izar");
+    const bool check_availability = !a.column_dir.empty();
+    ensure(s.fork == Fork::Izar || !check_availability, "--require-columns requires Izar");
     ensure(s.has(Fork::Gloas) || !a.engine.bogota_time, "--bogota-time requires Gloas or later");
     // Bound simultaneous snapshots separately from the total replay length.
     // The SSZ size is an estimate, not the heap cost of a decoded snapshot.
@@ -494,12 +503,14 @@ void replay(const Args &a) {
     const auto genesis = state.genesis_validators_root;
     ForkChoice store = post ? ForkChoice(s, std::move(state), anchor, std::move(*post))
                             : ForkChoice(s, std::move(state), anchor);
-    const auto events = schedule(a.events, s, genesis, store.genesis_ms(), slot ? slot : 1);
+    const auto events =
+        schedule(a.events, s, genesis, store.genesis_ms(), slot ? slot : 1, !a.setup.empty());
     Gossip gossip(store);
 
     std::optional<Kzg> kzg;
-    if (!a.setup.empty()) {
+    if (check_availability)
         ensure(fs::is_directory(a.column_dir), "expected column directory");
+    if (!a.setup.empty()) {
         ensure(fs::is_regular_file(a.setup) && a.setup.extension() != ".ssz_snappy" &&
                    fs::file_size(a.setup) <= (2u << 20),
                "invalid KZG trusted setup file");
@@ -525,7 +536,7 @@ void replay(const Args &a) {
     auto validate = [&](const Spec &fork, const NewPayloadRequest &request, const Root *id) {
         ensure(execution_hash(fork, request) == request.execution_payload.block_hash,
                "execution block hash mismatch");
-        if (kzg) {
+        if (check_availability) {
             ensure(id, "missing envelope block root");
             verified_columns +=
                 check_columns(fork, *id, store.state(*id), a.column_dir, *kzg, remaining);
@@ -583,7 +594,7 @@ void replay(const Args &a) {
                        << "\",\"finalized\":\"" << hex(update.finalized) << "\"";
             output << ",\"removed\":" << removed << ",\"retained\":" << store.size();
             output << ",\"confirmed\":\"" << hex(confirmed) << "\"";
-            if (kzg)
+            if (check_availability)
                 output << ",\"availability\":\"verified\",\"verified_columns\":" << verified_columns;
             else
                 output << ",\"availability\":\"assumed\"";
@@ -596,7 +607,7 @@ void replay(const Args &a) {
         // Gossip validates the packet. Only this common path mutates fork
         // choice and submits payloads. Preserve the object's own fork and
         // slot bounds even within the gossip clock disparity allowance.
-        const auto object = read_event(s, event, gossip, remaining);
+        const auto object = read_event(s, event, gossip, kzg ? &*kzg : nullptr, remaining);
         auto same_fork = [&](u64 at) { return s.fork_at(at / s.slots_per_epoch) == s.fork; };
         if (const auto *block = std::get_if<SignedBeaconBlock>(&object)) {
             ensure(same_fork(block->message.slot), "block outside fixed fork");
@@ -642,6 +653,11 @@ void replay(const Args &a) {
                        slashing->attestation_2.data.slot <= event.slot,
                    "future slashing evidence");
             store.slash(*slashing);
+        } else if (const auto *column = std::get_if<DataColumnSidecar>(&object)) {
+            // Gossip checks the Fulu signed header or the known ePBS block's
+            // commitments. No column here counts towards envelope availability.
+            const auto at = s.has(Fork::Gloas) ? column->slot : column->signed_block_header.message.slot;
+            ensure(same_fork(at), "column outside fixed fork");
         } else if (const auto *msg = std::get_if<SyncCommitteeMessage>(&object)) {
             ensure(same_fork(msg->slot), "sync message outside fixed fork");
         } else if (const auto *proof = std::get_if<SignedContributionAndProof>(&object)) {

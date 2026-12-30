@@ -71,6 +71,8 @@ Six more topics update gossip tracking without affecting block weights or applyi
 
 Before a bid, deliver the signed preference for that slot and dependent root. Supply the parent payload through `execution_payload` gossip so the validator can check the gas limit against the signed parent. A direct `envelope` event imports the payload without populating the gossip cache. Builder activation depends on the finality reached by the replay.
 
+For `data_column_sidecar_<subnet>` gossip, supply `--assume-available --kzg-setup FILE` or the existing Izar `--require-columns SETUP --column-dir DIR` options. Fulu checks the signed header and commitment proof. Gloas and later forks require the corresponding signed block in the store. Column packets update gossip tracking and can precede the first slot-1 event. They add no weight and give no availability credit. Each delivered envelope under strict mode still needs the complete saved subset.
+
 The runner checks individual and aggregate attestations at receipt, including signatures, committee duties and the applicable subnet or aggregator proof. A future data slot fails replay even within the gossip clock tolerance. The [fork-choice timing rule](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/phase0/fork-choice.md#validate_on_attestation) delays the effect of a current-slot vote. At the next logged slot the runner advances the clock, applies queued votes in receipt order, then processes the first new event. Older eligible votes apply immediately. Direct `attestation` events still require a later receipt slot.
 
 Fork choice checks the target branch and indexed signatures again when applying a vote. For a single vote it checks membership in the named committee at the target checkpoint and uses exactly the signed validator index. A queued vote whose branch was pruned fails replay. The queue accepts at most 4,096 messages and 16 MiB of signed values and variable fields per slot. The final observation leaves any same-slot votes unapplied. Replay ends there and saves no queue.
@@ -83,6 +85,8 @@ python3 -B tests/branch_aggregate_gossip.py build/beacon-forks --vectors ../eth-
 python3 -B tests/branch_slashing_gossip.py build/beacon-forks --vectors ../eth-cl-refs/vectors/tests
 python3 -B tests/branch_operations_gossip.py build/beacon-forks --vectors ../eth-cl-refs/vectors/tests
 python3 -B tests/branch_bids_gossip.py build/beacon-forks --vectors ../eth-cl-refs/vectors/tests
+python3 -B tests/branch_column_gossip.py build/beacon-forks --vectors ../eth-cl-refs/vectors/tests \
+  --setup .deps/c-kzg/src/trusted_setup.txt --jobs 2
 ```
 
 The [Orb driver](../tests/branch_gossip.py) builds topic names and raw Snappy packets independently from the saved signed inputs. It compares 192 observations with direct replay of 177 blocks and 176 envelopes. The optional eth-cpp run checks every canonical execution header after restart. The Fulu and Gloas tests compare the exact calls to a mock Engine.
@@ -99,7 +103,9 @@ The [operations test](../tests/branch_operations_gossip.py) checks 59 signed mes
 
 The [bid test](../tests/branch_bids_gossip.py) reproduces 25 of 25 preference verdicts and 24 of 49 bid verdicts from the minimal Izar cases. Two signed bids pass validation, including one followed by an ignored replacement. The remaining 25 scenarios set finality explicitly in the fixture. With the signed blocks alone the finalized epoch stays at zero, so replay stops at an inactive builder. These cases check that the replay preserves its own finality. Five later packets in those scenarios remain untested by this driver.
 
-All twelve supported topics use saved input packets. The tests do not establish live GossipSub connections.
+The [column test](../tests/branch_column_gossip.py) reproduces 26 Fulu and Izar verdicts, including three accepted, six ignored and seventeen rejected messages. Five separate controls cover artificial finality, a failed-block cache and a future block preloaded into the upstream store. Add `--orb-fixture build/public-8416 --orb-config build/orb-devnet-1/cl/config.yaml` to check that 64 authenticated packets cannot bypass a missing or invalid subset at the missed Orb boundary.
+
+All thirteen supported topics use saved input packets. The tests do not establish live GossipSub connections.
 
 ## Trust and output
 
