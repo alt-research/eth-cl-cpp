@@ -114,7 +114,7 @@ void Gossip::sign(Step &st, u64 id, const Root &root, const Signature &sig, cons
     else
         st.expect_signature({&validator.pubkey, 1}, root, sig);
 }
-void Gossip::header(const SignedBeaconBlockHeader &x) {
+usize Gossip::signed_header_parent(const SignedBeaconBlockHeader &x) {
     const auto &b = x.message;
     age(b.slot);
     auto i = known(b.parent_root);
@@ -128,6 +128,9 @@ void Gossip::header(const SignedBeaconBlockHeader &x) {
         require(st.s.has(Fork::Izar) == izar(e), "unavailable proposer keys");
         sign(st, b.proposer_index, root, x.signature, x.pq_signature);
     });
+    return i;
+}
+void Gossip::expect_proposer(usize i, const BeaconBlockHeader &b) {
     std::optional<u64> expected;
     try {
         at(i, [&](Step &st) { expected = st.proposer_at(b.slot); });
@@ -136,6 +139,9 @@ void Gossip::header(const SignedBeaconBlockHeader &x) {
     if (!expected)
         later(i, b.slot, [&](Step &st) { expected = st.proposer_at(b.slot); });
     ensure(*expected == b.proposer_index, "wrong proposer");
+}
+void Gossip::header(const SignedBeaconBlockHeader &x) {
+    expect_proposer(signed_header_parent(x), x.message);
 }
 void Gossip::check(const SignedBeaconBlock &x) {
     const auto &b = x.message;
@@ -388,9 +394,12 @@ void Gossip::check(const BlobSidecar &b, u64 subnet, const Kzg &setup) {
     auto spec = s.at(rules(h.slot));
     auto n = spec.has(Fork::Electra) ? s.blob_sidecar_subnet_count_electra : s.blob_sidecar_subnet_count;
     ensure(b.index < s.max_blobs(epoch(h.slot)) && n && b.index % n == subnet, "blob index or subnet");
+    // Deneb and Electra ignore future or unknown-parent packets before
+    // checking the branch. A missing proposer shuffle comes after KZG.
+    auto parent = signed_header_parent(b.signed_block_header);
     ensure(blob_included(spec, b), "blob commitment inclusion");
-    header(b.signed_block_header);
     ensure(setup.blob(b), "invalid blob proof");
+    expect_proposer(parent, h);
     blobs.insert(key);
 }
 void Gossip::check(const DataColumnSidecar &c, u64 subnet, const Kzg &setup) {

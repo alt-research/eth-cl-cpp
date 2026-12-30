@@ -19,41 +19,44 @@ constexpr auto usage = R"(beacon-forks --config FILE --events FILE
              (--genesis-state-root ROOT | --anchor-state-root ROOT --anchor-block FILE)
              [--post-block-state FILE] [--hegota-devnet-0]
              --target-block-root ROOT --target-state-root ROOT
-             (--assume-available [--kzg-setup FILE] | --require-columns SETUP --column-dir DIR)
+             (--assume-available [--kzg-setup FILE] | --require-blobs SETUP --blob-dir DIR |
+              --require-columns SETUP --column-dir DIR)
              (--assume-valid | --consensus-only |
               --engine http://127.0.0.1:PORT --jwt FILE [--bogota-time SEC])
              STATE.ssz
 
-Replay signed events in receipt order within one Fulu, Gloas, Heze or Izar fork.
+Replay signed events in receipt order within one fork from Deneb through Izar.
 Each line contains
   SLOT OFFSET_MS block|envelope|attestation|payload_vote|slashing SSZ_FILE
   SLOT OFFSET_MS gossip TOPIC SSZ_SNAPPY_FILE
   SLOT OFFSET_MS observe|observe_head
 Gossip requires a full /eth2/.../ssz_snappy topic and one raw Snappy block.
 Use beacon_block, execution_payload, beacon_attestation_<subnet>, beacon_aggregate_and_proof,
-attester_slashing, payload_attestation_message, data_column_sidecar_<subnet>,
+attester_slashing, payload_attestation_message, blob_sidecar_<subnet>, data_column_sidecar_<subnet>,
 proposer_preferences, execution_payload_bid, proposer_slashing, bls_to_execution_change,
 sync_committee_<subnet> or sync_committee_contribution_and_proof. Ignored messages fail replay.
-The last seven topics only update gossip tracking and can precede slot 1 at genesis.
-Column gossip requires --kzg-setup or the setup from --require-columns. A valid
-gossip packet never substitutes for the availability checks in --column-dir.
+The last eight topics only update gossip tracking and can precede slot 1 at genesis.
+Blob and column gossip require --kzg-setup or the setup from their availability
+option. Valid gossip packets never substitute for the directory checks.
 Use execution_payload gossip to supply the signed parent gas limit for a bid.
 Current-slot attestation gossip counts from the next logged slot only.
 Use a raw envelope event for a missed boundary's earlier anchor.
-Start at slot 1 for Fulu or Izar genesis, or at a trusted epoch boundary
+Start at slot 1 for Deneb, Electra, Fulu or Izar genesis, or at a trusted epoch boundary
 block's slot with its signed block and post-state. Gloas and Heze require a checkpoint.
 Use --hegota-devnet-0 only for legacy Heze registration encodings on that devnet.
-For a missed boundary, supply the trusted boundary state as
+For a missed boundary from Fulu onward, supply the trusted boundary state as
 STATE.ssz and its root with --anchor-state-root. Supply the earlier signed
 block with --anchor-block and its post-state with --post-block-state.
 Start the event log at the boundary slot. Reports refer to block post-states.
-Fulu carries execution in the signed block. For Gloas and later checkpoints,
+Deneb through Fulu carry execution in the signed block. For Gloas and later checkpoints,
 log the anchor envelope before observing.
 End every contiguous slot with one observation. Use observe_head to omit unsigned
-attestation data while tracking head and execution through a long gap. Limit 8192 slots.
+attestation data while tracking head and execution through a long gap. Deneb requires
+observe_head. Limit 8192 slots.
 Paths are relative to the working directory or absolute. Use 0x-prefixed roots.
-For Fulu blocks and delivered Gloas+ envelopes with blobs, --require-columns
-checks columns 0..63, including those of signed checkpoint payloads, in
+For each Deneb or Electra block with commitments, --require-blobs checks every blob
+sidecar. For Fulu blocks and delivered Gloas+ envelopes with blobs, --require-columns
+checks columns 0..63. Both include signed checkpoint payloads and read
 DIR/0x<lowercase-block-root>.ssz as one uncompressed Beacon API SSZ list.
 --assume-valid skips Engine execution only. --bogota-time activates V6 by timestamp.
 --consensus-only skips the Engine and omits execution labels, including for a
@@ -62,7 +65,7 @@ Reports appear after both terminal roots and any final Engine update pass.
 )";
 
 struct Args {
-    fs::path config, state_file, anchor_block, post_block, events, setup, column_dir;
+    fs::path config, state_file, anchor_block, post_block, events, setup, column_dir, blob_dir;
     Root anchor{}, block{}, state{};
     Options engine;
     bool hegota = false, consensus_only = false;
@@ -120,10 +123,12 @@ Args parse(int argc, char **argv) {
             a.post_block = argv[i];
         else if (flag == "--events")
             a.events = argv[i];
-        else if (flag == "--require-columns" || flag == "--kzg-setup")
+        else if (flag == "--require-columns" || flag == "--require-blobs" || flag == "--kzg-setup")
             a.setup = argv[i];
         else if (flag == "--column-dir")
             a.column_dir = argv[i];
+        else if (flag == "--blob-dir")
+            a.blob_dir = argv[i];
         else if (flag == "--target-block-root")
             a.block = root(argv[i]);
         else if (flag == "--target-state-root")
@@ -147,12 +152,20 @@ Args parse(int argc, char **argv) {
                flags.contains("--target-block-root") && flags.contains("--target-state-root"),
            usage);
     const bool assume = flags.contains("--assume-available");
-    const bool strict = flags.contains("--require-columns");
-    ensure(!strict || !flags.contains("--kzg-setup"), "--kzg-setup conflicts with --require-columns");
-    ensure(assume || strict || !a.column_dir.empty(),
-           "--assume-available is required unless both --require-columns and --column-dir are supplied");
-    ensure(assume != strict && assume == a.column_dir.empty(),
-           "supply --assume-available or both --require-columns and --column-dir");
+    const bool columns = flags.contains("--require-columns");
+    const bool blobs = flags.contains("--require-blobs");
+    if (blobs || !a.blob_dir.empty()) {
+        ensure(blobs && !a.blob_dir.empty(), "supply both --require-blobs and --blob-dir");
+        ensure(!assume && !columns && a.column_dir.empty() && !flags.contains("--kzg-setup"),
+               "--require-blobs conflicts with other availability options");
+    } else {
+        ensure(!columns || !flags.contains("--kzg-setup"),
+               "--kzg-setup conflicts with --require-columns");
+        ensure(assume || columns || !a.column_dir.empty(),
+               "--assume-available is required unless using --require-blobs or --require-columns");
+        ensure(assume != columns && assume == a.column_dir.empty(),
+               "supply --assume-available or both --require-columns and --column-dir");
+    }
     const bool engine = !a.engine.engine.empty();
     ensure(engine || !a.engine.bogota_time, "--bogota-time requires --engine");
     if (a.consensus_only)
@@ -219,7 +232,7 @@ bool auxiliary(wire::Kind kind) {
     using wire::Kind;
     return kind == Kind::SyncMessage || kind == Kind::Contribution || kind == Kind::Change ||
            kind == Kind::ProposerSlashing || kind == Kind::Preferences || kind == Kind::Bid ||
-           kind == Kind::Column;
+           kind == Kind::Column || kind == Kind::Blob;
 }
 bool observation(std::string_view op) {
     return op == "observe" || op == "observe_head";
@@ -248,14 +261,17 @@ std::vector<Event> schedule(const fs::path &file, const Spec &s, const Root &gen
         const auto time = add(origin, add(multiply(n, s.slot_duration_ms), ms));
         ensure(time >= previous, "event times out of order");
         previous = time;
-        if (observation(op))
+        if (observation(op)) {
+            ensure(op != "observe" || s.has(Fork::Electra), "Deneb requires observe_head");
             expected = add(expected, 1);
-        else if (op == "gossip") {
+        } else if (op == "gossip") {
             ensure(bool(row >> topic >> path), "expected gossip topic and Snappy file");
             const auto parsed = wire::Topic::parse(topic);
             using wire::Kind;
             ensure(parsed.kind != Kind::Column || has_setup,
                    "unsupported branch gossip topic without --kzg-setup or --require-columns");
+            ensure(parsed.kind != Kind::Blob || has_setup,
+                   "blob gossip requires --kzg-setup or --require-blobs");
             ensure(!genesis_packet || auxiliary(parsed.kind), "unsupported genesis gossip topic");
             ensure(parsed.kind == Kind::Block || parsed.kind == Kind::Payload ||
                        parsed.kind == Kind::Vote || parsed.kind == Kind::Aggregate ||
@@ -415,9 +431,9 @@ SignedBeaconBlock checked_anchor(const Args &a, const Spec &s, BeaconState &stat
     return block;
 }
 
-// A checkpoint has already transitioned. Recreate its Fulu execution request
+// A checkpoint has already transitioned. Recreate its pre-ePBS execution request
 // from the authenticated body and parent, just as process_execution_payload does.
-NewPayloadRequest fulu_request(const Spec &s, const BeaconBlock &anchor) {
+NewPayloadRequest block_request(const Spec &s, const BeaconBlock &anchor) {
     const auto &body = anchor.body;
     ensure(has_whole_transactions(body.execution_payload), "empty transaction");
     ensure(body.blob_kzg_commitments.size() <= s.max_blobs(anchor.slot / s.slots_per_epoch),
@@ -450,6 +466,31 @@ usize check_columns(const Spec &s, const Root &id, u64 slot, std::span<const Pub
     return indices.size();
 }
 
+// Unlike columns, a Beacon API list of Deneb or Electra blob sidecars has
+// fixed-size elements. Exact length and unique indices require full coverage.
+usize check_blobs(const Spec &s, const Root &id, const SignedBeaconBlockHeader &header,
+                  std::span<const Pubkey> keys, const fs::path &dir, const Kzg &kzg, usize &remaining) {
+    const auto width = Codec<BlobSidecar>::fixed(s);
+    ensure(width && width != dynamic, "invalid blob sidecar width");
+    const auto size = multiply(keys.size(), width);
+    ensure(size <= (64u << 20) && size <= remaining, "oversized blob sidecar response");
+    auto data = read_limited(dir / (hex(id) + ".ssz"), size);
+    ensure(data.size() == size, "incomplete blob sidecar response");
+    remaining -= data.size();
+    std::vector<bool> seen(keys.size());
+    for (usize at = 0; at < size; at += width) {
+        const auto sidecar = decode<BlobSidecar>(s, View(data).subspan(at, width));
+        const auto index = sidecar.index;
+        ensure(index < keys.size() && !seen[index], "wrong or duplicate blob index");
+        ensure(sidecar.signed_block_header == header, "wrong signed blob header");
+        ensure(sidecar.kzg_commitment == keys[index] && blob_included(s, sidecar),
+               "blob commitment inclusion");
+        ensure(kzg.blob(sidecar), "invalid blob proof");
+        seen[index] = true;
+    }
+    return keys.size();
+}
+
 void replay(const Args &a) {
     auto config = read_limited(a.config, 1u << 20);
     auto s = read_network(std::string(config.begin(), config.end()));
@@ -463,8 +504,7 @@ void replay(const Args &a) {
     else
         ensure(slot && slot % s.slots_per_epoch == 0, "expected nonzero epoch boundary anchor");
     s.fork = s.fork_at(slot / s.slots_per_epoch);
-    ensure(s.fork == Fork::Fulu || s.fork == Fork::Gloas || s.fork == Fork::Heze || s.fork == Fork::Izar,
-           "unsupported replay fork");
+    ensure(s.has(Fork::Deneb) && s.fork <= Fork::Izar, "unsupported replay fork");
     ensure(s.fork != Fork::Gloas || slot, "Gloas requires a checkpoint");
     ensure(s.fork != Fork::Heze || slot, "Heze requires a checkpoint");
     if (a.hegota) {
@@ -473,7 +513,10 @@ void replay(const Args &a) {
     }
     ensure(!s.has(Fork::Gloas) || (s.ptc_seats() && s.ptc_seats() <= 4096),
            "invalid payload committee size");
-    const bool check_availability = !a.column_dir.empty();
+    const bool columns = !a.column_dir.empty(), blobs = !a.blob_dir.empty();
+    ensure(!columns || s.has(Fork::Fulu), "--require-columns requires Fulu or later");
+    ensure(!blobs || !s.has(Fork::Fulu), "--require-blobs requires Deneb or Electra");
+    ensure(a.post_block.empty() || s.has(Fork::Fulu), "--post-block-state requires Fulu or later");
     ensure(s.has(Fork::Gloas) || !a.engine.bogota_time, "--bogota-time requires Gloas or later");
     // Bound simultaneous snapshots separately from the total replay length.
     // The SSZ size is an estimate, not the heap cost of a decoded snapshot.
@@ -511,8 +554,10 @@ void replay(const Args &a) {
     Gossip gossip(store);
 
     std::optional<Kzg> kzg;
-    if (check_availability)
+    if (columns)
         ensure(fs::is_directory(a.column_dir), "expected column directory");
+    if (blobs)
+        ensure(fs::is_directory(a.blob_dir), "expected blob directory");
     if (!a.setup.empty()) {
         ensure(fs::is_regular_file(a.setup) && a.setup.extension() != ".ssz_snappy" &&
                    fs::file_size(a.setup) <= (2u << 20),
@@ -535,25 +580,30 @@ void replay(const Args &a) {
     output.exceptions(std::ios::failbit | std::ios::badbit);
     ForkchoiceUpdate update{};
     std::set<Root> envelopes;
-    usize remaining = 1u << 30, verified_columns = 0;
+    usize remaining = 1u << 30, verified_columns = 0, verified_blobs = 0;
     auto validate = [&](const Spec &fork, const NewPayloadRequest &request, const Root &id,
-                        const SignedBeaconBlock *fulu = nullptr) {
+                        const SignedBeaconBlock *block = nullptr) {
         ensure(execution_hash(fork, request) == request.execution_payload.block_hash,
                "execution block hash mismatch");
-        if (check_availability) {
-            if (fulu) {
+        if (columns || blobs) {
+            if (block) {
                 // The transition (or checkpoint) has checked this exact signed
                 // block. The child post-state is not in the store until we return.
-                const auto &b = fulu->message;
+                const auto &b = block->message;
                 const auto &keys = b.body.blob_kzg_commitments;
                 if (!keys.empty()) {
                     const SignedBeaconBlockHeader header{{b.slot, b.proposer_index, b.parent_root,
                                                           b.state_root, hash_tree_root(fork, b.body)},
-                                                         fulu->signature};
-                    verified_columns += check_columns(fork, id, b.slot, keys.items(), a.column_dir, *kzg,
-                                                      remaining, &header);
+                                                         block->signature};
+                    if (blobs)
+                        verified_blobs +=
+                            check_blobs(fork, id, header, keys.items(), a.blob_dir, *kzg, remaining);
+                    else
+                        verified_columns += check_columns(fork, id, b.slot, keys.items(), a.column_dir,
+                                                          *kzg, remaining, &header);
                 }
             } else {
+                ensure(columns, "unexpected execution envelope");
                 const auto &state = store.state(id);
                 const auto &keys = state.latest_execution_payload_bid.blob_kzg_commitments;
                 verified_columns +=
@@ -564,10 +614,10 @@ void replay(const Args &a) {
             execute(fork, request);
         return Verdict{Verdict::Valid};
     };
-    // Only Fulu submits payloads through the signed block transition. Its
-    // synthetic genesis block has no payload to submit.
-    if (s.fork == Fork::Fulu && slot)
-        validate(s, fulu_request(s, anchor), hash_tree_root(s, anchor), &signed_anchor);
+    // Before Gloas the signed block itself carries the payload. Synthetic
+    // genesis has no payload to submit.
+    if (!s.has(Fork::Gloas) && slot)
+        validate(s, block_request(s, anchor), hash_tree_root(s, anchor), &signed_anchor);
     PendingVotes pending;
     for (const auto &event : events) {
         const auto before = store.slot();
@@ -607,8 +657,10 @@ void replay(const Args &a) {
                        << "\",\"finalized\":\"" << hex(update.finalized) << "\"";
             output << ",\"removed\":" << removed << ",\"retained\":" << store.size();
             output << ",\"confirmed\":\"" << hex(confirmed) << "\"";
-            if (check_availability)
+            if (columns)
                 output << ",\"availability\":\"verified\",\"verified_columns\":" << verified_columns;
+            else if (blobs)
+                output << ",\"availability\":\"verified\",\"verified_blobs\":" << verified_blobs;
             else
                 output << ",\"availability\":\"assumed\"";
             const char *mode = a.consensus_only ? "consensus_only" : execute ? "engine" : "assumed";
@@ -632,7 +684,7 @@ void replay(const Args &a) {
             const auto id = hash_tree_root(s, block->message);
             ensure(!store.contains(id), "duplicate beacon block");
             ensure(store.size() < capacity, "retained state limit exceeded");
-            if (s.fork == Fork::Fulu)
+            if (!s.has(Fork::Gloas))
                 store.block(*block, true, [&](const Spec &fork, const NewPayloadRequest &request) {
                     return validate(fork, request, id, block);
                 });
@@ -672,6 +724,8 @@ void replay(const Args &a) {
                        slashing->attestation_2.data.slot <= event.slot,
                    "future slashing evidence");
             store.slash(*slashing);
+        } else if (const auto *blob = std::get_if<BlobSidecar>(&object)) {
+            ensure(same_fork(blob->signed_block_header.message.slot), "blob outside fixed fork");
         } else if (const auto *column = std::get_if<DataColumnSidecar>(&object)) {
             // Gossip checks the Fulu signed header or the known ePBS block's
             // commitments. No column here counts towards envelope availability.

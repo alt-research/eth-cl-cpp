@@ -19,6 +19,7 @@ A checkpoint is a trusted state at a nonzero epoch boundary. Normally the signed
 
 | Fork | Start | Execution inputs | Availability |
 | --- | --- | --- | --- |
+| Deneb and Electra | Genesis or signed boundary block | Each block carries its payload. Use `observe_head` on Deneb. | Assumed or checked from [all blob sidecars](BRANCH-BLOB-GOSSIP.md) |
 | Fulu | Genesis or checkpoint | Each block carries its payload. A signed checkpoint submits its own payload once. | Assumed or checked from saved columns |
 | Gloas | Checkpoint | Start the log with the signed checkpoint envelope. | Assumed or checked from saved columns |
 | Heze | Checkpoint | As for Gloas. The historical Hegota devnet 0 encoding requires explicit opt-in. | Assumed or checked from saved columns |
@@ -28,7 +29,7 @@ One run uses a single fork's schema. It rejects events beyond an upgrade and del
 
 ## Missed epoch boundary
 
-Supply the advanced state as the positional argument and its trusted root with `--anchor-state-root`. The earlier signed block belongs in `--anchor-block` and its immediate post-state in `--post-block-state`. Both slots must use the same fork. The gap is limited to the smaller of 8,192 slots and the block root history.
+From Fulu onward, supply the advanced state as the positional argument and its trusted root with `--anchor-state-root`. The earlier signed block belongs in `--anchor-block` and its immediate post-state in `--post-block-state`. Both slots must use the same fork. The gap is limited to the smaller of 8,192 slots and the block root history.
 
 The runner verifies the earlier block and its post-state, advances through every skipped slot and compares the resulting root to the trusted boundary. The clock, justification and finalization start at the boundary. The block keeps its own post-state for signatures, sidecar checks and the reported `state` and `head_slot`. Its first observation can therefore have a later `slot` than `head_slot`. A terminal target always identifies the selected block and its post-state.
 
@@ -51,7 +52,7 @@ Each line has a decimal receipt slot, milliseconds into the slot, and an operati
 
 An `observe_head` row omits `index`, `source_epoch`, `target_epoch` and `target_root`. Confirmation, pruning and both terminal root checks still run. Use it for slots where the head is older than the state’s historical window and an `observe` would fail. Any voting observation still requires a recent head.
 
-The log accepts at most 8 MiB, 65,536 events, 4,096 bytes per line and 8,192 consecutive slots. Decoded event inputs and column responses share a 1 GiB budget. Each input state is limited to 128 MiB. For the retained entry limit, divide 2 GiB by the larger input state size, reserve one entry for a missed boundary if applicable, then cap the count at 256. This estimate cannot bound process RSS. An observation that lacks a selected execution payload timestamp fails, including when the only available hash is from EL genesis.
+The log accepts at most 8 MiB, 65,536 events, 4,096 bytes per line and 8,192 consecutive slots. Decoded event inputs and saved sidecar responses share a 1 GiB budget. Each input state is limited to 128 MiB. For the retained entry limit, divide 2 GiB by the larger input state size, reserve one entry for a missed boundary if applicable, then cap the count at 256. This estimate cannot bound process RSS. An observation that lacks a selected execution payload timestamp fails, including when the only available hash is from EL genesis.
 
 ## Replaying gossip packets
 
@@ -65,13 +66,15 @@ A log can mix direct events and recorded gossip messages. These lines show the f
 
 The runner checks the topic and fork digest for the receipt epoch, including blob schedule rotations, before contacting the Engine. It charges the larger of the compressed length and the declared SSZ size to the input budget before decoding. The [gossip validator](../src/gossip.cpp) checks each packet at its recorded receipt time. A rejected or ignored packet aborts this strict replay, withholding observations and the terminal fork-choice update. Payloads that already reached the Engine can remain in its database.
 
-The topics that can influence fork choice are `beacon_block`, `execution_payload`, `beacon_attestation_<subnet>`, `beacon_aggregate_and_proof`, `attester_slashing` and `payload_attestation_message`. Use the decimal subnet number without leading zeros. All four supported forks accept signed `SingleAttestation` messages. Izar disables aggregate gossip. For an earlier anchor at a missed boundary, use a direct `envelope` event because that packet predates the trusted checkpoint.
+The topics that can influence fork choice are `beacon_block`, `execution_payload`, `beacon_attestation_<subnet>`, `beacon_aggregate_and_proof`, `attester_slashing` and `payload_attestation_message`. Use the decimal subnet number without leading zeros. Deneb uses `Attestation` on individual attestation subnets. Electra and later forks use `SingleAttestation`. Izar disables aggregate gossip. For an earlier anchor at a missed boundary, use a direct `envelope` event because that packet predates the trusted checkpoint.
 
-Six more topics update gossip tracking without affecting block weights or applying an operation to a state. Use `proposer_slashing` on all four forks. Fulu through Heze also support `bls_to_execution_change`, `sync_committee_<subnet>` and `sync_committee_contribution_and_proof`. Gloas onward supports `proposer_preferences` and `execution_payload_bid`. With a genesis state these six message types can arrive in slot 0 before the first slot-1 event. There is no slot-0 observation. The same signature, subnet, timing and duplicate rules apply throughout the replay.
+Six more topics update gossip tracking without affecting block weights or applying an operation to a state. Use `proposer_slashing` on all supported forks. Deneb through Heze also support `bls_to_execution_change`, `sync_committee_<subnet>` and `sync_committee_contribution_and_proof`. Gloas onward supports `proposer_preferences` and `execution_payload_bid`. With a genesis state these six message types can arrive in slot 0 before the first slot-1 event. There is no slot-0 observation. The same signature, subnet, timing and duplicate rules apply throughout the replay.
 
 Before a bid, deliver the signed preference for that slot and dependent root. Supply the parent payload through `execution_payload` gossip so the validator can check the gas limit against the signed parent. A direct `envelope` event imports the payload without populating the gossip cache. Builder activation depends on the finality reached by the replay.
 
-For `data_column_sidecar_<subnet>` gossip, supply `--assume-available --kzg-setup FILE` or `--require-columns SETUP --column-dir DIR`. Fulu checks the signed header and commitment proof. Gloas and later forks require the corresponding signed block in the store. Column packets update gossip tracking and can precede the first slot-1 event. They add no weight and give no availability credit. Checked replay still requires the complete saved subset for every blob-bearing payload.
+For Deneb or Electra `blob_sidecar_<subnet>` gossip, supply `--assume-available --kzg-setup FILE` or `--require-blobs SETUP --blob-dir DIR`. The [blob replay guide](BRANCH-BLOB-GOSSIP.md) covers packet timing and the complete sidecar list required for checked replay.
+
+For `data_column_sidecar_<subnet>` gossip, supply `--assume-available --kzg-setup FILE` or `--require-columns SETUP --column-dir DIR`. Fulu checks the signed header and commitment proof. Gloas and later forks require the corresponding signed block in the store. Both blob and column packets update gossip tracking and can precede the first slot-1 event. They add no weight and give no availability credit. Checked replay still requires the saved sidecars for every blob-bearing payload.
 
 The runner checks individual and aggregate attestations at receipt, including signatures, committee duties and the applicable subnet or aggregator proof. A future data slot fails replay even within the gossip clock tolerance. The [fork-choice timing rule](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/phase0/fork-choice.md#validate_on_attestation) delays the effect of a current-slot vote. At the next logged slot the runner advances the clock, applies queued votes in receipt order, then processes the first new event. Older eligible votes apply immediately. Direct `attestation` events still require a later receipt slot.
 
@@ -85,6 +88,8 @@ python3 -B tests/branch_aggregate_gossip.py build/beacon-forks --vectors ../eth-
 python3 -B tests/branch_slashing_gossip.py build/beacon-forks --vectors ../eth-cl-refs/vectors/tests
 python3 -B tests/branch_operations_gossip.py build/beacon-forks --vectors ../eth-cl-refs/vectors/tests
 python3 -B tests/branch_bids_gossip.py build/beacon-forks --vectors ../eth-cl-refs/vectors/tests
+python3 -B tests/branch_blob_gossip.py build/beacon-forks --vectors ../eth-cl-refs/vectors/tests \
+  --setup .deps/c-kzg/src/trusted_setup.txt --jobs 2
 python3 -B tests/branch_column_gossip.py build/beacon-forks --vectors ../eth-cl-refs/vectors/tests \
   --setup .deps/c-kzg/src/trusted_setup.txt --jobs 2
 ```
@@ -105,15 +110,15 @@ The [bid test](../tests/branch_bids_gossip.py) reproduces 25 of 25 preference ve
 
 The [column test](../tests/branch_column_gossip.py) reproduces 26 Fulu and Izar verdicts, including three accepted, six ignored and seventeen rejected messages. Five separate controls cover artificial finality, a failed-block cache and a future block preloaded into the upstream store. Add `--orb-fixture build/public-8416 --orb-config build/orb-devnet-1/cl/config.yaml` to check that 64 authenticated packets cannot bypass a missing or invalid subset at the missed Orb boundary.
 
-All thirteen supported topics use saved input packets. The tests do not establish live GossipSub connections.
+All fourteen supported topics use saved input packets. The tests do not establish live GossipSub connections.
 
 ## Trust and output
 
-* Choose `--assume-available` to skip availability checks or supply `--require-columns SETUP --column-dir DIR` to verify saved sidecars before submitting each payload. The runner performs no network sampling.
+* Choose `--assume-available` to skip availability checks. To verify saved sidecars before submitting each payload, supply `--require-blobs SETUP --blob-dir DIR` for Deneb or Electra, or `--require-columns SETUP --column-dir DIR` from Fulu onward. The runner performs no network sampling.
 * With `--assume-valid`, the runner checks execution block hashes and skips execution. To validate execution, replace that option with `--engine http://127.0.0.1:PORT --jwt FILE` for an isolated Engine with the required parent history. Add `--bogota-time SEC` to activate V6 payload submission at the specified Unix timestamp. The runner can send payloads before the final comparison. A failed replay can leave noncanonical payloads in the execution database. It sends a single fork-choice update only after matching both trusted terminal roots.
 * Use `--consensus-only` for histories that omit the envelopes needed to derive execution timestamps. It checks the hashes of supplied payloads and enforces the selected availability policy. It never contacts an Engine. Rows have `execution_mode` set to `consensus_only` and omit `execution`, `safe` and `finalized`. Do not combine this option with `--assume-valid` or Engine options.
 * Successful output is one JSON object per observation. The final row alone has `verified` set to true, indicating the trusted target matched. Every row names its execution and availability assumptions. The state commitment belongs to the selected block, even if the receipt slot is later. Same-slot votes have index zero. An older full head can receive index one.
-* A full branch selects its payload. An empty branch selects its inherited payload. The `confirmed` field identifies the beacon block selected by [fast confirmation](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/gloas/fast-confirmation.md). In Gloas and Izar, the [safe execution hash](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/gloas/fork-choice.md) comes from the parent hash in that block's signed bid. The finalized execution hash comes from the bid at the finalized checkpoint. Fulu has no split payload branches. Its safe and finalized hashes identify the payloads in the respective blocks. Finalized is zero before post-genesis finality.
+* A full branch selects its payload. An empty branch selects its inherited payload. The `confirmed` field identifies the beacon block selected by [fast confirmation](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/gloas/fast-confirmation.md). From Gloas onward, the [safe execution hash](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/gloas/fork-choice.md) comes from the parent hash in that block's signed bid. The finalized execution hash comes from the bid at the finalized checkpoint. Deneb through Fulu have no split payload branches. Their safe and finalized hashes identify the payloads in the respective blocks. Finalized is zero before post-genesis finality.
 
 `ForkChoice::confirmed_execution_update()` requires a matching observation for the current slot, head and branch. It rejects a confirmed root outside the selected ancestry and unresolved execution dependencies. Callers without per-slot observations can still use `execution_update()` for conservative labels based on finality.
 

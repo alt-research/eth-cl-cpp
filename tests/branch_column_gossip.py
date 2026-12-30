@@ -222,8 +222,10 @@ def replay(args, tmp, fork, case, folder, genesis):
         invoke(packets, "--kzg-setup conflicts with --require-columns",
                [*strict, "--kzg-setup", args.setup])
         invoke(packets, "duplicate option", [*assumed, "--kzg-setup", args.setup])
-        invoke(packets, "--assume-available is required unless both --require-columns "
-               "and --column-dir are supplied", ["--kzg-setup", args.setup])
+        invoke(packets, "--assume-available is required unless using --require-blobs or --require-columns",
+               ["--kzg-setup", args.setup])
+        invoke(packets, "--require-blobs requires Deneb or Electra",
+               ["--require-blobs", args.setup, "--blob-dir", tmp])
         invoke([packet(6500, "00")], "noncanonical subnet")
         invoke([packet(6500, 128)], "unavailable topic or subnet")
         invoke([packet(6500, version="00000000")], "wrong topic digest")

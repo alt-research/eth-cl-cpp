@@ -47,6 +47,8 @@ class Gossip {
     usize known(const Root &) const;
     usize head();
     void age(u64) const;
+    usize signed_header_parent(const SignedBeaconBlockHeader &);
+    void expect_proposer(usize parent, const BeaconBlockHeader &);
     void header(const SignedBeaconBlockHeader &);
     void vote_age(u64) const;
     void vote(const AttestationData &);
