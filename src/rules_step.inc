@@ -39,7 +39,7 @@ Root Step::block_root_at(u64 slot) {
     auto length = this->s.slots_per_historical_root;
     ensure((slot < this->state.slot) && (this->state.slot <= add(slot, length)),
            "a slot's block root isn't known");
-    return this->state.block_roots.at(static_cast<usize>(remainder(slot, length)));
+    return this->state.block_roots.value_at(static_cast<usize>(remainder(slot, length)));
 }
 
 Root Step::block_root(u64 epoch) {

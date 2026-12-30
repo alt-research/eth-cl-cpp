@@ -65,7 +65,8 @@ enum class Shape {
     FinalityBranch,
     ExecutionBranch,
     BuilderAuthData,
-    BuilderProofs
+    BuilderProofs,
+    InactivityScores
 };
 struct Bounds {
     u64 limit;
@@ -153,6 +154,7 @@ inline Bounds bounds(Shape shape, const Spec &s) {
         return {s.historical_roots_limit};
     case Eth1DataVotes:
         return {s.epochs_per_eth1_voting_period * s.slots_per_epoch};
+    case InactivityScores:
     case Registry:
         return open(s.validator_registry_limit);
     case RandaoMixes:

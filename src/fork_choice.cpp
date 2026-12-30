@@ -842,7 +842,7 @@ AttestationData ForkChoice::attestation_data() {
     Root target = e.root;
     if (e.slot > boundary) {
         ensure(st.slot - boundary <= spec.slots_per_historical_root, "epoch boundary outside history");
-        target = st.block_roots.at(boundary % spec.slots_per_historical_root);
+        target = st.block_roots.value_at(boundary % spec.slots_per_historical_root);
     }
     ensure(target != Root{} && source.epoch <= target_epoch, "invalid attestation checkpoints");
     return {current, u64(full), e.root, source, {target_epoch, target}};

@@ -1057,7 +1057,7 @@ struct BeaconState {
     Checkpoint previous_justified_checkpoint{};
     Checkpoint current_justified_checkpoint{};
     Checkpoint finalized_checkpoint{};
-    Tracked<u64, Shape::Registry> inactivity_scores{};
+    Tracked<u64, Shape::InactivityScores> inactivity_scores{};
     SyncCommittee current_sync_committee{};
     SyncCommittee next_sync_committee{};
     ExecutionPayloadHeader latest_execution_payload_header{};

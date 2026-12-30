@@ -1,0 +1,6 @@
+{"case": "singles", "platform": "macOS-27.2.1-arm64-arm-64bit", "blocks": 2, "envelopes": 2, "votes": 451, "observations": 3, "trace": "6e81898bac101523c678c4f3cc078f5ee452a899f7e4ce423ef2cf2a9f85b386", "binaries": {"before": "ce1b7de4df98f3c93412a793b30863820f4d18f628ec681b0834edafb13e84ab", "after": "858b47d5a728a9023367a4ae01da324d2e874b347eb35fcd20801a1282dadf9e"}}
+{"pair": 1, "before": {"seconds": 0.06403874999999998, "peak_bytes": 44826624}, "after": {"seconds": 0.06397825000000001, "peak_bytes": 43139072}}
+{"pair": 2, "after": {"seconds": 0.06350883300000004, "peak_bytes": 43155456}, "before": {"seconds": 0.06404595900000004, "peak_bytes": 44843008}}
+{"pair": 3, "before": {"seconds": 0.06386241600000009, "peak_bytes": 44843008}, "after": {"seconds": 0.06378158299999992, "peak_bytes": 43155456}}
+{"pair": 4, "after": {"seconds": 0.065186792, "peak_bytes": 43188224}, "before": {"seconds": 0.06463487499999998, "peak_bytes": 44875776}}
+{"medians": {"before": {"seconds": 0.06404235450000001, "peak_bytes": 44843008.0}, "after": {"seconds": 0.06387991649999997, "peak_bytes": 43155456.0}}}

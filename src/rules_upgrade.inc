@@ -57,7 +57,7 @@ void Step::upgrade(Fork fork) {
 void Step::upgrade_to_altair() {
     auto count = this->state.validators.size();
     this->state.current_epoch_participation = std::vector<u8>(count, 0);
-    this->state.inactivity_scores = std::vector<u64>(count, 0);
+    this->state.inactivity_scores = decltype(this->state.inactivity_scores)::zeros(count);
     this->state.current_epoch_attestations.replace({});
     auto pending = this->state.previous_epoch_attestations.to_vec();
     this->state.previous_epoch_attestations.replace({});

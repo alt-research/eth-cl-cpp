@@ -538,6 +538,118 @@ void check_randao_snapshots() {
         }
     }
 }
+void check_epoch_snapshots() {
+    for (auto fork : {Fork::Altair, Fork::Fulu, Fork::Gloas, Fork::Izar}) {
+        Spec s(true, fork);
+        constexpr usize n = 1027;
+        s.epochs_per_slashings_vector = n;
+        auto exercise = [&]<Shape Expected, class Values>(Values parent) {
+            using Plain = Seq<u64, Expected>;
+            auto check = [&](const Values &v) {
+                const Plain plain(v.to_vec());
+                ensure(hash_tree_root(s, v) == hash_tree_root(s, plain) &&
+                           encode(s, v) == encode(s, plain),
+                       "epoch snapshot disagrees with uncached SSZ");
+            };
+            check(parent);
+            auto copy = parent;
+            ensure(parent.data() == copy.data(), "unchanged epoch data copied");
+            // Fixed and progressive packed lists have different page boundaries.
+            for (usize index : {0, 83, 84, 255, 256, 339, 340, 1026}) {
+                copy.set(index, index + 1);
+                ensure(parent[index] == 0, "epoch write changed parent");
+                check(copy);
+            }
+            auto &held = copy.edit(340);
+            check(copy);
+            auto detached = copy;
+            held = 99;
+            ensure(detached[340] == 341, "epoch data reference escaped");
+            check(copy);
+            check(detached);
+            auto imported = detached.to_vec();
+            auto &alias = imported.back();
+            copy.replace(std::move(imported));
+            check(copy);
+            detached = copy;
+            alias = 97;
+            ensure(detached[n - 1] == n, "imported epoch data reference escaped");
+            check(copy);
+            check(detached);
+            const View input{reinterpret_cast<const u8 *>(copy.data()), n * sizeof(u64)};
+            Codec<Values>::read(s, input, copy);
+            check(copy);
+            check(parent);
+        };
+        using Scores = decltype(BeaconState::inactivity_scores);
+        exercise.template operator()<Shape::Registry>(Scores::zeros(n));
+        exercise.template operator()<Shape::Slashings>(zero<decltype(BeaconState::slashings)>(s));
+        auto scores = Scores::zeros(n);
+        auto changed = scores;
+        changed.push_back(42);
+        ensure(changed.pop() == 42 && changed == scores, "epoch append changed parent");
+        s.validator_registry_limit = n - 1;
+        if (!s.has(Fork::Gloas))
+            rejects([&] { hash_tree_root(s, scores); });
+    }
+}
+void check_root_history() {
+    using History = decltype(BeaconState::block_roots);
+    using Plain = Seq<Root, Shape::HistoricalRootCount>;
+    for (usize count : {1, 63, 64, 65, 129, 8192}) {
+        Spec s(true, Fork::Izar);
+        s.slots_per_historical_root = count;
+        Plain plain;
+        for (usize i = 0; i < count; ++i)
+            plain.push_back(number_chunk(i));
+        auto check = [&](const History &x, const Plain &expected) {
+            ensure(hash_tree_root(s, x) == hash_tree_root(s, expected), "stale history root");
+            ensure(encode(s, x) == encode(s, expected), "history encoding changed");
+            for (usize i = 0; i < count; ++i)
+                ensure(x.value_at(i) == expected[i], "wrong historical root");
+        };
+        auto parent = decode<History>(s, encode(s, plain));
+        const auto original = plain;
+        auto child = parent;
+        ensure(parent.data() == child.data(), "history copied before first write");
+        // Repeated and adjacent writes, page crossings in both directions,
+        // a partial last page, and a wrap at the end of the ring.
+        u64 slot = 9000;
+        for (usize i : {0, 1, 1, 62, 63, 64, 65, 63, 126, 127, 128, 8191, 0}) {
+            auto sibling = child;
+            const auto before = plain;
+            const auto value = number_chunk(++slot);
+            child.set(i % count, value);
+            plain.set(i % count, value);
+            check(child, plain);
+            check(sibling, before);
+            check(parent, original);
+        }
+        auto next = child;
+        next.set(count - 1, next.at(0));
+        plain.set(count - 1, plain.at(0));
+        check(next, plain);
+        ensure(next.items() == plain.items(), "materialized history differs");
+        const View input{reinterpret_cast<const u8 *>(next.data()), count * sizeof(Root)};
+        Codec<History>::read(s, input, next);
+        check(next, plain);
+        auto &held = next.edit(0);
+        check(next, plain);
+        auto isolated = next;
+        held = number_chunk(++slot);
+        check(isolated, plain);
+        plain.set(0, held);
+        check(next, plain);
+        auto imported = plain.to_vec();
+        auto &external = imported.back();
+        child.replace(std::move(imported));
+        isolated = child;
+        external = number_chunk(++slot);
+        check(isolated, plain);
+        plain.set(count - 1, external);
+        check(child, plain);
+    }
+}
 void check_workers() {
     for (unsigned threads : {1, 4, 7}) {
         set_threads(threads);
@@ -831,6 +943,8 @@ int main() {
         check_pages();
         check_attesting_set_cache();
         check_randao_snapshots();
+        check_root_history();
+        check_epoch_snapshots();
         check_signer_cache();
         check_signer_reduction();
         std::cout << "Execution headers, SSZ, hashing, workers, shuffle and rejection checks passed\n";

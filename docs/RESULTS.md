@@ -183,6 +183,17 @@ In a later M3 Pro run the baseline already shared unchanged Izar attesting sets.
 
 Both observation traces matched their pinned hashes. The 192-slot run cut median peak memory by 49.4%. Wall time improved in three of six block pairs and four of four vote pairs on a busy machine. The experiment used the command above with six block pairs and four vote pairs. Execution validity and availability were assumed. The tests also compared intermediate state values, encoded SSZ and roots at Orb slots 31, 96 and 192.
 
+### Block and state history across branches
+
+The next M3 Pro comparison starts at `964259b`. The candidate shares unchanged inactivity scores and slashings across snapshots, plus the two 8,192-entry root histories. A snapshot keeps a private replacement for up to one page of 64 roots in each history. A write beyond the page or an accessor demanding a contiguous vector may still require a full copy.
+
+| Input | Median peak bytes before | Median peak bytes after | Pairs using less memory | Median wall time before → after |
+| --- | ---: | ---: | ---: | ---: |
+| [192 slots](results/history-blocks-arm64.jsonl) | 243,720,192 | 130,596,864 | 6 of 6 | 1.199 s → 1.187 s |
+| [451 singles](results/history-singles-arm64.jsonl) | 44,843,008 | 43,155,456 | 4 of 4 | 64.04 ms → 63.88 ms |
+
+The same paired command above alternated execution order and excluded the warm-up pair. Both signed observation traces matched. The 192-slot run reduced median peak memory by 46.4%. Wall time changed by less than 1% in both cases. These figures cover local fork-choice replay with execution validity and availability assumed. They do not measure live synchronization or establish a throughput lead over other clients.
+
 ## Replay timing
 
 For signed block replay, each pair starts two new processes in alternating order. Both clients use the same thread count, config, starting state and ordered signed blocks. The timer includes input, initial cache construction, signature and state-root checks, serialization and writing a post-state. It excludes hashing that output for comparison. The harness rejects any post-state digest mismatch. Relative throughput is reference time divided by C++ time for the same number of blocks.

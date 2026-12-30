@@ -137,7 +137,8 @@ template <Shape S> struct Codec<Bits<S>> {
         return b.fixed ? r : pair_hash(r, number_chunk(x.length));
     }
 };
-// Most blocks leave the validator registry and Izar attesting sets unchanged.
+// Most blocks leave validators, inactivity scores, slashing totals and
+// Izar attesting sets unchanged. Balances change frequently and remain private.
 // Snapshots may share rows, but never a writable reference or a Merkle cache.
 // A vector moved in from outside may also have outstanding references.
 template <class T> class RegistryRows {
@@ -173,27 +174,38 @@ template <class T> class RegistryRows {
     }
 };
 
-// Every block in an epoch updates the same RANDAO mix. Share the history
-// between fork-choice snapshots and keep one replacement per snapshot.
-// A second index or a writable reference requires an independent vector.
-class RandaoRows {
+// RANDAO changes one mix per epoch. Block and state history change
+// consecutive roots, usually in one 64-root Merkle page. Snapshots share
+// the base vector and hold at most one immutable replacement region.
+// Crossing a region boundary or obtaining a writable reference detaches it.
+template <usize Width> class HistoryRows {
     using Rows = std::vector<Root>;
     RegistryRows<Root> base;
     struct Change {
-        const usize index;
-        const Root value;
+        const usize first, count;
+        std::array<Root, Width> values;
         std::once_flag once;
         Rows contiguous;
-        Change(usize i, Root v) : index(i), value(v) {}
+        Change(usize start, usize n, const Root *source, usize index, const Root &value)
+            : first(start), count(n) {
+            if constexpr (Width > 1)
+                std::copy_n(source, n, values.data());
+            values[index - first] = value;
+        }
+        void apply(Rows &target) const { std::copy_n(values.data(), count, target.data() + first); }
     };
     std::shared_ptr<Change> change;
 
   public:
-    RandaoRows() = default;
-    RandaoRows(Rows v) : base(std::move(v)) {}
+    HistoryRows() = default;
+    HistoryRows(Rows v) : base(std::move(v)) {}
     bool has_aliases() const { return base.has_aliases(); }
     usize size() const { return base.read().size(); }
-    Root at(usize i) const { return change && i == change->index ? change->value : base.read()[i]; }
+    Root at(usize i) const {
+        if (change && i >= change->first && i - change->first < change->count)
+            return change->values[i - change->first];
+        return base.read()[i];
+    }
     const Rows &read() const {
         if (!change)
             return base.read();
@@ -201,14 +213,14 @@ class RandaoRows {
         // sharing a change also share its immutable underlying history.
         std::call_once(change->once, [&] {
             change->contiguous = base.read();
-            change->contiguous[change->index] = change->value;
+            change->apply(change->contiguous);
         });
         return change->contiguous;
     }
     Rows &write(bool escape) {
         auto &out = base.write(escape);
         if (change) {
-            out[change->index] = change->value;
+            change->apply(out);
             change.reset();
         }
         return out;
@@ -216,31 +228,43 @@ class RandaoRows {
     // Copy the input first. It can refer to the replacement being folded
     // into the vector (the epoch reset copies the preceding mix).
     void set(usize i, Root value) {
-        if (base.shared() && (!change || change->index == i))
-            change = std::make_shared<Change>(i, value);
-        else
+        const usize first = i - i % Width;
+        if (base.shared() && (!change || change->first == first)) {
+            const auto *source = change ? change->values.data() : base.read().data() + first;
+            change = std::make_shared<Change>(first, std::min(Width, size() - first), source, i, value);
+        } else
             write(false)[i] = value;
     }
     void page(Page &out, usize first, usize len) const {
         std::copy_n(base.read().data() + first, len, out.data());
-        if (change && change->index >= first && change->index - first < len)
-            out[change->index - first] = change->value;
+        if (change) {
+            const usize lo = std::max(first, change->first);
+            const usize hi = std::min(first + len, change->first + change->count);
+            if (lo < hi)
+                std::copy_n(change->values.data() + (lo - change->first), hi - lo,
+                            out.data() + (lo - first));
+        }
     }
     void encode_to(Buffer &out) const {
         const auto start = out.size();
         append(out, {reinterpret_cast<const u8 *>(base.read().data()), size() * sizeof(Root)});
         if (change)
-            std::memcpy(out.data() + start + change->index * sizeof(Root), &change->value, sizeof(Root));
+            std::memcpy(out.data() + start + change->first * sizeof(Root), change->values.data(),
+                        change->count * sizeof(Root));
     }
 };
 
 template <class T, Shape S, bool Track> class Sequence {
     friend struct Codec<Sequence>;
-    static constexpr bool members = Track && S == Shape::AttestingSetIndices && std::is_same_v<T, u64>;
-    static constexpr bool mixes = Track && S == Shape::RandaoMixes && std::is_same_v<T, Root>;
+    static constexpr bool shared_numbers =
+        Track && std::is_same_v<T, u64> &&
+        (S == Shape::AttestingSetIndices || S == Shape::InactivityScores || S == Shape::Slashings);
+    static constexpr bool history =
+        Track && std::is_same_v<T, Root> && (S == Shape::RandaoMixes || S == Shape::HistoricalRootCount);
     static constexpr bool shared =
-        mixes || members || (Track && S == Shape::Registry && std::is_same_v<T, Validator>);
-    using Rows = std::conditional_t<mixes, RandaoRows, RegistryRows<T>>;
+        history || shared_numbers || (Track && S == Shape::Registry && std::is_same_v<T, Validator>);
+    using History = HistoryRows<S == Shape::RandaoMixes ? 1 : 64>;
+    using Rows = std::conditional_t<history, History, RegistryRows<T>>;
     std::conditional_t<shared, Rows, std::vector<T>> data_;
     std::vector<T> &write(bool escape = false) {
         if constexpr (shared)
@@ -260,6 +284,14 @@ template <class T, Shape S, bool Track> class Sequence {
   public:
     Sequence() = default;
     Sequence(std::vector<T> v) : data_(std::move(v)) {}
+    // Allocate internally so no mutable reference escapes from an imported vector.
+    static Sequence zeros(usize n)
+        requires shared_numbers
+    {
+        Sequence result;
+        result.write().resize(n);
+        return result;
+    }
     const std::vector<T> &items() const {
         if constexpr (shared)
             return data_.read();
@@ -268,7 +300,7 @@ template <class T, Shape S, bool Track> class Sequence {
     }
     bool operator==(const Sequence &x) const { return items() == x.items(); }
     usize size() const {
-        if constexpr (mixes)
+        if constexpr (history)
             return data_.size();
         return items().size();
     }
@@ -280,7 +312,7 @@ template <class T, Shape S, bool Track> class Sequence {
     // A value read needs no contiguous backing. Reference-returning
     // accessors above still agree with data() and the iterator range.
     T value_at(usize i) const
-        requires mixes
+        requires history
     {
         ensure(i < size(), "sequence index out of range");
         return data_.at(i);
@@ -292,7 +324,7 @@ template <class T, Shape S, bool Track> class Sequence {
     const T *data() const { return items().data(); }
     T &edit(usize i) {
         ensure(i < size(), "sequence edit out of range");
-        if constexpr (members || mixes)
+        if constexpr (shared_numbers || history)
             pages_.reset();
         else
             touch(i);
@@ -301,7 +333,7 @@ template <class T, Shape S, bool Track> class Sequence {
     void set(usize i, const T &val) {
         ensure(i < size(), "sequence edit out of range");
         touch(i);
-        if constexpr (mixes)
+        if constexpr (history)
             data_.set(i, val);
         else
             write()[i] = val;
@@ -367,7 +399,7 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
                 if (n)
                     std::memcpy(rows.data(), data.data(), data.size());
             };
-            if constexpr (L::mixes) {
+            if constexpr (L::history || L::shared_numbers) {
                 // The input can refer to a materialized view of x. Keep
                 // it alive and avoid cloning rows we're about to replace.
                 L fresh;
@@ -394,7 +426,7 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
     }
     static void write(const Spec &s, Buffer &out, const L &x) {
         bounds(S, s).check(x.size());
-        if constexpr (L::mixes)
+        if constexpr (L::history)
             x.data_.encode_to(out);
         else if constexpr (L::basic || std::is_same_v<T, Root> || std::is_same_v<T, Pubkey>) {
             append(out, {reinterpret_cast<const u8 *>(x.data()), sizeof(T) * x.size()});
@@ -444,7 +476,7 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
                 usize off = i * 32, bytes = x.size() * sizeof(T);
                 return chunk(
                     {reinterpret_cast<const u8 *>(x.data()) + off, std::min<usize>(32, bytes - off)});
-            } else if constexpr (L::mixes)
+            } else if constexpr (L::history)
                 return x.data_.at(i);
             else
                 return hash_tree_root(s, x.items()[i]);
@@ -454,7 +486,7 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
             // A caller can retain a reference from edit() or a vector passed
             // by move. Recompute those sequences until an isolated copy
             // owns the rows. Never reuse or propagate a stale page.
-            if constexpr (L::members || L::mixes)
+            if constexpr (L::shared_numbers || L::history)
                 if (x.data_.has_aliases() || x.empty()) {
                     r = tree_root(n, ceil_div(b.limit, pack), b.progressive, leaf);
                     return b.fixed ? r : pair_hash(r, number_chunk(x.size()));
@@ -466,7 +498,7 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
                             page[j] = leaf(first + j);
                     } else
                         validator_leaves({x.data() + first, len}, page);
-                } else if constexpr (L::mixes)
+                } else if constexpr (L::history)
                     x.data_.page(page, first, len);
                 else if constexpr (L::basic || std::is_same_v<T, Root>) {
                     page[len - 1] = {};
