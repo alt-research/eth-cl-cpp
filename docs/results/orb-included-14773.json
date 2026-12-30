@@ -1,0 +1,44 @@
+{
+  "network": "orb-devnet-1",
+  "chain_id": 708091751,
+  "beacon_api": "https://beacon.orb-devnet-1.ethpandaops.io/eth/",
+  "checked_utc": "2026-12-30T15:17:36+00:00",
+  "status": "included_preliminary",
+  "duty_time_utc": "2026-12-30T15:15:36+00:00",
+  "validator_index": 45221,
+  "validator_public_key": "0xc1a085532f4dc2f6af76fcd3f56ae2bcfd65855ea946af505b788ea32258e91fad81d1447a214bf9",
+  "config_sha256": "a96e822be5a771d7141a6998a7c622cfdfeb6574c208f5d94a343c99f2c10641",
+  "vote_slot": 14773,
+  "inclusion_slot": 14774,
+  "through": 14775,
+  "canonical_headers": [
+    {
+      "slot": 14773,
+      "root": "0x9d5ed1c0d9c29d73c1d3cd839c4b3d9cc987a1d131d2cb327c622f0a1aa83c0a",
+      "state_root": "0x23f40800e563ea53b07982342fdd0468313f031b6eb2f6e53023dbf90b2414cd",
+      "finalized": false
+    },
+    {
+      "slot": 14774,
+      "root": "0x1846ad36586103cb3bdb1949ba686801e48a73a3ec03050416a8872c7bc336d7",
+      "state_root": "0xd504fec57a4211c46618eb0bbb1ce3b9326fd3545715d93035e337b721f17dc0",
+      "finalized": false
+    },
+    {
+      "slot": 14775,
+      "root": "0xf09446f1588ce9e83ffbdf31c20ca5f44b59fa2c3d84f3f6fc74f43e07b7ee90",
+      "state_root": "0x8301677368a752c5051830e96e50dfc8075a14f137cb13d31f33d5f54abec30d",
+      "finalized": false
+    }
+  ],
+  "post_state_sha256": "a5b86e5770316fd423266554c2b461138268138b59601c3172dab229c38a7526",
+  "blocks_sha256": {
+    "14774": "59cddf86904dae95d00b8dacb1c0ab93c0b948163fcd0123f32305fd9bcb2196",
+    "14775": "79ab245a22e878a8f77cd5bf39b2b7bb7a0e89dae714b91e242859b9fee78918"
+  },
+  "inclusion_binary_sha256": "10ac53f18854ff7be330d6c803d4926655b505c4e687dd78eca7930ce462c4bf",
+  "inclusion_output": [
+    "validator 45221 vote_slot 14773 voted_head 0x9d5ed1c0d9c29d73c1d3cd839c4b3d9cc987a1d131d2cb327c622f0a1aa83c0a data_root 0x04a94f4ccc3ccf3e4fe9507b102b67db5adcb6343dd0c48d48e3b83aab49f383 committee 1 position 110 signature_index 228",
+    "inclusion_slot 14774 block_root 0x1846ad36586103cb3bdb1949ba686801e48a73a3ec03050416a8872c7bc336d7 tip 0xf09446f1588ce9e83ffbdf31c20ca5f44b59fa2c3d84f3f6fc74f43e07b7ee90 blocks 2 envelopes 0"
+  ]
+}

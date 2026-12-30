@@ -65,6 +65,18 @@ python3 -B tests/orb_missed_vote.py build/orb-validator --config "$config" --fix
 
 The regular `orb_probe_empty` and `orb_probe_history` suites also compare unsigned duties against signed votes for two consecutive missed slots (131 and 132) and a missed epoch boundary (8416).
 
+### Validator 45221 at slot 14773
+
+The [public observer](ORB-OBSERVE.md) saw the same duty at heads 14723
+and 14753. The assignment was committee 1, position 110. At head 14775
+the C++ verifier found the signed vote in the
+[next block at 14774](https://beacon.orb-devnet-1.ethpandaops.io/eth/v1/beacon/headers/14774).
+An independent download on a second GCP guest reproduced the same
+validator, vote root, signature index 228, inclusion block and tip.
+The [record](results/orb-included-14773.json) includes the state and
+block digests. All three headers were canonical and still awaiting
+finality at 15:17:36 UTC on December 30.
+
 ### Verify validator 45221 at slot 13441
 
 The [public duty record](results/orb-included-13441.json) connects three observations on Orb devnet 1 on December 30, 2026.
