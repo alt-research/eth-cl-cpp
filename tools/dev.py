@@ -14,7 +14,8 @@ SMOKE = ("minimal/izar/operations/block_header", "minimal/izar/operations/attest
          "minimal/izar/networking/gossip_beacon_block")
 GROUPS = {"unit", "journal", "attestation", "orb-watch", "xmss", "keystore", "deposit", "reqresp", "peers",
           "changed", "signing", "ptc-sign", "orb-observe", "api-inventory", "enr", "engine",
-          "peer-directory", "peer-cli", "rest-preferences", "rest-operation-pool", "follow-finality"}
+          "peer-directory", "peer-cli", "discovery", "discovery-geth",
+          "rest-preferences", "rest-operation-pool", "follow-finality"}
 BRANCH = {"fork_choice", "fork_choice_compliance", "fast_confirmation", "sync"}
 
 

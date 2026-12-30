@@ -20,6 +20,9 @@ The `enr` selector checks signed discovery records and fork metadata.
 `peer-directory` checks sequence numbers and fork selection. `peer-cli`
 tests [signed identity imports](PEER-DIRECTORY.md) using a loopback API and
 temporary caches. These three checks run without external fixtures. The
+`discovery` selector adds native discv5 packet, session and message tests.
+The optional [`discovery-geth`](DISCOVERY.md#interoperability-tests) selector
+uses a pinned go-ethereum checkout and two local UDP fixtures. The
 `engine` selector runs the loopback Engine and checkpoint tests with the
 saved Fulu and Gloas devnet. `follow-finality` uses the same capture to verify
 signed finality across the fork and check publication after proof failures.

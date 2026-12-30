@@ -24,7 +24,8 @@ These results cover fork compatibility only. Networks without a scheduled Fulu a
 `enr_custody_eligible` requires active Fulu or later, valid metadata and a matching current fork digest. A different future digest remains advisory. A signed address and custody claim still require independent checks. Callers handle destination policy, sequence tracking, endpoint reachability, authenticated transport, the [Status handshake](REQRESP.md) and actual data verification. This component does not initiate discovery, dial addresses or run a peer pool.
 
 The [signed peer directory](PEER-DIRECTORY.md) manages record updates and
-quarantines conflicting claims before selecting candidates.
+quarantines conflicting claims before selecting candidates. An explicit
+[discv5 lookup](DISCOVERY.md) can populate it from a signed UDP seed.
 
 ## Offline regression
 

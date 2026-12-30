@@ -26,3 +26,6 @@ eth-cpp	https://github.com/jiayaoqijia/eth-cpp.git	330108f8ceb96b09094b6ac0c923b
 c-kzg-4844	https://github.com/ethereum/c-kzg-4844.git	e125905e5e01186e6ccb7a0ced4845bf7eddbcfe
 eth-cpp-orbit	https://github.com/jiayaoqijia/eth-cpp.git	442fe2544b7eeb82bfc03a1a47f07df913a71bf5
 builder-specs	https://github.com/ethereum/builder-specs.git	fce64468a81a87892d7cb9b4858272bb3d010e50
+network-specs	https://github.com/ethereum/network-specs.git	42ceb27d730e562009d3a18dd0737e334623f356
+geth	https://github.com/ethereum/go-ethereum.git	0dd173a727dd2d2409b8e401b22e85d20c25b71f
+discv5	https://github.com/sigp/discv5.git	8dc0696ff58b6af9d160067b0764ab871b9fae82

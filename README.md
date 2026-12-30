@@ -28,13 +28,13 @@ tools/dev.py
 tools/dev.py minimal/izar/operations/block_header/pyspec_tests/invalid_parent_root
 tools/dev.py --watch minimal/izar/operations/attestation
 tools/dev.py unit journal
-tools/dev.py --release enr peer-directory peer-cli
+tools/dev.py --release enr peer-directory peer-cli discovery
 make -j6 test-changed
 ```
 
 Both build profiles use sccache when available. The [development build](docs/DEVELOPMENT.md) uses a separate directory and splits the transition rules. The default smoke test runs 118 Izar cases. Set `CL_VECTORS` or pass `--vectors` for a different path to the extracted tests. Run the full release checks before shipping.
 
-Use [`beacon-peers`](docs/PEER-DIRECTORY.md) to verify signed bootnode lists, import Beacon API identities and select candidates for a specific fork. Peer selection is separate from transport and block sync.
+Use [`beacon-peers`](docs/PEER-DIRECTORY.md) to verify signed bootnode lists, import Beacon API identities and select candidates for a specific fork. The [C++ discv5 client](docs/DISCOVERY.md) can query one explicit signed seed over UDP and retain authenticated discovery results. Transport negotiation and block sync are separate steps.
 
 ## Run
 
@@ -72,7 +72,7 @@ Add `--execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret /path/to/
 
 With a trusted `--state-root` and an execution endpoint, `--update-forkchoice` opts into sending one Engine fork-choice update after checking the complete range or new source target. This changes the execution client's canonical head. Use an isolated execution database. Safe follows locally established finality. If the checkpoint is outside the retained history, the last known finalized execution hash is retained, initially zero. In `follow`, a Gloas or later envelope becomes eligible for the canonical head only after a verified child references its payload. In `blocks` the supplied terminal envelope is part of the requested branch. A failed Engine response prevents checkpoint publication. An execution update and a local file rename are separate operations.
 
-The fork-choice store, gossip validator, [data column builder](docs/BUILD-COLUMNS.md), [column recovery](docs/RECOVER-COLUMNS.md), KZG checks, light-client data collector and [request and response codec](docs/REQRESP.md) are available as C++ components. The codec checks 23 protocol IDs, fork contexts and the association between requests and response chunks. The HTTP follower can retrieve missing objects from [alternate sources](docs/FOLLOW-PEERS.md) by root. Peer discovery, live gossip transport, independent branch sync, distributed availability sampling and production validator duties remain outside these commands.
+The fork-choice store, gossip validator, [data column builder](docs/BUILD-COLUMNS.md), [column recovery](docs/RECOVER-COLUMNS.md), KZG checks, light-client data collector and [request and response codec](docs/REQRESP.md) are available as C++ components. The codec checks 23 protocol IDs, fork contexts and the association between requests and response chunks. The HTTP follower can retrieve missing objects from [alternate sources](docs/FOLLOW-PEERS.md) by root. Continuous peer management, live gossip transport, independent branch sync, distributed availability sampling and production validator duties remain outside these commands.
 
 ### Serve a verified checkpoint
 

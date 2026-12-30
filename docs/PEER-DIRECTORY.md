@@ -70,7 +70,11 @@ Call `select(role, spec, epoch, genesis_validators_root, limit)` with an indepen
 
 Consensus and custody selection prefer agreement on both the current and next fork, then agreement on the current fork only. Within each group, discovery node ID determines the order. This includes [scheduled blob-parameter changes](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/p2p-interface.md#enr-structure). A fresh selection at the boundary excludes stale digests.
 
-Selection operates offline. A signature authenticates the publisher's claim. Callers still enforce destination and admission policy, transport identity, reachability, [Status](REQRESP.md) compatibility and data validation. The directory does not dial addresses, run discv5 or provide peer diversity and scoring.
+Selection operates offline. The optional [discv5 lookup](DISCOVERY.md)
+contacts a single explicit seed before selection. The directory never
+dials a cached or relayed address. A signature authenticates the publisher's
+claim. Callers still enforce destination and admission policy, transport
+identity, reachability, [Status](REQRESP.md) compatibility and data validation.
 
 ## Regression
 

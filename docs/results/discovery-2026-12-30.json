@@ -1,0 +1,61 @@
+{
+  "binary_sha256": "5ac060b65f7bb17b20d5252cbe5613d8ba06f61a5417101bd7b117dc997d4445",
+  "platform": "Linux x86_64",
+  "queries": [
+    {
+      "network": "mainnet",
+      "utc": "2026-12-30T08:26:24+00:00",
+      "epoch": 499466,
+      "genesis_validators_root": "0x4b363db94e286120d76eb905340fdd4e54bfe9f06bf33ff6cf5ad27f511bfe95",
+      "config_sha256": "018d5589e77de9732a03aa82f52ad8a62d19032c4cc7e134fc28b2cd604f3ed5",
+      "bootstrap_list_sha256": "36da6ffe4070c93cc2e6d555f1f4929a36dd67514e47a2c89ee912a2c5eb7e6e",
+      "node_id": "0xc61faf016452f8ce284e6521b13dc75895862b60eff3c8ff7248b3154e81b733",
+      "sequence": "1",
+      "distances": [
+        0,
+        255,
+        256
+      ],
+      "nodes_packets": 4,
+      "returned_records": 16,
+      "relayed_distances": {
+        "255": 15
+      },
+      "quarantined": 1,
+      "selected": {
+        "bootnode": 15,
+        "consensus": 7,
+        "custody": 7
+      },
+      "cache_sha256": "6404efc5eb8513be483117b35f03d7935a9b534efbb4b4f20edb2380fabab393"
+    },
+    {
+      "network": "hoodi",
+      "utc": "2026-12-30T08:26:01+00:00",
+      "epoch": 146890,
+      "genesis_validators_root": "0x212f13fc4df078b6cb7db228f1c8307566dcecf900867401a92023d7ba99cb5f",
+      "config_sha256": "0c4f0928cac92938be8400e819cd07b8be01cb5a759f363782ede0308e5f3f6e",
+      "bootstrap_list_sha256": "a9a4fbdcfaec077817fd676b44343308319bac6ea3923974dc7567779d17662d",
+      "node_id": "0x92c255bff282308f5796035728d0f5cd4ed5c27f5d4c67185bdfdb02682184ff",
+      "sequence": "1",
+      "distances": [
+        0,
+        255,
+        256
+      ],
+      "nodes_packets": 3,
+      "returned_records": 17,
+      "relayed_distances": {
+        "255": 11,
+        "256": 5
+      },
+      "quarantined": 1,
+      "selected": {
+        "bootnode": 16,
+        "consensus": 6,
+        "custody": 4
+      },
+      "cache_sha256": "8f9295c767a2f4f0e4ad5fa6438a59252178b889edb42ecf5d8b8bfe5121e962"
+    }
+  ]
+}

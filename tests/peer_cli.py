@@ -102,6 +102,8 @@ def local(binary, tmp):
     require(not run(binary, *options, "--role", "custody", path, duplicates=1)["peers"],
             "selected a pre-Fulu custody peer")
     for bad in ([], ["--epoch", "0", path], ["--genesis-root", HOLESKY, path],
+                ["--allow-loopback", path], ["--distances", "0", path],
+                ["--timeout-ms", "300", path], ["--discover", "enr:", path],
                 ["--role", "custody", path], ["--role", "consensus", "--epoch", "0", path],
                 ["--role", "invalid", path], ["--capacity", "0", path],
                 ["--capacity", "65537", path], ["--capacity", "2", path]):

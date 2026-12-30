@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/hash.hpp"
+#include "cl/discovery.hpp"
 #include "cl/io.hpp"
 #include "cl/peer_directory.hpp"
 #include "http.hpp"
@@ -27,6 +28,19 @@ u64 decimal(string_view v) {
     auto parsed = std::from_chars(v.data(), v.data() + v.size(), n);
     ensure(parsed.ec == std::errc{} && parsed.ptr == v.data() + v.size(), "invalid unsigned integer");
     return n;
+}
+std::vector<u16> distances(string_view list) {
+    std::vector<u16> out;
+    for (;;) {
+        auto comma = list.find(',');
+        auto d = decimal(list.substr(0, comma));
+        ensure(d <= 256 && std::ranges::find(out, d) == out.end(),
+               "invalid or duplicate discovery distance");
+        out.push_back(u16(d));
+        if (comma == list.npos)
+            return out;
+        list.remove_prefix(comma + 1);
+    }
 }
 string read_bounded(const fs::path &path, usize limit) {
     ensure(fs::is_regular_file(path), "expected a regular input file");
@@ -206,11 +220,13 @@ int main(int argc, char **argv) {
         if (argc == 2 && string_view(argv[1]) == "--help") {
             std::cout << "beacon-peers [--cache DIR] [--beacon URL ...] [FILE ...]\n"
                          "  [--capacity N] [--limit N] [--role bootnode|consensus|custody]\n"
+                         "  [--discover ENR [--distances 0,255,256] [--timeout-ms N] [--allow-loopback]]\n"
                          "  [--config YAML] [--epoch N --genesis-root ROOT]\n";
             return 0;
         }
         std::vector<string> files, sources;
-        string cache_path, config, role = "bootnode";
+        string cache_path, config, seed, role = "bootnode";
+        discovery::Query query;
         std::optional<Root> genesis;
         std::optional<u64> epoch;
         usize capacity = 1024, limit = PeerDirectory::max_capacity;
@@ -223,12 +239,22 @@ int main(int argc, char **argv) {
                 continue;
             }
             ensure(key == "--beacon" || seen.insert(key).second, "duplicate peer option");
+            if (key == "--allow-loopback") {
+                query.loopback_only = true;
+                continue;
+            }
             ensure(++i < argc && *argv[i], "missing peer option value");
             string value = argv[i];
             if (key == "--beacon") {
                 ensure(sources.size() < 8, "too many Beacon API sources");
                 sources.push_back(value);
-            } else if (key == "--cache")
+            } else if (key == "--discover")
+                seed = value;
+            else if (key == "--distances")
+                query.distances = distances(value);
+            else if (key == "--timeout-ms")
+                query.timeout_ms = decimal(value);
+            else if (key == "--cache")
                 cache_path = value;
             else if (key == "--config")
                 config = value;
@@ -250,6 +276,10 @@ int main(int argc, char **argv) {
                 throw Invalid("unknown peer option");
         }
         ensure(limit && limit <= PeerDirectory::max_capacity, "invalid result limit");
+        ensure(!seed.empty() || (!query.loopback_only && !seen.contains("--distances") &&
+                                 !seen.contains("--timeout-ms")),
+               "discovery options require --discover ENR");
+        ensure(seed.empty() || sources.empty(), "use --discover and --beacon separately");
         ensure(role == "consensus" || role == "custody" || role == "bootnode", "invalid role");
         const auto kind = role == "consensus" ? PeerRole::Consensus
                           : role == "custody" ? PeerRole::Custody
@@ -270,6 +300,25 @@ int main(int argc, char **argv) {
             inputs.file(file);
         for (const auto &source : sources)
             inputs.beacon(source);
+        std::optional<discovery::Result> discovery_result;
+        if (!seed.empty()) {
+            // Never dial a superseded or quarantined endpoint from a cache.
+            // Only the explicit signed seed is contacted, never a relay.
+            auto remote = Enr::parse(seed);
+            if (auto it = directory.entries().find(remote.node_id); it != directory.entries().end()) {
+                const auto &known = it->second;
+                ensure(remote.sequence > known.enr.sequence || (!known.conflicted && known.text == seed),
+                       "stale or conflicting discovery seed");
+            }
+            discovery_result = discovery::lookup(seed, query);
+            // Preserve both signed witnesses if a live self record differs
+            // from the seed at the same sequence. PeerDirectory quarantines
+            // that identity and can still admit other verified records.
+            if (std::ranges::find(discovery_result->records, seed) == discovery_result->records.end())
+                inputs.add(seed);
+            for (const auto &record : discovery_result->records)
+                inputs.add(record);
+        }
         ensure(directory.size(), "no signed records");
         usize quarantined = 0;
         for (const auto &[id, entry] : directory.entries())
@@ -286,6 +335,13 @@ int main(int argc, char **argv) {
                     {"duplicates", inputs.duplicates}, {"stale", inputs.stale},
                     {"replaced", inputs.replaced}, {"conflicts", inputs.conflicts},
                     {"peers", std::move(peers)}};
+        if (discovery_result) {
+            const auto &result = *discovery_result;
+            report["discovery"] = {{"node_id", hex(result.node_id)},
+                                   {"sequence", std::to_string(result.sequence)},
+                                   {"packets", result.packets},
+                                   {"records", result.records.size()}};
+        }
         auto output = report.dump();
         if (!cache_path.empty() && inputs.total)
             cache.save(directory);
