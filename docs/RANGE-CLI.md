@@ -45,10 +45,30 @@ signature against the trusted state. It rechecks the peer's advertised head
 and finality against the resulting target. An invalid proof ends the run.
 Status alone cannot select a target.
 
+Use `--split-finality` for separate light client and block services. The
+first named peer supplies only Status and a finality update. For example,
+with two signed peer records in one cache, run
+
+```sh
+build/range-sync --config "$CONFIG" --peer-cache "$DIR" \
+  --peer-id "$LIGHT_ID" --peer-id "$BLOCK_ID" --split-finality \
+  --state-root "$TRUSTED_STATE_ROOT" --wall-clock --require-columns "$SETUP" \
+  --column-source "$BEACON" --out next.ssz checkpoint.ssz
+```
+
+An invalid initial Status or proof stops the run before dialing a block
+peer. After proof verification the client negotiates a fresh Status with
+the next peer. Further block candidates are eligible only on Status
+failure. Both accepted peers' finalized checkpoint claims are checked
+against replay when they fall in the range. Only the block provider's
+history floor affects the starting slot. For local streams supply the
+proof socket with `--stream-socket` and a separate `--sync-peer` socket
+for each block candidate. This policy must be chosen before the request.
+
 For peers without light client service, replace `--peer-finality` with
 `--finality-source "$BEACON"`. The client verifies the signed SSZ update
 from that Beacon API before opening a Status stream. This choice is separate
-from the source of sidecars. Both modes require a strictly newer finalized
+from the source of sidecars. All three modes require a strictly newer finalized
 block, an Altair through Heze post-block anchor with the required sync
 committee, and either `--wall-clock` or `--current-slot N`. They exclude
 `--post-block-state`, local archive inputs and server mode. A proof may
@@ -60,6 +80,11 @@ the signed replay matches both roots and checkpoint publication succeeds.
 Use the resulting `state_root` with the new state file on restart.
 `tools/dev.py --release follow-finality --devnet PATH` exercises both
 transports, reverse ancestry requests, bad proofs and publication rollback.
+Run `python3 -B tests/range_finality.py build "$DEVNET" --native build/libp2p-native`
+to additionally check the signed 39-block test chain through two loopback
+go-libp2p identities. The Yamux peer serves the proof and the Mplex peer
+serves blocks and envelopes. The test checks both stream traces and the
+exact output bytes at the proven target, slot 16.
 
 ## Fetch columns from a Beacon API
 

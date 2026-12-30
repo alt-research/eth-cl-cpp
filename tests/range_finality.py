@@ -56,7 +56,34 @@ def inspect_proof(peer, blocks):
     return raw, participants
 
 
-def exercise(build, data, tmp):
+def native_split(binary, peer, common, start, out, expected, verified):
+    # Two independent go-libp2p hosts use different keys and multiplexers.
+    # Their backing archive is the same signed test chain. Each also opens
+    # reciprocal streams before answering the requester's Status.
+    from libp2p_replay import service
+
+    cmd = [binary, peer, "637c25d280000038ffffffffffffffff", "--reciprocal"]
+    with service([*cmd, "--both"]) as (first, proof_log), service([*cmd, "--mplex"]) as (second, data_log):
+        _, proof_id, proof_enr, _ = first.split()
+        _, data_id, data_enr, _ = second.split()
+        require(proof_id != data_id, "expected different proof and data identities")
+        args = [*common, "--split-finality", "--peer-enr", proof_enr, "--peer-enr", data_enr,
+                "--allow-loopback", "--out", out, start]
+        checked = subprocess.run(args, text=True, capture_output=True, timeout=90)
+        lines = checked.stdout.splitlines()
+        require(checked.returncode == 0 and "Sanitizer" not in checked.stderr and
+                "runtime error:" not in checked.stderr and verified in lines and
+                f"libp2p_finality_peer {proof_id}" in lines and f"libp2p_peer {data_id}" in lines and
+                "status_requests 2 selected_peer 1" in lines and out.read_bytes() == expected, checked)
+    for trace, methods in ((proof_log, ["status/2", "light_client_finality_update/1"]),
+                           (data_log, ["status/2", "beacon_blocks_by_range/2",
+                                       "execution_payload_envelopes_by_root/1"])):
+        require(trace.result() == [f"{i} /eth2/beacon_chain/req/{m}/ssz_snappy 1\n"
+                                   for i, m in enumerate(methods, 1)], trace.result())
+    print("Yamux proof and Mplex block peers used separate Status sessions and matched the slot-16 SSZ")
+
+
+def exercise(build, data, tmp, native=None):
     config = data / "config.yaml"
     states, trusted = {0: data / "states/start.ssz"}, {0: GENESIS}
     files = [data / f"blocks/{slot:08}.ssz" for slot in range(1, 40)]
@@ -88,13 +115,17 @@ def exercise(build, data, tmp):
     with serve(cli, states[0], source, light=True) as peer:
         proof, participants = inspect_proof(peer, blocks)
         verified = f"verified_finality 16 {BLOCK16} signature_slot 39 participants {participants}"
+        if native:
+            common = [build / "range-sync", "--config", config, "--threads", "2",
+                      "--current-slot", "39", "--state-root", trusted[15]]
+            native_split(native, peer, common, states[15], tmp / "native.ssz", expected, verified)
         advertised = GLOAS + TARGET + u64(2) + bytes.fromhex(TIP[2:]) + u64(39) + u64(1)
         proof_step = (0, FINAL, b"", None)
         advance = (0, RANGE, interval(16, 1), None)
         payload = (0, ENVELOPES, frame(TARGET), None)
 
         def run(label, steps, *, slot=15, clock=39, root=None, extra=(), omit=None, alternate=False,
-                success=False, error=None, fresh=False):
+                success=False, error=None, fresh=False, split=False, reuse_primary=False):
             directory = tmp / label
             directory.mkdir()
             out, store = directory / "checkpoint.ssz", directory / "history"
@@ -107,16 +138,19 @@ def exercise(build, data, tmp):
             # identity, including zero-length LightFinality requests. A None
             # reply forwards that exact request to the real archive listener.
             with scripted_peers(peer, None, int(alternate), steps) as (primary, others):
+                mode = "--split-finality" if split else "--peer-finality"
                 cmd = [build / "range-sync", "--config", config, "--threads", "2",
-                       "--peer-finality", "--out", out, "--archive-dir", store]
+                       mode, "--out", out, "--archive-dir", store]
                 if omit != "--stream-socket":
                     cmd.extend(["--stream-socket", primary])
                 if omit != "--state-root":
                     cmd.extend(["--state-root", root or trusted[slot]])
                 if omit != "--current-slot":
                     cmd.extend(["--current-slot", str(clock)])
-                if alternate:
-                    cmd.extend(["--sync-peer", others[0]])
+                if reuse_primary:
+                    cmd.extend(["--sync-peer", primary])
+                for path in others:
+                    cmd.extend(["--sync-peer", path])
                 result = subprocess.run([*cmd, *extra, states[slot]], capture_output=True,
                                         text=True, timeout=90)
             require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr,
@@ -135,7 +169,8 @@ def exercise(build, data, tmp):
                     f"exchanges {len(steps)} peak_buffered_bytes " in result.stdout,
                     f"{label}: {result}")
             if alternate:
-                require("status_requests 2 selected_peer 1" in lines, result)
+                attempts = [i for i, proto, _, _ in steps if proto == STATUS]
+                require(f"status_requests {len(attempts)} selected_peer {attempts[-1]}" in lines, result)
             require(out.read_bytes() == expected, f"{label} did not reproduce the slot-16 SSZ")
             saved, = (store / "ranges").iterdir()
             manifest = (saved / "manifest.tsv").read_text().splitlines()
@@ -211,14 +246,92 @@ def exercise(build, data, tmp):
         run("missing-envelope", before + [advance, (0, ENVELOPES, payload[2], b"")])
         run("envelope-signature", before + [advance, (0, ENVELOPES, payload[2],
                                                       packet(damaged(envelope, 4)))])
+
+        def split(label, steps, *, providers=1, **options):
+            run("split-" + label, steps, split=True, alternate=providers, **options)
+
+        # The primary authenticates the target. Every data provider must
+        # negotiate separately, with the original checkpoint in its Status.
+        selected = [*before, status(15, provider=1)]
+        data_step = (1, RANGE, interval(16, 1), None)
+        payload_step = (1, ENVELOPES, frame(TARGET), None)
+        split("advance", [*selected, data_step, payload_step], success=True)
+        # The light client service need not retain the block range. Its
+        # retention floor cannot advance the data provider's replay cursor.
+        pruned = b"\0" + frame(advertised[:-8] + u64(37))
+        split("pruned-proof-peer", [status(15, pruned), proof_step, status(15, provider=1),
+                                    data_step, payload_step], success=True)
+        split("pruned-data-peer", [*before, status(15, pruned, 1)], error="history pruned")
+        # A valid Status followed by a partial second frame cannot select
+        # provider one. Provider two must not be asked for another proof.
+        partial = b"\0" + frame(advertised) + b"\0"
+        split("status-fallback", [*before, status(15, partial, 1), status(15, provider=2),
+                                  (2, HEAD, frame(TARGET + u64(1)), None),
+                                  (2, ENVELOPES, frame(TARGET), None)],
+              providers=2, extra=("--by-head",), success=True)
+
+        # From genesis a slot-8 checkpoint in either Status can be verified
+        # only by replay. The other Status names the proven target at 16.
+        # Selecting a data provider must not discard the primary's claim.
+        older = GLOAS + roots[8] + u64(1) + advertised[44:]
+        correct = b"\0" + frame(older)
+        conflict = b"\0" + frame(damaged(older, 4))
+        split("conflicting-finality", [status(0, correct), proof_step, status(0, conflict, 1)],
+              slot=0, error="conflicting peer finality")
+        for name, primary_status, data_status, success in (
+            ("older-finality", correct, None, True),
+            ("primary-branch-conflict", conflict, None, False),
+            ("data-branch-conflict", None, conflict, False),
+        ):
+            split(name, [status(0, primary_status), proof_step, status(0, data_status, 1),
+                         (1, RANGE, interval(1, 16), None), payload_step],
+                  slot=0, success=success)
+
+        # A proof provider is never chosen by fallback. A failed proof or
+        # incomplete primary stream must stop before contacting any alternate.
+        split("empty-primary", [status(15, b"")])
+        split("partial-primary", [status(15, partial)])
+        split("ahead-of-clock", [status(15)], clock=38)
+        wrong = b"\0" + frame(damaged(advertised, 4))
+        split("primary-target-conflict", [status(15, wrong), proof_step])
+        split("forged-proof", [status(15), (0, FINAL, b"", packet(damaged(proof, -9)))],
+              error="bad sync committee signature", fresh=True)
+        split("missing-proof", [status(15), (0, FINAL, b"", b"\3\0")])
+        split("unfinished-proof", [status(15), (0, FINAL, b"", packet(proof) + b"\0")])
+        split("conflicting-data-status", [*before, status(15, wrong, 1)])
+        split("no-data-provider", [*before, status(15, b"", 1), status(15, partial, 2)],
+              providers=2)
+        # Once selected, a provider failure cannot be retried against the
+        # primary or the still unused second data provider.
+        split("missing-block", [*selected, (1, RANGE, data_step[2], b"")], providers=2)
+        split("invalid-envelope", [*selected, data_step,
+                                   (1, ENVELOPES, payload_step[2], packet(damaged(envelope, 4)))],
+              providers=2)
+
+        split("single-peer", [], providers=0)
+        split("repeated-primary", [], providers=0, reuse_primary=True)
+        for flag in ("--stream-socket", "--state-root", "--current-slot"):
+            split("missing" + flag, [], omit=flag)
+        for name, flags in (
+            ("explicit-slot", ("--target-slot", "16")),
+            ("explicit-block", ("--target-root", BLOCK16)),
+            ("explicit-state", ("--target-state-root", POST16)),
+            ("post-block-state", ("--post-block-state", states[15])),
+            ("duplicate", ("--split-finality",)),
+            ("peer-proof", ("--peer-finality",)),
+            ("http-proof", ("--finality-source", "http://127.0.0.1:1")),
+            ("two-clocks", ("--wall-clock",)),
+        ):
+            split(name, [], extra=flags)
     print("Verified peer finality to slot 16 from genesis and Fulu, including Status failover, "
-          "proof checks and publication rollback")
+          "separate proof and data providers, proof checks and publication rollback")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
     parser.add_argument("devnet", type=Path)
+    parser.add_argument("--native", type=Path, help="also run two libp2p-native loopback hosts")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as root:
-        exercise(args.build, args.devnet, Path(root))
+        exercise(args.build, args.devnet, Path(root), args.native)

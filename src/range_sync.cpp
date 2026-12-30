@@ -32,10 +32,13 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                            RangeTarget target, const RangeExchange &exchange,
                            const RangeSyncOptions &settings) {
     using enum rpc::Protocol;
-    const bool prove = settings.peer_finality || settings.read_finality;
+    const bool native_proof = settings.peer_finality || settings.split_finality;
+    const bool prove = native_proof || settings.read_finality;
     ensure(exchange && spec.slots_per_epoch, "invalid range sync target");
+    ensure(!settings.split_finality || (!settings.peer_finality && !settings.sync_peers.empty()),
+           "split finality requires a dedicated proof peer and a block peer");
     if (prove) {
-        ensure(!(settings.peer_finality && settings.read_finality) &&
+        ensure(!(native_proof && settings.read_finality) &&
                    (settings.current_slot || settings.slot_clock) && settings.post_block_state.empty() &&
                    !target.slot && target.block == Root{} && target.state == Root{},
                "signed finality requires one proof source, a clock and no explicit target");
@@ -244,8 +247,13 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         };
     }
 
-    std::optional<wire::Status> advertised;
-    std::optional<u64> checkpoint_slot;
+    struct Claim {
+        wire::Status status;
+        std::optional<u64> checkpoint_slot;
+    };
+    // At most one proof-only peer and one block peer. Neither peer may
+    // override the other's deferred checkpoint during provider selection.
+    std::vector<Claim> claims;
     std::optional<ProvenFinality> proof;
     u64 observed = now;
     auto clock = [&] {
@@ -282,7 +290,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                            state.latest_block_header.slot,       {}};
         if (method == StatusV2)
             local.earliest_available_slot = state.slot + 1;
-        auto validate = [&](const wire::Status &remote) {
+        auto validate = [&](const wire::Status &remote, bool proof_only) {
             std::optional<u64> pending;
             const auto received = clock();
             auto observed_epoch = received / spec.slots_per_epoch;
@@ -324,7 +332,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 incompatible("finalized epoch outside range");
             // The peer's Status can establish compatibility, never the
             // target. Recheck all target-dependent claims after proof.
-            if (settings.peer_finality && !proof) {
+            if (native_proof && !proof) {
                 if (remote.head_slot <= state.slot || remote.head_root == Root{})
                     incompatible("no newer head");
                 return pending;
@@ -334,14 +342,19 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                                    remote.head_root != target.block;
             if (!same_tip && !later_tip)
                 incompatible("wrong head");
-            if (remote.earliest_available_slot && *remote.earliest_available_slot > target.slot)
+            if (!proof_only && remote.earliest_available_slot &&
+                *remote.earliest_available_slot > target.slot)
                 incompatible("history pruned");
+            if (!claims.empty() && claims.front().status.finalized_epoch == remote.finalized_epoch &&
+                claims.front().status.finalized_root != remote.finalized_root)
+                incompatible("conflicting peer finality");
             return pending;
         };
         // Commit no history floor or deferred finality claim before clean
         // EOF. Even a valid first Status may be followed by a stream error.
         for (usize i = 0;; ++i) {
             const auto &peer = i ? settings.sync_peers[i - 1] : exchange;
+            const bool proof_only = settings.split_finality && !i;
             wire::Status candidate{};
             std::optional<u64> pending;
             ++status_requests;
@@ -350,36 +363,36 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                     {method, local},
                     [&](const rpc::Chunk &chunk) {
                         candidate = std::get<wire::Status>(chunk);
-                        pending = validate(candidate);
+                        pending = validate(candidate, proof_only);
                     },
                     &peer);
             } catch (const Invalid &) {
-                if (i == settings.sync_peers.size())
+                if (proof_only || i == settings.sync_peers.size())
                     throw;
                 continue;
             }
-            advertised = candidate;
-            checkpoint_slot = pending;
             primary = &peer;
+            if (native_proof && !proof) {
+                // The proof never falls back. Retain it only after clean EOF.
+                std::optional<LightClientFinalityUpdate> reply;
+                request({LightFinality}, [&](rpc::Chunk &chunk) {
+                    ensure(!reply, "multiple range finality updates");
+                    reply.emplace(std::get<LightClientFinalityUpdate>(std::move(chunk)));
+                });
+                ensure(reply.has_value(), "missing range finality update");
+                auto schema = spec.fork_at(reply->attested_header.beacon.slot / spec.slots_per_epoch);
+                auto update = expand_light_update(spec.at(schema), std::move(*reply));
+                auto current = clock();
+                auto final = verified_finality(anchor_spec, state, anchor_root, schema, update, current);
+                select_finality({final.beacon, update.signature_slot,
+                                 update.sync_aggregate.sync_committee_bits.count()}, current);
+                pending = validate(candidate, proof_only);
+            }
+            claims.push_back({candidate, pending});
+            if (proof_only)
+                continue;
             selected_peer = i;
             break;
-        }
-        if (settings.peer_finality) {
-            // Wait for clean EOF before accepting a proof. Once Status has
-            // selected a peer, an invalid proof terminates this attempt.
-            std::optional<LightClientFinalityUpdate> reply;
-            request({LightFinality}, [&](rpc::Chunk &chunk) {
-                ensure(!reply, "multiple range finality updates");
-                reply.emplace(std::get<LightClientFinalityUpdate>(std::move(chunk)));
-            });
-            ensure(reply.has_value(), "missing range finality update");
-            auto schema = spec.fork_at(reply->attested_header.beacon.slot / spec.slots_per_epoch);
-            auto update = expand_light_update(spec.at(schema), std::move(*reply));
-            auto current = clock();
-            auto final = verified_finality(anchor_spec, state, anchor_root, schema, update, current);
-            select_finality({final.beacon, update.signature_slot,
-                             update.sync_aggregate.sync_committee_bits.count()}, current);
-            checkpoint_slot = validate(*advertised);
         }
     }
     const auto target_spec = spec.at(spec.fork_at(target.slot / spec.slots_per_epoch));
@@ -465,7 +478,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     u64 cursor = std::max(state.slot, opts.resume_after);
     // A peer may reject a range entirely below its advertised history.
     // Keep the trusted state fixed so the gap and first parent still check.
-    const auto earliest = advertised ? advertised->earliest_available_slot.value_or(0) : 0;
+    const auto earliest = claims.empty() ? 0 : claims.back().status.earliest_available_slot.value_or(0);
     const auto range_providers = settings.range_peers.size() + 1;
     if (!settings.by_head && range_providers == 1 && earliest > cursor)
         cursor = earliest - 1;
@@ -665,11 +678,12 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         for (auto &block : blocks) {
             // The last checked head at or before an epoch boundary is the
             // checkpoint root, even if the boundary slot was missed.
-            if (checkpoint_slot && *checkpoint_slot < block.slot) {
-                ensure(chain.head == advertised->finalized_root,
-                       "advertised finality disagrees with replay");
-                checkpoint_slot.reset();
-            }
+            for (auto &[status, boundary] : claims)
+                if (boundary && *boundary < block.slot) {
+                    ensure(chain.head == status.finalized_root,
+                           "advertised finality disagrees with replay");
+                    boundary.reset();
+                }
             chain.apply(block.bytes, block.slot);
         }
         if (cursor == target.slot)
@@ -679,15 +693,13 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     }
     ensure(state.slot == target.slot && chain.head == target.block && chain.root == target.state,
            "range target mismatch");
-    if (advertised) {
+    for (const auto &[status, boundary] : claims) {
         // Only the replay determines our finality and the Engine labels.
         // An advanced peer may report a newer checkpoint beyond this range.
         const auto &local = state.finalized_checkpoint;
-        const bool same =
-            advertised->finalized_epoch == local.epoch && advertised->finalized_root == local.root;
-        const bool newer =
-            advertised->head_slot > target.slot && advertised->finalized_epoch > local.epoch;
-        ensure(!checkpoint_slot && (same || newer), "advertised finality disagrees with replay");
+        const bool same = status.finalized_epoch == local.epoch && status.finalized_root == local.root;
+        const bool newer = status.head_slot > target.slot && status.finalized_epoch > local.epoch;
+        ensure(!boundary && (same || newer), "advertised finality disagrees with replay");
     }
     chain.persist();
     return {std::move(state),

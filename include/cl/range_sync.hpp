@@ -62,9 +62,12 @@ struct RangeSyncOptions {
     // the signed branch. The size bound includes the SSZ list offsets.
     std::function<Buffer(const Root &, std::span<const u64>, usize)> column_source;
     // Use a verified sync committee update instead of caller-supplied
-    // target roots. Both modes require a clock and an empty RangeTarget.
+    // target roots. Each mode requires a clock and an empty RangeTarget.
     bool peer_finality = false;
     FinalityReader read_finality;
+    // Reserve the original exchange for Status and LightFinality. Choose
+    // the data provider only among sync_peers after checking the proof.
+    bool split_finality = false;
 };
 struct RangeSyncResult {
     BeaconState state;

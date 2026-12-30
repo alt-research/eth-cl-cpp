@@ -207,8 +207,9 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
                            default 0..63 (requester with --require-columns)
   --state-root HASH        trusted starting state root
   --peer-finality          verify a sync committee proof from the selected peer
+  --split-finality         get the proof from the first peer, blocks from another
   --finality-source URL    instead verify the proof from a separate Beacon API
-                           (both require a clock and replace all --target-* flags)
+                           (all require a clock and replace all --target-* flags)
   --target-slot N          required final block slot
   --current-slot N         trusted negotiation clock at or after the selected tip
                            (remote requester or --serve-fd)
@@ -286,6 +287,8 @@ int main(int argc, char *argv[]) {
                 wall_clock = true;
             else if (flag == "--peer-finality")
                 opts.peer_finality = true;
+            else if (flag == "--split-finality")
+                opts.split_finality = true;
             else if (flag == "--finality-source")
                 proof_source = value();
             else if (flag == "--sync-peer")
@@ -361,12 +364,16 @@ int main(int argc, char *argv[]) {
         targets.validate();
         ensure(!targets.enabled() || (!listener && endpoint.empty()), "conflicting stream modes");
         const bool remote = targets.enabled() || !endpoint.empty();
-        const bool prove = opts.peer_finality || !proof_source.empty();
+        const bool prove = opts.peer_finality || opts.split_finality || !proof_source.empty();
+        if (opts.split_finality)
+            ensure(!opts.peer_finality && proof_source.empty() &&
+                       (targets.records.size() + targets.ids.size() > 1 || !sync_peers.empty()),
+                   "--split-finality requires a separate block peer and no other proof source");
         if (prove) {
             ensure(remote && !listener && !(opts.peer_finality && !proof_source.empty()) &&
                        (wall_clock || opts.current_slot) && !slot && !head && !state_root &&
                        opts.post_block_state.empty(),
-                   "--peer-finality or --finality-source requires remote requester, one clock, "
+                   "--peer-finality, --split-finality or --finality-source requires remote requester, one clock, "
                    "no explicit target and no --post-block-state");
             if (!proof_source.empty())
                 opts.read_finality = finality_reader(proof_source, {});
@@ -579,6 +586,8 @@ int main(int argc, char *argv[]) {
                   << result.envelopes << " engine " << (opts.execute ? "enabled" : "unchecked")
                   << "\nexchanges " << result.requests << " peak_buffered_bytes "
                   << result.peak_buffered_bytes << "\n";
+        if (!peers.empty() && opts.split_finality)
+            std::cout << "libp2p_finality_peer " << peers.front().peer_id() << "\n";
         if (!peers.empty())
             std::cout << "libp2p_peer " << peers.at(result.selected_peer).peer_id() << "\n";
         if (!opts.sync_peers.empty() || !peers.empty())

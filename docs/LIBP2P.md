@@ -2,7 +2,7 @@
 
 The [GossipSub v1.1 codec](../include/cl/gossipsub.hpp) handles subscriptions, anonymous publications and IHAVE, IWANT, GRAFT and PRUNE control records, including fragmented streams. It checks fork-specific topics, raw Snappy limits and SSZ types. The codec accepts up to 500 control records and 5,000 opaque 20-byte message IDs in total per RPC. It preserves optional PRUNE backoff in seconds. PRUNE peer exchange and unknown fields fail the entire RPC. Run `make test-gossipsub` for the [wire tests](../tests/gossipsub.cpp). A live router still needs to maintain the mesh, enforce backoff, validate gossip and deliver accepted objects to fork choice.
 
-The C++ requester opens one outbound TCP connection to a named Ethereum peer. It authenticates the peer against its signed Ethereum node record (ENR), exchanges Status, then opens a fresh stream for each request. This supports a bounded [range sync](RANGE-CLI.md), [light client sync](LIGHT-REQ.md) or [historical backfill](BACKFILL.md). The requester uses OpenSSL 3. Only the interoperability tests need Go.
+The C++ requester opens one outbound TCP connection per selected Ethereum peer. It authenticates the peer against its signed Ethereum node record (ENR), exchanges Status, then opens a fresh stream for each request. This supports a bounded [range sync](RANGE-CLI.md), [light client sync](LIGHT-REQ.md) or [historical backfill](BACKFILL.md). The requester uses OpenSSL 3. Only the interoperability tests need Go.
 
 ## Pull a trusted range
 
@@ -22,15 +22,15 @@ Choose a new output path. The peer cannot supply the trust anchors. The requeste
 * To use the [signed directory](PEER-DIRECTORY.md), replace `--peer-enr "$ENR"` with `--peer-cache "$DIR" --peer-id "$ID"`. Use the directory written by `beacon-peers --cache "$DIR"`. The requester takes a read-only snapshot and rechecks the signatures, quarantine, consensus role and fork. It contacts only the requested identities.
 * Repeat either `--peer-id` or `--peer-enr` to select up to eight distinct candidates in the order given. Use one source type per run. An invalid record or endpoint fails input validation. A failed connection or Status exchange can advance to the next candidate. After selection the entire range stays on one connection. A later transport error ends the run.
 * The clock defaults to the target slot. Supply `--current-slot N` to set a fixed ceiling for the peer's head. For a moving head, replace that option with `--wall-clock`. This option works with a native peer or `--stream-socket` in requester mode. It requires an accurate local system clock.
-* To derive the target from a signed sync committee update, use [`--peer-finality` or `--finality-source URL`](RANGE-CLI.md#select-a-target-using-signed-finality) with an independent clock in place of the three target arguments.
+* To derive the target from a signed sync committee update, use [`--peer-finality`, `--split-finality` or `--finality-source URL`](RANGE-CLI.md#select-a-target-using-signed-finality) with an independent clock in place of the three target arguments. In split mode reserve the first identity for the proof and select the block connection from the remaining identities. Both peers must pass Status.
 * Add `--by-head` for descending ancestry requests. The peer must support that method. The default uses forward ranges.
-* The command prints the selected `libp2p_peer`, total `status_requests` and zero-based `selected_peer`. Error messages identify the connection stage, protocol and number of accepted response chunks. A reset fails the stream even after a complete chunk.
+* The command prints the selected `libp2p_peer`, total `status_requests` and zero-based `selected_peer`. Split mode also reports `libp2p_finality_peer`. Error messages identify the connection stage, protocol and number of accepted response chunks. A reset fails the stream even after a complete chunk.
 
 ### Choosing a negotiation clock
 
 With `--wall-clock`, `range-sync` computes the slot from the checkpoint's genesis time, the configured slot duration in milliseconds and the local Unix time. It checks the clock again on receipt of Status. A peer can advance while the connection opens. The requester rejects a clock earlier than the target, a clock that goes backwards during negotiation, a change in fork or fork digest, or a peer head beyond the observed slot.
 
-The clock determines the negotiation fork and request limits. Each historical response still needs its own fork context. The peer must advertise compatible finality and either the requested tip or a later head. In Status v2 the earliest available slot must also be at or before the target. A later head never replaces either trusted target root.
+The clock determines the negotiation fork and request limits. Each historical response still needs its own fork context. The peer must advertise compatible finality and either the requested tip or a later head. In Status v2 the block provider's earliest available slot must also be at or before the target. A proof-only peer may have pruned the blocks. A later head never replaces either trusted target root.
 
 ## Connection behavior
 
