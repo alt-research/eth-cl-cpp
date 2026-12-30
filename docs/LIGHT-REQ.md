@@ -12,11 +12,27 @@ build/light --stream-socket "$SOCKET" --timeout-ms 10000 config.yaml \
   "$GENESIS_VALIDATORS_ROOT" "$TRUSTED_BLOCK_ROOT" "$CURRENT_SLOT"
 ```
 
-Use an independently trusted beacon **block** root and a current slot from a trusted clock. The client requests that bootstrap, then up to 128 consecutive periods per request through the current period. A short prefix resumes at the first missing period. A gap or empty page fails. The client then requests finality and optimistic updates. Supply [explicit actions](LIGHT-JSON.md#sync-from-a-beacon-api) after the current slot to select a different sequence. An explicit range requires the exact count. Use `bootstrap` alone to stop after checking the anchor.
+Use an independently trusted beacon **block** root and a current slot from a trusted clock. The client requests that bootstrap, then up to 128 consecutive periods per request through the current period. A short prefix resumes at the first missing period. Sync fails if no provider supplies that period. The client then requests finality and optimistic updates. Supply [explicit actions](LIGHT-JSON.md#sync-from-a-beacon-api) after the current slot to select a different sequence. An explicit range requires the exact count. Use `bootstrap` alone to stop after checking the anchor.
 
-Each request opens a fresh connection, negotiates one multistream-select protocol, writes the request and closes the write half. Finality and optimistic requests have empty bodies. The deadline covers connection, negotiation and all response chunks for one request. The default is 30,000 ms and the allowed range is 1–300,000 ms. A peer error, invalid context, truncated frame, failed proof or bad signature terminates the run without printing either head.
+Each request opens a fresh connection, negotiates one multistream-select protocol, writes the request and closes the write half. Finality and optimistic requests have empty bodies. The deadline covers connection, negotiation and all response chunks for one request. The default is 30,000 ms and the allowed range is 1–300,000 ms. With one socket, a peer error, invalid context, truncated frame, failed proof or bad signature terminates the run without printing either head.
 
 The client uses the fork and blob parameters at the attested slot to verify the response context. It checks the trusted root, sync committees, finality branches and signatures in the same store as the HTTP reader. Izar has no sync committees and fails before opening a socket. The command does not discover peers, establish a libp2p session itself, download a beacon state or select a new trust anchor.
+
+### Additional light client peers
+
+Supply up to seven additional sockets with repeated `--light-peer PATH` flags. Each path must differ from the primary and from the other paths after absolute path normalization. All providers use the same configuration, trusted block root and current slot.
+
+```sh
+build/light --stream-socket "$SOCKET" --light-peer "$HISTORY" --light-peer "$BACKUP" \
+  --timeout-ms 5000 --max-bytes 33554432 config.yaml \
+  "$GENESIS_VALIDATORS_ROOT" "$TRUSTED_BLOCK_ROOT" "$CURRENT_SLOT"
+```
+
+The bootstrap, each new period window, finality and optimistic requests start on the primary. On failed negotiation, timeout, empty response, interrupted frame or peer error, the next provider receives the same request. A clean short range commits its verified prefix. The next provider receives just the remaining periods up to the original window end. Providers rotate in command-line order, wrapping to the primary. Each gets one attempt per missing period or single-object request. With eight sockets at the default timeout, one missing period can take up to four minutes of socket I/O. An unfilled range fails even when some periods were verified.
+
+Framing errors detected before a complete chunk reaches the decoder, including invalid Snappy chunk lengths, follow the interrupted-stream retry rules. Complete objects must pass the method, fork context, period, root, proof and signature checks. A validation failure ends the run immediately, including when an interruption follows a complete invalid object. An interrupted response cannot advance the store. The client prints both heads only after the entire plan succeeds.
+
+With fallback enabled, the run has a shared limit of 64 MiB of uncompressed SSZ. Every complete success chunk counts, including verified prefixes of discarded replies. The limit excludes framing and partial chunks, which remain subject to the per-frame limit and exchange deadline. Use `--max-bytes N` to lower the limit or to set one for a single socket. The accepted range is 1–67,108,864 bytes. With no additional sockets or byte limit the original per-message bounds apply.
 
 ## Open once and reuse
 
@@ -57,11 +73,14 @@ The supplied branch defines the historical view. Replay does not establish live 
 ## Offline tests
 
 ```sh
-make -j4 build/light-req-test test-light-stream
+make -j4 build/beacon build/range-sync build/light-req-test test-light-stream
 build/light-req-test ../eth-cl-refs/vectors/tests/minimal ../eth-cl-refs/devnet
+python3 -B tests/range_light.py build ../eth-cl-refs/devnet ../eth-cl-refs/vectors/tests/minimal
 ```
 
 The [Ethrex Sepolia stream test](../tests/ethrex_stream.py) checks the exact negotiation and request bytes on a separate Python peer. It verifies six successful sequences and 35 rejections including a stalled response, a short explicit range, wrong fork contexts and altered signatures. The [archive integration test](RANGE-CLI.md#historical-light-client-and-descending-block-requests) also compares both heads with replay and runs the four methods through an optional loopback libp2p bridge.
+
+The [socket tests](../tests/range_light.py) replay two signed periods from the minimal Fulu `light_client/sync` fixture across multiple providers. They compare the resulting finalized and optimistic heads at slots 72 and 88 with the official checks. A separate sparse `light_client/data_collection` replay rejects a switch to a committee the client could not authenticate. The tests check exact requests after short, interrupted and unavailable responses, budget exhaustion, altered signatures and a Fulu header signed at the Gloas boundary.
 
 The native responder test follows the final selected branch from each upstream `light_client/data_collection` fixture from Altair through Fulu. It decodes framed responses and checks 54 bootstraps, 12 period updates and 12 latest updates byte for byte against the original SSZ. A second replay through Gloas checks the Fulu context for slot 15 signed at slot 16. Negative tests include disabled signature checks, incorrect anchors and heads, corrupt archive files, invalid committee proofs and signatures, no participation, malformed frames and interrupted output.
 

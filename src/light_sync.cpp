@@ -8,6 +8,7 @@
 #include "cl/publish.hpp"
 #include "http.hpp"
 #include <charconv>
+#include <set>
 
 namespace cl {
 namespace {
@@ -17,6 +18,40 @@ using std::string_view;
 struct Query {
     enum Kind { Bootstrap, Range, Finality, Optimistic } kind;
     u64 start = 0, count = 0;
+};
+// The same trust anchor, clock and store rules apply to HTTP and all
+// socket providers. A copy holds tentative state for an interrupted reply.
+struct LightSession {
+    const Spec &network;
+    const Root &genesis, &trusted;
+    u64 now;
+    bool explicit_plan;
+    std::optional<LightStore> store;
+
+    u64 period(u64 slot) const {
+        return slot / network.slots_per_epoch / network.epochs_per_sync_committee_period;
+    }
+    Fork schema(const LightClientHeader &header) const {
+        return network.fork_at(header.beacon.slot / network.slots_per_epoch);
+    }
+    void bootstrap(Fork fork, const LightClientBootstrap &seed) {
+        ensure(seed.header.beacon.slot <= now, "bootstrap is in the future");
+        ensure(fork == schema(seed.header), "wrong bootstrap version");
+        store.emplace(network.at(fork), genesis, trusted, seed);
+    }
+    void check_count(Query query, usize count, bool can_resume = false) const {
+        if (query.kind == Query::Range)
+            ensure(count && count <= query.count &&
+                       (can_resume || !explicit_plan || count == query.count),
+                   "wrong light client update count");
+    }
+    void apply(Query query, usize index, Fork fork, const LightClientUpdate &update) {
+        ensure(fork == schema(update.attested_header), "wrong update version");
+        if (query.kind == Query::Range)
+            ensure(period(update.attested_header.beacon.slot) == query.start + index,
+                   "wrong light client update period");
+        store->apply(fork, update, now);
+    }
 };
 u64 decimal(string_view text) {
     u64 value = 0;
@@ -150,6 +185,18 @@ class HttpSource {
             response.check(entry.first);
         return results;
     }
+    usize fetch(LightSession &session, Query query) {
+        if (query.kind == Query::Bootstrap) {
+            auto [fork, seed] = bootstrap(session.trusted);
+            session.bootstrap(fork, seed);
+            return 1;
+        }
+        auto page = updates(query);
+        session.check_count(query, page.size());
+        for (usize i = 0; i < page.size(); ++i)
+            session.apply(query, i, page[i].first, page[i].second);
+        return page.size();
+    }
     void checkpoint(const BeaconBlockHeader &header, const fs::path &output) {
         // A moving finalized alias might refer to a newer checkpoint or a
         // missed slot. Ask for the precise post-block state committed here.
@@ -172,61 +219,131 @@ class HttpSource {
 };
 
 class StreamSource {
-    const Spec &network;
-    const Root &genesis;
-    const fs::path &path;
+    std::vector<fs::path> providers;
     u64 timeout_ms;
+    std::optional<usize> remaining;
 
-    template <class Take> void exchange(rpc::Request request, Take take) {
-        auto data = request.write(network);
-        rpc::Response response(network, genesis, request);
-        stream_exchange(path, timeout_ms, network, request.method, data, [&](View packet) {
-            auto chunk = response.read(packet);
-            ensure(packet.empty(), "trailing light client response data");
-            if (auto *error = std::get_if<rpc::Error>(&chunk))
-                throw Invalid("light peer returned error " + std::to_string(error->code));
-            take(chunk);
-        });
-        response.finish();
+    static rpc::Request request(Query query, const Root &trusted) {
+        using enum rpc::Protocol;
+        switch (query.kind) {
+        case Query::Bootstrap:
+            return {LightBootstrap, trusted};
+        case Query::Range:
+            return {LightUpdates, rpc::Range{query.start, query.count}};
+        case Query::Finality:
+            return {LightFinality};
+        case Query::Optimistic:
+            return {LightOptimistic};
+        }
+        throw Invalid("invalid light request");
     }
-    Fork schema(const LightClientHeader &header) const {
-        return network.fork_at(header.beacon.slot / network.slots_per_epoch);
+    static void verify(LightSession &session, Query query, std::vector<rpc::Chunk> &page) {
+        if (query.kind == Query::Bootstrap) {
+            auto &seed = std::get<LightClientBootstrap>(page.front());
+            session.bootstrap(session.schema(seed.header), seed);
+        } else if (query.kind == Query::Range) {
+            for (usize i = 0; i < page.size(); ++i) {
+                auto &update = std::get<LightClientUpdate>(page[i]);
+                session.apply(query, i, session.schema(update.attested_header), update);
+            }
+        } else {
+            auto add = [&](auto &update) {
+                auto fork = session.schema(update.attested_header);
+                session.apply(query, 0, fork,
+                              expand_light_update(session.network.at(fork), std::move(update)));
+            };
+            if (query.kind == Query::Finality)
+                add(std::get<LightClientFinalityUpdate>(page.front()));
+            else
+                add(std::get<LightClientOptimisticUpdate>(page.front()));
+        }
+    }
+
+    // Return zero only when another provider may answer this exact request.
+    usize attempt(LightSession &session, Query query, const rpc::Request &q, View bytes,
+                  const fs::path &path) {
+        ensure(!remaining || *remaining, "light byte limit exceeded");
+        rpc::Response response(session.network, session.genesis, q);
+        std::vector<rpc::Chunk> page;
+        const bool fallback = providers.size() > 1;
+        bool decoding = false, interrupted = false;
+        try {
+            stream_exchange(path, timeout_ms, session.network, q.method, bytes, [&](View packet) {
+                // A fully received but invalid object is fatal. Only the
+                // transport and explicit peer errors can trigger failover.
+                decoding = true;
+                auto chunk = response.read(packet, {.remaining = remaining ? &*remaining : nullptr});
+                ensure(packet.empty(), "trailing light client response data");
+                decoding = false;
+                if (auto *error = std::get_if<rpc::Error>(&chunk))
+                    throw Invalid("light peer returned error " + std::to_string(error->code));
+                page.push_back(std::move(chunk));
+            });
+            response.finish();
+        } catch (const Invalid &) {
+            if (decoding || !fallback)
+                throw;
+            interrupted = true;
+        }
+        if (fallback && page.empty())
+            return 0;
+        session.check_count(query, page.size(), fallback);
+        if (interrupted) {
+            // A reset after a bad signature must not make it retryable.
+            // Verify the prefix without committing or refunding any bytes.
+            auto provisional = session;
+            verify(provisional, query, page);
+            return 0;
+        }
+        verify(session, query, page);
+        return page.size();
     }
 
   public:
-    StreamSource(const Spec &s, const Root &root, const fs::path &socket, u64 timeout)
-        : network(s), genesis(root), path(socket), timeout_ms(timeout) {
+    StreamSource(const Spec &s, const fs::path &path, u64 timeout, const LightStreamOptions &opts)
+        : providers{path}, timeout_ms(timeout), remaining(opts.max_bytes) {
         ensure(valid_socket_path(path), "invalid stream socket path");
         ensure(timeout_ms && timeout_ms <= 300000, "invalid stream timeout");
         ensure(s.max_payload_size && s.max_payload_size <= (64u << 20), "invalid payload size");
-    }
-    std::pair<Fork, LightClientBootstrap> bootstrap(const Root &trusted) {
-        LightClientBootstrap seed;
-        exchange({rpc::Protocol::LightBootstrap, trusted},
-                 [&](rpc::Chunk &chunk) { seed = std::move(std::get<LightClientBootstrap>(chunk)); });
-        return {schema(seed.header), std::move(seed)};
-    }
-    std::vector<std::pair<Fork, LightClientUpdate>> updates(Query query) {
-        using enum rpc::Protocol;
-        std::vector<std::pair<Fork, LightClientUpdate>> results;
-        if (query.kind == Query::Range) {
-            exchange({LightUpdates, rpc::Range{query.start, query.count}}, [&](rpc::Chunk &chunk) {
-                auto &update = std::get<LightClientUpdate>(chunk);
-                results.emplace_back(schema(update.attested_header), std::move(update));
-            });
-        } else {
-            auto add = [&](auto &update) {
-                auto fork = schema(update.attested_header);
-                results.emplace_back(fork, expand_light_update(network.at(fork), std::move(update)));
-            };
-            if (query.kind == Query::Finality)
-                exchange({LightFinality},
-                         [&](rpc::Chunk &c) { add(std::get<LightClientFinalityUpdate>(c)); });
-            else
-                exchange({LightOptimistic},
-                         [&](rpc::Chunk &c) { add(std::get<LightClientOptimisticUpdate>(c)); });
+        ensure(!remaining || (*remaining && *remaining <= LightStreamOptions::byte_limit),
+               "invalid light byte limit");
+        ensure(opts.peers.size() <= LightStreamOptions::max_extra_peers, "too many light peers");
+        if (opts.peers.empty())
+            return;
+        if (!remaining)
+            remaining = LightStreamOptions::byte_limit;
+        std::set<fs::path> paths{fs::absolute(path).lexically_normal()};
+        for (const auto &peer : opts.peers) {
+            ensure(valid_socket_path(peer) && !peer.native().starts_with("--"),
+                   "invalid light peer path");
+            ensure(paths.insert(fs::absolute(peer).lexically_normal()).second,
+                   "duplicate light peer path");
+            providers.push_back(peer);
         }
-        return results;
+    }
+    usize fetch(LightSession &session, Query query) {
+        usize first = 0, total = 0;
+        for (;;) {
+            auto q = request(query, session.trusted);
+            auto bytes = q.write(session.network);
+            // One attempt per provider for the first missing period.
+            // A new action or automatic page starts on the primary again.
+            usize received = 0;
+            for (usize i = 0; i < providers.size(); ++i) {
+                auto peer = (first + i) % providers.size();
+                received = attempt(session, query, q, bytes, providers[peer]);
+                if (received) {
+                    first = (peer + 1) % providers.size();
+                    break;
+                }
+            }
+            ensure(received, "required light client response unavailable");
+            total += received;
+            if (providers.size() == 1 || query.kind != Query::Range || received == query.count)
+                return total;
+            query.start += received;
+            query.count -= received;
+        }
     }
 };
 
@@ -243,34 +360,15 @@ LightHeads verify_light(Source &source, const Spec &s, const Root &genesis, cons
     }
     ensure(s.checks_signatures && s.slots_per_epoch && s.epochs_per_sync_committee_period,
            "invalid light client configuration");
-    auto [schema, seed] = source.bootstrap(trusted);
-    const auto anchor = seed.header.beacon.slot;
-    auto fork_at = [&](u64 at) { return s.fork_at(at / s.slots_per_epoch); };
-    auto period = [&](u64 at) { return at / s.slots_per_epoch / s.epochs_per_sync_committee_period; };
-    ensure(anchor <= now, "bootstrap is in the future");
-    ensure(schema == fork_at(anchor), "wrong bootstrap version");
-    LightStore store(s.at(schema), genesis, trusted, seed);
-    auto apply = [&](Query query) -> u64 {
-        auto updates = source.updates(query);
-        if (query.kind == Query::Range)
-            ensure(!updates.empty() && updates.size() <= query.count &&
-                       (actions.empty() || updates.size() == query.count),
-                   "wrong light client update count");
-        for (usize i = 0; i < updates.size(); ++i) {
-            const auto &[fork, update] = updates[i];
-            const auto slot = update.attested_header.beacon.slot;
-            ensure(fork == fork_at(slot), "wrong update version");
-            if (query.kind == Query::Range)
-                ensure(period(slot) == query.start + i, "wrong light client update period");
-            store.apply(fork, update, now);
-        }
-        return updates.size();
-    };
+    LightSession session{s, genesis, trusted, now, !actions.empty(), {}};
+    source.fetch(session, {Query::Bootstrap});
+    const auto anchor = session.store->finalized().beacon.slot;
+    auto apply = [&](Query query) { return source.fetch(session, query); };
     if (plan.empty()) {
         // A peer can return a shorter consecutive prefix. Resume at the first
         // missing period and never skip an absent committee or force finality.
-        const auto last = period(now);
-        u64 start = period(anchor);
+        const auto last = session.period(now);
+        u64 start = session.period(anchor);
         for (;;) {
             const auto remaining = last - start;
             const auto fetched = apply({Query::Range, start, 1 + std::min<u64>(127, remaining)});
@@ -284,7 +382,7 @@ LightHeads verify_light(Source &source, const Spec &s, const Root &genesis, cons
         for (auto query : plan)
             if (query.kind != Query::Bootstrap)
                 apply(query);
-    return {store.finalized(), store.optimistic()};
+    return {session.store->finalized(), session.store->optimistic()};
 }
 } // namespace
 
@@ -299,13 +397,13 @@ LightHeads sync_light(const Spec &s, const Root &genesis, const Root &trusted, u
 
 LightHeads sync_light_stream(const Spec &s, const Root &genesis, const Root &trusted, u64 now,
                              const fs::path &path, u64 timeout_ms,
-                             std::span<const std::string_view> actions) {
+                             std::span<const std::string_view> actions, const LightStreamOptions &opts) {
     ensure(s.slots_per_epoch, "invalid slots per epoch");
     const auto fork = s.fork_at(now / s.slots_per_epoch);
     ensure(fork < Fork::Izar, "Izar has no sync committee updates");
     ensure(fork >= Fork::Altair, "sync committees require Altair");
     const auto network = s.at(fork);
-    StreamSource source(network, genesis, path, timeout_ms);
+    StreamSource source(network, path, timeout_ms, opts);
     return verify_light(source, network, genesis, trusted, now, actions);
 }
 } // namespace cl

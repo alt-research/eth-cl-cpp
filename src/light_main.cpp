@@ -75,8 +75,9 @@ int main(int argc, char *argv[]) {
                "BOOTSTRAP.json [UPDATE.json ...]\n"
                "light (--source URL | --ssz-source URL) [--out NEW_FILE] CONFIG GENESIS_VALIDATORS_ROOT "
                "TRUSTED_BLOCK_ROOT CURRENT_SLOT [ACTION ...]\n"
-               "light --stream-socket PATH [--timeout-ms N] CONFIG GENESIS_VALIDATORS_ROOT "
-               "TRUSTED_BLOCK_ROOT CURRENT_SLOT [ACTION ...]\n"
+               "light --stream-socket PATH [--light-peer PATH]... [--timeout-ms N] [--max-bytes N]\n"
+               "      CONFIG GENESIS_VALIDATORS_ROOT TRUSTED_BLOCK_ROOT CURRENT_SLOT [ACTION ...]\n"
+               "  Add up to seven fallback sockets. Retries share a 64 MiB SSZ limit.\n"
                "  --out creates an uncompressed SSZ state at the verified finalized header.\n"
                "  Default: sync committee periods, finality and optimistic updates.\n"
                "  ACTION: updates:START_PERIOD:COUNT, finality, optimistic or bootstrap alone.\n";
@@ -89,12 +90,33 @@ int main(int argc, char *argv[]) {
         args = args.subspan(remote ? 2 : json ? 1 : 0);
         fs::path output;
         u64 timeout_ms = 30000;
-        if (stream && args.front() == "--timeout-ms") {
-            ensure(args.size() >= 6, "expected --timeout-ms N and network arguments");
-            const auto token = args[1];
-            auto end = token.data() + token.size();
-            auto result = std::from_chars(token.data(), end, timeout_ms);
-            ensure(result.ec == std::errc{} && result.ptr == end, "invalid stream timeout");
+        LightStreamOptions sockets;
+        bool has_timeout = false;
+        while (stream && args.front().starts_with("--")) {
+            ensure(args.size() >= 6, "expected light client option value and network arguments");
+            auto option = args[0], token = args[1];
+            if (option == "--light-peer") {
+                ensure(sockets.peers.size() < LightStreamOptions::max_extra_peers,
+                       "too many light peers");
+                sockets.peers.emplace_back(token);
+            } else if (option == "--timeout-ms" || option == "--max-bytes") {
+                auto end = token.data() + token.size();
+                u64 value = 0;
+                auto result = std::from_chars(token.data(), end, value);
+                bool valid = result.ec == std::errc{} && result.ptr == end;
+                if (option == "--timeout-ms") {
+                    ensure(!has_timeout, "duplicate stream timeout");
+                    ensure(valid, "invalid stream timeout");
+                    has_timeout = true;
+                    timeout_ms = value;
+                } else {
+                    ensure(!sockets.max_bytes, "duplicate light byte limit");
+                    ensure(valid && value && value <= LightStreamOptions::byte_limit,
+                           "invalid light byte limit");
+                    sockets.max_bytes = value;
+                }
+            } else
+                throw Invalid("unexpected light client option");
             args = args.subspan(2);
         }
         if (remote && !stream && args.front() == "--out") {
@@ -113,7 +135,8 @@ int main(int argc, char *argv[]) {
         ensure(result.ec == std::errc{} && result.ptr == slot.data() + slot.size(),
                "invalid current slot");
         LightHeads heads =
-            stream   ? sync_light_stream(s, genesis, trusted, now, url, timeout_ms, args.subspan(4))
+            stream
+                ? sync_light_stream(s, genesis, trusted, now, url, timeout_ms, args.subspan(4), sockets)
             : remote ? sync_light(s, genesis, trusted, now, url, binary, args.subspan(4), output)
                      : local(s, genesis, trusted, now, json, args.subspan(4));
         auto fork_at = [&](u64 at) { return s.fork_at(at / s.slots_per_epoch); };

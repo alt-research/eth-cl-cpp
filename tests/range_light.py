@@ -173,6 +173,7 @@ def scripted_peers(peer, protocol, extras, steps):
 
     Peer zero forwards ordinary traffic to the archive. A None reply also
     forwards the selected request. Empty bytes represent an honest empty reply.
+    With protocol=None, match every (peer number, protocol, request, reply).
     """
     seen, failures = [], []
 
@@ -191,13 +192,15 @@ def scripted_peers(peer, protocol, extras, steps):
                 raw = self.rfile.read(65537)
                 require(len(raw) <= 65536, "oversized request")
                 number = self.server.number
-                require(not number or proto == protocol, "unexpected request to fallback peer")
-                if proto == protocol:
+                require(not number or protocol is None or proto == protocol,
+                        "unexpected request to fallback peer")
+                if protocol is None or proto == protocol:
                     index = len(seen)
-                    seen.append((number, raw))
-                    require(index < len(steps) and steps[index][:2] == (number, raw),
+                    key = (number, proto, raw) if protocol is None else (number, raw)
+                    seen.append(key)
+                    require(index < len(steps) and steps[index][:-1] == key,
                             f"unexpected provider or frame at request {index + 1}")
-                    reply = steps[index][2]
+                    reply = steps[index][-1]
                     if reply is not None:
                         self.request.sendall(reply)
                         return
@@ -246,11 +249,11 @@ def archive(build, directory, state, trusted, head, blocks, target, *extra):
     return [build / "range-sync", *common], source
 
 
-def light(build, path, config, genesis, trusted, now, *actions, error=None, timeout=None):
+def light(build, path, config, genesis, trusted, now, *actions, error=None, timeout=None, options=()):
     cmd = [build / "light", "--stream-socket", path]
     if timeout:
         cmd.extend(["--timeout-ms", str(timeout)])
-    cmd.extend([config, genesis, trusted, str(now), *actions])
+    cmd.extend([*options, config, genesis, trusted, str(now), *actions])
     result = subprocess.run(cmd, text=True, capture_output=True, timeout=25)
     require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, result.stderr)
     if error is not None:
@@ -699,7 +702,15 @@ def devnet(build, data, tmp, libp2p):
             offset = int.from_bytes(update[:4], "little")
             require(update[offset-8:offset+8] == u64(16) + u64(15), "wrong Fulu attestation at fork")
         client.remember(15, update)
-        client.run(path, 0, 16, "finality", "optimistic", expected=(0, 15), timeout=5000)
+        actions = "finality", "optimistic"
+        direct = client.run(path, 0, 16, *actions, expected=(0, 15), timeout=5000)
+        # The committee signs in Gloas, but both responses require a Fulu
+        # context because the attested header was created in the previous fork.
+        network = client.config, client.genesis, client.roots[0][0], 16
+        light_script(build, network,
+                     [(0, BOOT, frame(anchor), None), (0, FINAL, b"", b""), (1, FINAL, b"", None),
+                      (0, OPT, b"", b"\3\0"), (1, OPT, b"", None)],
+                     direct, peer=path, actions=actions, extras=1)
         client.run(path, 0, 15, "optimistic", error="invalid update slots")
     print("Range peer passed Ping, Metadata v2/v3, Goodbye, fallback, descending blocks and Fulu to Gloas sync")
 
@@ -724,6 +735,218 @@ def prysm_test(executable, peer, client, expected, direct):
                                client.genesis, trusted, "89"], steps)
         require(result.returncode == 0 and not result.stderr and result.stdout.splitlines() == direct, result)
     print("Prysm verified five C++ SSZ replies and C++ verified both heads on Prysm frames")
+
+
+def light_script(build, network, steps, expected=None, *, peer=None, actions=(), error=None,
+                 extras=2, cap=None):
+    """Check every socket, protocol and complete request, including failed attempts."""
+    with scripted_peers(peer, None, extras, steps) as (primary, paths):
+        options = [v for p in paths for v in ("--light-peer", p)]
+        if cap is not None:
+            options.extend(["--max-bytes", str(cap)])
+        result = light(build, primary, *network, *actions, options=options, error=error)
+        require(result == expected, f"unexpected light client heads {result}")
+
+
+def damaged(raw, offset):
+    data = bytearray(raw)
+    data[offset] ^= 1
+    return bytes(data)
+
+
+def light_peers(client, peer, direct, boot, updates, final, optimistic, early, late):
+    """Use the same verified Fulu archive for the primary and each extra socket."""
+    build, root = client.build, client.roots[72][0]
+    network = client.config, client.genesis, root, 89
+    bootstrap = frame(bytes.fromhex(root[2:]))
+    page = frame(u64(1) * 2)
+    seed, periods = (0, BOOT, bootstrap, None), (0, PERIODS, page, None)
+    last, newest = (0, FINAL, b"", None), (0, OPT, b"", None)
+    complete = [seed, periods, last, newest]
+    cap = sum(map(len, (boot, updates[1], final, optimistic)))
+    unavailable = "required light client response unavailable"
+
+    def packet(data, digest=late):
+        return b"\0" + bytes.fromhex(digest) + frame(data)
+
+    def run(steps, **kw):
+        light_script(build, network, steps, None if "error" in kw else direct, peer=peer, **kw)
+
+    run(complete, cap=cap)
+    run(complete, extras=0, cap=cap)
+    run(complete, extras=0, cap=cap-1, error="invalid payload length")
+    run([(i, BOOT, bootstrap, b"") for i in range(7)] + [(7, BOOT, bootstrap, None)] + complete[1:],
+        extras=7, cap=cap)
+    run(complete, cap=cap-1, error="invalid payload length")
+    run([seed], cap=len(boot), error="light byte limit exceeded")
+    # All four methods restart on the primary. An interrupted final frame
+    # charges a complete preceding update, even though it must be fetched again.
+    run([(0, BOOT, bootstrap, b""), (1, BOOT, bootstrap, b"\3\0"), (2, BOOT, bootstrap, None),
+         (0, PERIODS, page, packet(updates[1])[:-1]), (1, PERIODS, page, b"\2\0"),
+         (2, PERIODS, page, None), (0, FINAL, b"", b"\0"), (1, FINAL, b"", None),
+         (0, OPT, b"", packet(optimistic) + b"\0"), (1, OPT, b"", None)],
+        cap=cap + len(optimistic))
+    for idx, (_, method_id, request, _) in enumerate(complete):
+        run(complete[:idx] + [(n, method_id, request, reply)
+                              for n, reply in enumerate((b"", b"\3\0", b"\0"))], error=unavailable)
+
+    # A complete response failing any of these checks is terminal, even
+    # on the first fallback with one untried healthy provider still present.
+    def fatal(index, payload, reason):
+        _, method_id, request, _ = complete[index]
+        run(complete[:index] + [(0, method_id, request, b""), (1, method_id, request, payload)],
+            error=reason)
+
+    def offset(raw):
+        return int.from_bytes(raw[:4], "little")
+
+    different = query(peer, BOOT, bytes.fromhex(client.roots[0][0][2:]))
+    require(different.startswith(b"\0"), "no earlier trusted bootstrap")
+    fatal(0, different, "wrong bootstrap root")
+    fatal(0, packet(damaged(boot, offset(boot)-1)), "invalid bootstrap committee proof")
+    fatal(1, packet(updates[1], early), "wrong response epoch")
+    fatal(1, packet(updates[0], early), "unexpected sync committee period")
+    fatal(1, packet(updates[1]) * 2, "too many responses")
+    fatal(2, packet(damaged(final, offset(final)-109)), "invalid finality branch")
+    fatal(3, packet(final), "invalid payload length")
+    fatal(3, damaged(packet(optimistic), -1), "bad Snappy chunk")
+    # The trusted clock must hold even if the alternate serves an otherwise
+    # well-formed bootstrap or signed update from the next slot.
+    for now, steps, error in (
+            (71, [(0, BOOT, bootstrap, b""), (1, BOOT, bootstrap, None)], "bootstrap is in the future"),
+            (88, [seed, (0, PERIODS, page, b""), (1, PERIODS, page, None)], "invalid update slots")):
+        light_script(build, (*network[:3], now), steps, peer=peer, error=error)
+    for index, raw in enumerate((updates[1], final, optimistic), 1):
+        # The signature ends immediately before the uint64 signature slot.
+        forged = packet(damaged(raw, offset(raw)-9))
+        fatal(index, forged, "bad sync committee signature")
+        fatal(index, forged + b"\0", "bad sync committee signature")
+
+    # The official collection lacks sufficient period-zero participation
+    # to learn the next committee. Another provider cannot supply that trust.
+    genesis = client.config, client.genesis, client.roots[0][0], 89
+    light_script(build, genesis,
+                 [(0, BOOT, frame(bytes.fromhex(genesis[2][2:])), None),
+                  (0, PERIODS, frame(u64(0) + u64(2)), packet(updates[0], early)),
+                  (1, PERIODS, page, None)], error="unknown signing committee", peer=peer)
+
+    # Reject malformed plans before connecting to any socket.
+    with scripted_peers(peer, None, 1, []) as (primary, paths):
+        extra = paths[0]
+        cases = [(["--light-peer", primary], "duplicate light peer path"),
+                 (["--light-peer", extra, "--light-peer", extra.parent / "x/../peer-1"],
+                  "duplicate light peer path"),
+                 ([arg for i in range(8) for arg in ("--light-peer", str(i))], "too many light peers"),
+                 (["--timeout-ms", "2", "--timeout-ms", "3"], "duplicate stream timeout"),
+                 (["--max-bytes", "1", "--max-bytes", "2"], "duplicate light byte limit")]
+        for bad in ("", ".", "x"*128, "--timeout-ms"):
+            cases.append((["--light-peer", bad], "invalid light peer path"))
+        for bad in ("0", "-1", "1x", str((64 << 20)+1)):
+            cases.append((["--max-bytes", bad], "invalid light byte limit"))
+        for options, error in cases:
+            light(build, primary, *network, options=options, error=error)
+        for action in ("updates:0:0", "updates:0:129", f"updates:{2**64 - 1}:2"):
+            light(build, primary, *network, action, options=["--light-peer", extra],
+                  error="invalid light client range")
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
+        before = client.run(peer, 72, 89, "bootstrap", expected=(72, 72))
+        for name, step in (("na", Exchange(BOOT, bootstrap, b"", selection=token("na"))),
+                           ("stall", Exchange(BOOT, bootstrap, b"", stall=True))):
+            path = Path(tmp) / name
+            cmd = [build / "light", "--stream-socket", path, "--timeout-ms", "1000",
+                   "--light-peer", peer, *network[:3], "89", "bootstrap"]
+            result = invoke(path, cmd, [step])
+            require(result.returncode == 0 and not result.stderr and result.stdout.splitlines() == before,
+                    result)
+        require(light(build, Path(tmp) / "absent", *network, options=["--light-peer", peer]) == direct,
+                "unreachable primary changed light client heads")
+    print("Fulu archive checked four-method failover, deadline, anchor, signature and byte limits")
+
+
+def committee_handoff(build, minimal):
+    """Replay two consecutive periods from the official high-participation Fulu sync test."""
+    from branch_slashing_gossip import pinned, uncompressed
+
+    base = minimal / "fulu/light_client/sync/pyspec_tests/light_client_sync"
+    paths = [base / f for f in ("config.yaml", "meta.yaml", "steps.yaml", "bootstrap.ssz_snappy")]
+    paths.extend(next(base.glob(f"update_0x{x}*_sf.ssz_snappy")) for x in ("d118", "94c8"))
+    require(pinned(paths, base) == "9452c89c33c41a72c76b0cfd29849fd7c0267645dd0d262308fdb7cc219b6435",
+            "unexpected Fulu committee fixtures")
+    boot, first, second = [uncompressed(p.read_bytes()) for p in paths[3:]]
+
+    def quoted(text, name):
+        return text.split(name + ": '", 1)[1].split("'", 1)[0]
+
+    meta = paths[1].read_text()
+    earlier, checks = paths[2].read_text().split("- process_update:")[1:3]
+    genesis = quoted(meta, "genesis_validators_root")
+    trusted = quoted(meta, "trusted_block_root")
+    early = quoted(earlier, "update_fork_digest")
+    late = quoted(checks, "update_fork_digest")
+    network = paths[0], genesis, trusted, 89
+
+    # The second step commits to the heads. Recover their state roots
+    # from the attested and finalized BeaconBlockHeader values in the SSZ.
+    attested = int.from_bytes(second[:4], "little")
+    committee_end = 4 + (32 + 1)*48 + 6*32
+    finalized = int.from_bytes(second[committee_end:committee_end+4], "little")
+    expected = []
+    for kind, slot, at in (("finalized", 72, finalized), ("optimistic", 88, attested)):
+        check = checks.split(kind + "_header:")[1]
+        root, execution = quoted(check, "beacon_root"), quoted(check, "execution_root")
+        require(second[at:at+8] == u64(slot), "wrong sync fixture header slot")
+        state = "0x" + second[at+48:at+80].hex()
+        expected.append(f"{kind} slot {slot} block_root {root} state_root {state} execution_root {execution}")
+
+    def packet(data, digest=late):
+        return b"\0" + bytes.fromhex(digest[2:]) + frame(data)
+
+    # Project the signed second update onto the two short wire schemas.
+    # Keep the original aggregate and signature slot, changing only SSZ offsets.
+    def offset(n):
+        return n.to_bytes(4, "little")
+
+    att = second[attested:finalized]
+    proof = second[committee_end+4:attested]
+    signature = proof[-(4+96+8):]
+    final = offset(8+len(proof)) + offset(8+len(proof)+len(att)) + proof + second[attested:]
+    opt = offset(4+len(signature)) + signature + att
+    start = (0, BOOT, frame(bytes.fromhex(trusted[2:])), packet(boot, quoted(meta, "bootstrap_fork_digest")))
+    page, tail = frame(u64(0) + u64(2)), frame(u64(1) * 2)
+    a, b = packet(first, early), packet(second)
+    complete = (0, PERIODS, page, a+b)
+    latest = [(0, FINAL, b"", packet(final)), (0, OPT, b"", packet(opt))]
+    missing = "required light client response unavailable"
+    budget = len(boot) + len(first) + len(second)
+
+    def run(steps, *, automatic=False, error=None, **kwargs):
+        actions = () if automatic else ("updates:0:2",)
+        light_script(build, network, [start, *steps], None if error else expected,
+                     actions=actions, error=error, **kwargs)
+
+    run([complete], extras=0)
+    run([(0, PERIODS, page, a)], extras=0, error="wrong light client update count")
+    short = [(0, PERIODS, page, a), (1, PERIODS, tail, b)]
+    run(short, cap=budget)
+    run([*short, *latest], automatic=True)
+    # A new missing period renews the attempt limit and wraps to the primary.
+    run([(0, PERIODS, page, b""), (1, PERIODS, page, a),
+         (2, PERIODS, tail, b"\3\0"), (0, PERIODS, tail, b)])
+    run([(0, PERIODS, page, a)] + [(i, PERIODS, tail, b"") for i in (1, 2, 0)], error=missing)
+    run([(0, PERIODS, page, b)], error="wrong light client update period")
+    run([(0, PERIODS, page, a), (1, PERIODS, tail, a)], error="unexpected sync committee period")
+    # Lost suffixes flush the whole attempt, including already decoded
+    # committees. Repeat the exact original request, with no byte refund.
+    broken = [(0, PERIODS, page, a+b[:-1]), (1, PERIODS, page, a+b)]
+    run(broken, cap=budget+len(first))
+    run(broken, cap=budget+len(first)-1, error="invalid payload length")
+    run([(0, PERIODS, page, a+b"\3\0"), (1, PERIODS, page, a+b)])
+    run([(0, PERIODS, page, a+b+b"\0"), (1, PERIODS, page, a+b)], cap=budget+len(first)+len(second))
+    forged = packet(damaged(first, int.from_bytes(first[:4], "little")-9), early)
+    run([(0, PERIODS, page, forged+b[:-1])], error="bad sync committee signature")
+    run([(0, PERIODS, page, forged)], error="bad sync committee signature")
+    print("Fulu sync verified signed committee handoff, short-page rotation and rollback after truncation")
 
 
 def upstream(build, minimal, tmp, prysm=None):
@@ -763,6 +986,7 @@ def upstream(build, minimal, tmp, prysm=None):
         direct = client.run(path, 72, 89, expected=(72, 88))
         explicit = client.run(path, 72, 89, "updates:1:1", expected=(72, 88))
         require(direct == explicit, "unexpected Fulu light heads")
+        light_peers(client, path, direct, boot, updates, final, optimistic, early, late)
         if prysm:
             prysm_test(prysm, path, client, expected, direct)
         client.run(path, 72, 89, "updates:2:1", error="wrong light client update count")
@@ -774,6 +998,8 @@ def upstream(build, minimal, tmp, prysm=None):
         listener.bind(str(path))
         listener.listen(1)
         light(build, path, config, client.genesis, head, 89, "bootstrap", error="Izar", timeout=500)
+        light(build, path.parent / "absent", config, client.genesis, head, 89, "bootstrap",
+              error="Izar", timeout=500, options=["--light-peer", path])
         require(not select([listener], [], [], 0)[0], "light client contacted an Izar peer")
     print("Range peer matched all four methods and two Fulu periods against upstream SSZ")
 
@@ -865,5 +1091,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as root:
         devnet(args.build, args.devnet, Path(root), args.libp2p)
         upstream(args.build, args.minimal, Path(root), args.prysm)
+        committee_handoff(args.build, args.minimal)
         if args.cache:
             orb(args.build, args.cache, Path(root))
