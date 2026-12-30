@@ -35,9 +35,29 @@ build/backfill --stream-socket "$SOCKET" --timeout-ms 30000 \
 
 The [requester](../src/backfill_sync.cpp) walks backwards with `BeaconBlocksByHead` and requests envelopes only for selected bids with `ExecutionPayloadEnvelopesByRoot`. The example fetches blocks 135, 134, 133 and 130 and envelopes 134 and 130. A complete reply to each request gives two verified signatures, one skipped bid and two requests. The oldest root can serve as the child root for another walk.
 
-Short replies resume at the next parent or unresolved roots. Each stream must make progress. Replies by root may arrive in any order. A missing selected envelope fails the walk even if its signature would be unavailable. The [archive responder](ARCHIVE-REQ.md) stops before its initial unsigned checkpoint. Only request links covered by signed Gloas or later blocks.
+Short replies resume at the next parent or unresolved roots. With one provider each stream must make progress. Replies by root may arrive in any order. A missing selected envelope fails the walk even if its signature would be unavailable. The [archive responder](ARCHIVE-REQ.md) stops before its initial unsigned checkpoint. Only request links covered by signed Gloas or later blocks.
 
-The default timeout is 30 seconds per stream. The walk accepts up to 64 MiB of uncompressed signed blocks and envelopes combined. Use fewer links for larger payloads. The command reports the result without writing an archive or discovering peers.
+The default timeout is 30 seconds per stream. The walk accepts up to 64 MiB of uncompressed signed blocks and envelopes combined. Use `--max-bytes N` to lower this limit or request fewer links for larger payloads. The command reports the result without writing an archive or discovering peers.
+
+## Use additional providers
+
+Add up to seven `--head-peer PATH` sockets for block ancestry and up to seven `--envelope-peer PATH` sockets for selected payloads. Put these options after `--stream-socket PATH` and before the positional arguments. The primary socket handles both roles. Each additional socket serves only its listed role. A socket can appear in both lists. Paths within each list must differ from each other and the primary after absolute path normalization.
+
+```sh
+build/backfill --stream-socket "$SOCKET" \
+  --head-peer "$HISTORY" --envelope-peer "$PAYLOADS" \
+  --timeout-ms 5000 --max-bytes 16777216 \
+  "$ORB/cl/config.yaml" state-135.ssz "$STATE_ROOT_135" "$BLOCK_ROOT_135" 3
+```
+
+* **Ancestry** starts on the primary for each window of up to `MAX_REQUEST_BLOCKS_DENEB` blocks. Each reply must start at the requested root and descend through exact parent links. A clean short reply advances the next request to the oldest block's parent and reduces the count by the number of blocks received. The next socket in command-line order receives this request, wrapping to the primary. Each socket gets one attempt per missing root.
+* **Envelopes** start on the primary for each batch of up to `MAX_REQUEST_PAYLOADS` selected roots. After a clean partial response the next provider receives just the unresolved roots of that batch. A provider gets one attempt per batch. A skipped bid consumes no envelope request. In the Orb example the response may supply 130 first, leaving only 134 for the next peer.
+
+A clean empty response moves to the next provider without advancing the walk. An interrupted stream, failed negotiation, peer error, bad fork context, disconnected prefix or unrequested root discards the entire response. Every complete signed chunk accepted by the protocol decoder counts against the same byte budget, including the prefix of a discarded response. Each attempt has its own timeout. With seven additional sockets the default permits up to four minutes of socket I/O per missing ancestry root or envelope batch.
+
+The requester verifies the trusted registry history, child selection, bid commitments, payload hash and available signatures outside the retry loop. Failure of any of these checks stops the walk. Exhausting the providers for a required root also fails. No result appears on stdout until all requested links pass.
+
+The first output line retains the total `requests` count, including failed attempts. Configuring extra ancestry sockets adds a line with `head_requests`, `head_fallbacks` and `rejected_head_responses`. Extra envelope sockets add `envelope_requests`, `envelope_fallbacks` and `rejected_envelope_responses`. Fallback counts include every attempt on an additional socket. Clean empty and short responses do not count as rejections.
 
 ## What the result means
 
@@ -58,4 +78,4 @@ tools/check-orb.py --only backfill backfill_cli backfill_peer archive_req \
 
 The [native test](../tests/backfill.cpp) first replays each branch and checks its terminal block and state roots. It then checks 23 Gloas and 121 Orb envelopes using the later states, excluding each tip without a child. Synthetic cases exercise key reuse and the migration to Izar. The [command test](../tests/backfill_cli.py) checks the historical walk and rejection of inconsistent inputs.
 
-The [peer test](../tests/backfill_peer.py) checks negotiated requests against the Gloas and Orb archives. Add `--libp2p build/libp2p-peer` with the optional bridge built to exercise TCP, Noise and Yamux on loopback. The [archive tests](../tests/archive_req.cpp) also cover incomplete streams, reordered responses, missing data and invalid envelopes.
+The [peer test](../tests/backfill_peer.py) checks negotiated requests against the Gloas and Orb archives. It also compares the exact request frames on separate Unix sockets, covers short and interrupted streams, and checks that the combined budget includes discarded prefixes. It rejects invalid BLS and XMSS signatures even when another peer is available. Run the peer test alone with `python3 -B tests/backfill_peer.py build ../eth-cl-refs/devnet ../eth-cl-refs/orb-devnet-1`. Add `--libp2p build/libp2p-peer` with the optional bridge built to exercise the single-provider walk over TCP, Noise and Yamux on loopback. The [archive tests](../tests/archive_req.cpp) also cover incomplete streams, reordered responses, missing data and invalid envelopes.

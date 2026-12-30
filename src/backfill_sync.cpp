@@ -3,8 +3,6 @@
 
 namespace cl {
 namespace {
-constexpr usize max_bytes = 64u << 20;
-
 Spec registry(const Spec &network, const BeaconState &state, const Root &trusted_state) {
     ensure(network.checks_signatures && network.slots_per_epoch && network.slots_per_historical_root,
            "invalid backfill network");
@@ -65,31 +63,64 @@ void check_skipped_bid(const Spec &network, const BeaconBlock &parent, const Bea
 }
 
 BackfillResult sync_backfill(const Spec &spec, const BeaconState &state, const Root &trusted_state,
-                             const Root &trusted_child, u64 parent_count,
-                             const RangeExchange &exchange) {
+                             const Root &trusted_child, u64 parent_count, const RangeExchange &exchange,
+                             const BackfillOptions &opts) {
     using enum rpc::Protocol;
     ensure(exchange && parent_count && parent_count <= 127 && trusted_child != Root{},
            "invalid backfill target");
     ensure(spec.max_request_blocks_deneb && spec.max_request_payloads && spec.max_payload_size &&
-               spec.max_payload_size <= max_bytes,
+               spec.max_payload_size <= BackfillOptions::byte_limit && opts.max_bytes &&
+               opts.max_bytes <= BackfillOptions::byte_limit,
            "invalid backfill bounds");
+    ensure(opts.head_peers.size() <= RangeSyncOptions::max_head_peers, "too many head peers");
+    ensure(opts.envelope_peers.size() <= RangeSyncOptions::max_envelope_peers,
+           "too many envelope peers");
+    for (const auto &peer : opts.head_peers)
+        ensure(bool(peer), "missing head exchange");
+    for (const auto &peer : opts.envelope_peers)
+        ensure(bool(peer), "missing envelope exchange");
     const auto network = registry(spec, state, trusted_state);
     BackfillResult result;
-    usize remaining = max_bytes;
-    auto request = [&](rpc::Request query, auto receive) {
+    usize remaining = opts.max_bytes;
+    auto request = [&](const rpc::Request &query, usize provider, auto commit) {
+        ensure(remaining, "backfill byte limit exceeded");
+        const bool head = query.method == BlocksByHead;
+        const auto &extras = head ? opts.head_peers : opts.envelope_peers;
+        const auto &source = provider ? extras.at(provider - 1) : exchange;
+        auto &stats = head ? result.heads : result.envelopes;
         auto bytes = query.write(network);
         rpc::Response response(network, state.genesis_validators_root, query);
+        std::vector<rpc::Chunk> staged;
+        if (!extras.empty())
+            staged.reserve(query.limit(network));
         ++result.requests;
-        exchange(query.method, bytes, [&](View packet) {
-            const auto limit = network.max_payload_size;
-            ensure(packet.size() <= limit + limit / 6 + 64, "oversize backfill response frame");
-            auto reply = response.read(packet, {.remaining = &remaining});
-            ensure(packet.empty(), "trailing backfill response bytes");
-            if (auto error = std::get_if<rpc::Error>(&reply))
-                throw Invalid("backfill peer returned error " + std::to_string(error->code));
-            receive(reply);
-        });
-        response.finish();
+        ++stats.requests;
+        stats.fallbacks += provider != 0;
+        try {
+            source(query.method, bytes, [&](View packet) {
+                const auto limit = network.max_payload_size;
+                ensure(packet.size() <= limit + limit / 6 + 64, "oversize backfill response frame");
+                auto reply = response.read(packet, {.remaining = &remaining});
+                ensure(packet.empty(), "trailing backfill response bytes");
+                if (auto error = std::get_if<rpc::Error>(&reply))
+                    throw Invalid("backfill peer returned error " + std::to_string(error->code));
+                if (extras.empty())
+                    commit(reply);
+                else
+                    staged.push_back(std::move(reply));
+            });
+            response.finish();
+        } catch (const Invalid &) {
+            if (extras.empty())
+                throw;
+            // A failed attempt keeps no prefix and earns no byte refund.
+            ++stats.rejected;
+            return;
+        }
+        // Only complete streams reach application checks when retry is
+        // enabled. A known root with a bad bid or signature is fatal.
+        for (auto &reply : staged)
+            commit(reply);
     };
 
     // The codec checks the requested first root and all links within a
@@ -98,10 +129,14 @@ BackfillResult sync_backfill(const Spec &spec, const BeaconState &state, const R
     std::vector<Entry> branch;
     branch.reserve(parent_count + 1);
     Root next = trusted_child;
+    const auto providers = opts.head_peers.size() + 1;
+    usize first = 0;
+    auto left = network.max_request_blocks_deneb;
     while (branch.size() < parent_count + 1) {
         const auto before = branch.size();
-        const auto count = std::min<u64>(network.max_request_blocks_deneb, parent_count + 1 - before);
-        request({BlocksByHead, rpc::Head{next, count}}, [&](rpc::Chunk &reply) {
+        const auto count = std::min<u64>(left, parent_count + 1 - before);
+        const rpc::Request query{BlocksByHead, rpc::Head{next, count}};
+        auto append = [&](rpc::Chunk &reply) {
             auto &signed_block = std::get<SignedBeaconBlock>(reply);
             auto &block = signed_block.message;
             if (branch.empty())
@@ -113,7 +148,20 @@ BackfillResult sync_backfill(const Spec &spec, const BeaconState &state, const R
                    "expected a Gloas or later block");
             branch.push_back({next, std::move(block)});
             next = branch.back().block.parent_root;
-        });
+        };
+        // A clean prefix changes the missing root. Rotate to the next
+        // provider for the remainder of this window, then restart at primary.
+        for (usize attempt = 0; attempt < providers; ++attempt) {
+            const auto peer = (first + attempt) % providers;
+            request(query, peer, append);
+            const auto added = branch.size() - before;
+            if (!added)
+                continue;
+            const bool partial = providers > 1 && added < count;
+            first = partial ? (peer + 1) % providers : 0;
+            left = partial ? count - added : network.max_request_blocks_deneb;
+            break;
+        }
         ensure(branch.size() > before, "required backfill block unavailable");
     }
 
@@ -132,35 +180,55 @@ BackfillResult sync_backfill(const Spec &spec, const BeaconState &state, const R
         }
     }
 
-    // By-root responses may be reordered. Only query unresolved selected
-    // roots, requiring progress on every stream before opening another.
-    for (;;) {
+    // Verify selected envelopes immediately after each clean response. A
+    // reply can be reordered and the codec already checked root uniqueness.
+    auto verify = [&](rpc::Chunk &reply) {
+        const auto &envelope = std::get<SignedExecutionPayloadEnvelope>(reply);
+        auto parent = std::ranges::find(branch, envelope.message.beacon_block_root, &Entry::root);
+        ensure(parent != branch.end() && parent != branch.begin() && parent->pending,
+               "unexpected backfill envelope");
+        const auto &child = *(parent - 1);
+        auto status =
+            verify_backfilled_envelope(network, state, parent->block, child.block, child.root, envelope);
+        if (status == BackfillSignature::Verified)
+            ++result.verified;
+        else
+            ++result.unavailable;
+        parent->pending = false;
+    };
+    // With fallbacks, keep a fixed batch and send only its unresolved
+    // roots to each successive provider. Never ask for a skipped bid.
+    for (usize begin = 1; begin < branch.size();) {
         rpc::Roots missing;
-        for (const auto &entry : branch) {
+        auto end = begin;
+        while (end < branch.size() && missing.size() < network.max_request_payloads) {
+            const auto &entry = branch[end++];
             if (entry.pending)
                 missing.push_back(entry.root);
-            if (missing.size() == network.max_request_payloads)
-                break;
         }
         if (missing.empty())
             break;
-        const auto before = result.verified + result.unavailable;
-        request({PayloadsByRoot, std::move(missing)}, [&](rpc::Chunk &reply) {
-            const auto &envelope = std::get<SignedExecutionPayloadEnvelope>(reply);
-            const auto &e = envelope.message;
-            auto parent = std::ranges::find(branch, e.beacon_block_root, &Entry::root);
-            ensure(parent != branch.end() && parent->pending, "unexpected backfill envelope");
-            const auto &child = *(parent - 1);
-            auto status = verify_backfilled_envelope(network, state, parent->block, child.block,
-                                                     child.root, envelope);
-            if (status == BackfillSignature::Verified)
-                ++result.verified;
-            else
-                ++result.unavailable;
-            parent->pending = false;
-        });
-        ensure(result.verified + result.unavailable > before, "required backfill envelope unavailable");
+        if (opts.envelope_peers.empty()) {
+            // Preserve the original single-peer behavior, including filling
+            // the next request up to the limit after a short response.
+            const auto before = result.verified + result.unavailable;
+            request({PayloadsByRoot, std::move(missing)}, 0, verify);
+            ensure(result.verified + result.unavailable > before,
+                   "required backfill envelope unavailable");
+            continue;
+        }
+        for (usize peer = 0; !missing.empty(); ++peer) {
+            ensure(peer <= opts.envelope_peers.size(), "required backfill envelope unavailable");
+            request({PayloadsByRoot, std::move(missing)}, peer, verify);
+            missing.clear();
+            for (usize i = begin; i < end; ++i)
+                if (branch[i].pending)
+                    missing.push_back(branch[i].root);
+        }
+        begin = end;
     }
+    ensure(result.verified + result.unavailable + result.skipped == parent_count,
+           "incomplete backfill walk");
     result.oldest_slot = branch.back().block.slot;
     result.oldest_root = branch.back().root;
     return result;

@@ -12,20 +12,27 @@ from tempfile import TemporaryDirectory
 from backfill_cli import GLOAS_16, GLOAS_GENESIS, GLOAS_HEAD, GLOAS_STATE, HEAD, ROOTS, STATE, STATE_SHA
 from light_exchange import Exchange, invoke
 from orbit import CONFIG_SHA, GENESIS, GENESIS_SHA, SLOTS, require
-from range_light import HEAD as BY_HEAD, archive, frame, method, serve, u64
+from range_light import HEAD as BY_HEAD, archive, frame, method, scripted_peers, serve, u64
 from range_peer import process, token
 
 PAYLOADS = method("execution_payload_envelopes_by_root")
 
 
-def command(build, path, config, state, registry, child, count, timeout=None):
+def command(build, path, config, state, registry, child, count, timeout=None, *,
+            heads=(), envelopes=(), cap=None):
     args = [build / "backfill", "--stream-socket", path]
     if timeout is not None:
         args.extend(["--timeout-ms", str(timeout)])
+    for peer in heads:
+        args.extend(["--head-peer", peer])
+    if cap is not None:
+        args.extend(["--max-bytes", str(cap)])
+    for peer in envelopes:
+        args.extend(["--envelope-peer", peer])
     return [*args, config, state, registry, child, str(count)]
 
 
-def check(cmd, expected=None, *, steps=None, error=None):
+def check(cmd, expected=None, *, steps=None, error=None, stats=None):
     if steps is None:
         result = subprocess.run(cmd, text=True, capture_output=True, timeout=60)
     else:
@@ -38,7 +45,63 @@ def check(cmd, expected=None, *, steps=None, error=None):
     verified, skipped, slot, root, requests = expected
     line = (f"verified {verified} unavailable 0 skipped {skipped} "
             f"oldest_slot {slot} oldest_root {root} requests {requests}\n")
+    for role, (calls, extra, rejected) in (stats or {}).items():
+        line += (f"{role}_requests {calls} {role}_fallbacks {extra} "
+                 f"rejected_{role}_responses {rejected}\n")
     require(result.returncode == 0 and result.stdout == line and not result.stderr, result)
+
+
+def scripted(peer, args, summary, heads, envelopes, *, providers=(2, 2), rejected=(0, 0),
+             cap=None, error=None):
+    """Check the exact roots, limits and method on every fresh stream.
+
+    The outer relay passes ordinary by-head requests through to the inner
+    relay. A None reply reads from the authenticated archive in either role.
+    """
+    with scripted_peers(peer, BY_HEAD, providers[0], heads) as (inner, head_paths):
+        with scripted_peers(inner, PAYLOADS, providers[1], envelopes) as (primary, payload_paths):
+            build, *rest = args
+            cmd = command(build, primary, *rest, heads=head_paths, envelopes=payload_paths, cap=cap)
+            stats = {}
+            for role, steps, count, bad in zip(("head", "envelope"), (heads, envelopes),
+                                               providers, rejected):
+                if count:
+                    stats[role] = len(steps), sum(number > 0 for number, _, _ in steps), bad
+            expected = None if error else (*summary, len(heads) + len(envelopes))
+            check(cmd, expected, stats=stats, error=error)
+
+
+def gloas_peers(build, data, tmp, state, peer):
+    # Lower only the local request limits, preserving the signed history.
+    # A clean partial window must finish at its original boundary. Each new
+    # window and root batch then starts with the primary.
+    config = tmp / "limited.yaml"
+    text = (data / "config.yaml").read_text()
+    for name, limit in (("MAX_REQUEST_BLOCKS_DENEB", 3), ("MAX_REQUEST_PAYLOADS", 2)):
+        require(text.count(name + ": 128") == 1, "unexpected devnet request limits")
+        text = text.replace(name + ": 128", f"{name}: {limit}")
+    config.write_text(text)
+    blocks = {s: (data / f"blocks/{s:08d}.ssz").read_bytes() for s in range(35, 40)}
+    roots = {s - 1: b[116:148] for s, b in blocks.items()}
+    roots[39] = bytes.fromhex(GLOAS_HEAD[2:])
+    payloads = {s: (data / f"envelopes/{s}.ssz").read_bytes() for s in range(34, 39)}
+    prefix = bytes.fromhex("00637c25d2")
+
+    def request(*slots):
+        return frame(b"".join(roots[s] for s in slots))
+
+    args = build, config, state, GLOAS_STATE, GLOAS_HEAD, 5
+    heads = [(0, frame(roots[39] + u64(3)), prefix + frame(blocks[39])),
+             (1, frame(roots[38] + u64(2)), None), (0, frame(roots[36] + u64(3)), None)]
+    first = (0, request(38, 37), prefix + frame(payloads[37]))
+    reversed_pair = prefix + frame(payloads[35]) + prefix + frame(payloads[36])
+    envelopes = [first, (1, request(38), None), (0, request(36, 35), reversed_pair),
+                 (0, request(34), None)]
+    scripted(peer, args, (5, 0, 34, "0x" + roots[34].hex()), heads, envelopes)
+    bad = bytearray(payloads[38])
+    bad[4] ^= 1
+    scripted(peer, args, None, heads, [first, (1, request(38), prefix + frame(bad))],
+             error="invalid backfill BLS signature")
 
 
 def gloas(build, data, tmp):
@@ -51,6 +114,10 @@ def gloas(build, data, tmp):
         args = build, path, data / "config.yaml", state, GLOAS_STATE, GLOAS_HEAD
         check(command(*args, 23), (23, 0, 16, GLOAS_16, 2))
         check(command(*args, 24))  # Slot 15 is before the Gloas fork.
+        scripted(path, (build, *args[2:], 24), None,
+                 [(0, frame(bytes.fromhex(GLOAS_HEAD[2:]) + u64(25)), None)], [],
+                 error="expected a Gloas or later block")
+        gloas_peers(build, data, tmp, state, path)
 
 
 def bridge_test(executable, peer, walks, tmp):
@@ -79,6 +146,152 @@ def bridge_test(executable, peer, walks, tmp):
     print("Backfill matched all three Orb request hashes in order over TCP, Noise and Yamux")
 
 
+def orb_peers(build, data, tmp, state, peer):
+    config = data / "cl/config.yaml"
+    args = build, config, state, STATE, HEAD, 3
+    summary = 2, 1, 130, ROOTS[130]
+    slots = (135, 134, 133, 130)
+    roots = {s: bytes.fromhex(ROOTS[s][2:]) for s in slots}
+    blocks = {s: (data / f"blocks/{s}.ssz").read_bytes() for s in slots}
+    envelopes = {s: (data / f"envelopes/{s}.ssz").read_bytes() for s in (130, 134, 135)}
+    prefix = bytes.fromhex("008f08b7c1")
+    b = {s: prefix + frame(raw) for s, raw in blocks.items()}
+    e = {s: prefix + frame(raw) for s, raw in envelopes.items()}
+    budget = sum(map(len, blocks.values())) + len(envelopes[134]) + len(envelopes[130])
+    for slot, parent in zip(slots, slots[1:]):
+        at = int.from_bytes(blocks[slot][:4], "little") + 16
+        require(blocks[slot][at:at + 32] == roots[parent], "unexpected Orb parent")
+
+    def run(heads, payloads, **kwargs):
+        scripted(peer, args, summary, heads, payloads, **kwargs)
+
+    tip, tail, pair, oldest = [frame(roots[s] + u64(4 - i)) for i, s in enumerate(slots)]
+    selected = frame(roots[134] + roots[130])
+    last = frame(roots[134])
+    head, full = [(0, tip, None)], [(0, selected, None)]
+    missing_head = "required backfill block unavailable"
+    missing_payload = "required backfill envelope unavailable"
+    run(head, full, cap=budget)
+    run(head, [], cap=sum(map(len, blocks.values())), error="backfill byte limit exceeded")
+    # With no extra sockets, short replies still progress on the same peer.
+    run([(0, tip, b[135]), (0, tail, None)], [(0, selected, e[130]), (0, last, None)],
+        providers=(0, 0), cap=budget)
+    # Configuring fallbacks for one role leaves the other unchanged.
+    run([(0, tip, b""), (1, tip, None)], [(0, selected, e[130]), (0, last, None)],
+        providers=(1, 0), cap=budget)
+    run([(0, tip, b[135]), (0, tail, None)], [(0, selected, b"\3\0"), (1, selected, None)],
+        providers=(0, 1), rejected=(0, 1), cap=budget)
+
+    # A short prefix moves to the oldest missing parent across slots 132
+    # and 131. Rotate through the primary again. Neither skipped bid 133
+    # nor already fulfilled 130 may occur on the final payload request.
+    run([(0, tip, b""), (1, tip, b[135]), (2, tail, b[134]), (0, pair, b[133]),
+         (1, oldest, None)],
+        [(0, selected, e[130]), (1, last, b"\3\0"), (2, last, None)],
+        rejected=(0, 1), cap=budget)
+    run([(0, tip, b[135] + b[134]), (1, pair, b[133] + b[130][:-1]), (2, pair, None)],
+        [(0, selected, e[130] + e[134])], rejected=(1, 0))
+
+    # A discarded stream's decoded prefix is never committed or refunded.
+    # Losing one byte of this exact budget makes the last envelope fail.
+    broken_head = [(0, tip, b[135] + b[134][:-1]), (1, tip, None)]
+    broken_env = [(0, selected, e[130] + b"\3\0"), (1, selected, e[130] + e[134])]
+    spent = budget + len(blocks[135]) + len(envelopes[130])
+    run(broken_head, broken_env, cap=spent, rejected=(1, 1))
+    run(broken_head, broken_env + [(2, selected, b"")], cap=spent - 1, error=missing_payload)
+    run(head, [(0, selected, e[130]), (1, last, e[134]), (2, last, None)],
+        cap=budget - 1, error=missing_payload)
+
+    # A partial trailing frame invalidates even a complete set of roots.
+    bad_blocks = b"".join(b.values()) + b"\0"
+    bad_envelopes = e[130] + e[134] + b"\0"
+    run([(0, tip, bad_blocks), (1, tip, None)],
+        [(0, selected, bad_envelopes), (1, selected, None)],
+        providers=(1, 1), rejected=(1, 1), cap=2 * budget)
+    run(head, [(0, selected, bad_envelopes), (1, selected, b"")],
+        providers=(0, 1), error=missing_payload)
+
+    # Every bad sequence discards the whole response. A wrong first root,
+    # a broken link or a duplicate envelope never contributes progress.
+    run([(0, tip, b[135] + b[133]), (1, tip, b[134]), (2, tip, None)],
+        [(0, selected, e[130] * 2), (1, selected, e[134] + e[135]), (2, selected, None)],
+        rejected=(2, 2))
+    run([(0, tip, b[135] + b[134]), (1, pair, b[130]), (2, pair, b""), (0, pair, b"\3\0")],
+        [], error=missing_head)
+    run([(0, tip, b""), (1, tip, b""), (2, tip, b"")], [], error=missing_head)
+    run(head, [(0, selected, e[130]), (1, last, b""), (2, last, b"")], error=missing_payload)
+    # Relabel a real packet with the skipped block's root. A provider
+    # returning this unrequested root cannot satisfy either selected bid.
+    raw = envelopes[134]
+    start = int.from_bytes(raw[:4], "little")
+    require(raw[start + 16:start + 48] == roots[134], "unexpected Orb envelope root")
+    skipped = prefix + frame(raw[:start + 16] + roots[133] + raw[start + 48:])
+    wrong_context = bytes(5) + e[130][5:]
+    run(head, [(0, selected, e[130] + skipped), (1, selected, wrong_context),
+               (2, selected, e[135])], error=missing_payload)
+
+    # These are clean replies to a requested root. Neither a bad signature
+    # nor a changed builder or execution header can trigger another retry.
+    payload = start + int.from_bytes(raw[start:start + 4], "little")
+    for offset, error in ((4, "invalid backfill XMSS signature"),
+                          (start + 8, "backfill envelope disagrees with bid"),
+                          (payload + 84, "backfill execution hash mismatch")):
+        changed = raw[:offset] + bytes([raw[offset] ^ 1]) + raw[offset + 1:]
+        run(head, [(0, selected, e[130]), (1, last, prefix + frame(changed))], error=error)
+
+    # A skip-only walk has zero envelope streams. The fallback must still
+    # authenticate its child against the historical registry entry.
+    skip = build, config, state, STATE, ROOTS[134], 1
+    skip_summary = 0, 1, 133, ROOTS[133]
+    two = frame(roots[134] + u64(2))
+    scripted(peer, skip, skip_summary, [(0, two, b[134]), (1, frame(roots[133] + u64(1)), None)], [])
+    # Independently authenticate each input but force disagreement on
+    # block_roots[134]. A clean stream cannot override registry history.
+    history = bytearray(state.read_bytes())
+    offset = 176 + 32 * 134
+    require(history[offset:offset + 32] == roots[134], "wrong historical Orb head")
+    history[offset] ^= 1
+    changed = tmp / "conflict.ssz"
+    changed.write_bytes(history)
+    report = subprocess.check_output([build / "beacon", "state", "--config", config,
+                                      "--quiet", changed], text=True, timeout=60)
+    root = next(line.split()[1] for line in report.splitlines() if line.startswith("state_root "))
+    require(root != STATE, "modified registry root did not change")
+    scripted(peer, (build, config, changed, root, ROOTS[134], 1), None,
+             [(0, two, b""), (1, two, None)], [], error="wrong historical child")
+    for name, step in (("decline-fallback", Exchange(BY_HEAD, two, b"", selection=token("na"))),
+                       ("stalled-fallback", Exchange(BY_HEAD, two, b"", stall=True))):
+        cmd = command(build, tmp / name, *skip[1:], 1500, heads=[peer])
+        check(cmd, (*skip_summary, 2), steps=[step], stats={"head": (2, 1, 1)})
+    # One socket may serve both roles when explicitly listed for each.
+    cmd = command(build, tmp / "absent", *args[1:], heads=[peer], envelopes=[peer])
+    check(cmd, (*summary, 4), stats={"head": (2, 1, 1), "envelope": (2, 1, 1)})
+
+
+def invalid_options(build, config, state, tmp):
+    def reject(options, reason):
+        nonlocal index
+        path = tmp / f"bad-flag-{index}"
+        index += 1
+        cmd = command(build, path, config, state, STATE, HEAD, 3)
+        check([*cmd[:3], *options(path), *cmd[3:]], steps=[], error=reason)
+
+    index = 0
+    for role in ("head", "envelope"):
+        flag = f"--{role}-peer"
+        reject(lambda path: [flag, path], f"duplicate {role} peer path")
+        reject(lambda path: [flag, tmp / "peer", flag, tmp / "x/../peer"],
+               f"duplicate {role} peer path")
+        for bad in ("", ".", "--timeout-ms", "x" * 128):
+            reject(lambda path: [flag, bad], f"invalid {role} peer path")
+        reject(lambda path: [v for n in range(8) for v in (flag, tmp / str(n))],
+               f"too many {role} peers")
+    for flag in ("--timeout-ms", "--max-bytes"):
+        reject(lambda path: [flag, "1", flag, "2"], "duplicate backfill option")
+    reject(lambda path: ["--max-bytes", "0"], "positive integer")
+    reject(lambda path: ["--max-bytes", str((64 << 20) + 1)], "invalid backfill byte limit")
+
+
 def orb(build, data, tmp, libp2p):
     config, initial = data / "cl/config.yaml", data / "cl/genesis.ssz"
     require(sha256(config.read_bytes()).hexdigest() == CONFIG_SHA and
@@ -101,11 +314,13 @@ def orb(build, data, tmp, libp2p):
         check(walk(peer, ROOTS[133], 1), (1, 0, 130, ROOTS[130], 2))
         check(walk(peer, STATE, 1))  # The registry root is not an archived block root.
         check(walk(peer, HEAD, 3, registry=HEAD), error="registry state root")
+        orb_peers(build, data, tmp, state, peer)
         if libp2p:
             bridge_test(libp2p, peer, walks, tmp)
 
     # Invalid local input must fail before a stream is opened. invoke checks
     # the complete exchange list, including the empty list.
+    invalid_options(build, config, state, tmp)
     invalid = ((0, None), (128, None), (2**64 - 1, None), (1, 0), (1, 300001))
     for i, (count, timeout) in enumerate(invalid):
         check(walk(tmp / f"invalid-{i}", HEAD, count, timeout), steps=[])
@@ -126,4 +341,5 @@ if __name__ == "__main__":
     with TemporaryDirectory(dir="/tmp") as folder:
         gloas(args.build, args.devnet, Path(folder))
         orb(args.build, args.orb_cache, Path(folder), args.libp2p)
-    print("Backfill peer verified Gloas 39 to 16, Orb 135 to 130 and the skipped bid at 133")
+    print("Backfill peers verified Gloas 39 to 16, Orb 135 to 130, skipped bid 133, "
+          "partial replies, retries and the shared byte cap")

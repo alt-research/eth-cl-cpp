@@ -3,13 +3,18 @@
 #include "local_stream.hpp"
 #include <charconv>
 #include <iostream>
+#include <set>
 
 using namespace cl;
 namespace {
 constexpr auto usage =
     R"(backfill CONFIG STATE STATE_ROOT CHILD_BLOCK CHILD_ROOT BLOCK ENVELOPE [BLOCK ENVELOPE ...]
-backfill --stream-socket PATH [--timeout-ms N] CONFIG STATE STATE_ROOT CHILD_ROOT COUNT
+backfill --stream-socket PATH [--timeout-ms N] [--max-bytes N]
+         [--head-peer PATH]... [--envelope-peer PATH]...
+         CONFIG STATE STATE_ROOT CHILD_ROOT COUNT
   Fetch COUNT parent links (1..127) over negotiated streams.
+  Add up to seven sockets per role. The primary handles both roles.
+  Use --max-bytes to lower the 64 MiB total signed SSZ limit.
   Read signed blocks in descending parent order. Use - for a skipped bid only.
   Supply a trusted registry state root and a canonical child block root.
 )";
@@ -61,6 +66,8 @@ void check(int argc, char **argv) {
     ensure(argc >= 8 && argc % 2 == 0, usage);
     const bool remote = std::string_view(argv[1]) == "--stream-socket";
     fs::path path;
+    std::vector<fs::path> heads, envelopes;
+    BackfillOptions options;
     u64 timeout_ms = 30000;
     int first = 1;
     if (remote) {
@@ -68,13 +75,45 @@ void check(int argc, char **argv) {
         ensure(valid_socket_path(path) && !path.native().starts_with("--"),
                "invalid stream socket path");
         first = 3;
-        if (std::string_view(argv[first]) == "--timeout-ms") {
-            timeout_ms = decimal(argv[first + 1]);
-            ensure(timeout_ms <= 300000, "invalid stream timeout");
+        std::set<std::string_view> seen;
+        while (first < argc && std::string_view(argv[first]).starts_with("--")) {
+            ensure(first + 1 < argc, usage);
+            std::string_view flag(argv[first]), value(argv[first + 1]);
             first += 2;
+            ensure(seen.insert(flag).second || flag == "--head-peer" || flag == "--envelope-peer",
+                   "duplicate backfill option");
+            if (flag == "--timeout-ms") {
+                timeout_ms = decimal(value);
+                ensure(timeout_ms <= 300000, "invalid stream timeout");
+            } else if (flag == "--max-bytes") {
+                auto limit = decimal(value);
+                ensure(limit <= BackfillOptions::byte_limit, "invalid backfill byte limit");
+                options.max_bytes = limit;
+            } else if (flag == "--head-peer") {
+                ensure(heads.size() < RangeSyncOptions::max_head_peers, "too many head peers");
+                heads.emplace_back(value);
+            } else if (flag == "--envelope-peer") {
+                ensure(envelopes.size() < RangeSyncOptions::max_envelope_peers,
+                       "too many envelope peers");
+                envelopes.emplace_back(value);
+            } else
+                throw Invalid("unknown backfill option");
         }
-        ensure(argc == first + 5 && !std::string_view(argv[first]).starts_with("--"), usage);
-    }
+        ensure(argc == first + 5, usage);
+        auto distinct = [&](const auto &peers, const char *invalid, const char *duplicate) {
+            if (peers.empty())
+                return;
+            std::set<fs::path> paths{fs::absolute(path).lexically_normal()};
+            for (const auto &peer : peers) {
+                ensure(valid_socket_path(peer) && !peer.native().starts_with("--"), invalid);
+                ensure(paths.insert(fs::absolute(peer).lexically_normal()).second, duplicate);
+            }
+        };
+        distinct(heads, "invalid head peer path", "duplicate head peer path");
+        distinct(envelopes, "invalid envelope peer path", "duplicate envelope peer path");
+    } else
+        ensure(!std::string_view(argv[1]).starts_with("--"),
+               "peer options require --stream-socket first");
     auto network = read_network(text(argv[first]));
     ensure(network.checks_signatures && network.slots_per_epoch && network.slots_per_historical_root,
            "invalid backfill network");
@@ -87,7 +126,18 @@ void check(int argc, char **argv) {
         RangeExchange exchange = [&](rpc::Protocol method, View request, const auto &receive) {
             stream_exchange(path, timeout_ms, network, method, request, receive);
         };
-        result = sync_backfill(network, state, registry, trusted, count, exchange);
+        auto fallback = [&](fs::path peer, rpc::Protocol allowed) {
+            return [peer, allowed, &network, timeout_ms](rpc::Protocol method, View request,
+                                                         const auto &receive) {
+                ensure(method == allowed, "unexpected fallback peer protocol");
+                stream_exchange(peer, timeout_ms, network, method, request, receive);
+            };
+        };
+        for (const auto &peer : heads)
+            options.head_peers.emplace_back(fallback(peer, rpc::Protocol::BlocksByHead));
+        for (const auto &peer : envelopes)
+            options.envelope_peers.emplace_back(fallback(peer, rpc::Protocol::PayloadsByRoot));
+        result = sync_backfill(network, state, registry, trusted, count, exchange, options);
     } else
         result = files(network, state, registry, trusted, argc, argv);
     // A broken suffix invalidates the whole walk. Report only after all
@@ -97,6 +147,15 @@ void check(int argc, char **argv) {
               << hex(result.oldest_root);
     if (remote)
         std::cout << " requests " << result.requests;
+    auto report = [](std::string_view role, const BackfillAttempts &stats) {
+        std::cout << '\n'
+                  << role << "_requests " << stats.requests << ' ' << role << "_fallbacks "
+                  << stats.fallbacks << " rejected_" << role << "_responses " << stats.rejected;
+    };
+    if (!heads.empty())
+        report("head", result.heads);
+    if (!envelopes.empty())
+        report("envelope", result.envelopes);
     std::cout << '\n';
 }
 } // namespace
