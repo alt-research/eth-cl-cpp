@@ -2,6 +2,47 @@
 
 The measurements below were taken on December 29 and 30, 2026. They cover state transition and signed block replay from an existing checkpoint. The separate framing and HTTP tests describe their input and timing boundaries. No timing here measures public peer sync, disk database compaction, validator production or a live execution client.
 
+## Fulu mainnet restart and registry memory
+
+On December 30 a Linux x86-64 GCP guest started at slot 15,982,368 from the
+[SigP finalized state](https://mainnet.checkpoint.sigp.io/eth/v2/debug/beacon/states/finalized).
+Its computed state and block roots matched the canonical, nonoptimistic
+[PublicNode header](https://ethereum-beacon-api.publicnode.com/eth/v1/beacon/headers/15982368).
+The C++ follower requested ancestry by root from PublicNode, verified the
+signed blocks and saved slot 15,982,400. A fresh process verified that
+checkpoint against the header and resumed through slots 15,982,432 and
+15,982,464. Both saved states below matched separate SigP downloads byte
+for byte. Public endpoints rotate and can prune historical states.
+
+| Slot | SHA-256 of uncompressed BeaconState |
+| ---: | --- |
+| 15,982,400 | `caa852fa33471f27b6254fdecc90ec9cbaba6bf0655342b334066a7f6e8c2b04` |
+| 15,982,464 | `c3ebb1e502d09904d997cd722d912bf59730c779e30da5eae21457da85df6bf7` |
+
+This checks signed consensus transitions to an API-selected finalized
+target. The run trusted its initial state and used neither an execution
+Engine nor data column verification. It does not establish independent
+head selection, full mainnet sync or execution validity.
+
+The baseline preceded the registry pass changes. The candidate also
+included the read-only Engine checkpoint command and range-peer selection,
+neither of which ran in the timed commands. Both binaries and the input
+state are identified by SHA-256 in the raw files. We alternated four pairs
+on a shared Linux VM with six workers. The process timer includes loading
+the state and writing the resulting checkpoint. Hashing the saved output
+for comparison was outside that timer.
+
+| Median | Baseline | Candidate |
+| --- | ---: | ---: |
+| [32 signed blocks](results/registry-replay-x86_64.jsonl), wall time | 15.667 s | 15.962 s |
+| Same replay, transition time | 14.620 s | 14.619 s |
+| Same replay, peak resident memory | 780.53 MB | 758.53 MB |
+| [32 empty slots](results/registry-epoch-x86_64.jsonl), transition time | 702.2 ms | 676.1 ms |
+
+Every signed replay reproduced the exact state at slot 15,982,400. The
+candidate used less peak memory in all four pairs. Median signed replay
+wall time rose 1.9%. The signed timings establish no speed advantage.
+
 ## Batching offline branch checks
 
 The [Deneb and Electra test driver](BRANCH-BLOB-GOSSIP.md#reproduce-the-checks) ran twice in each mode, reversing order for the second pair. Each run used two workers. We compared `--single` to [batch mode](BRANCH-BATCH.md) on the same binary and pinned fixtures. The timer covers the whole Python command, including process launches, proof checks, and additional protocol and isolation tests in batch mode. Each host used the same test revision in both modes, before the two competing-child cases were added.

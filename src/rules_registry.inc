@@ -21,14 +21,13 @@ void Step::process_registry_updates() {
     auto activation_epoch = this->effective_epoch(epoch);
     auto ejection_balance = this->s.ejection_balance;
     std::vector<std::pair<u64, usize>> queue;
-    for (const auto &i : this->places_of([&](const auto &validator) {
-             {
-                 return (((validator.activation_eligibility_epoch == FAR_FUTURE) ||
-                          (validator.activation_epoch == FAR_FUTURE)) ||
-                         (validator.effective_balance <= ejection_balance));
-             }
-         })) {
-        const auto &validator = this->state.validators.at(i);
+    // Admission and ejection only update the current validator and queue counters.
+    // Index into the live registry since the first write can detach shared rows.
+    for (usize i = 0, count = state.validators.size(); i < count; ++i) {
+        const auto &validator = state.validators.at(i);
+        if (validator.activation_eligibility_epoch != FAR_FUTURE &&
+            validator.activation_epoch != FAR_FUTURE && validator.effective_balance > ejection_balance)
+            continue;
         auto has_enough = (is_electra ? (validator.effective_balance >= this->s.min_activation_balance)
                                       : (validator.effective_balance == this->s.max_effective_balance));
         auto is_new = ((validator.activation_eligibility_epoch == FAR_FUTURE) && has_enough);
@@ -87,9 +86,11 @@ void Step::process_slashings() {
     auto slashed = min(multiply(sum, multiplier), total);
     auto increment = this->s.effective_balance_increment;
     auto per_increment = divide(slashed, divide(total, increment));
-    for (const auto &i : this->places_of(
-             [&](const auto &it) { return (it.slashed && (it.withdrawable_epoch == target)); })) {
-        const auto &validator = this->state.validators.at(i);
+    const auto &validators = state.validators.items();
+    for (usize i = 0; i < validators.size(); ++i) {
+        const auto &validator = validators[i];
+        if (!validator.slashed || validator.withdrawable_epoch != target)
+            continue;
         auto increments = divide(validator.effective_balance, increment);
         auto penalty =
             (this->s.has(Fork::Electra) ? multiply(per_increment, increments)
@@ -129,7 +130,7 @@ void Step::process_effective_balance_updates() {
     auto step = divide(increment, this->s.hysteresis_quotient);
     auto down = multiply(step, this->s.hysteresis_downward_multiplier);
     auto up = multiply(step, this->s.hysteresis_upward_multiplier);
-    auto balances = this->state.balances.to_vec();
+    const auto &balances = state.balances.items();
     std::vector<std::pair<usize, u64>> changes;
     u64 i = 0;
     {
