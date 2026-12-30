@@ -2,6 +2,7 @@
 #include "cl/reqresp.hpp"
 #include "cl/multistream.hpp"
 #include "cl/light.hpp"
+#include <charconv>
 #include <iostream>
 #include <cctype>
 
@@ -255,27 +256,96 @@ void range_tests(const Spec &s) {
         }
     }
 }
-void data_tests(const Spec &s) {
-    auto d = s.at(Fork::Deneb);
+std::vector<BlobSidecar> blob_set(const Spec &s, u64 slot, Root parent, usize count) {
+    const auto d = s.at(s.fork_at(slot / s.slots_per_epoch));
     auto b = zero<BeaconBlockBody>(d);
-    b.blob_kzg_commitments.push_back(Pubkey{1});
-    b.blob_kzg_commitments.push_back(Pubkey{2});
-    auto blob = [&](usize index) {
-        auto x = zero<BlobSidecar>(d);
+    for (usize i = 0; i < count; ++i)
+        b.blob_kzg_commitments.push_back(Pubkey{u8(i + 1)});
+    auto body = hash_tree_root(d, b);
+    std::vector<BlobSidecar> blobs;
+    for (usize index = 0; index < count; ++index) {
+        auto &x = blobs.emplace_back(zero<BlobSidecar>(d));
         x.index = index;
         x.kzg_commitment = b.blob_kzg_commitments.at(index);
-        x.signed_block_header.message.slot = 64;
-        x.signed_block_header.message.body_root = hash_tree_root(d, b);
+        x.signed_block_header.message.slot = slot;
+        x.signed_block_header.message.parent_root = parent;
+        x.signed_block_header.message.body_root = body;
         x.kzg_commitment_inclusion_proof.replace(commitments_proof(d, b, index).branch);
-        return x;
-    };
-    auto first = blob(0), next = blob(1);
+    }
+    return blobs;
+}
+template <class T> void adjacent(const Spec &s, Request query, const T &first) {
+    auto linked = first;
+    auto &header = linked.signed_block_header.message;
+    ++header.slot;
+    header.parent_root = hash_tree_root(s, first.signed_block_header.message);
+    exchange(s, query, {first, linked});
+    auto other = linked;
+    other.signed_block_header.message.parent_root[0] ^= 1;
+    Response writer(s, {}, query), reader(s, {}, query);
+    auto start = writer.write(first);
+    View in = start;
+    reader.read(in);
+    // Valid proof for an unrelated fork, encoded as the first response
+    // of a fresh stream so it reaches the receiver's ancestry check.
+    auto bad = Response(s, {}, query).write(other);
+    in = bad;
+    usize budget = s.max_payload_size;
+    Buffer saved{0xff};
+    reject([&] { reader.read(in, {.remaining = &budget, .ssz = &saved}); });
+    reject([&] { writer.write(other); });
+    ensure(in.size() == bad.size() && budget == s.max_payload_size && saved == Buffer{0xff},
+           "disconnected sidecar committed");
+    auto good = writer.write(linked);
+    in = good;
+    reader.read(in);
+    reader.finish();
+    writer.finish();
+    // Independent by-root lookups permit these two unrelated headers.
+    auto other_root = hash_tree_root(s, other.signed_block_header.message);
+    if constexpr (std::is_same_v<T, BlobSidecar>) {
+        Blobs ids{{header.parent_root, first.index}, {other_root, other.index}};
+        exchange(s, {BlobsByRoot, ids}, {first, other});
+    } else {
+        DataColumnsByRootIdentifier a{}, b{};
+        a.block_root = header.parent_root;
+        b.block_root = other_root;
+        a.columns.replace({first.index});
+        b.columns.replace({other.index});
+        exchange(s, {ColumnsByRoot, Columns{a, b}}, {first, other});
+        b.block_root = Root{3};
+        reject([&] { exchange(s, {ColumnsByRoot, Columns{a, b}}, {first, other}); });
+    }
+    // A gap can contain an intervening block with no blobs.
+    ++other.signed_block_header.message.slot;
+    exchange(s, query, {first, other});
+}
+DataColumnSidecar fulu_column(const Spec &s, u64 slot, u64 index) {
+    auto body = zero<BeaconBlockBody>(s);
+    body.blob_kzg_commitments.push_back(Pubkey{1});
+    auto column = zero<DataColumnSidecar>(s);
+    column.index = index;
+    column.kzg_commitments = body.blob_kzg_commitments;
+    column.kzg_proofs.push_back(Pubkey{2});
+    column.column.push_back(zero<Cell>(s));
+    column.signed_block_header.message.slot = slot;
+    column.signed_block_header.message.body_root = hash_tree_root(s, body);
+    column.kzg_commitments_inclusion_proof.replace(commitments_proof(s, body, {}).branch);
+    return column;
+}
+void data_tests(const Spec &s) {
+    auto d = s.at(Fork::Deneb);
+    auto blobs = blob_set(s, 64, {}, 2);
+    auto first = blobs.front(), next = blobs.back();
     auto h = hash_tree_root(d, first.signed_block_header.message);
     exchange(s, {BlobsByRange, Range{64, 2}}, {first, next});
     exchange(s, {BlobsByRoot, Blobs{{h, 1}, {h, 0}}}, {next, first});
     reject([&] { exchange(s, {BlobsByRange, Range{64, 1}}, {next}); });
     next.kzg_commitment[0] ^= 1;
     reject([&] { exchange(s, {BlobsByRoot, Blobs{{h, 1}}}, {next}); });
+    // Consecutive slots at the Electra fork and a Fulu blob parameter change.
+    adjacent(s, {BlobsByRange, Range{79, 3}}, blob_set(s, 79, {}, 1).front());
+    adjacent(s, {ColumnsByRange, ColumnRange{{103, 3}, {0}}}, fulu_column(s.at(Fork::Fulu), 103, 0));
     auto c = zero<DataColumnSidecar>(s.at(Fork::Gloas));
     c.slot = 112;
     c.index = 3;
@@ -286,6 +356,11 @@ void data_tests(const Spec &s) {
     second.index = 7;
     Request range{ColumnsByRange, ColumnRange{{110, 4}, {7, 3}}};
     exchange(s, range, {c, second});
+    // Gloas columns carry a root and slot but no parent header.
+    auto next_slot = c;
+    ++next_slot.slot;
+    next_slot.beacon_block_root = Root{2};
+    exchange(s, range, {c, second, next_slot});
     reject([&] { exchange(s, range, {second, c}); });
     DataColumnsByRootIdentifier row{};
     row.block_root = Root{1};
@@ -378,9 +453,14 @@ void external(const fs::path &dir) {
     }
     std::cout << "Lighthouse and Lodestar peer messages passed\n";
 }
+#include "reqresp_clients.inc"
 } // namespace
 int main(int argc, char **argv) {
     try {
+        if (argc == 2 && std::string_view(argv[1]) == "--upstream-files") {
+            upstream::print_files();
+            return 0;
+        }
         auto s = schedule();
         checksums();
         negotiation();
@@ -388,8 +468,12 @@ int main(int argc, char **argv) {
         range_tests(s);
         data_tests(s);
         light_tests(s);
-        if (argc == 2)
+        if (argc == 3 && std::string_view(argv[1]) == "--upstream")
+            upstream::run(argv[2]);
+        else if (argc == 2 && !std::string_view(argv[1]).starts_with("--"))
             external(argv[1]);
+        else
+            ensure(argc == 1, "usage: reqresp [REFS | --upstream REFS | --upstream-files]");
         std::cout << "Req/Resp " << successes << " exchanges, " << rejected
                   << " rejections, 23 protocols\n";
     } catch (const std::exception &e) {

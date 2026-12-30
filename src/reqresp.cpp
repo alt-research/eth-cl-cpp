@@ -560,6 +560,12 @@ void Response::accept(const Spec &s, const Chunk &c) {
     auto slot = context_slot(p, c);
     Root root{}, parent{};
     u64 index = 0;
+    // Consecutive slots leave no room for an intervening blob-free block.
+    // For larger gaps the corresponding block chain is needed to check ancestry.
+    auto adjacent_parent = [&](const SignedBeaconBlockHeader &header) {
+        if (count && slot > last_slot && slot - last_slot == 1)
+            ensure(header.message.parent_root == last_root, "disconnected sidecar range");
+    };
     if (blocks(p)) {
         auto &b = as<SignedBeaconBlock>(c).message;
         root = hash_tree_root(s, b);
@@ -586,6 +592,7 @@ void Response::accept(const Spec &s, const Chunk &c) {
         if (p == BlobsByRange) {
             ensure(contains(as<Range>(args), slot), "blob outside range");
             ensure(!count || slot >= last_slot, "unordered blob slots");
+            adjacent_parent(b.signed_block_header);
             ensure(count && last_slot == slot ? root == last_root && index == last_index + 1
                                               : index == 0,
                    "nonconsecutive blobs");
@@ -611,6 +618,8 @@ void Response::accept(const Spec &s, const Chunk &c) {
             ensure(!count || slot > last_slot ||
                        (slot == last_slot && root == last_root && index > last_index),
                    "unordered columns");
+            if (!s.has(Fork::Gloas))
+                adjacent_parent(b.signed_block_header);
         }
     } else if (p == LightBootstrap) {
         ensure(hash_tree_root(s, as<LightClientBootstrap>(c).header.beacon) == as<Root>(args),
