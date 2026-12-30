@@ -2,6 +2,7 @@
 #pragma once
 #include "journal.hpp"
 #include "keystore.hpp"
+#include "ptc_observation.hpp"
 #include "transition.hpp"
 #include "xmss_sign.hpp"
 
@@ -18,18 +19,8 @@ struct PtcObservation {
     bool blob_data_available;
 };
 
-// Slot components are rounded to the nearest millisecond (phase0 fork choice).
 inline bool ptc_payload_present(const Spec &s, const PtcObservation &obs) {
-    auto due = [&](u64 bps) { return add(multiply(s.slot_duration_ms, bps), 5000) / 10000; };
-    const auto payload_due = due(s.payload_due_bps);
-    const auto vote_due = due(s.payload_attestation_due_bps);
-    ensure(payload_due && payload_due <= vote_due && vote_due < s.slot_duration_ms &&
-               obs.elapsed_ms <= vote_due && (!obs.envelope_ms || *obs.envelope_ms <= obs.elapsed_ms),
-           "invalid PTC observation time");
-    const bool present = obs.envelope_ms && *obs.envelope_ms < payload_due;
-    ensure(obs.elapsed_ms == vote_due || (present && obs.blob_data_available),
-           "premature negative PTC vote");
-    return present;
+    return ptc_payload_present(s, obs.elapsed_ms, obs.envelope_ms, obs.blob_data_available);
 }
 
 inline PayloadAttestationMessage assemble_izar_ptc(const Spec &s, const PtcObservation &obs) {

@@ -1,8 +1,37 @@
 # Range sync
 
-`range-sync` runs the [range client](RANGE-SYNC.md) against an explicit [native libp2p peer](LIBP2P.md) or a [verified archive responder](ARCHIVE-REQ.md) over Unix stream sockets. Optional Engine API calls use the same authenticated client as `beacon`.
+`range-sync` runs the [range client](RANGE-SYNC.md) against [native libp2p peers](LIBP2P.md) or a [verified archive responder](ARCHIVE-REQ.md) over Unix stream sockets. Optional Engine API calls use the same authenticated client as `beacon`.
 
-For outbound TCP, pass `--peer-enr ENR` or `--peer-cache DIR --peer-id ID` and the trusted roots. The requester negotiates Noise and a stream multiplexer, checks Status and reuses the selected connection for subsequent requests. Only the Unix transport supports serving archives and separate lists of providers by request type.
+For outbound TCP, pass `--peer-enr ENR` or `--peer-cache DIR` and the trusted roots. The requester negotiates Noise and a stream multiplexer, checks Status and reuses the selected connection for subsequent requests. Only the Unix transport supports serving archives and separate lists of providers by request type.
+
+## Select peers from a signed directory
+
+Import signed records into a [peer directory](PEER-DIRECTORY.md) before the run.
+For a target with independently known block and state roots, use
+
+```sh
+build/beacon-peers --cache "$DIR" "$RECORDS"
+build/range-sync --config "$CONFIG" --peer-cache "$DIR" --wall-clock \
+  --state-root "$TRUSTED_STATE_ROOT" --target-slot "$SLOT" \
+  --target-root "$BLOCK_ROOT" --target-state-root "$POST_STATE_ROOT" \
+  --out next.ssz checkpoint.ssz
+```
+
+Without `--peer-id`, this authorizes the requester to try up to eight
+identities from a read-only snapshot. It checks the cache and all ENR
+signatures, excludes conflicting records, and requires a signed TCP endpoint
+and the current fork digest for the checkpoint network. The clock comes
+from `--wall-clock`, `--current-slot N` or, by default, the target slot.
+Agreement on the next fork takes priority, then discovery node ID breaks
+ties. Address and port checks apply before the eight-peer limit.
+`--allow-loopback` restricts the entire selection to loopback for testing.
+An invalid snapshot or an empty selection fails before dialing.
+
+To pin identities, add one or more `--peer-id ID` arguments in the desired
+order. The requester then uses only those IDs. An unavailable ID fails the
+run. Keep `--peer-enr` separate from both cache options. The requester never
+refreshes the directory during replay. The selected peer ID appears as
+`libp2p_peer` on success.
 
 ## Run a capture
 
@@ -45,9 +74,21 @@ signature against the trusted state. It rechecks the peer's advertised head
 and finality against the resulting target. An invalid proof ends the run.
 Status alone cannot select a target.
 
-Use `--split-finality` for separate light client and block services. The
-first named peer supplies only Status and a finality update. For example,
-with two signed peer records in one cache, run
+For forward sync with `--peer-finality` or `--finality-source`, the first
+block peer may send a reset, GOAWAY or Goodbye before the first block
+response byte, or return an empty first
+interval that spans the proven target. If another candidate remains and
+there is no separate `--range-peer` list, the requester keeps the verified
+proof and negotiates Status with the remaining candidates in order. It
+starts again from the original checkpoint using the new provider's history
+floor. Both Status claims still have to agree with the replay. This can
+happen only once. An invalid response, partial frame, later reset or
+failed replay is fatal. An empty interval ending before the target keeps
+the same peer because the interval could contain only missed slots.
+
+Use `--split-finality` for separate light client and block services. At
+least two peers must qualify. The first candidate supplies only Status and
+a finality update. To pin the services in that order, run
 
 ```sh
 build/range-sync --config "$CONFIG" --peer-cache "$DIR" \
@@ -108,7 +149,8 @@ clean end of stream. An interrupted response, extra frame, incompatible fork,
 wrong target or unavailable history can disqualify a candidate. No SSZ data
 requests go to unsuccessful candidates.
 
-The chosen socket becomes the primary for the entire transfer. Method-specific
+The chosen socket serves the transfer unless a [proof service hands off
+the first range](#select-a-target-using-signed-finality). Method-specific
 fallbacks below remain available. Each primary candidate must have a distinct
 normalized path and must be separate from every method-specific fallback.
 After selection, a failed signature, conflicting deferred finality claim,
@@ -339,6 +381,13 @@ python3 -B tests/range_light.py build ../eth-cl-refs/devnet \
 ```
 
 The [stream requester](LIGHT-REQ.md#sync-over-negotiated-streams) checks both heads against full replay. On the Fulu to Gloas branch it verifies a Fulu attestation signed at the fork and reaches finalized slot 16 and optimistic slot 38 at slot 39. The Fulu fixture reaches slots 72 and 88 at slot 89. To check the four negotiated protocol IDs, SHA-256 hashes of the request bodies and identical heads over TCP, Noise and Yamux, build the bridge below and append `--libp2p build/libp2p-peer` to the Python command.
+
+To exercise automatic directory selection, build `build/beacon-peers` and
+`build/libp2p-native` and append `--native-libp2p build/libp2p-native` to
+the Python command. The loopback test uses a Gloas clock at slot 39 to
+fetch a Fulu checkpoint at slot 15. It checks the chosen identity, compares
+the resulting state byte for byte with the Unix replay and exercises
+explicit pinning, fork mismatch, address policy and a truncated cache.
 
 ## Independent libp2p transport check
 

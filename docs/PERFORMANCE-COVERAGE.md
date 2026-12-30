@@ -139,20 +139,23 @@ added [replacement and retry tests](../tests/unit.cpp).
 
 ## Light client verification
 
-On a [signed Sepolia sequence](RESULTS.md#signed-sepolia-updates-against-ethrex),
-the regular C++ command was 2.20× as fast as the pinned Ethrex verifier
-on one CPU and 3.64× as fast on eight. Median peak RSS was 12.34 / 2.80 MB
-and 11.77 / 2.76 MB, respectively, in C++ / Ethrex order.
-The [static file-only command](LIGHT-JSON.md#test-coverage) ran the same
-sequence 2.51–2.57× as fast on one CPU and 5.37–6.00× as fast on eight
-across two guests. The second guest's one-CPU memory results were close
-at 2.59 / 2.60 MB. The separate repeated-update runs reuse committee keys.
+The regular C++ command beat the pinned [Ethrex verifier](RESULTS.md#signed-sepolia-updates-against-ethrex)
+on elapsed time and CPU time. Ethrex used less memory. Each row below
+shows medians from 24 paired GCP runs on the same CPUs. The inputs are
+signed Sepolia files. The clients had to agree on both heads and reject
+substituted signatures.
 
-Starting at the earlier proven checkpoint makes both clients advance finality
-by 6,528 slots. The regular C++ command was [2.21× as fast on one CPU](results/ethrex-light-current-advance-1round-1cpu-x86_64.jsonl)
-and [4.51× as fast on eight](results/ethrex-light-current-advance-1round-8cpu-x86_64.jsonl).
-This measures three signed light updates. It excludes replaying the full
-blocks between the checkpoints.
+| Workload | CPUs | C++ ms | Ethrex ms | C++ speedup | Peak MB, C++ / Ethrex |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Advance finality 6,528 slots](results/ethrex-light-current-advance-1round-1cpu-x86_64.jsonl) | 1 | 61.59 | 135.81 | 2.21× | 12.27 / 2.81 |
+| [Advance finality 6,528 slots](results/ethrex-light-current-advance-1round-8cpu-x86_64.jsonl) | 8 | 30.35 | 136.90 | 4.51× | 11.69 / 2.72 |
+| [Same advance, file-only C++](results/ethrex-light-static-advance-1round-8cpu-x86_64.jsonl) | 8 | 21.43 | 136.15 | 6.35× | 2.33 / 2.81 |
+| [Repeat the same signed heads eight times](results/ethrex-light-current-8round-8cpu-x86_64.jsonl) | 8 | 66.67 | 749.66 | 11.24× | 11.76 / 2.68 |
+
+The advance checks three signed updates. It skips replay of intervening
+blocks. The repeated-head case reuses committee keys. The [static
+file-only build](LIGHT-JSON.md#test-coverage) omits network support.
+These results do not measure continuous full-node sync.
 
 ## Beacon REST at mainnet genesis
 
@@ -191,12 +194,12 @@ workloads and cannot be added to estimate a slot budget.
 
 | Area | Evidence in this checkout | Missing comparison |
 | --- | --- | --- |
-| Public mainnet sync | [Two consecutive 32-block ranges](results/mainnet-15983424-native.json) used native peer blocks and HTTP finality and columns. Both checkpoints matched the HTTP follower. Two peer-finality attempts accepted zero block chunks. | Time to an independent head with execution enabled, steady-state lag and recovery after peer loss. |
-| Engine and restart | [35 Orb restarts](results/orb-12064-paired.jsonl) with eth-cpp covered 2,321 signed blocks and 140,672 sidecars. [Two attempts](ORBIT.md) needed another run after a timeout and an HTTP 500. | Mainnet execution sync, Engine latency distribution and recovery time under equivalent load. |
+| Public mainnet sync | [96 signed blocks across two discovered peers](results/mainnet-15985120-native.json). The second peer also served finality. Both states matched Sigma Prime. HTTP supplied 5,504 columns. [Earlier attempts](LIBP2P.md#public-mainnet-observations) ended with zero chunks. | Time to an independent head with execution enabled, steady-state lag and recovery after peer loss. |
+| Engine and restart | [39 Orb restarts](results/orb-12064-paired.jsonl) with eth-cpp covered 2,647 signed blocks and 159,872 sidecars. [Two attempts](ORBIT.md) needed another run after a timeout and an HTTP 500. The [mainnet archive](ENGINE-CHECKPOINT.md#derive-a-mainnet-execution-target) reached 24,575 and rejected a target outside its extension limit. | Mainnet execution sync, Engine latency distribution and recovery time under equivalent load. |
 | Discovery and gossip | [Discovery queries](results/discovery-2026-12-30.json) returned signed records. [Four loopback replays](results/mainnet-15982658-mesh.jsonl) each delivered two signed proposals over one subscription through Yamux or Mplex. | Persistent peer retention, bandwidth, propagation delay and fork-choice latency under competing branches. |
-| Beacon REST | [64 of 94 operations routed](BEACON-API-COVERAGE.md). [216 of 251 historical requests](UPSTREAM-REST.md) matched Nimbus or Lodestar expectations against Grandine genesis. | Equivalent endpoints at equal concurrency, requests per second, errors and p50/p95/p99 latency while syncing. |
-| Validator duties | For Orb validator 45221 the [12,949 vote was absent](results/orb-missed-12949.json) and the [13,441 vote was included at 13,442](results/orb-included-13441.json). A [second next-block inclusion at 14,774](results/orb-included-14773.json) awaited finality at capture. | Representative duty counts, inclusion delays, missed proposals and signing latency. These observations cannot establish a success rate. |
-| Storage and pruning | [In-memory pruning](PRUNING.md) retained 60 of 178 entries after the 192-slot replay with identical terminal roots. [Archive retention](ARCHIVE-RETENTION.md) produces an offline plan. | Disk growth per day, write amplification, compaction stalls, restart time and peak memory during stalled finality. |
+| Beacon REST | [65 of 94 operations routed](BEACON-API-COVERAGE.md). [216 of 251 historical requests](UPSTREAM-REST.md) matched Nimbus or Lodestar expectations against Grandine genesis. | Equivalent endpoints at equal concurrency, requests per second, errors and p50/p95/p99 latency while syncing. |
+| Validator duties | For Orb validator 45221 the [12,949 vote was absent](results/orb-missed-12949.json) and the [13,441 vote was included at 13,442](results/orb-included-13441.json). A [second next-block inclusion at 14,774](results/orb-included-14773.json) was verified through finalized slot 14,784. | Representative duty counts, inclusion delays, missed proposals and signing latency. These observations cannot establish a success rate. |
+| Storage and pruning | [In-memory pruning](PRUNING.md) retained 60 of 178 entries after the 192-slot replay with identical terminal roots. [Offline retention](ARCHIVE-RETENTION.md) exports and replays a retained archive without deleting the source. | Disk growth per day, write amplification, compaction stalls, restart time and peak memory during stalled finality. |
 | Conformance | [96,365 release cases and 1,587 supplemental checks](CONFORMANCE.md) passed. [Upstream fixtures](results/client-audit-76.txt) test selected compatibility cases. | Full upstream suites and equal-work timings for individual verification paths. Passing a fixture gives no speed ranking. |
 
 For a node comparison, fix the checkpoint, fork, CPU quota, peer inputs,

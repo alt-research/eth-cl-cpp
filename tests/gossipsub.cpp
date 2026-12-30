@@ -59,6 +59,31 @@ Buffer one_msg(std::string_view topic, View data) {
     append(msg, named(0x22, topic));
     return sized(record(0x12, msg));
 }
+void remote_subscriptions(const gs::Codec &codec) {
+    auto make = [] { return gs::RemoteSubscriptions(Spec{}, mainnet_genesis, epoch); };
+    auto topics = make();
+    const auto join = one_sub(name);
+    const auto part = View(join).first(1);
+    topics.receive(part, false);
+    ensure(!topics.frames() && !topics.size(), "published partial subscription");
+    topics.receive(View(join).subspan(1), false);
+    topics.receive(join, false);
+    ensure(topics.frames() == 2 && topics.size() == 1, "duplicate subscription");
+    topics.receive(codec.encode({{{false, exit_topic}}, {}}), true);
+    ensure(topics.frames() == 3 && !topics.size(), "ignored unsubscribe");
+    reject([&] { topics.receive(join, false); });
+    auto truncated = make();
+    truncated.receive(join, false);
+    reject([&] { truncated.receive(part, true); });
+    ensure(!truncated.frames() && !truncated.size(), "retained malformed subscription stream");
+    auto full = make();
+    for (usize i = 0; i < 64; ++i)
+        full.receive(join, false);
+    reject([&] { full.receive(join, false); });
+    reject([&] { make().receive(Buffer((64 << 10) + 1), false); });
+    reject([&] { make().receive(one_msg(name, packed), true); });
+    reject([&] { make().receive(one_sub("/eth2/00000000/voluntary_exit/ssz_snappy"), true); });
+}
 void subscription_stream(const gs::Codec &codec) {
     auto make = [](usize count = 1) {
         const Spec fulu(false, Fork::Fulu);
@@ -578,6 +603,7 @@ void limits(const gs::Codec &codec) {
 int main() try {
     const gs::Codec codec(Spec{}, mainnet_genesis, epoch);
     interoperability(codec);
+    remote_subscriptions(codec);
     subscription_stream(codec);
     streaming(codec);
     controls(codec);

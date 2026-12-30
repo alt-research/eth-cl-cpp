@@ -19,12 +19,12 @@ build/range-sync --config "$CONFIG" --peer-enr "$ENR" \
 
 Choose a new output path. The peer cannot supply the trust anchors. The requester verifies the starting state before dialing. It checks the signed transitions and both target roots before publishing the checkpoint. `--require-columns` adds KZG verification for 64 selected columns per blob-bearing block. Execution requires a separately configured Engine. See the [range verification rules](RANGE-SYNC.md#verification-and-persistence) for the checks and persistence order.
 
-* To use the [signed directory](PEER-DIRECTORY.md), replace `--peer-enr "$ENR"` with `--peer-cache "$DIR" --peer-id "$ID"`. Use the directory written by `beacon-peers --cache "$DIR"`. The requester takes a read-only snapshot and rechecks the signatures, quarantine, consensus role and fork. It contacts only the requested identities.
-* Repeat either `--peer-id` or `--peer-enr` to select up to eight distinct candidates in the order given. Use one source type per run. An invalid record or endpoint fails input validation. A failed connection or Status exchange can advance to the next candidate. After selection the entire range stays on one connection. A later transport error ends the run.
+* To use the [signed directory](PEER-DIRECTORY.md), replace `--peer-enr "$ENR"` with `--peer-cache "$DIR"`. Use the directory written by `beacon-peers --cache "$DIR"`. The range requester takes a read-only snapshot and rechecks the signatures, quarantine, consensus role and fork. It [selects up to eight eligible TCP peers](RANGE-CLI.md#select-peers-from-a-signed-directory). Add `--peer-id "$ID"` to restrict dialing to a specific identity.
+* Repeat either `--peer-id` or `--peer-enr` to select up to eight distinct candidates in the order given. Use one source type per run. An invalid pinned record or endpoint fails input validation. A failed connection or Status exchange can advance to the next candidate. With `--peer-finality` or `--finality-source`, an explicit reset before the first block response starts or a clean empty first range spanning the proven target can also move block retrieval to a new Status peer. The verified proof stays fixed. A later transport error ends the run.
 * The clock defaults to the target slot. Supply `--current-slot N` to set a fixed ceiling for the peer's head. For a moving head, replace that option with `--wall-clock`. This option works with a native peer or `--stream-socket` in requester mode. It requires an accurate local system clock.
 * To derive the target from a signed sync committee update, use [`--peer-finality`, `--split-finality` or `--finality-source URL`](RANGE-CLI.md#select-a-target-using-signed-finality) with an independent clock in place of the three target arguments. In split mode reserve the first identity for the proof and select the block connection from the remaining identities. Both peers must pass Status.
 * Add `--by-head` for descending ancestry requests. The peer must support that method. The default uses forward ranges.
-* The command prints the selected `libp2p_peer`, total `status_requests` and zero-based `selected_peer`. Split mode also reports `libp2p_finality_peer`. Error messages identify the connection stage, protocol and number of accepted response chunks. A reset fails the stream even after a complete chunk.
+* The command prints the selected `libp2p_peer`, total `status_requests` and zero-based `selected_peer`. A separate proof provider appears as `libp2p_finality_peer`. Error messages identify the connection stage, protocol and number of accepted response chunks. A reset fails the stream even after a complete chunk.
 
 ### Choosing a negotiation clock
 
@@ -49,6 +49,7 @@ While processing an outbound request, both multiplexers can serve [control strea
 | --- | --- |
 | Identify `/ipfs/id/1.0.0` | The connection's Noise-authenticated public identity, agent `eth-cl-cpp/1` and supported control protocols. The requester advertises no listening addresses. |
 | libp2p Ping `/ipfs/ping/1.0.0` | Echo each complete 32-byte challenge. |
+| GossipSub `/meshsub/1.1.0` | The range requester accepts one incoming subscription stream. It tracks remote topics without subscribing or publishing. |
 | Ethereum Status | Check the peer's fork digest, head and finality, then return the local Status used to open this session. An incoming Status cannot satisfy the outbound handshake or select a branch. |
 | Ethereum Ping | Return the local metadata sequence number, currently zero. |
 | Ethereum Goodbye | Reply with one zero uint64 chunk, close the session and report the peer's numeric reason. |
@@ -56,7 +57,15 @@ While processing an outbound request, both multiplexers can serve [control strea
 
 Ethereum requests require a write half-close. Unsupported offers receive `na` during negotiation. Malformed control requests reset that stream. Each multiplexer tracks up to 64 peer-initiated stream IDs per connection, with at most eight active handlers. Each control handler can receive and send up to 64 KiB per direction. The outbound request deadline still applies. Exceeding session limits or violating mux framing can terminate the connection.
 
-A malformed Goodbye resets its stream. A valid Goodbye ends the session on both multiplexers, even if the other side closes before receiving the reply. Yamux GOAWAY also reports its reason code. Neither diagnostic authorizes continuing a range on a different connection. The requester has no listening socket, peer-facing block or column server, QUIC transport, persistent identity or automatic peer maintenance.
+A malformed Goodbye resets its stream. A valid Goodbye ends the session on both multiplexers, even if the other side closes before receiving the reply. Yamux GOAWAY also reports its reason code. With `--peer-finality` or `--finality-source`, these explicit disconnects allow the same first-range handoff as a reset. The requester never redials the departing peer. Once a single response byte arrives, any disconnect is fatal. The requester has no listening socket, peer-facing block or column server, QUIC transport, persistent identity or automatic peer maintenance.
+
+During range sync the requester accepts only subscription changes on the
+GossipSub stream, with at most 64 KiB, 64 frames and 500 active topics.
+On success, `libp2p_remote_topics N frames M` reports changes received
+from the selected block peer when at least one valid frame arrived.
+This does not establish propagation or custody. In the Go loopback test,
+both Yamux and Mplex received fragmented announcements of three topics
+and a subsequent unsubscribe, leaving two topics across two frames.
 
 ## Receive blocks over GossipSub
 
@@ -112,6 +121,29 @@ A subsequent [public mainnet replay](results/mainnet-15976065-native.json) used 
 Two [subsequent signed finality runs](results/mainnet-15983424-native.json) used `--wall-clock --slots-per-request 96`, `--finality-source` and `--column-source`. Both HTTP options pointed to PublicNode. The requester authenticated the same native peer on each run. A fresh process loaded the first output to start the second range. Neither command specified target roots. The [saved states](RESULTS.md#native-mainnet-blocks-and-signed-finality) matched the HTTPS follower.
 
 In separate runs with `--peer-finality`, the peer supplied a verifiable finality update but the first block request ended in a Yamux stream reset or GOAWAY. The requester accepted zero block chunks in both cases and wrote no checkpoint. A further diagnostic run from 15,983,424 with Goodbye support observed a Yamux reset with value zero and no Goodbye reason. The cause is undetermined. The successful runs above used separate invocations with explicit HTTP sources. The requester never downgrades verification on a failed connection.
+
+### Discovered peers through slot 15,985,120
+
+Earlier attempts at a newer checkpoint ended with a TCP timeout or
+Goodbye reason 0 before any block chunks arrived. Neither produced a
+checkpoint. A second mainnet seed returned 16 discovery records. Four
+new TCP candidates passed the fork and identity checks. The requester
+used two of those peers in [consecutive runs](results/mainnet-15985120-native.json).
+
+| Start | Finalized target | Source of signed finality | Participants | Native blocks | HTTP columns |
+| ---: | ---: | --- | ---: | ---: | ---: |
+| 15,985,024 | 15,985,088 | PublicNode | 508 | 64 | 3,584 |
+| 15,985,088 | 15,985,120 | Same libp2p peer as blocks | 507 | 32 | 1,920 |
+
+The second process loaded the first output and selected a different
+peer. It requested Status, a finality update and a block range from
+that peer. Both runs used the first eligible candidate and needed no
+handoff. Neither recorded a subscription frame. Each target
+root agreed with a separate signed HTTP follower and the saved state
+matched a Sigma Prime checkpoint download byte for byte. The two runs
+used PublicNode for columns, with 64 verified per blob-bearing block.
+They did not run an Engine, participate in a gossip mesh or select the
+unfinalized head.
 
 ## Checked replays
 

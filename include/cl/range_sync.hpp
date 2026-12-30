@@ -8,6 +8,11 @@ class Kzg;
 // One negotiated request and zero or more complete response chunks. The
 // exchange returns on clean EOF and propagates all I/O and callback errors.
 using RangeExchange = std::function<void(rpc::Protocol, View, const std::function<void(View)> &receive)>;
+// A reset, GOAWAY or Goodbye before any response byte. Decoding errors,
+// partial responses and generic I/O failures must never use this signal.
+struct RangeDisconnected : Invalid {
+    using Invalid::Invalid;
+};
 struct RangeTarget {
     u64 slot;
     Root block, state;
@@ -50,9 +55,9 @@ struct RangeSyncOptions {
     // When set, require_columns must be supplied. The C++ API accepts
     // strictly increasing indices. The CLI parser normalizes its input.
     std::optional<ColumnSelection> column_indices;
-    // Ordered alternatives for the entire sync, selected by Status before
-    // any data requests. Supplying these implies check_status. Only Invalid
-    // during negotiation advances to another candidate.
+    // Ordered alternatives selected by Status. Supplying these implies
+    // check_status. With a signed target the first data provider may hand
+    // off once before the first forward response, except in split mode.
     static constexpr usize max_sync_peers = 7;
     std::vector<RangeExchange> sync_peers;
     // Optional live clock instead of a fixed current_slot. Sample again
@@ -80,6 +85,7 @@ struct RangeSyncResult {
     // Zero denotes the original exchange. Alternatives are numbered from one.
     usize status_requests = 0, selected_peer = 0;
     std::optional<ProvenFinality> finality;
+    std::optional<usize> finality_peer;
 };
 // Replay a branch into a private state. Publish only after checking the
 // requested slot and both independently supplied target roots.

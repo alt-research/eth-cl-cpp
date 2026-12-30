@@ -148,7 +148,7 @@ class Stream {
 // response. Frame boundaries are independent of transport reads.
 template <class Reader>
 void read_responses(const Reader &stream, rpc::Protocol method, const Spec &network, const Root &genesis,
-                    const std::function<void(View)> &receive) {
+                    const std::function<void(View)> &receive, bool *started = nullptr) {
     Bytes<1> status;
     Buffer raw;
     // Adjacent chunks usually share a fork. Keep one set of bounds scoped
@@ -156,6 +156,8 @@ void read_responses(const Reader &stream, rpc::Protocol method, const Spec &netw
     Bytes<4> previous{};
     std::optional<rpc::PayloadBounds> bounds;
     while (stream.read(status)) {
+        if (started)
+            *started = true;
         raw.assign(1, status[0]);
         usize limit = 16; // status, fork context and up to ten varint bytes
         auto take = [&](usize n) -> View {

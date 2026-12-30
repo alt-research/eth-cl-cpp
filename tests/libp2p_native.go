@@ -116,7 +116,7 @@ func decodeControl(id protocol.ID, frame []byte, size int) []byte {
 
 // Keep the initial archive response pending until the dialer has served
 // all reverse streams, including a crossed Status with its own local view.
-func reciprocal(conn network.Conn, id protocol.ID, request []byte) {
+func reciprocal(conn network.Conn, id protocol.ID, request, topicDigest []byte) {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	size := 84
@@ -126,6 +126,12 @@ func reciprocal(conn network.Conn, id protocol.ID, request []byte) {
 		protocols = append(protocols, meta3)
 	}
 	status := decodeControl(id, request, size)
+	if topicDigest != nil {
+		if !bytes.Equal(status[:4], topicDigest) {
+			log.Fatal("Status and subscription fork digests differ")
+		}
+		protocols = append(protocols, mesh)
+	}
 	raw := roundTrip(ctx, conn, identify, nil, 8192)
 	length, n := binary.Uvarint(raw)
 	var info idpb.Identify
@@ -140,6 +146,9 @@ func reciprocal(conn network.Conn, id protocol.ID, request []byte) {
 		if !slices.Contains(info.GetProtocols(), name) {
 			log.Fatalf("Identify did not advertise %s", name)
 		}
+	}
+	if topicDigest != nil {
+		announceTopics(ctx, conn, topicDigest)
 	}
 	challenge := make([]byte, 32)
 	if _, err := rand.Read(challenge); err != nil ||
@@ -205,12 +214,13 @@ func signedRecord(key *ecdsa.PrivateKey, port uint16, fork []byte, ipv6 bool) st
 // Number connections by first use. The same peer can reconnect, so the
 // remote peer ID alone would not establish reuse across distinct streams.
 type requests struct {
-	mu         sync.Mutex
-	serials    map[string]int
-	count      int
-	local      string
-	muxer      protocol.ID
-	reciprocal bool
+	mu          sync.Mutex
+	serials     map[string]int
+	count       int
+	local       string
+	muxer       protocol.ID
+	reciprocal  bool
+	topicDigest []byte
 }
 
 func (r *requests) next(conn network.Conn) (int, int, bool) {
@@ -253,7 +263,7 @@ func (r *requests) forward(stream network.Stream, method protocol.ID, archive st
 			log.Fatal("cannot set initial Status deadline")
 		}
 		request := bounded(stream, 1+snappy.MaxEncodedLen(92), method)
-		reciprocal(conn, method, request)
+		reciprocal(conn, method, request, r.topicDigest)
 		input = bytes.NewReader(request)
 	}
 	socket, err := net.DialUnix("unix", nil, &net.UnixAddr{Name: archive, Net: "unix"})
@@ -303,6 +313,35 @@ func field(tag protowire.Number, body []byte) []byte {
 
 func frame(tag protowire.Number, body []byte) []byte {
 	return protowire.AppendBytes(nil, field(tag, body))
+}
+
+// A passive range requester has no local subscriptions. Check the inbound
+// stream's empty FIN before allowing Status and the other RPCs to complete.
+func announceTopics(ctx context.Context, conn network.Conn, digest []byte) {
+	stream := openStream(ctx, conn, mesh)
+	defer stream.Close()
+	sub := func(name string, subscribe byte) []byte {
+		topic := []byte(fmt.Sprintf("/eth2/%x/%s/ssz_snappy", digest, name))
+		return field(1, append([]byte{8, subscribe}, field(2, topic)...))
+	}
+	const attestation = "beacon_attestation_0"
+	var rpc []byte
+	for _, name := range []string{"beacon_block", "beacon_aggregate_and_proof", attestation} {
+		rpc = append(rpc, sub(name, 1)...)
+	}
+	// Split the two-byte length prefix and the body across mux writes.
+	join := protowire.AppendBytes(nil, rpc)
+	leave := protowire.AppendBytes(nil, sub(attestation, 0))
+	mid := len(join) / 2
+	for _, part := range [][]byte{join[:1], join[1:mid], join[mid:], leave} {
+		if n, err := stream.Write(part); err != nil || n != len(part) {
+			log.Fatalf("sending subscription fragment: %v", err)
+		}
+	}
+	if err := stream.CloseWrite(); err != nil {
+		log.Fatalf("closing subscription stream: %v", err)
+	}
+	bounded(stream, 0, mesh)
 }
 
 func readBlock(file string) []byte {
@@ -514,11 +553,12 @@ func (r *requests) meshHandler(fork []byte, files []string, fault string) networ
 }
 
 func main() {
-	const usage = "libp2p-native ARCHIVE_SOCKET FORK_ID_HEX [--request-hashes] [--mplex | --both] [--ipv6] [--reciprocal] [--mesh FILE ... [--router | --mesh-fault topic|from|prune|premature]]"
+	const usage = "libp2p-native ARCHIVE_SOCKET FORK_ID_HEX [--request-hashes] [--mplex | --both] [--ipv6] [--reciprocal [--announce-topics]] [--reset-range | --goodbye-range | --partial-range] [--mesh FILE ... [--router | --mesh-fault topic|from|prune|premature]]"
 	if len(os.Args) < 3 {
 		log.Fatal(usage)
 	}
 	flags := map[string]bool{"--request-hashes": false, "--mplex": false, "--both": false,
+		"--reset-range": false, "--goodbye-range": false, "--partial-range": false, "--announce-topics": false,
 		"--ipv6": false, "--reciprocal": false, "--mesh": false, "--mesh-fault": false, "--router": false}
 	values := make(map[string]string)
 	var blocks []string
@@ -543,7 +583,10 @@ func main() {
 			args = args[1:]
 		}
 	}
+	interrupt := flags["--goodbye-range"] || flags["--partial-range"]
 	if flags["--mplex"] && flags["--both"] || flags["--mesh-fault"] && !flags["--mesh"] ||
+		interrupt && flags["--reset-range"] || flags["--goodbye-range"] && flags["--partial-range"] ||
+		flags["--announce-topics"] && (!flags["--reciprocal"] || flags["--mesh"]) ||
 		flags["--router"] && (!flags["--mesh"] || flags["--mesh-fault"]) {
 		log.Fatal(usage)
 	}
@@ -600,6 +643,9 @@ func main() {
 	}
 	r := &requests{serials: make(map[string]int), local: localTCP, muxer: expected,
 		reciprocal: flags["--reciprocal"]}
+	if flags["--announce-topics"] {
+		r.topicDigest = fork[:4]
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if flags["--router"] {
@@ -614,6 +660,37 @@ func main() {
 		"light_client_finality_update/1", "light_client_optimistic_update/1"} {
 		method := protocol.ID(req + name + codec)
 		server.SetStreamHandler(method, func(stream network.Stream) {
+			if (interrupt || flags["--reset-range"]) && method == req+"beacon_blocks_by_range/2"+codec {
+				n, serial, _ := r.accept(stream, method)
+				bounded(stream, 128, method)
+				fmt.Println(n, method, serial)
+				if interrupt {
+					defer stream.Close()
+					if flags["--partial-range"] {
+						if _, err := stream.Write([]byte{0}); err != nil {
+							log.Fatalf("partial response: %v", err)
+						}
+					}
+					var query bytes.Buffer
+					query.WriteByte(8)
+					w := snappy.NewBufferedWriter(&query)
+					if _, err := w.Write(make([]byte, 8)); err != nil || w.Close() != nil {
+						log.Fatal("cannot encode Goodbye")
+					}
+					ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+					defer cancel()
+					const goodbye = req + "goodbye/1" + codec
+					reply := roundTrip(ctx, stream.Conn(), goodbye, query.Bytes(), 128)
+					if len(reply) < 2 || reply[0] != 0 || !bytes.Equal(decodeControl(goodbye, reply[1:], 8), make([]byte, 8)) {
+						log.Fatal("wrong Goodbye response")
+					}
+					return
+				}
+				if err := stream.Reset(); err != nil {
+					log.Fatalf("reset range: %v", err)
+				}
+				return
+			}
 			r.forward(stream, method, os.Args[1], trace)
 		})
 	}

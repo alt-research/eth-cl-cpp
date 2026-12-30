@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-only
-// Read-only inventory of a dedicated, offline archive snapshot.
+// Verify an offline archive and optionally export its retained ranges.
 #include "cl/archive_req.hpp"
+#include "cl/hash.hpp"
 #include "cl/node.hpp"
+#include "cl/publish.hpp"
 #include <charconv>
+#include <cstdio>
+#include <fcntl.h>
 #include <iostream>
 
 using namespace cl;
@@ -10,7 +14,7 @@ namespace {
 constexpr usize max_ranges = 4096, max_slots = 131072;
 constexpr char usage[] =
     "archive-retention --config FILE --archive-dir DIR --state-root HASH "
-    "--retain-state-root HASH --target-root HASH INITIAL.ssz RETAINED.ssz";
+    "--retain-state-root HASH --target-root HASH [--export-dir NEW_DIR] INITIAL.ssz RETAINED.ssz";
 
 Root parse_root(std::string_view value) {
     auto bytes = unhex(value);
@@ -41,6 +45,7 @@ struct Segment {
     fs::path path;
     u64 first{}, last{}, bytes{};
     Stamp manifest{};
+    Root manifest_digest{};
     std::map<u64, Stamp> blocks, envelopes;
     bool operator==(const Segment &) const = default;
 };
@@ -101,10 +106,97 @@ std::vector<Segment> inventory(const fs::path &dir, u64 start, u64 limit) {
             }
         }
         part.manifest = account(path / "manifest.tsv", 512 * (part.blocks.size() + 2));
+        part.manifest_digest = sha256(read_file(path / "manifest.tsv"));
         anchor = part.last;
     }
     return parts;
 }
+
+void sync_directory(const fs::path &dir) {
+    int fd = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+    ensure(fd >= 0, "cannot open export directory");
+    int rc = fsync(fd);
+    ensure(close(fd) == 0 && rc == 0, "export directory sync failed");
+}
+
+// A private sibling can be removed on failure without ever touching the
+// source or a path that another writer published at the destination.
+class Export {
+    fs::path target, staging;
+
+    static void write_checked(const fs::path &path, const Buffer &bytes) {
+        publish(path, bytes);
+        ensure(fs::hard_link_count(path) == 1 && read_file(path) == bytes, "export copy mismatch");
+    }
+
+  public:
+    Export(const fs::path &source, fs::path dest) {
+        if (dest.filename().empty())
+            dest = dest.parent_path();
+        ensure(dest.has_filename() && dest.filename() != "." && dest.filename() != "..",
+               "expected a new export directory");
+        auto parent = fs::canonical(fs::absolute(dest).parent_path());
+        directory(parent);
+        for (auto dir = parent;; dir = dir.parent_path()) {
+            ensure(!fs::equivalent(dir, source), "export must be outside the source archive");
+            if (dir == dir.root_path())
+                break;
+        }
+        target = parent / dest.filename();
+        ensure(!fs::exists(fs::symlink_status(target)), "export destination already exists");
+    }
+    Export(const Export &) = delete;
+    ~Export() {
+        std::error_code ignored;
+        if (!staging.empty())
+            fs::remove_all(staging, ignored);
+    }
+    void begin() {
+        auto pattern = (target.parent_path() / ".retention-XXXXXX").string();
+        ensure(mkdtemp(pattern.data()), "cannot stage export");
+        staging = pattern;
+        ensure(fs::create_directory(staging / "ranges"), "cannot create export ranges");
+    }
+    fs::path copy(const ArchiveResponder &archive, const Segment &part) const {
+        auto dst = staging / "ranges" / part.path.filename();
+        ensure(fs::create_directory(dst), "cannot create export range");
+        for (bool block : {true, false}) {
+            auto dir = dst / (block ? "blocks" : "envelopes");
+            ensure(fs::create_directory(dir), "cannot create export object directory");
+            for (const auto &[slot, stamp] : block ? part.blocks : part.envelopes) {
+                // Reauthenticate the source against the full replay, including
+                // witnesses before the restart and recovered anchor envelopes.
+                auto bytes = block ? archive.block_at(slot) : archive.envelope_at(slot);
+                ensure(bytes && bytes->size() == stamp.bytes, "missing verified export object");
+                auto stem = std::to_string(slot);
+                if (block)
+                    stem.insert(0, 20 - stem.size(), '0');
+                write_checked(dir / (stem + ".ssz"), *bytes);
+            }
+            sync_directory(dir);
+        }
+        auto manifest = read_file(part.path / "manifest.tsv");
+        ensure(sha256(manifest) == part.manifest_digest, "archive manifest changed during replay");
+        write_checked(dst / "manifest.tsv", manifest);
+        sync_directory(dst);
+        return dst;
+    }
+    void commit() {
+        sync_directory(staging / "ranges");
+        sync_directory(staging);
+        // Ordinary rename could replace an empty directory created since preflight.
+#if defined(__APPLE__)
+        int rc = renameatx_np(AT_FDCWD, staging.c_str(), AT_FDCWD, target.c_str(), RENAME_EXCL);
+#elif defined(__linux__)
+        int rc = renameat2(AT_FDCWD, staging.c_str(), AT_FDCWD, target.c_str(), RENAME_NOREPLACE);
+#else
+        int rc = -1;
+#endif
+        ensure(rc == 0, "cannot publish new export directory");
+        staging.clear();
+        sync_directory(target.parent_path());
+    }
+};
 
 // The block at an epoch boundary may be the last block before a missed
 // slot. Its first actual child must then be strictly after the boundary.
@@ -121,8 +213,12 @@ u64 witness(const ArchiveResponder &archive, const Checkpoint &cp, u64 width, u6
 struct Inputs {
     fs::path config, dir, initial, retained;
     Root start_root, retained_root, target;
+    fs::path output;
 };
 void plan(const Inputs &in) {
+    std::optional<Export> output;
+    if (!in.output.empty())
+        output.emplace(in.dir, in.output);
     const auto config = inspect(in.config, 1 << 20);
     const auto initial = inspect(in.initial, 1ull << 30);
     const auto retained = inspect(in.retained, 1ull << 30);
@@ -195,6 +291,13 @@ void plan(const Inputs &in) {
     auto keep = std::min(cut, oldest);
     ensure(keep == cut || first_observed - keep <= network.slots_per_historical_root,
            "restart finality witness outside block root history");
+    if (output) {
+        output->begin();
+        for (usize i = 0; i < parts.size(); ++i)
+            if (parts[i].last >= keep)
+                paths[i] = output->copy(archive, parts[i]);
+    }
+    // In export mode, replay the staged suffix rather than the source again.
     ArchiveResponder suffix(restart, std::move(state), in.retained_root, in.target,
                             std::span(paths).subspan(cut_index + 1));
     ensure(suffix.block_slot(in.target) == tip, "restart did not reproduce archive tip");
@@ -212,7 +315,10 @@ void plan(const Inputs &in) {
         } else
             retained_bytes = add(retained_bytes, part.bytes);
     }
-    std::cout << "mode plan\ntarget_slot " << tip << " target_root " << hex(in.target)
+    if (output)
+        output->commit();
+    std::cout << (output ? "mode export" : "mode plan") << "\ntarget_slot " << tip
+              << " target_root " << hex(in.target)
               << "\nfinalized_epoch " << final.epoch << " finalized_slot " << finalized
               << " finalized_root " << hex(final.root) << "\nrestart_slot " << cut
               << " restart_root " << hex(head) << " keep_from_block " << keep
@@ -228,7 +334,8 @@ void plan(const Inputs &in) {
 
 int main(int argc, char **argv) try {
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
-        std::cout << usage << "\nRead-only. Use a dedicated offline archive snapshot.\n";
+        std::cout << usage << "\nPlan by default. Export only to a new directory outside the "
+                              "offline archive snapshot.\n";
         return 0;
     }
     std::map<std::string_view, std::string_view> flags;
@@ -239,12 +346,12 @@ int main(int argc, char **argv) try {
             files.emplace_back(arg);
         else {
             ensure((arg == "--config" || arg == "--archive-dir" || arg == "--state-root" ||
-                    arg == "--retain-state-root" || arg == "--target-root") &&
+                    arg == "--retain-state-root" || arg == "--target-root" || arg == "--export-dir") &&
                        ++i < argc && *argv[i] && flags.emplace(arg, argv[i]).second,
                    "unknown, missing or duplicate retention option");
         }
     }
-    ensure(flags.size() == 5 && files.size() == 2, usage);
+    ensure(flags.size() == 5u + flags.contains("--export-dir") && files.size() == 2, usage);
     auto dir = fs::path(flags.at("--archive-dir"));
     if (dir.filename().empty())
         dir = dir.parent_path();
@@ -253,7 +360,7 @@ int main(int argc, char **argv) try {
     set_threads(2);
     plan({fs::path(flags.at("--config")), dir, files[0], files[1],
           parse_root(flags.at("--state-root")), parse_root(flags.at("--retain-state-root")),
-          parse_root(flags.at("--target-root"))});
+          parse_root(flags.at("--target-root")), fs::path(flags["--export-dir"])});
 } catch (const std::exception &error) {
     std::cerr << "archive-retention: " << error.what() << '\n';
     return 1;

@@ -73,9 +73,15 @@ the C++ verifier found the signed vote in the
 [next block at 14774](https://beacon.orb-devnet-1.ethpandaops.io/eth/v1/beacon/headers/14774).
 An independent download on a second GCP guest reproduced the same
 validator, vote root, signature index 228, inclusion block and tip.
-The [record](results/orb-included-14773.json) includes the state and
-block digests. All three headers were canonical and still awaiting
-finality at 15:17:36 UTC on December 30.
+The [record](results/orb-included-14773.json) preserves the preliminary
+capture from 15:17:36 UTC and the finalized replay. At head 14848 the
+observer verified inclusion through finalized slot 14784. A second
+guest checked the original three headers after finalization and replayed
+11 signed descendants fetched by parent root. Blocks 14774 and 14775
+matched the original bytes. The public validator record showed
+`active_ongoing` and `slashed=false`. A separate [C++ replay with eth-cpp](ORBIT.md#four-more-paired-restarts-through-14784)
+matched the vote's block and state roots, both original descendant blocks
+and the public state at 14784. These observations cover one duty.
 
 ### Verify validator 45221 at slot 13441
 

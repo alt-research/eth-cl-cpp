@@ -14,22 +14,40 @@ from orbit import CONFIG_SHA, require
 CHECKPOINTS = Path(__file__).resolve().parents[1] / "docs/results/orb-8320-10656.jsonl"
 CONTINUATION = CHECKPOINTS.with_name("orb-after-10656.jsonl")
 PAIRED = CHECKPOINTS.with_name("orb-12064-paired.jsonl")
+PAIRED_ENDS = (*range(12160, 13441, 64), 13472, 13536, 13600, 13696, 13792, 13824,
+               13920, 13952, 14048, 14112, 14208, 14304, 14400, 14432, 14528, 14624,
+               14752, 14784)
+HASH = re.compile(r"0x[0-9a-f]{64}")
 SKIPPED_BIDS = {9386, 9696, 10247, 10338, 10467, 10728, 11034, 11089, 11113, 11371,
-                11390, 11592, 11639, 11809, 13187, 13373, 13555, 13962, 14130, 14342}
+                11390, 11592, 11639, 11809, 13187, 13373, 13555, 13962, 14130, 14342,
+                14541, 14641}
 
 
 def paired_checkpoints(path):
+    # Each restart must extend the exact sequence, including the 128-slot range.
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    require(len(rows) == len(PAIRED_ENDS), "unexpected paired Orb checkpoint count")
     start = 12064
-    for line in path.read_text().splitlines():
-        row = json.loads(line)
-        end = row["end"]
-        require(row["start"] == start and start < end <= start + 96 and end % 32 == 0,
-                "discontinuous paired Orb checkpoint table")
+    for row, end in zip(rows, PAIRED_ENDS):
+        require(type(row["start"]) is int and type(row["end"]) is int and
+                (row["start"], row["end"]) == (start, end),
+                f"expected paired Orb checkpoint {start} to {end}")
         require(row["restart_checked"] is True and row["canonical_header_checked"] is True
                 and row["rattle_byte_match"] is True, f"unverified paired checkpoint at {end}")
+        # Each selected blob-bearing payload contributes 64 columns and
+        # one cell proof per blob per column in these captures.
+        cols, proofs = row["verified_columns"], row["cell_proofs"]
+        require(all(type(n) is int for n in (row["blocks"], row["envelopes"], cols, proofs)) and
+                0 < row["blocks"] <= end - start and 0 < row["envelopes"] <= row["blocks"] + 1 and
+                0 <= cols <= 64 * row["envelopes"] and cols % 64 == proofs % 64 == 0 and
+                proofs >= cols and (cols == 0) == (proofs == 0),
+                f"inconsistent paired counts at {end}")
         labels = row["execution_labels"]
         height, root = labels["latest"]
-        require(labels["safe"] == labels["finalized"] and 0 < labels["safe"][0] <= height,
+        require(labels["safe"] == labels["finalized"] and
+                all(type(n) is int and isinstance(h, str) and HASH.fullmatch(h)
+                    for n, h in (labels["latest"], labels["safe"], labels["finalized"])) and
+                0 < labels["safe"][0] <= height,
                 f"unexpected paired execution labels at {end}")
         # The live follower imports a selected anchor bid. Offline 'blocks'
         # starts with the first child and only counts envelopes in the input.
@@ -37,7 +55,6 @@ def paired_checkpoints(path):
                    blocks=row["blocks"], envelopes=row["envelopes"] - (start not in SKIPPED_BIDS),
                    latest=height, execution_hash=root)
         start = end
-    require(start == 14432, "incomplete paired Orb checkpoint table")
 
 
 def checkpoints():
@@ -52,7 +69,7 @@ def checkpoints():
     for row in rows:
         roots = ("block", "state", "execution_hash")
         require(re.fullmatch("[0-9a-f]{64}", row["sha256"]) and row["latest"] > 0 and
-                all(re.fullmatch("0x[0-9a-f]{64}", row[key]) for key in roots),
+                all(HASH.fullmatch(row[key]) for key in roots),
                 "invalid Orb checkpoint digest")
     for a, b in zip(rows, rows[1:]):
         # Per-range verification includes the final bid. The Engine head
@@ -63,6 +80,8 @@ def checkpoints():
         limit = 96 if a["slot"] >= 12064 else 33
         if (a["slot"], b["slot"]) == (10976, 12064):
             limit = 1088
+        elif (a["slot"], b["slot"]) == (14624, 14752):
+            limit = 128
         require(0 < b["blocks"] <= b["slot"] - a["slot"] <= limit and
                 b["envelopes"] == b["blocks"] - skipped, "invalid range dimensions")
     return rows
@@ -128,6 +147,8 @@ def check_cpp(report, rows, blocks, previous):
         require(by_slot[slot] == [str(slot), row["block"], "state", row["state"]],
                 f"wrong checkpoint roots at {slot}")
     payloads = [line.split() for line in report if line.startswith("payload ")]
+    require(all(len(p) == 8 and all(HASH.fullmatch(h) for h in p[3:6]) for p in payloads),
+            "malformed selected payload hashes")
     require([int(p[1]) for p in payloads] == selected, "wrong selected envelope slots")
     # Compare against the execution labels recorded by eth-cpp at capture.
     # A checkpoint identifies the parent of the pending payload. In the

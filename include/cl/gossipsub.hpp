@@ -58,9 +58,10 @@ class Codec {
     usize expected_ = 0;
     bool closed_ = false;
     friend class SubscriptionStream;
+    friend class RemoteSubscriptions;
     // Only the single-topic receiver can defer SSZ decoding to Gossip::receive.
-    Rpc decode(View, const wire::Topic *) const;
-    std::optional<Rpc> next(View &, const wire::Topic *);
+    Rpc decode(View, const wire::Topic *, bool subscriptions_only = false) const;
+    std::optional<Rpc> next(View &, const wire::Topic *, bool subscriptions_only = false);
 
   public:
     // Prysm's pubsub_filter.go caps subscriptions at 500. The publication
@@ -84,6 +85,21 @@ class Codec {
     // frame returns nullopt. Discard the decoder after an error or finish().
     std::optional<Rpc> next(View &input);
     void finish();
+};
+
+// During range sync the local subscription set is empty. Observe the
+// remote's topic changes without requesting publications or joining a mesh.
+class RemoteSubscriptions {
+    Codec codec_;
+    std::vector<wire::Topic> active_;
+    usize frames_ = 0, remaining_ = 64 << 10;
+    bool closed_ = false;
+
+  public:
+    RemoteSubscriptions(const Spec &s, const Root &root, u64 epoch) : codec_(s, root, epoch) {}
+    void receive(View input, bool eof);
+    usize frames() const { return frames_; }
+    usize size() const { return active_.size(); }
 };
 
 // A bounded receive-only subscription on one authenticated connection.

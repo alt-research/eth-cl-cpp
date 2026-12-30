@@ -56,31 +56,46 @@ def inspect_proof(peer, blocks):
     return raw, participants
 
 
-def native_split(binary, peer, common, start, out, expected, verified):
-    # Two independent go-libp2p hosts use different keys and multiplexers.
+def native_split(binary, peer, common, start, out, expected, verified, fault=None, mux="--both"):
+    # Two independent go-libp2p hosts use different keys.
     # Their backing archive is the same signed test chain. Each also opens
     # reciprocal streams before answering the requester's Status.
     from libp2p_replay import service
 
-    cmd = [binary, peer, "637c25d280000038ffffffffffffffff", "--reciprocal"]
-    with service([*cmd, "--both"]) as (first, proof_log), service([*cmd, "--mplex"]) as (second, data_log):
+    cmd = [binary, peer, "637c25d280000038ffffffffffffffff", "--reciprocal", "--announce-topics"]
+    flags = [mux, fault] if fault else [mux]
+    data_mux = "--both" if mux == "--mplex" else "--mplex"
+    with service([*cmd, *flags]) as (first, proof_log), service([*cmd, data_mux]) as (second, data_log):
         _, proof_id, proof_enr, _ = first.split()
         _, data_id, data_enr, _ = second.split()
         require(proof_id != data_id, "expected different proof and data identities")
-        args = [*common, "--split-finality", "--peer-enr", proof_enr, "--peer-enr", data_enr,
+        mode = "--peer-finality" if fault else "--split-finality"
+        args = [*common, mode, "--peer-enr", proof_enr, "--peer-enr", data_enr,
                 "--allow-loopback", "--out", out, start]
         checked = subprocess.run(args, text=True, capture_output=True, timeout=90)
         lines = checked.stdout.splitlines()
-        require(checked.returncode == 0 and "Sanitizer" not in checked.stderr and
-                "runtime error:" not in checked.stderr and verified in lines and
-                f"libp2p_finality_peer {proof_id}" in lines and f"libp2p_peer {data_id}" in lines and
-                "status_requests 2 selected_peer 1" in lines and out.read_bytes() == expected, checked)
-    for trace, methods in ((proof_log, ["status/2", "light_client_finality_update/1"]),
-                           (data_log, ["status/2", "beacon_blocks_by_range/2",
-                                       "execution_payload_envelopes_by_root/1"])):
+        if fault == "--partial-range":
+            require(checked.returncode == 1 and not checked.stdout and not out.exists() and
+                    "peer Goodbye (reason 0)" in checked.stderr and
+                    "accepted chunks 0" in checked.stderr, checked)
+        else:
+            require(checked.returncode == 0 and "Sanitizer" not in checked.stderr and
+                    "runtime error:" not in checked.stderr and verified in lines and
+                    f"libp2p_finality_peer {proof_id}" in lines and f"libp2p_peer {data_id}" in lines and
+                    "libp2p_remote_topics 2 frames 2" in lines and
+                    "status_requests 2 selected_peer 1" in lines and out.read_bytes() == expected, checked)
+    proof_methods = ["status/2", "light_client_finality_update/1"]
+    data_methods = ["status/2", "beacon_blocks_by_range/2", "execution_payload_envelopes_by_root/1"]
+    if fault:
+        proof_methods.append("beacon_blocks_by_range/2")
+    if fault == "--partial-range":
+        data_methods = []
+    elif fault:
+        require("exchanges 6 peak_buffered_bytes " in checked.stdout, checked)
+    for trace, methods in ((proof_log, proof_methods), (data_log, data_methods)):
         require(trace.result() == [f"{i} /eth2/beacon_chain/req/{m}/ssz_snappy 1\n"
                                    for i, m in enumerate(methods, 1)], trace.result())
-    print("Yamux proof and Mplex block peers used separate Status sessions and matched the slot-16 SSZ")
+    print(f"Native {mux} {fault or 'split'} matched the expected peer trace and checkpoint outcome")
 
 
 def exercise(build, data, tmp, native=None):
@@ -119,6 +134,10 @@ def exercise(build, data, tmp, native=None):
             common = [build / "range-sync", "--config", config, "--threads", "2",
                       "--current-slot", "39", "--state-root", trusted[15]]
             native_split(native, peer, common, states[15], tmp / "native.ssz", expected, verified)
+            for mux in ("--both", "--mplex"):
+                for fault in ("--reset-range", "--goodbye-range", "--partial-range"):
+                    native_split(native, peer, common, states[15], tmp / f"{fault}{mux}.ssz",
+                                 expected, verified, fault, mux)
         advertised = GLOAS + TARGET + u64(2) + bytes.fromhex(TIP[2:]) + u64(39) + u64(1)
         proof_step = (0, FINAL, b"", None)
         advance = (0, RANGE, interval(16, 1), None)
@@ -255,6 +274,22 @@ def exercise(build, data, tmp, native=None):
         selected = [*before, status(15, provider=1)]
         data_step = (1, RANGE, interval(16, 1), None)
         payload_step = (1, ENVELOPES, frame(TARGET), None)
+        # An empty terminal interval from the proof service is recoverable
+        # exactly once. Never fetch another proof or hide a malformed reply.
+        missing = (0, RANGE, advance[2], b"")
+        handoff = [*before, missing, status(15, provider=1)]
+        run("handoff", [*handoff, data_step, payload_step], alternate=True, success=True)
+        run("handoff-third-peer", [status(15, b""), status(15, provider=1), (1, FINAL, b"", None),
+                                  (1, RANGE, advance[2], b""), status(15, provider=2),
+                                  (2, RANGE, advance[2], None), (2, ENVELOPES, payload[2], None)],
+            alternate=2, success=True)
+        run("handoff-once", [*handoff, (1, RANGE, advance[2], b"")], alternate=2)
+        for name, value in (("partial", b"\0"), ("bad-crc", damaged(packet(blocks[16]), -1)),
+                            ("wrong-block", packet(damaged(blocks[16], 148))),
+                            ("trailing", packet(blocks[16]) + b"\0")):
+            run("no-handoff-" + name, [*before, (0, RANGE, advance[2], value)], alternate=True)
+        run("handoff-no-envelope", [*before, advance, (0, ENVELOPES, payload[2], b"")],
+            alternate=True)
         split("advance", [*selected, data_step, payload_step], success=True)
         # The light client service need not retain the block range. Its
         # retention floor cannot advance the data provider's replay cursor.
@@ -276,6 +311,17 @@ def exercise(build, data, tmp, native=None):
         older = GLOAS + roots[8] + u64(1) + advertised[44:]
         correct = b"\0" + frame(older)
         conflict = b"\0" + frame(damaged(older, 4))
+        run("handoff-conflict", [status(0, correct), proof_step, (0, RANGE, interval(1, 16), b""),
+                                 status(0, conflict, 1)], slot=0, alternate=True,
+            error="conflicting peer finality")
+        run("handoff-replay-conflict", [status(0, conflict), proof_step,
+                                        (0, RANGE, interval(1, 16), b""), status(0, provider=1),
+                                        (1, RANGE, interval(1, 16), None), payload_step],
+            slot=0, alternate=True, error="advertised finality disagrees with replay")
+        floor = b"\0" + frame(advertised[:-8] + u64(15))
+        run("handoff-restart-floor", [status(0, floor), proof_step, (0, RANGE, interval(15, 2), b""),
+                                      status(0, provider=1), (1, RANGE, interval(1, 16), None),
+                                      payload_step], slot=0, alternate=True, success=True)
         split("conflicting-finality", [status(0, correct), proof_step, status(0, conflict, 1)],
               slot=0, error="conflicting peer finality")
         for name, primary_status, data_status, success in (

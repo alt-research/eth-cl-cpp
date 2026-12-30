@@ -4,7 +4,7 @@
 
 For a [signed finality target](RANGE-CLI.md#select-a-target-using-signed-finality),
 pass `RangeTarget{}`, set an independent clock and select either
-`RangeSyncOptions::peer_finality` or a trusted `read_finality` verifier.
+`RangeSyncOptions::peer_finality`, `split_finality` or a trusted `read_finality` verifier.
 Use `finality_reader` to verify a Beacon API proof. The result then contains
 the verified header, signature slot and participation count. A stale proof,
 wrong clock, conflicting Status or incomplete stream cannot publish a target.
@@ -31,7 +31,7 @@ Each exchange handles one request synchronously. There are no nested requests. A
 
 ## Verification and persistence
 
-* Block requests use BeaconBlocksByRange v2 with step one. After a short nonempty response the next request resumes after its last block. Empty replies only advance the search cursor. A later verified block must still extend the previous checked head, and the target slot and both target roots must match.
+* Block requests use BeaconBlocksByRange v2 with step one. After a short nonempty response the next request resumes after its last block. Empty replies advance the search cursor. With a signed target from `peer_finality` or `read_finality`, an empty first interval containing the target or an explicit `RangeDisconnected` before the first response byte can instead [move retrieval to another Status peer](RANGE-CLI.md#select-a-target-using-signed-finality). The verified proof and both Status claims remain binding. `selected_peer` identifies the block provider. `finality_peer` records the proof provider only for a peer-supplied proof. A later verified block must still extend the previous checked head, and the target slot and both target roots must match.
 * Set `RangeSyncOptions::by_head` or pass `range-sync --by-head` to choose BeaconBlocksByHead v1. Each descending request starts at a specific root. A partial reply continues at the oldest returned block’s parent. The peer can return additional ancestors before the checkpoint across missed slots. The client checks their wire links and stops staging when the trusted anchor is reached. It then reads the saved blocks forward, groups the required envelopes by root and performs the normal signed replay. The final block and state roots are mandatory in both modes.
 * Gloas and later child bids identify which parent envelopes to request. ExecutionPayloadEnvelopesByRange v1 retrieves candidate envelopes. ExecutionPayloadEnvelopesByRoot v1 fills omitted items and requests the terminal envelope. After a partial by-root response, the client requests only the unresolved roots. A stream making no progress aborts the sync. A terminal bid with no available envelope needs a later target that resolves its status or a peer that has the envelope.
 * The normal chain verifier independently checks bid selection, signed blocks, transitions, state roots, envelope signatures, payload contents and execution block hashes. A resumed post-block anchor can itself require an envelope. Only verified child selection can advance the execution head past an ePBS bid.

@@ -37,7 +37,7 @@ Both build profiles use sccache when available. After transferring source with p
 
 Use [`beacon-peers`](docs/PEER-DIRECTORY.md) to verify signed bootnode lists, import Beacon API identities and select candidates for a specific fork. The [C++ discv5 client](docs/DISCOVERY.md) can query one explicit signed seed over UDP and retain authenticated discovery results. Pass selected IDs from that cache or signed ENRs to the [native libp2p requester](docs/LIBP2P.md) for checkpoint-to-checkpoint sync.
 
-The [public mainnet run](docs/results/mainnet-15976065-native.json) downloaded 33 signed blocks from one authenticated native peer and verified 1,728 sidecars from a [separate Beacon API](docs/RANGE-CLI.md#fetch-columns-from-a-beacon-api). A [read-only retention planner](docs/ARCHIVE-RETENTION.md) checks which archived ranges precede a verified restart point.
+Two [public mainnet ranges](docs/results/mainnet-15985120-native.json) downloaded 96 signed blocks from two discovered libp2p peers. The second peer served both the finality proof and 32 blocks. The requester verified 5,504 sidecars from a [separate Beacon API](docs/RANGE-CLI.md#fetch-columns-from-a-beacon-api). Both checkpoints matched independent SSZ downloads. The [retention tool](docs/ARCHIVE-RETENTION.md) can export a replayable archive from a verified restart point while preserving the source.
 
 ## Run
 
@@ -66,6 +66,8 @@ build/beacon follow --config config.yaml --source http://127.0.0.1:5052 \
 
 ### Trust and execution
 
+Use [`beacon execution-target`](docs/ENGINE-CHECKPOINT.md#derive-a-mainnet-execution-target) to extract a finalized mainnet execution height and hash from a trusted state and a signed light client update. The execution archive must still obtain and validate the intervening history.
+
 The checkpoint and network config are trusted local inputs. By default the source selects a canonical branch and asserts that its target is finalized. Signed finality mode verifies a sync committee proof for the target block and then checks the entire path back to the trusted anchor. Neither mode participates in live fork choice. A checkpoint can have a finalized epoch behind the source target.
 
 Use `--payload-dir envelopes` with `blocks` to check signed envelopes from Gloas onward named by unpadded decimal slot, such as `envelopes/16.ssz`. The follower requests envelopes by block root. From Gloas onward, the follower records a missing terminal envelope as pending. The next verified block determines whether its parent bid was included. A missing included envelope stops the replay and preserves the previous checkpoint. The same checks apply after a restart.
@@ -88,7 +90,7 @@ build/beacon-rest --config config.yaml --state-root "$TRUSTED_STATE_ROOT" --port
 
 The [read-only Beacon API](docs/REST.md) serves an immutable checkpoint on IPv4 loopback, including attester and proposer duties for that epoch. Pass `--block signed-block.ssz` for the matching signed header and block. Other local users can read the snapshot. For continuous updates, [`--follow-source URL`](docs/REST.md#follow-finalized-checkpoints) replays signed blocks in the background. Each request sees a single verified checkpoint throughout its response. [Event streams](docs/REST.md#follow-events) announce head changes and local finalized checkpoints. [Optional Engine checks](docs/REST-ENGINE.md) validate new payloads before publication and leave fork choice unchanged.
 
-See the [archive guide](docs/ARCHIVE.md) to retain verified blocks and envelopes with `--archive-dir`. With `--require-columns`, both HTTP follow and [range sync](docs/RANGE-SYNC.md) also save checked sidecars in index order. The [range CLI](docs/RANGE-CLI.md) can serve these files alongside a [verified branch](docs/ARCHIVE-REQ.md) and request columns by block root before Engine submission. Its outbound C++ client supports TCP, Noise XX and Yamux or Mplex. A [loopback replay](docs/LIBP2P.md#checked-replays) verified 96 archived mainnet blocks and 5,312 sidecars across a restart. Live public peer sync remains unverified.
+See the [archive guide](docs/ARCHIVE.md) to retain verified blocks and envelopes with `--archive-dir`. With `--require-columns`, both HTTP follow and [range sync](docs/RANGE-SYNC.md) also save checked sidecars in index order. The [range CLI](docs/RANGE-CLI.md) can serve these files alongside a [verified branch](docs/ARCHIVE-REQ.md) and request columns by block root before Engine submission. Its outbound C++ client supports TCP, Noise XX and Yamux or Mplex. A [loopback replay](docs/LIBP2P.md#checked-replays) verified 96 archived mainnet blocks and 5,312 sidecars across a restart. The [public tests](docs/LIBP2P.md#public-mainnet-observations) cover finalized ranges. Independent live head selection and mainnet execution sync remain open.
 
 For forward block requests, add [`--range-peer PATH`](docs/RANGE-CLI.md#additional-forward-block-peers) to retry missing intervals across peers. With [`--envelope-peer PATH`](docs/RANGE-CLI.md#additional-envelope-peers), up to seven additional providers can supply missing execution payload envelopes by root.
 
@@ -96,7 +98,7 @@ Add [`--column-peer PATH`](docs/RANGE-CLI.md#additional-column-peers) to a socke
 
 ## Replay Orbit with eth-cpp
 
-The [public checkpoint test](docs/ORBIT.md#continuous-checkpoint-replay) starts at Orb slot 8,320 and compares 73 successive checkpoint states through slot 10,656 with public Beacon API digests. The [continuation](docs/ORBIT.md#orb-replay-through-slot-12064) adds 11 checkpoints through slot 12,064. Both segments support an independent replay with eth-cl-rattle.
+The [public checkpoint test](docs/ORBIT.md#continuous-checkpoint-replay) starts at Orb slot 8,320 and compares 73 successive checkpoint states through slot 10,656 with public Beacon API digests. The [continuation](docs/ORBIT.md#orb-replay-through-slot-12064) adds 11 checkpoints through slot 12,064. Both segments support an independent replay with eth-cl-rattle. The [paired restart test](docs/ORBIT.md#four-more-paired-restarts-through-14784) covers another 39 ranges through slot 14,784 with eth-cpp and a separate Rattle replay.
 
 The [orb-devnet-1 test](docs/ORBIT.md) checks a captured finalized prefix through beacon slot 192. A [second replay](docs/ORBIT.md#paired-replay-across-the-validator-deposit) checks slots 7,777–7,936 against a peer-synced eth-cpp snapshot. Build [eth-cpp with Orbit support](https://github.com/jiayaoqijia/eth-cpp/tree/442fe2544b7eeb82bfc03a1a47f07df913a71bf5) and use Python 3.9 or later and curl.
 

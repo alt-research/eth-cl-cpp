@@ -1,7 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/node.hpp"
 #ifdef CL_NETWORK
+#include "cl/light.hpp"
+#include "cl/light_binary.hpp"
 #include "follow_columns.hpp"
+#include <fstream>
 #endif
 #include <chrono>
 #include <iostream>
@@ -13,6 +16,7 @@ beacon blocks [options] STATE BLOCK [BLOCK ...]
 beacon slots [options] STATE TARGET_SLOT
 beacon follow [options] STATE --source URL [--watch]
 beacon engine --execution-endpoint URL --execution-jwt-secret FILE [--state-root HASH STATE]
+beacon execution-target --state-root HASH [--threads N] STATE FORK:FINALITY_UPDATE.ssz
   --config FILE         network config.yaml (default mainnet)
   --hegota-devnet-0     legacy Heze v1.7.0-beta.6 registration format
   --state-root HASH     require a specific starting state root
@@ -53,6 +57,48 @@ static u64 decimal(std::string_view arg, const char *error = "invalid numeric ar
     ensure(parsed.ec == std::errc{} && parsed.ptr == arg.data() + arg.size(), error);
     return n;
 }
+#ifdef CL_NETWORK
+// The archive importer needs a trusted height and hash before it requests
+// blocks. Only the finalized execution branch commits to these two fields.
+// Never substitute the attested head or a peer-supplied block number.
+static void execution_target(const fs::path &checkpoint, const Root &trusted, std::string_view proof) {
+    const auto split = proof.find(':');
+    ensure(split != proof.npos, "expected FORK:FINALITY_UPDATE.ssz");
+    const auto schema = parse_fork(proof.substr(0, split));
+    ensure(schema >= Fork::Capella && schema <= Fork::Fulu,
+           "execution target needs a Capella through Fulu payload header");
+    std::ifstream input(fs::path(proof.substr(split + 1)), std::ios::binary | std::ios::ate);
+    const auto size = input.tellg();
+    ensure(size > 0 && size <= (64 << 10), "invalid finality update size");
+    Buffer raw(static_cast<usize>(size));
+    input.seekg(0);
+    ensure(input.read(reinterpret_cast<char *>(raw.data()), size) && input.peek() == EOF && !input.bad(),
+           "cannot read finality update");
+    Spec network;
+    auto update = read_light_finality_ssz(network, schema, raw);
+    auto state = load_state_file(network, checkpoint);
+    ensure(state.genesis_time == 1606824023 &&
+               hex(state.genesis_validators_root) ==
+                   "0x4b363db94e286120d76eb905340fdd4e54bfe9f06bf33ff6cf5ad27f511bfe95",
+           "execution target requires an Ethereum mainnet checkpoint");
+    ensure(hash_tree_root(network, state) == trusted, "trusted state root mismatch");
+    using namespace std::chrono;
+    const auto ms = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+    ensure(ms >= 0 && u64(ms) / 1000 >= state.genesis_time, "invalid finality clock");
+    const auto now = (u64(ms) - state.genesis_time * 1000) / network.slot_duration_ms;
+    const auto final = verified_finality(network, state, trusted, schema, update, now);
+    const auto &header = update.finalized_header.execution;
+    const auto slot = final.beacon.slot;
+    ensure(slot > state.slot && network.fork_at(slot / network.slots_per_epoch) >= Fork::Capella &&
+               final.beacon.state_root != Root{} && header.block_hash != Root{} && header.block_number &&
+               header.timestamp == state.genesis_time + slot * network.slot_duration_ms / 1000,
+           "expected a newer finalized mainnet execution payload");
+    std::cerr << "verified_finality " << slot << " " << hex(hash_tree_root(network, final.beacon))
+              << " signature_slot " << update.signature_slot << " participants "
+              << update.sync_aggregate.sync_committee_bits.count() << "\n";
+    std::cout << "--height " << header.block_number << " --hash " << hex(header.block_hash) << "\n";
+}
+#endif
 int main(int argc, char *argv[]) {
     std::string where;
     try {
@@ -82,6 +128,9 @@ int main(int argc, char *argv[]) {
         std::optional<Root> expected, target_root;
         for (int i = 2; i < argc; ++i) {
             std::string flag = argv[i];
+            if (mode == "execution-target" && flag.starts_with("-"))
+                ensure(flag == "--threads" || flag == "--state-root",
+                       "execution-target accepts only --state-root and --threads");
             auto value = [&]() {
                 ensure(++i < argc, "missing option value");
                 return std::string(argv[i]);
@@ -237,6 +286,13 @@ int main(int argc, char *argv[]) {
         ensure(!opts.forkchoice_timeout_ms || opts.update_forkchoice,
                "--forkchoice-timeout-ms requires --update-forkchoice");
 #ifdef CL_NETWORK
+        if (mode == "execution-target") {
+            where = mode;
+            ensure(files.size() == 2 && expected && *expected != Root{},
+                   "execution-target requires --state-root, a checkpoint and FORK:FINALITY_UPDATE.ssz");
+            execution_target(files[0], *expected, files[1]);
+            return 0;
+        }
         if (verify_finality)
             opts.read_finality = finality_reader(opts.source, proof_source);
         if (!opts.fallback_sources.empty())

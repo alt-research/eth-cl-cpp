@@ -306,12 +306,14 @@ View Codec::single_publication(View frame, const wire::Topic &expected) const {
 Rpc Codec::decode(View input) const {
     return decode(input, nullptr);
 }
-Rpc Codec::decode(View input, const wire::Topic *expected) const {
+Rpc Codec::decode(View input, const wire::Topic *expected, bool subscriptions_only) const {
     auto body = frame_body(input, max_message_size());
     Rpc rpc;
     usize remaining = network_.max_payload_size;
     while (!body.empty()) {
         const auto tag = byte(body);
+        // Never decompress unsolicited publications in directory mode.
+        ensure(!subscriptions_only || tag == 0x0a, "expected GossipSub subscriptions only");
         if (tag == 0x0a) {
             ensure(rpc.subscriptions.size() < max_subscriptions, "too many GossipSub subscriptions");
             rpc.subscriptions.push_back(subscription(field(body), network_, genesis_, epoch_));
@@ -336,7 +338,7 @@ Rpc Codec::decode(View input, const wire::Topic *expected) const {
 std::optional<Rpc> Codec::next(View &input) {
     return next(input, nullptr);
 }
-std::optional<Rpc> Codec::next(View &input, const wire::Topic *expected) try {
+std::optional<Rpc> Codec::next(View &input, const wire::Topic *expected, bool subscriptions_only) try {
     ensure(!closed_, "closed GossipSub stream");
     while (!expected_ && !input.empty()) {
         const auto b = byte(input);
@@ -359,7 +361,7 @@ std::optional<Rpc> Codec::next(View &input, const wire::Topic *expected) try {
     input = input.subspan(n);
     if (pending_.size() < expected_)
         return {};
-    auto result = decode(pending_, expected);
+    auto result = decode(pending_, expected, subscriptions_only);
     pending_.clear();
     expected_ = 0;
     return result;
@@ -371,6 +373,35 @@ void Codec::finish() {
     ensure(!closed_, "closed GossipSub stream");
     closed_ = true;
     ensure(pending_.empty(), "truncated GossipSub stream");
+}
+
+void RemoteSubscriptions::receive(View input, bool eof) try {
+    ensure(!closed_ && input.size() <= remaining_, "closed or oversized subscription stream");
+    remaining_ -= input.size();
+    while (!input.empty()) {
+        auto rpc = codec_.next(input, nullptr, true);
+        if (!rpc)
+            break;
+        ensure(++frames_ <= 64, "too many subscription frames");
+        for (const auto &sub : rpc->subscriptions) {
+            auto it = std::ranges::find(active_, sub.topic);
+            if (!sub.subscribe && it != active_.end())
+                active_.erase(it);
+            else if (sub.subscribe && it == active_.end()) {
+                ensure(active_.size() < Codec::max_subscriptions, "too many active subscriptions");
+                active_.push_back(sub.topic);
+            }
+        }
+    }
+    if (eof) {
+        codec_.finish();
+        closed_ = true;
+    }
+} catch (...) {
+    closed_ = true;
+    frames_ = 0;
+    active_.clear();
+    throw;
 }
 
 SubscriptionStream::SubscriptionStream(const Spec &s, const Root &genesis, u64 epoch, wire::Topic topic,

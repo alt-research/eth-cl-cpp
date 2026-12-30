@@ -332,33 +332,51 @@ and the separate finalized-state download agreed with the C++ result.
 The state file's SHA-256 was
 `64a66d3662a7e5f35b40b215dfdbdf8f2b0831828d8b588e78feedb1ca17ea60`.
 
-Across [35 restarts since 12,064](results/orb-12064-paired.jsonl), the C++ pair
-checked 2,321 signed blocks, 2,350 envelopes, 140,672 column sidecars and
-1,046,592 cell proofs. The observer and replay still use the public Beacon
+### Four more paired restarts through 14,784
+
+| End slot | Blocks | Envelopes | Verified columns | Cell proofs | EL latest | EL safe and finalized |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 14,528 | 89 | 90 | 5,376 | 40,832 | 13,950 | 13,891 |
+| 14,624 | 86 | 86 | 5,184 | 41,280 | 14,035 | 13,979 |
+| 14,752 | 120 | 120 | 6,720 | 53,888 | 14,154 | 14,094 |
+| 14,784 | 31 | 32 | 1,920 | 14,016 | 14,185 | 14,122 |
+
+The C++ pair reopened the execution database and checked all three labels
+at each stop. All four states matched the public canonical headers and
+Rattle's SSZ output. Public states were available for the last two stops
+and matched byte for byte. The last range also reproduced the voted
+root at 14,773 and the signed block bytes at 14,774 and 14,775 from
+[validator 45221's finalized inclusion](results/orb-included-14773.json).
+The execution payload at 14,773 had height 14,175.
+
+Across [39 restarts since 12,064](results/orb-12064-paired.jsonl), the C++ pair
+checked 2,647 signed blocks, 2,678 envelopes, 159,872 column sidecars and
+1,196,608 cell proofs. The observer and replay still use the public Beacon
 API for chain selection.
 
-### Offline replay from 12,064 to 14,432
+### Offline replay from 12,064 to 14,784
 
-The [checkpoint test](../tests/orb_checkpoints.py) can repeat these 35
+The [checkpoint test](../tests/orb_checkpoints.py) can repeat these 39
 ranges from the original consensus state without running the Engine. Use
 the archives from each capture, with one published range per end slot.
 
 ```sh
 python3 -B tests/orb_checkpoints.py build/beacon \
-  --config "$config" --state "$states/state-12064.ssz" --through 14432 \
+  --config "$config" --state "$states/state-12064.ssz" --through 14784 \
   --archive "$first" --archive "$second" --archive "$third" --archive "$fourth" \
-  --archive "$fifth" --archive "$sixth" \
+  --archive "$fifth" --archive "$sixth" --archive "$seventh" \
   --rattle "$rattle"
 ```
 
 The default checks each output against the recorded SSZ digest and compares
-both clients byte for byte. All 35 digests have an independent Rattle
-comparison. Seven also have a separate public state download. With
+both clients byte for byte. All 39 digests have an independent Rattle
+comparison. Nine also have a separate public state download. With
 `--uninterrupted`, each client processes the entire input in one invocation.
 The test still checks every C++ checkpoint root and execution parent, then
-compares the final states. The offline replay checks 2,315 envelopes. The
-children skipped bids at 13,187, 13,373, 13,555, 13,962, 14,130 and 14,342.
-The 35 extra envelopes in the paired run are the anchor bids checked when
+compares the final states. The offline replay checks 2,639 envelopes. The
+children skipped bids at 13,187, 13,373, 13,555, 13,962, 14,130, 14,342,
+14,541 and 14,641.
+The 39 extra envelopes in the paired run are the anchor bids checked when
 resuming.
 
 ## Independent replay

@@ -68,7 +68,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | Path under `/eth/` | Behavior |
 | --- | --- |
 | `v1/events` | GET only. Subscribe to `head`, `head_v2` and `finalized_checkpoint` in follow mode. |
-| `v1/node/version`, `v1/node/syncing` | Reports local block slot, distance to the wall-clock slot, optimistic status and execution client connectivity. The [contact window](REST-ENGINE.md#interpreting-the-flags) is 60 seconds. A positive distance sets `is_syncing`. The static checkpoint cannot catch up. |
+| `v1/node/version`, `v1/node/syncing` | Reports the latest block slot, distance from the processed state slot to the wall-clock slot, optimistic status and execution client connectivity. Processed missed slots count toward sync progress. The [contact window](REST-ENGINE.md#interpreting-the-flags) is 60 seconds. A positive distance sets `is_syncing`. The static checkpoint cannot catch up. |
 | `v1/node/health` | Degraded HTTP 206 by default. `syncing_status` accepts a final HTTP response code from 200 to 599. |
 | `v1/config/spec` | Effective numeric settings, fork versions and epochs, constants, domains, blob and gas schedules as JSON. |
 | `v1/config/fork_schedule`, `v1/config/deposit_contract`, `v1/beacon/genesis` | Scheduled forks, deposit contract and genesis metadata from the supplied configuration and state. |
@@ -86,6 +86,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/states/{state_id}/committees` | Current or next epoch committees in slot and index order. Each `validators` array preserves committee position. |
 | `v1/beacon/states/{state_id}/randao` | State's RANDAO mix, optionally for a retained `epoch`. |
 | `v1/validator/attestation_data` | Historical JSON or SSZ at the exact checkpoint slot. An execution-optimistic head returns 503. |
+| `v1/validator/payload_attestation_data` | Current Gloas or Heze slot only. Read a [local PTC observation](#payload-attestation-data) in JSON or SSZ. A missed block returns 204. |
 | `v2/validator/aggregate_attestation` | Retrieve a [verified aggregate](#committee-attestations) by data root, slot and committee. An optimistic match returns 503. |
 | `v1/validator/sync_committee_contribution` | Retrieve a [sync committee contribution](#sync-committee-contributions) by slot, subcommittee and block root. An optimistic match returns 503. |
 | `v1/validator/liveness/{epoch}` | POST validator indices for observed activity in the checkpoint epoch or its predecessor. |
@@ -506,6 +507,25 @@ curl -fsS 'http://127.0.0.1:5052/eth/v1/validator/attestation_data?slot=8&commit
 ```
 
 The pinned API requires 503 on optimistic heads. This includes post-Merge anchors, consensus-only replay and an ePBS head with an unresolved terminal bid, even if its parent passed local execution checks. A supplied signed block does not establish execution validity. The server does not infer a Gloas payload availability vote from a bid. Inconsistent checkpoint head or target information also returns 503. This endpoint is for historical testing only. The optional follower tracks verified checkpoint changes without running live fork choice.
+
+### Payload attestation data
+
+The [payload attestation data endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/validator/payload_attestation_data.yaml) requires one `slot` query parameter equal to the checkpoint slot. The checkpoint must be in the current wall-clock slot. A stale or future checkpoint returns 503. If the state has advanced through a missed slot, the server returns 204 with no body. A block with no local observation returns 503. [Gloas permits PTC votes on optimistic heads](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/optimistic-sync.md#payload-attestations) because they record timeliness and data availability.
+
+Supply one trusted local observation at startup. This option requires a static Gloas or Heze post-block checkpoint and conflicts with `--follow-source`.
+
+```sh
+build/beacon-rest --config "$CONFIG" --state-root "$STATE_ROOT" \
+    --ptc-observation "$SLOT" "$BLOCK_ROOT" "$SIGNED_ENVELOPE" "$ARRIVAL_MS" \
+    "$OBSERVED_MS" "$AVAILABILITY" "$POST_STATE"
+curl -fsS "http://127.0.0.1:5052/eth/v1/validator/payload_attestation_data?slot=$SLOT"
+```
+
+Measure both times in milliseconds from the start of the slot. Use `available` or `unavailable` for the local blob sampling result. Supply `none none` in place of the envelope file and arrival time only if the local observer saw no envelope by the attestation deadline. The server trusts the observation times, absence report and sampling result. It rejects a different slot or head, a future observation and an unavailable result for a block without blobs. Every supplied envelope must pass signature, bid, parent, timestamp, withdrawals and execution block hash checks, including when it arrived late.
+
+The server uses the [PTC timing rules](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/validator.md#payload-timeliness-attestation). Only an envelope observed strictly before the payload deadline counts as present. An early observation requires both flags to be true. A negative result requires the exact payload attestation deadline. The response has `Eth-Consensus-Version` and either versioned JSON or the 42-byte SSZ `PayloadAttestationData`. The endpoint neither signs nor broadcasts votes. Signed pool entries and archived envelopes alone cannot establish local observation times.
+
+Run `python3 -B tests/rest_payload_attestation.py build ../eth-cl-refs/vectors/tests` for signed Gloas and Heze pools, synthetic current and missed slots, and malformed observations. The `--replay-fork` checks in [tests/rest.py](../tests/rest.py) also import the captured Gloas signed envelope at both sides of the payload deadline.
 
 ### Payload timeliness committees
 

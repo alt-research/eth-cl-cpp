@@ -255,6 +255,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     // override the other's deferred checkpoint during provider selection.
     std::vector<Claim> claims;
     std::optional<ProvenFinality> proof;
+    std::optional<usize> finality_peer;
     u64 observed = now;
     auto clock = [&] {
         auto current = settings.slot_clock ? settings.slot_clock() : now;
@@ -280,8 +281,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             select_finality(std::move(cert), clock());
         }
     }
-    if (settings.check_status || settings.current_slot || settings.slot_clock ||
-        !settings.sync_peers.empty()) {
+    auto select_peer = [&](usize first) {
         // The requester only retains the trusted anchor, without a signed block.
         const auto &genesis = state.genesis_validators_root;
         const auto &cp = state.finalized_checkpoint;
@@ -352,7 +352,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         };
         // Commit no history floor or deferred finality claim before clean
         // EOF. Even a valid first Status may be followed by a stream error.
-        for (usize i = 0;; ++i) {
+        for (usize i = first;; ++i) {
             const auto &peer = i ? settings.sync_peers[i - 1] : exchange;
             const bool proof_only = settings.split_finality && !i;
             wire::Status candidate{};
@@ -387,6 +387,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 select_finality({final.beacon, update.signature_slot,
                                  update.sync_aggregate.sync_committee_bits.count()}, current);
                 pending = validate(candidate, proof_only);
+                finality_peer = i;
             }
             claims.push_back({candidate, pending});
             if (proof_only)
@@ -394,7 +395,10 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             selected_peer = i;
             break;
         }
-    }
+    };
+    if (settings.check_status || settings.current_slot || settings.slot_clock ||
+        !settings.sync_peers.empty())
+        select_peer(0);
     const auto target_spec = spec.at(spec.fork_at(target.slot / spec.slots_per_epoch));
     BlockSpool history;
     std::vector<Hint> hints;
@@ -478,7 +482,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     u64 cursor = std::max(state.slot, opts.resume_after);
     // A peer may reject a range entirely below its advertised history.
     // Keep the trusted state fixed so the gap and first parent still check.
-    const auto earliest = claims.empty() ? 0 : claims.back().status.earliest_available_slot.value_or(0);
+    auto earliest = claims.empty() ? 0 : claims.back().status.earliest_available_slot.value_or(0);
     const auto range_providers = settings.range_peers.size() + 1;
     if (!settings.by_head && range_providers == 1 && earliest > cursor)
         cursor = earliest - 1;
@@ -538,6 +542,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             }
             const rpc::Request q{BlocksByRange, wire::BlocksByRange{cursor + 1, count, 1}};
             bool empty = false;
+            bool handoff = false;
             for (usize attempt = 0; attempt < range_providers; ++attempt) {
                 const auto peer = (first_provider + attempt) % range_providers;
                 if (!peer && cursor + 1 < earliest)
@@ -563,7 +568,20 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                         fresh.push_back({b.slot, Hint(b), std::move(raw)});
                 };
                 if (range_providers == 1) {
-                    request(q, receive);
+                    // A peer may explicitly close the first block
+                    // stream or return no blocks even for the proven target.
+                    // Only the initial data provider can relinquish this role,
+                    // before any response data, replay or Engine effect.
+                    const bool eligible = proof && !settings.split_finality && range_requests == 1 &&
+                                          selected_peer < settings.sync_peers.size();
+                    try {
+                        request(q, receive);
+                        handoff = eligible && blocks.empty() && count == target.slot - cursor;
+                    } catch (const RangeDisconnected &) {
+                        if (!eligible || !blocks.empty())
+                            throw;
+                        handoff = true;
+                    }
                     break;
                 }
                 auto room = settings.max_buffered_bytes;
@@ -585,6 +603,14 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                     append(b.hint, b.slot, account(std::move(b.bytes)));
                 first_provider = (peer + 1) % range_providers;
                 break;
+            }
+            if (handoff) {
+                // Keep the signed target and first Status claim. A different
+                // history floor must not skip anything on the new connection.
+                select_peer(selected_peer + 1);
+                earliest = claims.back().status.earliest_available_slot.value_or(0);
+                cursor = earliest > state.slot ? earliest - 1 : state.slot;
+                continue;
             }
             if (range_providers > 1 && blocks.empty())
                 ensure(empty && range_end < target.slot, "required range block unavailable");
@@ -722,6 +748,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             rejected_ranges,
             status_requests,
             selected_peer,
-            std::move(proof)};
+            std::move(proof),
+            finality_peer};
 }
 } // namespace cl

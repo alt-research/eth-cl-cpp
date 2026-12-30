@@ -1,12 +1,13 @@
-# Offline archive retention plan
+# Offline archive retention
 
 `archive-retention` replays a dedicated [SSZ archive](ARCHIVE.md) and lists whole
-ranges that precede a verified restart point. It prints a plan only. It has no
-apply mode and never moves, rewrites or deletes archive data.
+ranges that precede a verified restart point. By default it only prints a plan.
+An explicit export creates an independent copy of the retained ranges. Both
+modes leave the entire source intact, so exporting requires additional space.
 
 Use an immutable offline snapshot with all writers stopped. Archive writers
 publish a completed range atomically, but they do not share an exclusion lock
-with this tool. A second inventory checks names, sizes and modification times
+with this tool. A second inventory checks names, sizes, timestamps and manifest hashes
 after replay. That detects many changes but cannot exclude concurrent writers.
 Do not automate moves from this report.
 
@@ -36,6 +37,24 @@ space a storage manager could recover may differ.
 
 An empty candidate set is valid. A verification failure exits with status 1
 without publishing a plan.
+
+## Export the retained archive
+
+Repeat the same command with `--export-dir "$new_archive"` to copy exactly
+the `retain` rows. Use a new path outside the source archive under an existing,
+trusted parent. Even an empty directory or a dangling symlink is rejected.
+Keep the pinned checkpoint and configuration separately. The export contains
+only `ranges/`. To restart from the retained state, replay the ranges **after**
+the checkpoint in order. Earlier exported ranges preserve signed witnesses.
+
+The exporter stages independent files in a private sibling directory,
+authenticates objects against replay, reads back each copy and replays the
+staged suffix to the pinned head. It syncs files and directories before an
+exclusive rename on Linux or macOS, then syncs the parent. A normal failure
+before publication discards the stage. A crash may leave a hidden
+`.retention-*` directory. If the final parent sync fails, the tool reports
+failure and leaves the published copy in place with uncertain crash durability.
+On success the report starts with `mode export`.
 
 ## Evidence and limits
 
@@ -82,8 +101,10 @@ make test-archive-retention ARCHIVE_RETENTION_REFS=../eth-cl-refs \
 ```
 
 The tests build disposable ranges from the signed 39-block Fulu/Gloas capture,
-compare the terminal SSZ with the independent state and check the exact plan
-and unchanged input files. They cover a recovered anchor envelope, a pending
-tip, invalid pins, altered signatures, competing ranges and filesystem
-rejections. The optional Orb capture checks the restart at slot 128, its
-slot-64 execution witness, missed slots and the skipped bid at slot 133.
+compare the terminal SSZ with the independent state and check the exact plan,
+export contents and unchanged inputs. Fresh beacon processes replay the
+exported ranges to byte-identical states. Cases include a recovered anchor
+envelope, a pending tip, invalid pins, altered signatures, competing ranges,
+path conflicts and interrupted writes. The optional Orb capture checks the
+restart at slot 128, its slot-64 execution witness, missed slots and the
+skipped bid at slot 133.

@@ -189,7 +189,8 @@ void Mplex::next_frame(bool inbound_only) const {
             if (id < stream_ && tag != receiver_data)
                 continue;
             ensure(id == stream_, "wrong mplex stream");
-            ensure(tag != receiver_reset, "mplex stream reset");
+            if (tag == receiver_reset)
+                throw MuxDisconnect("mplex stream reset");
             ensure(!inbound_only, "unexpected data or close on mplex subscription");
             if (tag == receiver_close) {
                 received_close_ = true;

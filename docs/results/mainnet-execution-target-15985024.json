@@ -1,0 +1,48 @@
+{
+  "network": "mainnet",
+  "date_utc": "2026-12-30",
+  "platform": "Linux x86_64",
+  "command": "beacon execution-target",
+  "beacon_sha256": "ccb2e669a280e8687dd2cdcf8adff827b64c70771eca3b0670cb06e67fd028e3",
+  "source": "https://ethereum-beacon-api.publicnode.com",
+  "independent_state_source": "https://mainnet.checkpoint.sigp.io",
+  "trusted_anchor": {
+    "slot": 15984992,
+    "state_root": "0xb4cb4a01587c8a28f1fe916f407685df0a9024584c955687634b1ea7636cb524",
+    "sha256": "03a4540c1ccaed09c24a74adec40a74fd3d650931f527cdea2f59862ee0c606c"
+  },
+  "finality_update_sha256": "e29d252221fc56ed3fe70cbfe91b543b2c2e9f21b026038f0b8cfc1e1e4beb67",
+  "signed_block_sha256": "ecae8ddb0144fa17ea0f749ed1b05928ae8c8bfbdd1db9569dfdac49dd9cb2db",
+  "fork": "fulu",
+  "signature_slot": 15985093,
+  "participants": 508,
+  "finalized": {
+    "slot": 15985024,
+    "block_root": "0xa1e62772057e40692c5e105719aa5e68b055cfb8e36a9bf498ec631b7478c247",
+    "state_root": "0xea6f8fbff7013a064de7a442af51ee6a67e7c2c1ff7e5963bacc67081628ce21",
+    "sha256": "89d635379cddcb869d9aad49e1e16266085666a943c60380a16cdd2787c8924e"
+  },
+  "reference_signature_slot": 15985089,
+  "reference_participants": 506,
+  "independent_states_byte_identical": true,
+  "execution_height": 26743996,
+  "execution_hash": "0xb5b52b1d97aa5b357a639e2430c86b9d52ef87092588bf141d85f2c0430d8a66",
+  "selector_sha256": "d7bed7b7594e53f3e5f2982a5338be850517b8ac6fd02071d3c433fdc8525236",
+  "expected_cl_rejections": 13,
+  "history": {
+    "eth_cpp_revision": "402eb9e7fc9deced841d52292d530030392eb672",
+    "eth_cpp_sha256": "7836853b5515a9b7ef6662a486ab3084c93aa2568e35b8b91db0621d3c1ad48d",
+    "genesis_sha256": "5b5fe7c3dadce103ab839585584c1a54f873b1e26ee51cdeffa6132e7ddb8680",
+    "chain_rlp_sha256": "d8c0d80a06b4d9dbb2964d219e3cb454d84c7aa726ba3ceb33acbe1b6c5c7b6b",
+    "imported": 24575,
+    "ommers": 2547,
+    "checked_seals": 27122,
+    "checked_accounts": 9565,
+    "head": "0x6e06861fcf5b367431b78f3bd12e496abe0602a6760db756c37a6445742faae3",
+    "same_tip_accepted": true,
+    "extension_limit": 1024,
+    "selector_accepted": false,
+    "head_unchanged_after_rejection": true
+  },
+  "execution_synced": false
+}

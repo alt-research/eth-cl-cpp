@@ -218,7 +218,7 @@ def range_finality(binary, data, tmp, states, roots, valid, corrupt, verified, e
     local = frame(bytes.fromhex("637c25d2") + bytes(40) + parent + u64(15) + u64(16))
     with range_server(server, data / "states/start.ssz", source, light=False) as peer, \
             replay_server() as proof_node:
-        def check(name, *, reply=valid, trusted=roots[15], clock=39, extra=(), reverse=False,
+        def check(name, *, reply=valid, trusted=roots[15], clock=39, extra=(), reverse=False, handoff=False,
                   error=None, fetch=True):
             proof_node.trace = []
             proof_node.responses = {PROOF: reply}
@@ -228,16 +228,21 @@ def range_finality(binary, data, tmp, states, roots, valid, corrupt, verified, e
                 block = (by_head, frame(target + u64(1))) if reverse else (RANGE, interval(16, 1))
                 steps = [(0, method("status", 2), local, None), (0, *block, None),
                          (0, by_root, frame(target), None)]
+                if handoff:
+                    steps = [steps[0], (0, *block, b""), (1, method("status", 2), local, None),
+                             (1, *block, None), (1, by_root, frame(target), None)]
             with tempfile.TemporaryDirectory(dir=tmp) as folder:
                 out, dest = Path(folder) / "out.ssz", Path(folder) / "archive"
                 before = states[15].read_bytes()
                 out.write_bytes(before)
-                with scripted_peers(peer, None, 0, steps) as (primary, _):
+                with scripted_peers(peer, None, int(handoff), steps) as (primary, others):
                     cmd = [*common, "--state-root", trusted, "--current-slot", str(clock),
                            "--finality-source", proof_node.url, "--stream-socket", primary,
                            "--out", out, "--archive-dir", dest, *extra]
                     if reverse:
                         cmd.append("--by-head")
+                    if handoff:
+                        cmd.extend(["--sync-peer", others[0]])
                     result = subprocess.run([*cmd, states[15]], text=True, capture_output=True,
                                             env=env, timeout=60)
                 require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, result)
@@ -254,11 +259,14 @@ def range_finality(binary, data, tmp, states, roots, valid, corrupt, verified, e
                 require(result.returncode == 0 and lines.count(verified) == 1 and
                         f"slot 16\nblock_root {FINAL}\nstate_root {POST16}\n" in result.stdout and
                         "blocks 1 envelopes 1 engine unchecked" in lines and
-                        "exchanges 3 " in result.stdout, result)
+                        f"exchanges {len(steps)} " in result.stdout, result)
+                if handoff:
+                    require("status_requests 2 selected_peer 1" in lines, result)
                 require(out.read_bytes() == states[16].read_bytes() and snapshot(dest) == expected,
                         f"{name} disagrees with the signed HTTP replay")
 
         check("forward")
+        check("empty first provider", handoff=True)
         check("by head", reverse=True)
         check("bad signature", reply=corrupt, error="bad sync committee signature")
         check("missing version", reply=replace(valid, versions=()), error="missing Eth-Consensus-Version")

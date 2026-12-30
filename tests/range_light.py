@@ -388,6 +388,77 @@ def bridge_test(executable, peer, client, direct, *, digest=None):
         print("Light client verified all four requests over loopback libp2p TCP, Noise and Yamux")
 
 
+def native_directory(executable, peer, client, state, tmp, fulu, gloas):
+    """Use the clock's fork to select cached TCP identities for an older target."""
+    cache, records, out = tmp / "directory", tmp / "candidates.enr", tmp / "cached.ssz"
+    saved = cache / "peers.enr"
+    root, post = client.roots[15]
+    target = ["--target-slot", "15", "--target-root", root, "--target-state-root", post]
+    base = [client.build / "range-sync", "--config", client.config, "--threads", "2",
+            "--state-root", client.roots[0][1], "--current-slot", "39", "--peer-cache", cache,
+            "--out", out]
+
+    def add(*enrs):
+        records.write_text("".join(enr + "\n" for enr in enrs))
+        subprocess.run([client.build / "beacon-peers", "--cache", cache, records],
+                       check=True, timeout=15, stdout=subprocess.PIPE)
+
+    def run(*flags, error=None, identity=None, index=0, options=target):
+        snapshot = saved.read_bytes()
+        cmd = [*base, *options, *flags, state]
+        result = subprocess.run(cmd, text=True, capture_output=True, timeout=60)
+        require(saved.read_bytes() == snapshot, "range requester wrote the peer cache")
+        require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, result)
+        if error:
+            require(result.returncode == 1 and error in result.stderr and not result.stdout and
+                    not out.exists(), result)
+            return
+        lines = result.stdout.splitlines()
+        require(result.returncode == 0 and f"libp2p_peer {identity}" in lines and
+                f"status_requests {index+1} selected_peer {index}" in lines, result)
+        require(out.read_bytes() == (tmp / "prefix-15.ssz").read_bytes(), "wrong cached-peer state")
+        out.unlink()
+
+    with ExitStack() as stack:
+        def start(name, digest):
+            cmd = [executable, peer, digest + "80000038" + "ff" * 8]
+            greeting, _ = stack.enter_context(process(cmd, tmp / f"directory-{name}.log"))
+            tag, identity, record, wrong = greeting.split()
+            require(tag == "ready" and record != wrong, greeting)
+            return identity, record, wrong
+
+        old_id, old, _ = start("fulu", fulu)
+        add(old)
+        local = "--allow-loopback"
+        run(local, error="no eligible cached TCP peers")
+        first, enr, wrong = start(0, gloas)
+        add(enr)
+        run(error="no eligible cached TCP peers")
+        run(local, "--peer-id", old_id, error="unavailable cached consensus peer")
+        run(local, "--peer-enr", enr, error="choose --peer-enr")
+        run(local, options=["--split-finality"], error="--split-finality requires a separate block peer")
+        run(local, identity=first)
+
+        # Ten current signed identities exceed the eight-peer budget. Each
+        # listener owns only one of its ENR keys. The first matching key in
+        # canonical node-ID order must win, even after Noise failures.
+        identities = {enr: first}
+        more = [wrong]
+        for i in range(1, 5):
+            identity, record, wrong = start(i, gloas)
+            identities[record] = identity
+            more.extend((record, wrong))
+        add(*more)
+        ordered = [line for line in saved.read_text().splitlines()[1:] if line != old]
+        valid = [(i, identities[row]) for i, row in enumerate(ordered) if row in identities]
+        require(len(ordered) == 10 and len(valid) == 5, "wrong cached ENR set")
+        run(local, identity=valid[0][1], index=valid[0][0])
+        run(local, "--peer-id", valid[-1][1], identity=valid[-1][1])
+        saved.write_bytes(saved.read_bytes()[:-1])
+        run(local, error="incomplete peer cache")
+    print("Native directory selected clock-compatible TCP peers and verified the Fulu prefix")
+
+
 def gloas_prefix(client, peer, genesis, blocks, tmp):
     """Use the Gloas negotiation clock while replaying a Fulu target and crossing the fork."""
     config = ["--config", client.config, "--threads", "2"]
@@ -830,6 +901,7 @@ def devnet(build, data, tmp, libp2p, native_libp2p=None):
                     require(first[100:108] == u64(1) and first[116:148] == anchor,
                             "wrong devnet genesis block commitment")
                     bridge_test(native_libp2p, path, client, direct, digest=gloas)
+                    native_directory(native_libp2p, path, client, state, tmp, fulu, gloas)
             else:
                 client.run(path, 0, 39, "bootstrap", error="no mutual multistream protocol")
             # A stock range client still completes status and all ordinary

@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 
 from branch_bids_gossip import chunks, fields, tree
 from branch_slashing_gossip import message, root, uncompressed
@@ -18,6 +19,8 @@ from rest_rewards import JSON, SSZ, uint
 ROUTE = "/eth/v1/beacon/pool/payload_attestations"
 FLAG = "--pool-payload-attestations"
 SUITE = "on_payload_attestation_message"
+DATA = "/eth/v1/validator/payload_attestation_data"
+OBS = "--ptc-observation"
 
 
 def replay(build, base, work, case):
@@ -80,6 +83,84 @@ def read(port, fork, query, votes, accept=JSON, binary=False, method="GET"):
         conn.close()
 
 
+def check_observation(build, common, fork, work):
+    # Give a synthetic checkpoint its own long slot, leaving a wide time
+    # window for requests without adjusting the machine or server clock.
+    config, current = work / "clock.yaml", work / "clock.ssz"
+    source = common[common.index("--config") + 1].read_text().splitlines()
+    settings = {"SLOT_DURATION_MS": 600000, "PAYLOAD_DUE_BPS": 5000,
+                "PAYLOAD_ATTESTATION_DUE_BPS": 7500}
+    lines = [line for line in source if line.partition(":")[0] not in settings and line != "..."]
+    config.write_text("\n".join(lines + [f"{k}: {v}" for k, v in settings.items()]) + "\n")
+    post = common[-1].read_bytes()
+
+    def checkpoint(slot):
+        genesis = int(time.time()) - 600 * slot - 460
+        current.write_bytes(genesis.to_bytes(8, "little") + post[8:])
+        state = current if slot == 1 else work / f"missed-{fork}.ssz"
+        mode = ["state", current] if slot == 1 else ["slots", "--out", state, current, "2"]
+        report = subprocess.check_output([build / "beacon", mode[0], "--config", config, *mode[1:]],
+                                         text=True, timeout=20)
+        trusted = report.split("state_root ")[1].split()[0]
+        return [build / "beacon-rest", "--port", "0", "--config", config, "--state-root", trusted, state]
+
+    cmd = checkpoint(1)
+    header = post[64:112] + bytes.fromhex(cmd[-2][2:]) + post[144:176]
+    head = tree(fields(header, 8, 8, 32, 32, 32))
+    observation = [OBS, "1", root(head), "none", "none", "450000", "available"]
+    with serve(cmd) as port:
+        request(port, "?slot=1", 503, route=DATA)
+    with serve([*cmd, *observation]) as port:
+        sync = request(port, "", route="/eth/v1/node/syncing")[0]["data"]
+        require(not sync["is_syncing"] and sync["is_optimistic"], "wrong PTC sync status")
+        for accept, method in [(JSON, "GET"), (SSZ, "GET"), (SSZ, "HEAD")]:
+            conn = HTTPConnection("127.0.0.1", port, timeout=10)
+            try:
+                conn.request(method, DATA + "?slot=1", headers={"Accept": accept})
+                response = conn.getresponse()
+                body = response.read()
+                require(response.status == 200 and response.getheader("Eth-Consensus-Version") == fork
+                        and response.headers.get_content_type() == accept, f"wrong PTC response {body[:150]}")
+                if accept == JSON:
+                    expected = dict(beacon_block_root=root(head), slot="1", payload_present=False,
+                                    blob_data_available=True)
+                    require(json.loads(body) == dict(version=fork, data=expected), "wrong PTC JSON")
+                else:
+                    wire = head + (1).to_bytes(8, "little") + bytes([0, 1])
+                    require(response.getheader("Content-Length") == "42" and
+                            body == (wire if method == "GET" else b""), "wrong PTC SSZ")
+            finally:
+                conn.close()
+        for query in ("", "?slot=", "?slot=0", "?slot=2", "?slot=1&slot=1", "?slot=1&",
+                      "?id=1", "?slot=-1", "?slot=18446744073709551616"):
+            request(port, query, 400, route=DATA)
+        request(port, "?slot=1", 405, method="POST", route=DATA)
+        request(port, "?slot=1", 406, accept="text/plain", route=DATA)
+    for index, value, reason in ((1, "2", "does not match checkpoint"),
+                                 (2, root(bytes(32)), "does not match checkpoint"),
+                                 (3, "file", "signed envelope and arrival"),
+                                 (4, "0", "signed envelope and arrival"),
+                                 (5, "449999", "premature negative"),
+                                 (5, "450001", "invalid PTC observation time"),
+                                 (6, "maybe", "expected blob availability")):
+        bad = observation.copy()
+        bad[index] = value
+        reject([*cmd, *bad], reason)
+    reject([*cmd, *observation, "--follow-source", "http://127.0.0.1:1"], "conflicts with --follow-source")
+    with serve(checkpoint(2)) as port:
+        sync = request(port, "", route="/eth/v1/node/syncing")[0]["data"]
+        require(sync["head_slot"] == "1" and sync["sync_distance"] == "0" and not sync["is_syncing"],
+                "missed slot incorrectly counted as pending")
+        conn = HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            conn.request("GET", DATA + "?slot=2", headers={"Accept": SSZ})
+            response = conn.getresponse()
+            require(response.status == 204 and not response.read() and not response.getheader("Content-Type")
+                    and not response.getheader("Content-Length"), "missed block should suppress a vote")
+        finally:
+            conn.close()
+
+
 def check(build, vectors, fork, work):
     base = vectors / "minimal" / fork / "fork_choice" / SUITE / "pyspec_tests"
     path = work / "votes.ssz"
@@ -87,11 +168,15 @@ def check(build, vectors, fork, work):
     require([v[0] for v in votes] == [1, 2] and [v[43] for v in votes] == [1, 0],
             "wrong independent votes")
     cmd = [*common, FLAG, path]
+    check_observation(build, common, fork, work)
     with serve(common) as port:
         request(port, "", 404, route=ROUTE)
     path.write_bytes(b"".join(votes))
     with serve(cmd) as port:
         path.write_bytes(b"")
+        # Even a signed pool for the correct head cannot establish local
+        # arrival times, or make a historical checkpoint current.
+        request(port, "?slot=1", 503, route=DATA)
         for query, expected in (("", votes), ("?slot=1", votes), ("?slot=0", []), ("?slot=2", [])):
             read(port, fork, query, expected)
             read(port, fork, query, expected, SSZ, True)
@@ -130,7 +215,7 @@ def check(build, vectors, fork, work):
             read(port, fork, "?slot=1", [vote])
     path.write_bytes(b"".join(votes))
     reject(cmd, "conflicting payload votes")
-    print(f"{fork} verified two PTC members, signed re-votes, JSON, SSZ, filters and invalid imports")
+    print(f"{fork} verified PTC members, re-votes, current observations, missed slots, JSON, SSZ and rejects")
 
 
 if __name__ == "__main__":

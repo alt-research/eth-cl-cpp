@@ -195,7 +195,7 @@ void Yamux::pump(Wait mode) const try {
         }
         if (type == go_away) {
             ensure(!id && !flags, "invalid yamux GOAWAY");
-            throw Invalid("yamux GOAWAY (code " + std::to_string(value) + ")");
+            throw MuxDisconnect("yamux GOAWAY (code " + std::to_string(value) + ")");
         }
         ensure(id && flags <= rst, "invalid yamux stream header");
         if (!(id & 1)) {
@@ -208,8 +208,10 @@ void Yamux::pump(Wait mode) const try {
             continue;
         }
         ensure(!(flags & syn), "wrong yamux SYN parity");
-        if (flags == rst)
-            throw Invalid("yamux stream reset (value " + std::to_string(value) + ")");
+        if (flags == rst) {
+            ensure(type == window || !value, "invalid yamux reset payload");
+            throw MuxDisconnect("yamux stream reset (value " + std::to_string(value) + ")");
+        }
         ensure(!inbound_only || (type == window && !(flags & fin)),
                "unexpected data or close on yamux subscription");
         if (flags & ack) {

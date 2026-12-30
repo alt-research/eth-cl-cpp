@@ -24,12 +24,19 @@ struct Endpoint {
     sockaddr_in6 v6{};
     bool ipv4;
 
+    static const char *problem(const Enr &e, bool loopback) {
+        if (!(e.ip && e.tcp) && !(e.ip6 && (e.tcp6 || e.tcp)))
+            return "missing signed TCP endpoint";
+        if ((e.ip && !allowed(*e.ip, loopback)) || (e.ip6 && !allowed(*e.ip6, loopback)))
+            return "disallowed libp2p address";
+        if ((e.tcp && e.tcp <= 1024) || (e.tcp6 && e.tcp6 <= 1024))
+            return "disallowed libp2p port";
+        return nullptr;
+    }
+
     Endpoint(const Enr &e, bool loopback) : ipv4(e.ip && e.tcp) {
-        ensure(ipv4 || (e.ip6 && (e.tcp6 || e.tcp)), "missing signed TCP endpoint");
-        ensure((!e.ip || allowed(*e.ip, loopback)) && (!e.ip6 || allowed(*e.ip6, loopback)),
-               "disallowed libp2p address");
-        ensure((!e.tcp || e.tcp > 1024) && (!e.tcp6 || e.tcp6 > 1024),
-               "disallowed libp2p port");
+        if (auto error = problem(e, loopback))
+            throw Invalid(error);
         if (ipv4) {
             v4.sin_family = AF_INET;
             v4.sin_port = htons(e.tcp);
@@ -136,6 +143,7 @@ struct Session {
         auto end = Clock::now() + std::chrono::milliseconds(timeout);
         const char *stage = "TCP connect";
         usize replies = 0;
+        bool started = false;
         try {
             if (!active) {
                 ensure(method == rpc::Protocol::StatusV1 || method == rpc::Protocol::StatusV2,
@@ -155,13 +163,16 @@ struct Session {
                 read_responses(mux, method, network, genesis, [&](View packet) {
                     receive(packet);
                     ++replies;
-                });
+                }, &started);
             }, active->mux);
         } catch (const Invalid &error) {
             failed = true;
             active.reset();
-            throw Invalid(std::string("libp2p ") + stage + " " + std::string(rpc::id(method)) + " " +
-                          error.what() + " (accepted chunks " + std::to_string(replies) + ")");
+            auto message = std::string("libp2p ") + stage + " " + std::string(rpc::id(method)) + " " +
+                           error.what() + " (accepted chunks " + std::to_string(replies) + ")";
+            if (!started && dynamic_cast<const MuxDisconnect *>(&error))
+                throw RangeDisconnected(message);
+            throw Invalid(message);
         } catch (...) {
             // Never reconnect under a successful Status from another session.
             failed = true;
@@ -173,8 +184,8 @@ struct Session {
 } // namespace
 
 void Targets::validate() const {
-    ensure(ids.empty() == cache.empty(), "use --peer-cache and --peer-id together");
-    ensure(records.empty() || ids.empty(), "choose --peer-enr or --peer-id");
+    ensure(automatic() || ids.empty() == cache.empty(), "use --peer-cache and --peer-id together");
+    ensure(records.empty() || cache.empty(), "choose --peer-enr or --peer-cache");
     ensure(!loopback || enabled(), "--allow-loopback requires a libp2p peer");
     ensure(records.size() + ids.size() <= 1 + RangeSyncOptions::max_sync_peers,
            "too many libp2p peers");
@@ -192,12 +203,26 @@ std::vector<Enr> Targets::resolve(const Spec &s, u64 epoch, const Root &genesis)
     };
     for (const auto &text : records)
         add(Enr::parse(text));
-    if (!ids.empty()) {
+    if (!cache.empty()) {
         PeerDirectory dir(PeerDirectory::max_capacity);
         peer_cache::Cache snapshot;
         snapshot.open_directory(cache, dir, true);
+        auto candidates = dir.select(PeerRole::Consensus, s, epoch, genesis);
+        if (automatic()) {
+            // The directory also admits QUIC-only records. Apply the TCP
+            // policy before counting peers against the requester's limit.
+            for (const auto *entry : candidates) {
+                if (Endpoint::problem(entry->enr, loopback))
+                    continue;
+                add(entry->enr);
+                if (result.size() == 1 + RangeSyncOptions::max_sync_peers)
+                    break;
+            }
+            ensure(!result.empty(), "no eligible cached TCP peers");
+            return result;
+        }
         std::map<std::string, const Enr *> selected;
-        for (const auto *entry : dir.select(PeerRole::Consensus, s, epoch, genesis)) {
+        for (const auto *entry : candidates) {
             auto id = entry->enr.peer_id();
             if (std::ranges::find(ids, id) != ids.end())
                 selected.emplace(id, &entry->enr);
@@ -212,9 +237,11 @@ std::vector<Enr> Targets::resolve(const Spec &s, u64 epoch, const Root &genesis)
 }
 
 RangeExchange requester(const Enr &peer, bool loopback, u64 timeout_ms, const Spec &network,
-                        const Root &genesis, u64 now, std::function<u64()> slot_clock) {
+                        const Root &genesis, u64 now, std::function<u64()> slot_clock,
+                        InboundFactory mesh) {
     auto session = std::make_shared<Session>(peer, loopback, timeout_ms, network, genesis, now);
     session->slot_clock = std::move(slot_clock);
+    session->mesh = std::move(mesh);
     return [session](rpc::Protocol method, View request, const std::function<void(View)> &receive) {
         session->exchange(method, request, receive);
     };

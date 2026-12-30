@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Plan retention on disposable archives built from signed, offline captures."""
+"""Plan and export retained ranges from signed, offline captures."""
 import argparse
 from hashlib import sha256
 import os
 from pathlib import Path
+import resource
+import signal
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -12,8 +14,15 @@ from backfill_cli import GLOAS_16, GLOAS_GENESIS, GLOAS_HEAD, GLOAS_STATE
 from orbit import CONFIG_SHA, GENESIS, GENESIS_SHA, HEAD, SLOTS, STATE, STATE_SHA, require
 
 
-def run(cmd, error=None):
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=180)
+def restrict_output():
+    # Force a short write followed by EFBIG inside the private export stage.
+    signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
+    resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
+
+
+def run(cmd, error=None, *, short_write=False):
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=180,
+                            preexec_fn=restrict_output if short_write else None)
     require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, result)
     if error:
         require(result.returncode == 1 and not result.stdout and error in result.stderr, result)
@@ -76,13 +85,46 @@ def exercise(build, data, tmp, *, orb=False):
     else:
         require(states[39].read_bytes() == (data / "states/before.ssz").read_bytes(), "wrong tip")
 
-    def check(cut, keep=None, *, error=None, trusted=genesis, head=tip, pin=None, extra=()):
+    def restart(export, cut, keep):
+        require(list(export.iterdir()) == [export / "ranges"], "unexpected export content")
+        copied = sorted((export / "ranges").iterdir())
+        expected = [p for end, p in zip(ends, parts) if end >= keep]
+        require([p.name for p in copied] == [p.name for p in expected], "wrong retained ranges")
+        resumed, start = states[cut], cut
+        for src, dst in zip(expected, copied):
+            before, after = snapshot(src), snapshot(dst)
+            require(before.keys() == after.keys(), "wrong export inventory")
+            for rel, (inode, _, _, digest) in before.items():
+                require(not (dst / rel).is_symlink() and inode != after[rel][0] and
+                        digest == after[rel][3], f"shared or changed export object {rel}")
+            end = int(dst.name[21:41])
+            if end <= cut:
+                continue
+            # A fresh beacon process receives only the checkpoint and exported objects.
+            following = tmp / f"resumed-{end}.ssz"
+            out = run([build / "beacon", "blocks", "--quiet", "--threads", "2",
+                       "--config", config, "--state-root", roots[start], "--target-root", heads[end],
+                       "--payload-dir", dst / "envelopes", "--out", following, resumed,
+                       *sorted((dst / "blocks").iterdir())])
+            require(f"state_root {roots[end]}\n" in out and
+                    following.read_bytes() == states[end].read_bytes(), "wrong exported restart")
+            resumed, start = following, end
+        require(start == ends[-1], "export did not reach tip")
+
+    def check(cut, keep=None, *, error=None, trusted=genesis, head=tip, pin=None, extra=(),
+              export=None, short_write=False):
         cmd = [build / "archive-retention", "--config", config, "--archive-dir", store,
                "--state-root", trusted, "--target-root", head, "--retain-state-root",
                pin or roots[cut], *extra, initial, states[cut]]
+        if export:
+            cmd.extend(["--export-dir", export])
         before = snapshot(tmp)
-        out = run(cmd, error)
-        require(snapshot(tmp) == before, "planner modified the archive or checkpoint")
+        out = run(cmd, error, short_write=short_write)
+        after = snapshot(tmp)
+        if export and not error:
+            require(export.parent == tmp and not export.is_symlink(), "invalid export path")
+            after = {p: entry for p, entry in after.items() if p.parts[0] != export.name}
+        require(after == before, "retention modified inputs or left staging files")
         if error:
             return
         rows, candidates, cold, hot = [], 0, 0, 0
@@ -98,24 +140,41 @@ def exercise(build, data, tmp, *, orb=False):
                 action = "retain"
                 hot += size
             rows.append(f"{action}\t{part.name}\t{blocks_n}\t{envelopes}\t{size}")
-        expected = ["mode plan", f"target_slot {ends[-1]} target_root {tip}",
+        expected = ["mode export" if export else "mode plan", f"target_slot {ends[-1]} target_root {tip}",
                     f"finalized_epoch {final_epoch} finalized_slot {final_slot} finalized_root {heads[final_slot]}",
                     f"restart_slot {cut} restart_root {heads[cut]} keep_from_block {keep}",
                     f"candidate_ranges {candidates} candidate_bytes {cold} retained_ranges {len(parts)-candidates} retained_bytes {hot}",
                     "action\trange\tblocks\tenvelopes\tbytes", *rows]
         require(out.splitlines() == expected, out)
+        if export:
+            restart(export, cut, keep)
 
+    dest = tmp / "retained"
     if orb:
         # The slot-128 state still needs the signed slot-64 block to
         # recover its own finalized execution label after a restart.
         check(128, 64)
-        print("Orb retention kept the slot-64 witness, including skipped slots and the 133 bid skip")
+        check(128, 64, export=dest)
+        print("Orb export retained the slot-64 witness and replayed from 128 through the 133 bid skip")
         return
 
     check(7, 7)
     check(15, 15)
     check(16, 16)
     check(16, error="unknown, missing or duplicate", extra=["--apply"])
+    check(16, error="unknown, missing or duplicate", extra=["--export-dir", dest], export=dest)
+    dest.mkdir()
+    check(16, error="destination already exists", export=dest)
+    dest.rmdir()
+    dest.symlink_to(tmp / "missing")
+    check(16, error="destination already exists", export=dest)
+    dest.unlink()
+    alias = tmp / "alias"
+    alias.symlink_to(store / "ranges")
+    check(16, error="outside the source archive", export=alias / "new")
+    alias.unlink()
+    check(16, error="outside the source archive", export=store / "new")
+    check(16, error="output write failed", export=dest, short_write=True)
     check(16, error="retained state root mismatch", pin=roots[7])
     check(16, error="trusted state root mismatch", trusted=roots[7])
     check(16, error="wrong selected archive head", head=heads[23])
@@ -151,6 +210,7 @@ def exercise(build, data, tmp, *, orb=False):
     old = block.read_bytes()
     block.write_bytes(old[:4] + bytes([old[4] ^ 1]) + old[5:])
     check(16, error="signature")
+    check(16, error="signature", export=dest)
     block.write_bytes(old)
 
     # A legitimate HTTP 404 at the archive tip still defers a retention plan.
@@ -174,7 +234,9 @@ def exercise(build, data, tmp, *, orb=False):
     manifest = parts[3] / "manifest.tsv"
     manifest.write_text(manifest.read_text().replace("\tnone\tunchecked", "\tverified\tunchecked"))
     check(16, 16)
-    print("Fulu/Gloas retention verified 39 blocks, exact inventories, restart, recovery and rejections")
+    check(16, 16, export=dest)
+    check(16, error="destination already exists", export=dest)
+    print("Fulu/Gloas retention verified 39 blocks, exact exports, restart, recovery and rejections")
 
 
 if __name__ == "__main__":

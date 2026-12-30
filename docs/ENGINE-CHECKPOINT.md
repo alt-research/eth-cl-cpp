@@ -16,6 +16,54 @@ Success prints `execution_checkpoint matched` with the chain ID, execution block
 
 A match establishes that the Engine reported the expected canonical block and answered one state query at check time. It cannot establish full trie availability, execution validity of subsequent payloads or independent consensus finality. Gloas and later checkpoints need separate handling for their split payloads. The check cannot start execution sync. A missing ancestor requires an execution client with the correct chain and state before execution-checked follow can proceed.
 
+## Derive a mainnet execution target
+
+`beacon execution-target` reads a local mainnet Beacon state and one
+SSZ `LightClientFinalityUpdate` from Capella through Fulu. Pin the
+state root independently and use the fork of the update. This Bash
+example prepares a verified selector for the eth-cpp archive importer.
+
+```bash
+selector=$(build/beacon execution-target --threads 4 \
+  --state-root "$TRUSTED_STATE_ROOT" checkpoint.ssz fulu:finality.ssz) || exit 1
+read -r -a target <<< "$selector"
+printf '%s\n' "${target[@]}"
+```
+
+The command checks mainnet genesis, the starting state root, the sync
+committee supermajority and signature, the finality proof and the
+finalized payload header branch. The finalized slot must advance and
+the execution timestamp must match that slot. Success writes only
+`--height N --hash 0x…` to stdout and the finality evidence to stderr.
+Pass `"${target[@]}"` to `eth-cpp sync --mainnet` with the archive's
+normal options. The command neither writes the execution database nor
+updates Engine fork choice.
+
+In the [mainnet test](results/mainnet-execution-target-15985024.json)
+the trusted checkpoint was slot 15,984,992. A proof with 508 participants
+finalized slot 15,985,024. Its execution selector matched height 26,743,996
+and the hash in a separate signed block. A second finality update with
+506 participants yielded the same beacon root. Both checkpoint states
+matched independent Sigma Prime downloads.
+
+The [regression test](../tests/execution_target.py) checks the selector
+and 13 rejection cases. The optional `--history` arguments use the
+[first three mainnet Era1 samples](https://github.com/jiayaoqijia/eth-cpp/blob/402eb9e7fc9deced841d52292d530030392eb672/docs/era1.md)
+in a temporary directory.
+
+```sh
+python3 -B tests/execution_target.py build/beacon state-15984992.ssz \
+  finality-15985024.ssz block-15985024.ssz \
+  --history "$ETH_CPP" genesis.json blocks.rlp
+```
+
+The importer accepted a recheck of its tip at 24,575. It correctly
+refused the signed target beyond its 1,024-block extension limit. The
+tip stayed unchanged across restart. The subsequent audit checked
+27,122 Ethash seals and 9,565 accounts. Mainnet execution sync still
+requires the missing history or a verified execution checkpoint near
+the target. A history archive alone cannot serve writable Engine calls.
+
 ## Wait for an independently syncing Engine
 
 For `blocks` and `follow` with a trusted `--state-root` and an execution

@@ -2,6 +2,7 @@
 #include "cl/light_req.hpp"
 #include "cl/archive_columns.hpp"
 #include "cl/beacon_http.hpp"
+#include "cl/gossipsub.hpp"
 #include "cl/range_sync.hpp"
 #include "libp2p.hpp"
 #include "local_stream.hpp"
@@ -180,10 +181,10 @@ void usage() {
     std::cout << R"(range-sync [options] STATE RANGE [RANGE ...]
 range-sync [options] --stream-socket PATH STATE
 range-sync [options] --peer-enr ENR [--peer-enr ENR ...] STATE
-range-sync [options] --peer-cache DIR --peer-id ID [--peer-id ID ...] STATE
+range-sync [options] --peer-cache DIR [--peer-id ID ...] STATE
 range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --peer-enr ENR           signed TCP peer for Noise with Yamux or Mplex
-  --peer-cache DIR         read a beacon-peers cache for explicit IDs
+  --peer-cache DIR         select up to 8 compatible TCP peers from beacon-peers
   --peer-id ID             cached libp2p ID (up to 8 peers, in Status order)
   --allow-loopback         restrict native libp2p to 127.0.0.1 or ::1
   --stream-socket PATH     primary Unix socket for negotiated streams
@@ -243,6 +244,7 @@ int main(int argc, char *argv[]) {
         RangeSyncOptions opts;
         Options engine;
         p2p::Targets targets;
+        targets.allow_cache_selection = true;
         fs::path config, endpoint, column_dir, setup;
         std::string column_source, proof_source;
         std::optional<int> listener;
@@ -367,7 +369,8 @@ int main(int argc, char *argv[]) {
         const bool prove = opts.peer_finality || opts.split_finality || !proof_source.empty();
         if (opts.split_finality)
             ensure(!opts.peer_finality && proof_source.empty() &&
-                       (targets.records.size() + targets.ids.size() > 1 || !sync_peers.empty()),
+                       (targets.automatic() || targets.records.size() + targets.ids.size() > 1 ||
+                        !sync_peers.empty()),
                    "--split-finality requires a separate block peer and no other proof source");
         if (prove) {
             ensure(remote && !listener && !(opts.peer_finality && !proof_source.empty()) &&
@@ -530,15 +533,30 @@ int main(int argc, char *argv[]) {
                 stream_exchange(endpoint, timeout, spec, genesis, method, request, receive);
         };
         std::vector<Enr> peers;
+        std::vector<std::shared_ptr<p2p::gossipsub::RemoteSubscriptions>> subscriptions;
         if (targets.enabled()) {
             ensure(spec.slots_per_epoch, "invalid epoch length");
             auto now = opts.slot_clock ? opts.slot_clock() : opts.current_slot.value_or(slot.value_or(0));
             auto epoch = now / spec.slots_per_epoch;
             auto network = spec.at(spec.fork_at(epoch));
             peers = targets.resolve(network, epoch, genesis);
+            ensure(!opts.split_finality || peers.size() > 1,
+                   "--split-finality requires a separate block peer and no other proof source");
             for (usize i = 0; i < peers.size(); ++i) {
+                auto topics = std::make_shared<p2p::gossipsub::RemoteSubscriptions>(network, genesis, epoch);
+                subscriptions.push_back(topics);
+                // One inbound GossipSub v1.1 stream per authenticated peer.
+                // No local subscriptions, publications or custody claims.
+                auto mesh = [topics, claimed = false]() mutable -> p2p::InboundStream {
+                    ensure(!claimed, "duplicate inbound subscription stream");
+                    claimed = true;
+                    return [topics](View input, bool eof) -> p2p::InboundReply {
+                        topics->receive(input, eof);
+                        return {{}, eof};
+                    };
+                };
                 auto rpc = p2p::requester(peers[i], targets.loopback, timeout, network, genesis, now,
-                                         opts.slot_clock);
+                                         opts.slot_clock, std::move(mesh));
                 if (!i)
                     exchange = std::move(rpc);
                 else
@@ -586,10 +604,15 @@ int main(int argc, char *argv[]) {
                   << result.envelopes << " engine " << (opts.execute ? "enabled" : "unchecked")
                   << "\nexchanges " << result.requests << " peak_buffered_bytes "
                   << result.peak_buffered_bytes << "\n";
-        if (!peers.empty() && opts.split_finality)
-            std::cout << "libp2p_finality_peer " << peers.front().peer_id() << "\n";
-        if (!peers.empty())
+        if (!peers.empty() && result.finality_peer && *result.finality_peer != result.selected_peer)
+            std::cout << "libp2p_finality_peer " << peers.at(*result.finality_peer).peer_id() << "\n";
+        if (!peers.empty()) {
             std::cout << "libp2p_peer " << peers.at(result.selected_peer).peer_id() << "\n";
+            const auto &topics = *subscriptions.at(result.selected_peer);
+            if (topics.frames())
+                std::cout << "libp2p_remote_topics " << topics.size() << " frames " << topics.frames()
+                          << "\n";
+        }
         if (!opts.sync_peers.empty() || !peers.empty())
             std::cout << "status_requests " << result.status_requests << " selected_peer "
                       << result.selected_peer << "\n";

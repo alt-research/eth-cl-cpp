@@ -4,8 +4,10 @@
 #include "cl/builder.hpp"
 #include "cl/column_subset.hpp"
 #include "cl/config.hpp"
+#include "cl/execution.hpp"
 #include "cl/light_req.hpp"
 #include "cl/node.hpp"
+#include "cl/ptc_observation.hpp"
 #include "cl/recover_columns.hpp"
 #include "api_rewards.hpp"
 #include "follow_columns.hpp"
@@ -629,6 +631,15 @@ struct EngineReceipt {
 struct StaticInputs {
     fs::path preferences, slashings, changes, exits, attester_slashings, payload_attestations, attestations;
     fs::path sync_messages;
+    struct Observation {
+        u64 slot;
+        Root head;
+        fs::path envelope;
+        std::optional<u64> envelope_ms;
+        u64 elapsed_ms;
+        bool available;
+    };
+    std::optional<Observation> observation;
 };
 
 struct Snapshot {
@@ -695,6 +706,8 @@ struct Snapshot {
         string json;
     };
     std::optional<PayloadPool> payload_pool;
+    std::optional<PayloadAttestationData> ptc_data;
+    u64 ptc_elapsed_ms = 0;
     struct VotePool {
         std::vector<std::pair<u64, Attestation>> records;
         std::map<u64, Attestation> aggregates;
@@ -751,6 +764,8 @@ struct Snapshot {
             attester_pool = load_pool(state, inputs.attester_slashings, &Step::check_attester_slashing);
         if (!inputs.payload_attestations.empty())
             load_payload_pool(state, inputs.payload_attestations);
+        if (inputs.observation)
+            load_observation(state, *inputs.observation);
         if (!inputs.attestations.empty())
             load_attestations(state, inputs.attestations);
         if (!inputs.sync_messages.empty())
@@ -1470,6 +1485,72 @@ struct Snapshot {
             return Response::error(406, "Request application/json");
         Response result;
         result.cached_json = sync_contributions[*subnet];
+        return result;
+    }
+    std::pair<u64, u64> wall_time() const {
+        using namespace std::chrono;
+        const auto now = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+        if (now <= 0 || u64(now) / 1000 < genesis_time)
+            return {0, 0};
+        const auto age = u64(now) - genesis_time * 1000;
+        return {age / spec.slot_duration_ms, age % spec.slot_duration_ms};
+    }
+    void load_observation(BeaconState &state, const StaticInputs::Observation &obs) {
+        ensure(spec.checks_signatures && (spec.fork == Fork::Gloas || spec.fork == Fork::Heze),
+               "PTC observations require Gloas or Heze");
+        const auto &bid = state.latest_execution_payload_bid;
+        ensure(slot && header.slot == slot && state.latest_block_header.state_root == Root{} &&
+                   bid.slot == slot && obs.slot == slot && obs.head == block_root,
+               "PTC observation does not match checkpoint head");
+        const bool present =
+            ptc_payload_present(spec, obs.elapsed_ms, obs.envelope_ms, obs.available);
+        ensure(obs.available || !bid.blob_kzg_commitments.empty(),
+               "a block without blobs cannot lack blob data");
+        if (obs.envelope_ms) {
+            // A late or corrupt file must never become evidence for absence.
+            // Verify the signed envelope and its execution hash even when late.
+            Shared cache;
+            Step step(spec, state, cache);
+            auto envelope = decode<SignedExecutionPayloadEnvelope>(spec, read_file(obs.envelope));
+            const auto payload = verify_envelope(step, envelope, block_root);
+            ensure(execution_hash(spec, payload) == bid.block_hash, "execution block hash mismatch");
+        }
+        const auto [wall, elapsed] = wall_time();
+        ensure(wall > slot || (wall == slot && elapsed >= obs.elapsed_ms),
+               "future PTC observation");
+        ptc_data = PayloadAttestationData{block_root, slot, present, obs.available};
+        ptc_elapsed_ms = obs.elapsed_ms;
+    }
+    Response payload_attestation_data(const Request &req) const {
+        auto query = req.query;
+        ensure(split(query, "=") == "slot" && decimal(query) == slot,
+               "expected the checkpoint slot");
+        ensure(spec.fork == Fork::Gloas || spec.fork == Fork::Heze,
+               "payload attestation data requires Gloas or Heze");
+        const auto json = req.quality("application/json");
+        const bool binary = req.quality("application/octet-stream") > json;
+        if (!json && !binary)
+            return Response::error(406, "Request application/json or application/octet-stream");
+        // Gloas optimistic-sync.md permits PTC votes on optimistic heads.
+        // They attest to timeliness and availability, never execution validity.
+        const auto [wall, elapsed] = wall_time();
+        if (wall != slot)
+            return Response::error(503, "Checkpoint outside the current slot");
+        Response result;
+        if (!slot || header.slot < slot) {
+            result.status = 204;
+            return result;
+        }
+        if (!ptc_data || elapsed < ptc_elapsed_ms)
+            return Response::error(503, "No local PTC observation for this head");
+        result.version = names[usize(spec.fork)];
+        if (binary) {
+            const auto bytes = encode(spec, *ptc_data);
+            result.octet_stream = true;
+            result.body.assign(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+        } else
+            result.body =
+                Json{{"version", result.version}, {"data", BlockJson(spec).field(*ptc_data)}}.dump();
         return result;
     }
     void load_payload_pool(BeaconState &state, const fs::path &file) {
@@ -2719,6 +2800,8 @@ struct Snapshot {
             return proposer_preferences(req);
         if (path == "/eth/v1/validator/attestation_data")
             return attestation_data(req);
+        if (path == "/eth/v1/validator/payload_attestation_data")
+            return payload_attestation_data(req);
         if (path == "/eth/v1/node/health") {
             u64 status = 206; // A checkpoint follower is not a live fork-choice node.
             if (!query.empty()) {
@@ -2877,12 +2960,9 @@ struct Snapshot {
         if (path == "/eth/v1/node/version")
             return Response::json({{"data", {{"version", "eth-cl-cpp/0.1.0 (checkpoint)"}}}});
         if (path == "/eth/v1/node/syncing") {
-            using namespace std::chrono;
-            auto now = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
-            u64 wall = now > 0 && u64(now) / 1000 >= genesis_time
-                           ? (u64(now) - genesis_time * 1000) / spec.slot_duration_ms
-                           : 0;
-            u64 distance = wall > header.slot ? wall - header.slot : 0;
+            // A state advanced through missed slots has already processed them.
+            const auto wall = wall_time().first;
+            const auto distance = wall > slot ? wall - slot : 0;
             return Response::json({{"data",
                                     {{"head_slot", to_string(header.slot)},
                                      {"sync_distance", to_string(distance)},
@@ -2976,6 +3056,8 @@ string_view reason(unsigned status) {
     switch (status) {
     case 200:
         return "OK";
+    case 204:
+        return "No Content";
     case 206:
         return "Partial Content";
     case 400:
@@ -3408,6 +3490,8 @@ int main(int argc, char *argv[]) {
                              "[--pool-voluntary-exits FILE] [--pool-attester-slashings FILE] "
                              "[--pool-payload-attestations FILE] [--pool-attestations FILE] "
                              "[--pool-sync-messages FILE] "
+                             "[--ptc-observation SLOT HEAD SIGNED_ENVELOPE|none ARRIVAL_MS|none "
+                             "OBSERVED_MS available|unavailable] "
                              "[--archive-state FILE --archive-state-root HASH "
                              "--archive-head-root HASH --archive-range DIR ... [--archive-light] "
                              "[--archive-fork-choice [--archive-anchor-block BLOCK.ssz "
@@ -3503,6 +3587,21 @@ int main(int argc, char *argv[]) {
             } else if (arg == "--pool-sync-messages" && inputs.sync_messages.empty()) {
                 inputs.sync_messages = value();
                 ensure(!inputs.sync_messages.empty(), "empty sync messages path");
+            } else if (arg == "--ptc-observation" && !inputs.observation) {
+                auto &obs = inputs.observation.emplace();
+                obs.slot = decimal(value());
+                obs.head = parse_root(value());
+                obs.envelope = value();
+                const string_view arrival = value();
+                ensure(!obs.envelope.empty() && (obs.envelope == "none") == (arrival == "none"),
+                       "expected signed envelope and arrival time or none none");
+                if (arrival != "none")
+                    obs.envelope_ms = decimal(arrival);
+                obs.elapsed_ms = decimal(value());
+                const string_view availability = value();
+                ensure(availability == "available" || availability == "unavailable",
+                       "expected blob availability");
+                obs.available = availability == "available";
             } else if (arg == "--config" && config.empty())
                 config = value();
             else if (arg == "--block" && block.empty())
@@ -3530,6 +3629,8 @@ int main(int argc, char *argv[]) {
         }
         ensure(!opts.watch || inputs.preferences.empty(),
                "--proposer-preferences conflicts with --follow-source");
+        ensure(!opts.watch || !inputs.observation,
+               "--ptc-observation conflicts with --follow-source");
         ensure(!opts.watch || (inputs.slashings.empty() && inputs.changes.empty() &&
                                inputs.exits.empty() && inputs.attester_slashings.empty() &&
                                inputs.payload_attestations.empty() && inputs.attestations.empty() &&

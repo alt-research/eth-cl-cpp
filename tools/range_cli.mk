@@ -1,7 +1,7 @@
 # Local streams and outbound TCP, Noise XX and Yamux for range sync.
 $(BUILD)/src/libp2p_noise.o $(BUILD)/tests/libp2p_noise.o: CPPFLAGS += $(NET_INCLUDES)
 all: $(BUILD)/range-sync
-$(BUILD)/range-sync: $(LIGHT_REQ_OBJS) $(COLUMN_VERIFICATION) $(LIBP2P_OBJS) $(FINALITY_OBJS) $(addprefix $(BUILD)/src/,range_sync.o network.o range_main.o archive_columns.o column_responder.o build_columns.o) $(LIBS)
+$(BUILD)/range-sync: $(LIGHT_REQ_OBJS) $(COLUMN_VERIFICATION) $(LIBP2P_OBJS) $(FINALITY_OBJS) $(addprefix $(BUILD)/src/,range_sync.o network.o range_main.o archive_columns.o column_responder.o build_columns.o gossipsub.o topics.o) $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(NET_LIBS) -o $@
 
 # Optional test peer built with Prysm's pinned Go module graph.

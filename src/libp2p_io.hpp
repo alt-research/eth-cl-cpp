@@ -4,6 +4,11 @@
 #include <functional>
 
 namespace cl::p2p {
+// The peer explicitly terminated our stream or the authenticated session.
+struct MuxDisconnect : Invalid {
+    using Invalid::Invalid;
+};
+
 // write and read_exact either transfer the entire buffer or throw.
 // The caller owns the underlying stream and enforces a shared deadline.
 struct IO {
@@ -28,9 +33,9 @@ struct InboundReply {
         try {
             send();
         } catch (const Invalid &error) {
-            throw Invalid(disconnect + " during reply: " + error.what());
+            throw MuxDisconnect(disconnect + " during reply: " + error.what());
         }
-        throw Invalid(disconnect);
+        throw MuxDisconnect(disconnect);
     }
 };
 using InboundStream = std::function<InboundReply(View, bool)>;

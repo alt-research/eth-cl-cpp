@@ -2,17 +2,20 @@
 #pragma once
 #include "cl/enr.hpp"
 #include "cl/range_sync.hpp"
+#include "libp2p_io.hpp"
 #include <memory>
 
 namespace cl::p2p {
-// A cache lookup never authorizes a dial by itself. The operator supplies
-// either each complete ENR or an explicit list of libp2p IDs in that cache.
+// Only requesters that opt into directory selection may dial cached
+// identities without an explicit --peer-id list.
 struct Targets {
     fs::path cache;
     std::vector<std::string> records, ids;
     bool loopback = false;
+    bool allow_cache_selection = false;
 
-    bool enabled() const { return !records.empty() || !ids.empty(); }
+    bool automatic() const { return allow_cache_selection && !cache.empty() && ids.empty(); }
+    bool enabled() const { return !records.empty() || !ids.empty() || automatic(); }
     void validate() const;
     std::vector<Enr> resolve(const Spec &, u64 epoch, const Root &genesis) const;
 };
@@ -21,7 +24,7 @@ struct Targets {
 // checkpoint before its initial Status and chooses among known identities.
 RangeExchange requester(const Enr &peer, bool loopback, u64 timeout_ms,
                         const Spec &network, const Root &genesis, u64 now,
-                        std::function<u64()> slot_clock = {});
+                        std::function<u64()> slot_clock = {}, InboundFactory mesh = {});
 // For light bootstraps and backfill, check compatibility before the first
 // data request. Range sync has its own target and ancestry checks. A live
 // clock is sampled at receipt, with the original fork and digest pinned.

@@ -1273,6 +1273,7 @@ with serve("--state-root", genesis_root, start) as port:
     initial_rows = lookahead("fulu", 0, start.read_bytes())
     signed_proposers(initial_rows, [capture / f"blocks/{i:08}.ssz" for i in range(8, 16)])
     attestation_data(0)
+    request("v1/validator/payload_attestation_data?slot=0", 400)
     sync_committees(0, start.read_bytes())
     post(sync_rewards_path + "head", [], 404)
     request(builders_path, 400, method="POST")
@@ -1438,6 +1439,28 @@ with serve("--state-root", state_root, "--block", signed, before) as port:
             assert all(x == item for x in result)
 if args.replay_fork:
     with tempfile.TemporaryDirectory() as tmp:
+        # A signed envelope can establish the local payload commitment even
+        # on an optimistic head. Its arrival time still needs local evidence.
+        ptc = ["--state-root", state_root, "--ptc-observation", "39", head]
+        envelope = capture / "envelopes/39.ssz"
+        length = int(devnet_spec["SLOT_DURATION_MS"])
+        due = (length * int(devnet_spec["PAYLOAD_DUE_BPS"]) + 5000) // 10000
+        deadline = (length * int(devnet_spec["PAYLOAD_ATTESTATION_DUE_BPS"]) + 5000) // 10000
+        for arrival, elapsed in ((due - 1, due - 1), (due, deadline)):
+            with serve(*ptc, envelope, str(arrival), str(elapsed), "available", before) as port:
+                # Stale data is unavailable even with complete local evidence.
+                request("v1/validator/payload_attestation_data?slot=39", 503, Accept=binary_type)
+        assert b"premature negative" in reject(*ptc, envelope, str(due), str(deadline - 1),
+                                               "available", before)
+        assert b"invalid PTC observation time" in reject(*ptc, envelope, str(due), str(due - 1),
+                                                         "available", before)
+        assert b"envelope block root mismatch" in reject(*ptc, capture / "envelopes/38.ssz",
+                                                         "1", "1", "available", before)
+        damaged = bytearray(envelope.read_bytes())
+        damaged[4] ^= 1
+        invalid = pathlib.Path(tmp) / "invalid-envelope.ssz"
+        invalid.write_bytes(damaged)
+        assert b"signature" in reject(*ptc, invalid, str(due), str(deadline), "available", before)
         path = pathlib.Path(tmp) / "fork.ssz"
         root = "0x0ca44965626c9844a8d64151f42861453050117fbcbf6e5cf259e6bc26e83c7e"
         subprocess.run([build / "beacon", "blocks", "--quiet", "--config", config, "--out", path,
