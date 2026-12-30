@@ -23,6 +23,14 @@ These results cover fork compatibility only. Networks without a scheduled Fulu a
 
 `enr_custody_eligible` requires active Fulu or later, valid metadata and a matching current fork digest. A different future digest remains advisory. A signed address and custody claim still require independent checks. Callers handle destination policy, sequence tracking, endpoint reachability, authenticated transport, the [Status handshake](REQRESP.md) and actual data verification. This component does not initiate discovery, dial addresses or run a peer pool.
 
+For [column selection](RANGE-CLI.md#select-column-indices) from a peer
+explicitly named by ID or ENR, `enr_explicit_custody_hint` also accepts a
+legacy zero `syncnets` byte on Izar. The public Orb peer still encoded
+that byte. The field has no role in computing the column indices.
+All other metadata checks apply, including the current fork, subnet bit
+and custody bounds. The directory and automatic custody selection still
+exclude these records. The hint gives no credit for unverified data.
+
 The [signed peer directory](PEER-DIRECTORY.md) manages record updates and
 quarantines conflicting claims before selecting candidates. An explicit
 [discv5 lookup](DISCOVERY.md) can populate it from a signed UDP seed.

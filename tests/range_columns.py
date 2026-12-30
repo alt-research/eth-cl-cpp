@@ -156,6 +156,8 @@ def check_peer_options(common, verification, peer, directory, state, source):
     for flags in (remote, [*target, *local], ["--serve-fd", "3", *local]):
         reject(flags, [extra], "--column-peer requires")
     checked = [*verification, *remote]
+    for flags in (checked, [*target, *local]):
+        reject([*flags, "--column-indices", "custody"], [], "custody requires native peers")
     for paths in ([peer], [extra, extra], [extra, extra / ".." / extra.name]):
         reject(checked, paths, "duplicate column peer path")
     for path in ("", ".", "x" * 128):
@@ -218,6 +220,10 @@ def native_test(executable, peer, state, sync):
             tag, identity, record, wrong = ready.split()
             require(tag == "ready" and record.startswith("enr:") and record != wrong,
                     "bad native column peer fixture")
+            # The loopback record has no custody field. Reject it before
+            # opening a stream, then run the ordinary fixed-index exchange.
+            sync("no custody metadata", native=(identity, record), custody=True,
+                 error="peer does not advertise 64 usable columns")
             sync("native libp2p", native=(identity, record), head=head)
         requests = block_requests(state, head) + [(BY_ROOT, request(slot)) for slot in ROOTS]
         expected = [f"{n} {proto[1:-1].decode()} {sha256(body).hexdigest()} 1\n"
@@ -354,7 +360,7 @@ def run(args, tmp):
 
     def sync(name, *, peer=None, native=None, head=False, budget=None, requests=2, error=None, local=directory,
              extras=(), fallbacks=0, rejected=0, indices=None, column_source=None,
-             recover=False, recovered_slot=None):
+             recover=False, recovered_slot=None, custody=False):
         with TemporaryDirectory(dir=tmp) as work:
             out, dest = Path(work) / "checkpoint.ssz", Path(work) / "received"
             shutil.copyfile(state, out)
@@ -366,6 +372,8 @@ def run(args, tmp):
                 cmd += ["--column-source", column_source]
             if recover:
                 cmd.append("--recover-columns")
+            if custody:
+                cmd += ["--column-indices", "custody"]
             if indices is not None:
                 cmd += ["--column-indices", ",".join(map(str, indices))]
             if budget:

@@ -206,7 +206,8 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
                            (remote requester with --require-columns, no --column-peer)
   --recover-columns        repair a partial HTTP set with verified spare columns
   --column-indices LIST    64 distinct comma-separated indices in 0..127,
-                           default 0..63 (requester with --require-columns)
+                           or custody for signed native peer assignments
+                           (default 0..63, requires --require-columns)
   --state-root HASH        trusted starting state root
   --peer-finality          verify a sync committee proof from the selected peer
   --split-finality         get the proof from the first peer, blocks from another
@@ -249,7 +250,7 @@ int main(int argc, char *argv[]) {
         fs::path config, endpoint, column_dir, setup;
         std::string column_source, proof_source;
         std::optional<int> listener;
-        bool collect_light = false, wall_clock = false;
+        bool collect_light = false, wall_clock = false, custody = false;
         std::vector<fs::path> files, sync_peers, column_peers, head_peers, envelope_peers, range_peers;
         std::optional<Root> trusted, head, state_root;
         std::optional<u64> slot;
@@ -319,9 +320,12 @@ int main(int argc, char *argv[]) {
                 column_source = checked_beacon_base(value(), "invalid --column-source URL");
             else if (flag == "--recover-columns")
                 opts.recover_columns = true;
-            else if (flag == "--column-indices")
-                opts.column_indices = parse_column_indices(value());
-            else if (flag == "--serve-fd") {
+            else if (flag == "--column-indices") {
+                std::string_view indices = value();
+                custody = indices == "custody";
+                if (!custody)
+                    opts.column_indices = parse_column_indices(indices);
+            } else if (flag == "--serve-fd") {
                 auto fd = number(value());
                 ensure(fd >= 3 && fd <= INT_MAX, "invalid Unix listener");
                 listener = int(fd);
@@ -391,7 +395,9 @@ int main(int argc, char *argv[]) {
                "--column-source requires a remote requester with --require-columns and no --column-peer");
         ensure(!opts.recover_columns || !column_source.empty(),
                "--recover-columns requires --column-source");
-        ensure(!opts.column_indices || (!listener && !setup.empty()),
+        ensure(!custody || (targets.enabled() && column_source.empty()),
+               "--column-indices custody requires native peers without --column-source");
+        ensure(!(custody || opts.column_indices) || (!listener && !setup.empty()),
                "--column-indices requires --require-columns in requester mode");
         if (opts.current_slot) {
             ensure(listener || remote, "--current-slot requires --stream-socket or --serve-fd or a peer");
@@ -545,6 +551,26 @@ int main(int argc, char *argv[]) {
             auto epoch = now / spec.slots_per_epoch;
             auto network = spec.at(spec.fork_at(epoch));
             peers = targets.resolve(network, epoch, genesis);
+            if (custody) {
+                std::vector<Enr> eligible;
+                const auto usable = targets.automatic() ? enr_custody_eligible : enr_explicit_custody_hint;
+                for (const auto &peer : peers) {
+                    // The dedicated proof peer never receives a column request.
+                    std::optional<ColumnSelection> selection;
+                    if (opts.split_finality && eligible.empty())
+                        selection = default_column_indices;
+                    else if (usable(peer, network, epoch, genesis))
+                        selection = custody_selection(network, peer.node_id, *peer.custody_group_count);
+                    if (!selection) {
+                        ensure(targets.automatic(), "peer does not advertise 64 usable columns");
+                        continue;
+                    }
+                    eligible.push_back(peer);
+                    opts.peer_column_indices.push_back(*selection);
+                }
+                ensure(eligible.size() > usize(opts.split_finality), "no peer advertises 64 usable columns");
+                peers = std::move(eligible);
+            }
             ensure(!opts.split_finality || peers.size() > 1,
                    "--split-finality requires a separate block peer and no other proof source");
             for (usize i = 0; i < peers.size(); ++i) {
@@ -621,6 +647,13 @@ int main(int argc, char *argv[]) {
         if (!opts.sync_peers.empty() || !peers.empty())
             std::cout << "status_requests " << result.status_requests << " selected_peer "
                       << result.selected_peer << "\n";
+        if (custody) {
+            const auto &indices = opts.peer_column_indices.at(result.selected_peer);
+            std::cout << "custody_indices ";
+            for (usize i = 0; i < indices.size(); ++i)
+                std::cout << (i ? "," : "") << indices[i];
+            std::cout << "\n";
+        }
         if (opts.require_columns)
             std::cout << "verified_columns " << result.verified_columns << " column_requests "
                       << result.column_requests << "\n";

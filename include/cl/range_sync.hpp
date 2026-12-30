@@ -5,6 +5,10 @@
 
 namespace cl {
 class Kzg;
+// Derive one complete selection from a signed record's custody count.
+// The discovery node ID is in network byte order. Return no selection
+// when this peer alone cannot supply 64 distinct columns.
+std::optional<ColumnSelection> custody_selection(const Spec &, Root discovery_id, u64 group_count);
 // One negotiated request and zero or more complete response chunks. The
 // exchange returns on clean EOF and propagates all I/O and callback errors.
 using RangeExchange = std::function<void(rpc::Protocol, View, const std::function<void(View)> &receive)>;
@@ -76,6 +80,9 @@ struct RangeSyncOptions {
     // Recover an incomplete HTTP selection only from verified parity.
     // Requires space for all 64 columns in one batch.
     bool recover_columns = false;
+    // One selection per Status candidate in primary then fallback order.
+    // A change of data peer before the first block also changes the indices.
+    std::vector<ColumnSelection> peer_column_indices;
 };
 struct RangeSyncResult {
     BeaconState state;

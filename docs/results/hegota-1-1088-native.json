@@ -1,0 +1,87 @@
+{
+  "network": "hegota-devnet-1",
+  "date_utc": "2026-12-30",
+  "execution_checked": true,
+  "block_and_envelope_source": "native libp2p",
+  "column_source": "same libp2p peer as blocks",
+  "finality_source": "pinned canonical finalized header",
+  "range_sync_sha256": "418ddf286204854bc39b2482ba79831fc57b0d478800fbfcb204ae68126af3da",
+  "eth_cpp_sha256": "7836853b5515a9b7ef6662a486ab3084c93aa2568e35b8b91db0621d3c1ad48d",
+  "anchor": 832,
+  "anchor_sha256": "cb25f50bd90299a689616fa3427f8a04575bdee46d792214f5eec513da6da763",
+  "start_labels": {
+    "latest": [
+      831,
+      "0x829e2c3761eda1e20b74a8679b197fcfa69c9d62adc211f8c62cdaa58a2886bb"
+    ],
+    "safe": [
+      735,
+      "0x1e048e0c536b10bb5e3311defbb60a7e3ef4c328dc6a3fdfce27c50aa9a3b2ae"
+    ],
+    "finalized": [
+      735,
+      "0x1e048e0c536b10bb5e3311defbb60a7e3ef4c328dc6a3fdfce27c50aa9a3b2ae"
+    ]
+  },
+  "end": 1088,
+  "result": {
+    "execution_head": [
+      "0x9c96b57d4eca317927cef728ab7fef624fc4e61a356e9a135f612fe3fd5effe4",
+      "safe",
+      "0xc2ad2a0fef63be89e7ab7b7632145b105b2d667993ad2004cfbbc12981be8f5a",
+      "finalized",
+      "0xc2ad2a0fef63be89e7ab7b7632145b105b2d667993ad2004cfbbc12981be8f5a"
+    ],
+    "slot": [
+      "1088"
+    ],
+    "block_root": [
+      "0x1b0896eb814116b82c3d9af1e27bd8851f7357d03ad5c2b2fbbd453649c1805e"
+    ],
+    "state_root": [
+      "0xe2218df96591aca19f12b4d290d756bdc86d23a39f7c19b05a75d8424081608a"
+    ],
+    "blocks": [
+      "256",
+      "envelopes",
+      "257",
+      "engine",
+      "enabled"
+    ],
+    "exchanges": [
+      "288",
+      "peak_buffered_bytes",
+      "4756528"
+    ],
+    "libp2p_peer": [
+      "16Uiu2HAmCcsgAPPe1DZwp2iyK2XpwUy54cqX8EjA8Qg9L7A6TYA8"
+    ],
+    "status_requests": [
+      "1",
+      "selected_peer",
+      "0"
+    ],
+    "verified_columns": [
+      "16256",
+      "column_requests",
+      "254"
+    ]
+  },
+  "labels_after_restart": {
+    "latest": [
+      1087,
+      "0x9c96b57d4eca317927cef728ab7fef624fc4e61a356e9a135f612fe3fd5effe4"
+    ],
+    "safe": [
+      1023,
+      "0xc2ad2a0fef63be89e7ab7b7632145b105b2d667993ad2004cfbbc12981be8f5a"
+    ],
+    "finalized": [
+      1023,
+      "0xc2ad2a0fef63be89e7ab7b7632145b105b2d667993ad2004cfbbc12981be8f5a"
+    ]
+  },
+  "output_sha256": "3c1558b0e2ea1ef3c5ba9531181e983d789a78fd7402a90433aa40284e63273f",
+  "public_header_match": true,
+  "public_execution_match": true
+}

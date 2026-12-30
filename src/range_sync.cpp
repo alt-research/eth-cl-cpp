@@ -4,6 +4,7 @@
 #include "cl/light.hpp"
 #include "cl/light_binary.hpp"
 #include "cl/sidecars.hpp"
+#include "cl/support.hpp"
 #include "block_spool.hpp"
 #include "follow_columns.hpp"
 
@@ -28,6 +29,23 @@ struct Envelope {
     Buffer bytes{};
 };
 } // namespace
+
+std::optional<ColumnSelection> custody_selection(const Spec &s, Root discovery_id, u64 group_count) {
+    ensure(s.number_of_columns == follow_column_limit, "custody selection needs 128 columns");
+    // Discovery encodes uint256 in big-endian order. Fulu hashes SSZ bytes.
+    std::ranges::reverse(discovery_id);
+    auto groups = custody_groups(s, discovery_id, group_count);
+    std::vector<u64> indices;
+    for (auto group : groups)
+        extend(indices, custody_columns(s, group));
+    if (indices.size() < follow_column_count)
+        return std::nullopt;
+    std::ranges::sort(indices);
+    ColumnSelection selected{};
+    std::copy_n(indices.begin(), selected.size(), selected.begin());
+    check_column_indices(selected);
+    return selected;
+}
 
 RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trusted_state,
                            RangeTarget target, const RangeExchange &exchange,
@@ -90,6 +108,16 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
            "empty protocol request limit");
 
     Options opts;
+    if (!settings.peer_column_indices.empty()) {
+        ensure(settings.peer_column_indices.size() == 1 + settings.sync_peers.size(),
+               "missing peer column selection");
+        ensure(settings.require_columns && !settings.column_indices && !settings.column_source &&
+                   settings.column_peers.empty(),
+               "peer column selections require KZG and no other column source or selection");
+        for (const auto &indices : settings.peer_column_indices)
+            check_column_indices(indices);
+        opts.column_indices = settings.peer_column_indices.front();
+    }
     if (settings.column_indices) {
         ensure(settings.require_columns, "column indices require a KZG setup");
         check_column_indices(*settings.column_indices);
@@ -412,6 +440,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             if (proof_only)
                 continue;
             selected_peer = i;
+            if (!settings.peer_column_indices.empty())
+                opts.column_indices = settings.peer_column_indices[i];
             break;
         }
     };

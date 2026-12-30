@@ -178,11 +178,21 @@ void discovery_policy() {
     ensure(!enr_metadata_valid(peer, s, 20), "Izar requires attestation subnet 0");
     peer.attnets[0] = 1;
     peer.syncnets = 0;
-    ensure(!enr_metadata_valid(peer, s, 20), "Izar retained zero syncnets");
+    ensure(!enr_metadata_valid(peer, s, 20) && !enr_custody_eligible(peer, s, 20, genesis),
+           "Izar retained zero syncnets");
+    ensure(enr_explicit_custody_hint(peer, s, 20, genesis) &&
+               !enr_explicit_custody_hint(peer, s, 20, Root{8}),
+           "explicit Izar column hint or fork mismatch");
+    peer.custody_group_count = 17;
+    ensure(!enr_explicit_custody_hint(peer, s, 20, genesis), "out-of-range column hint");
+    peer.custody_group_count = 2;
+    peer.syncnets = 1;
+    ensure(!enr_explicit_custody_hint(peer, s, 20, genesis), "explicit nonzero Izar syncnets");
     peer.syncnets.reset();
     ensure(enr_custody_eligible(peer, s, 20, genesis), "valid Izar custody rejected");
     peer.attnets[7] = 1;
-    ensure(!enr_metadata_valid(peer, s, 20), "Izar extra subnet");
+    ensure(!enr_metadata_valid(peer, s, 20) && !enr_explicit_custody_hint(peer, s, 20, genesis),
+           "Izar extra subnet");
 }
 } // namespace
 

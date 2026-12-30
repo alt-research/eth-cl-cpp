@@ -356,11 +356,29 @@ API for chain selection.
 
 ### Native continuation from 14,784
 
-For the next range, a public libp2p peer supplied block data and a public
-finalized header pinned the target at 14,816. The native column request
-and a separate HTTP attempt with [column recovery](RANGE-CLI.md) both
-failed to obtain the required sidecars. Neither produced a verified
-checkpoint. Slot 14,784 remains the last paired restart in this series.
+The public peer advertised 80 custody groups. At slots 14,785, 14,786,
+14,816 and 14,944 the Beacon API returned the same 39 columns in the
+first half of the matrix and 41 in the second half. A request for 0–63
+failed, as did one HTTP request for replacements. The client kept the
+last verified checkpoint. The first 64 indices in the observed union
+matched the selection derived from the signed node record.
+
+The [next paired run](results/orb-14816-native.json) used that explicit
+list. The native peer supplied 27 signed blocks, 28 payload envelopes
+and all 1,536 sidecars through 14,816. The pair verified 12,736 cell
+proofs. On restart eth-cpp reported latest 14,212 with safe and finalized
+at 14,122. The execution hashes matched the public RPC. C++ and Rattle
+replayed the archive and matched the saved state byte for byte.
+
+For [14,816 → 14,822](results/orb-14822-native.json), the requester
+derived the same 64 indices with `--column-indices custody`. Automatic
+selection excluded the peer because its signed record retained an
+obsolete zero `syncnets` byte on Izar. Passing its specific `--peer-id`
+allowed the client to use the signed group count as a hint. The public
+peer supplied all six blocks, seven envelopes and 448 sidecars. The pair
+verified 3,200 cell proofs and reopened eth-cpp at 14,218. Both independent
+replays matched. Both native ranges used public finalized headers for
+chain selection. The node did not follow the unfinalized tip.
 
 ### Offline replay from 12,064 to 14,784
 

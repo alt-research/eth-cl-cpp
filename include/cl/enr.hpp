@@ -38,4 +38,7 @@ EnrMatch enr_match(const Enr &, const Spec &, u64 epoch, const Root &genesis);
 // Scheduled Fulu requires custody metadata even before columns go live.
 bool enr_metadata_valid(const Enr &, const Spec &, u64 epoch);
 bool enr_custody_eligible(const Enr &, const Spec &, u64 epoch, const Root &genesis);
+// Explicitly selected consensus peers only. An obsolete zero syncnets field
+// on Izar can coexist with a usable index hint. Never use for discovery.
+bool enr_explicit_custody_hint(const Enr &, const Spec &, u64 epoch, const Root &genesis);
 } // namespace cl

@@ -1,11 +1,11 @@
 # Hegotá devnet 1
 
 The C++ consensus client and eth-cpp processed public Hegotá devnet 1
-from genesis through slot **832**, including the switch from Gloas to
-Heze and from Amsterdam to Bogotá at slot 640. Across [13 execution
-restarts](results/hegota-1-paired.jsonl), the pair checked 832 blocks,
-844 envelopes, 53,184 columns and 376,192 cell proofs. The native peer
-supplied all three types of data for the last 32 slots. A separate
+from genesis through slot **1,088**, including the switch from Gloas to
+Heze and from Amsterdam to Bogotá at slot 640. Across [14 execution
+restarts](results/hegota-1-paired.jsonl), the pair checked 1,088 blocks,
+1,101 envelopes, 69,440 columns and 504,448 cell proofs. The native peer
+supplied all three types of data for the last 288 slots. A separate
 consensus test at 7,456–7,488 had no execution client attached.
 
 | Slots | Block and envelope source | Finality source | Blocks | Envelopes | Verified columns | EL latest after restart |
@@ -14,6 +14,7 @@ consensus test at 7,456–7,488 had no execution client attached.
 | [672 → 704](results/hegota-1-704-native.json) | Native libp2p | Pinned public finalized header | 32 | 33 | 2,112 | 703 |
 | 704 → 800 | Beacon API | Public finalized header | 96 | 97 | 6,080 | 799 |
 | [800 → 832](results/hegota-1-832-native.json) | Native libp2p | Pinned public finalized header | 32 | 33 | 2,112 | 831 |
+| [832 → 1,088](results/hegota-1-1088-native.json) | Native libp2p | Pinned public finalized header | 256 | 257 | 16,256 | 1,087 |
 | [7,456 → 7,488](results/hegota-1-7488-native.json) | Native libp2p | Signed finality update via HTTP | 32 | 33 | 2,048 | Unchecked |
 
 The tests used chain 702633016 and the [public network configuration](https://github.com/ethpandaops/ethereum-devnets/tree/4d5921e0eba8378b0de957a87b760f318d22498c/networks/hegota/devnet-1/config/network-config).
@@ -46,6 +47,12 @@ The client verified the required 64 sidecars per request before passing
 the payload to eth-cpp. On restart, latest was 831 and safe and finalized
 were both 735. All three matched the public execution RPC. The final state
 root matched the pinned header and Rattle reproduced the SSZ bytes.
+
+The same peer then supplied 256 more blocks and all 254 column lists
+for the next range. The pair verified 128,256 cell proofs, advanced
+latest to 1,087 and advanced safe and finalized to 1,023. After restart
+all three execution hashes matched the public RPC. The C++ and Rattle
+replays independently reproduced the state at 1,088.
 
 For the separate 7,488 result, all 512 sync committee members participated
 at signature slot 7,553. The saved state matched the downloaded finalized

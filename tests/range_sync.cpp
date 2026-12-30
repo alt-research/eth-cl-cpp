@@ -9,6 +9,26 @@
 using namespace cl;
 using enum rpc::Protocol;
 namespace {
+void check_custody_selection() {
+    // Public Orb peer at 14785. Both the 0..63 and 64..127 requests
+    // returned partial sets. The union matched its 80 advertised groups.
+    Spec s;
+    const auto id = chunk(unhex("0xfa45c826e4960f4da799057866f05b9da93b47ace908971db99becb4aca41642"));
+    const ColumnSelection observed{
+        0,  2,  9,  10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 21, 24, 26,
+        29, 30, 31, 32, 34, 35, 36, 37, 38, 39, 44, 47, 48, 49, 50, 52,
+        53, 55, 57, 58, 61, 62, 63, 64, 68, 69, 70, 71, 72, 73, 74, 77,
+        78, 81, 82, 83, 85, 86, 87, 88, 91, 92, 93, 94, 95, 96, 100, 101};
+    ensure(custody_selection(s, id, 80) == observed, "wrong Orb custody indices");
+    ensure(!custody_selection(s, id, 63), "accepted an incomplete custody selection");
+    ensure(custody_selection(s, id, 128) == default_column_indices, "wrong full custody indices");
+    s.number_of_custody_groups = 32;
+    auto expanded = custody_selection(s, id, 16);
+    ensure(expanded && !custody_selection(s, id, 15), "wrong multi-column threshold");
+    for (usize i = 16; i < expanded->size(); ++i)
+        ensure((*expanded)[i] == (*expanded)[i - 16] + 32, "missing custody group member");
+}
+
 struct Temporary {
     fs::path path;
     Temporary() {
@@ -333,6 +353,11 @@ void exercise(const fs::path &data, bool orb) {
     config.column_indices = default_column_indices;
     reject("", "column indices require a KZG setup", target, resume_root);
     config.column_indices.reset();
+    config.peer_column_indices = {default_column_indices, default_column_indices};
+    reject("", "missing peer column selection", target, resume_root);
+    config.peer_column_indices.pop_back();
+    reject("", "peer column selections require KZG", target, resume_root);
+    config.peer_column_indices.clear();
     config.column_peers.emplace_back();
     reject("", "missing column exchange", target, resume_root);
     config.column_peers[0] = std::ref(peer);
@@ -801,6 +826,7 @@ int main(int argc, char **argv) {
     try {
         ensure(argc == 2 || argc == 3, "range-sync-test DEVNET [ORB_CACHE]");
         set_threads(3);
+        check_custody_selection();
         exercise(argv[1], false);
         if (argc == 3)
             exercise(argv[2], true);

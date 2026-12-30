@@ -251,6 +251,26 @@ On success the CLI reports `verified_columns` and `column_requests`. A smaller `
 
 ### Select column indices
 
+For a native libp2p peer use `--require-columns SETUP --column-indices custody`
+to derive a selection from the signed discovery record. The client reads
+the custody group count and derives the groups from the node ID. It expands
+each group to its columns and selects the lowest 64 distinct indices. This
+avoids requesting columns that a partially custodial peer does not store.
+The output includes `custody_indices` so an offline replay can use the
+same list.
+
+This option applies to native peers without an HTTP column source.
+Each explicit data peer must advertise at least 64 usable columns.
+When given a specific `--peer-enr` or `--peer-id`, the requester can
+derive indices from an Izar record with an obsolete zero `syncnets`
+field. [Automatic selection](ENR.md) still excludes such records.
+With automatic cache selection the requester skips insufficient peers
+among its first eight compatible TCP candidates. A dedicated proof peer
+is exempt. A Status fallback or initial block handoff uses the new
+data peer's assignment. The client still checks every requested sidecar
+and KZG proof. A custody advertisement cannot establish availability.
+See the [public Orb run](ORBIT.md#native-continuation-from-14784).
+
 Use `--column-indices LIST` with `--require-columns SETUP` to choose any 64 distinct indices from 0 through 127. This works with local ranges and `--stream-socket`. The option is unavailable on a `--serve-fd` listener. Supply comma-separated unsigned decimal integers without whitespace, signs or leading zeros. The command accepts any order and sorts the selection before requesting or saving sidecars.
 
 For example, to fetch the 64 parity columns, use

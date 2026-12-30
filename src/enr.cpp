@@ -303,11 +303,15 @@ EnrMatch enr_match(const Enr &record, const Spec &s, u64 epoch, const Root &gene
     return EnrMatch::CurrentAndNext;
 }
 
-bool enr_metadata_valid(const Enr &record, const Spec &s, u64 epoch) {
+static bool metadata_matches(const Enr &record, const Spec &s, u64 epoch, bool explicit_hint) {
     if (!record.eth2)
         return false;
-    if (s.fork_at(epoch) >= Fork::Izar && (record.syncnets || record.attnets != Bytes<8>{1}))
-        return false;
+    if (s.fork_at(epoch) >= Fork::Izar) {
+        if (record.attnets != Bytes<8>{1})
+            return false;
+        if (record.syncnets && (!explicit_hint || *record.syncnets != 0))
+            return false;
+    }
     if (s.start_of(Fork::Fulu) == FAR_FUTURE)
         return true;
     // Check advertised capacity against the peer minimum, not the larger
@@ -317,6 +321,15 @@ bool enr_metadata_valid(const Enr &record, const Spec &s, u64 epoch) {
            *record.custody_group_count >= s.custody_requirement &&
            *record.custody_group_count <= groups && groups && groups <= s.number_of_columns &&
            s.number_of_columns % groups == 0;
+}
+
+bool enr_metadata_valid(const Enr &record, const Spec &s, u64 epoch) {
+    return metadata_matches(record, s, epoch, false);
+}
+
+bool enr_explicit_custody_hint(const Enr &record, const Spec &s, u64 epoch, const Root &genesis) {
+    return epoch >= s.start_of(Fork::Fulu) && metadata_matches(record, s, epoch, true) &&
+           enr_match(record, s, epoch, genesis) != EnrMatch::Incompatible;
 }
 
 bool enr_custody_eligible(const Enr &record, const Spec &s, u64 epoch, const Root &genesis) {
