@@ -20,10 +20,12 @@ struct Options {
          update_forkchoice = false;
     std::optional<u64> bogota_time, prefetch;
     static constexpr u64 max_prefetch = 8;
+    std::optional<u64> ancestry_prefetch;
     std::optional<u64> envelope_prefetch;
     static constexpr u64 max_envelope_prefetch = 4;
     std::optional<u64> column_prefetch;
     static constexpr u64 max_column_prefetch = 4;
+    u64 poll_seconds = 12;
     u64 max_gap = 8192;
     // After authenticating an earlier post-block state, the new branch must
     // still exclude all slots known to be empty in the trusted checkpoint.
@@ -93,6 +95,9 @@ class Chain {
     void finish();
     void persist();
 };
-void follow(Chain &, const Options &);
+// Delivers the signed terminal block of each nonempty by-root advance, only
+// after checking the selected roots, payloads and any required data columns.
+using PublishTip = std::function<void(Buffer)>;
+void follow(Chain &, const Options &, const PublishTip &publish = {});
 Execution engine_client(const Options &, bool report = false, NotifyForkchoice *notify = nullptr);
 } // namespace cl

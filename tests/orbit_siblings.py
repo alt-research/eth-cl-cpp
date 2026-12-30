@@ -4,12 +4,12 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import subprocess
 import tempfile
-from threading import Thread
+from threading import Barrier, BrokenBarrierError, Thread
 
 from orbit import BEACON, CONFIG_SHA, fetch, require
 
@@ -90,10 +90,20 @@ def exercise(args):
     require("state_root " + messages[8115]["state_root"] in output.splitlines(),
             "wrong sibling state")
 
-    def trial(by_root, fault=None, error=None, prefetch=False):
+    class Server(ThreadingHTTPServer):
+        request_queue_size = 16
+
+    def trial(by_root, fault=None, error=None, prefetch=False, hints=0):
         requests = []
         identifier = roots[8114] if by_root else "8114"
         affected = BLOCKS + identifier
+        wave = {BLOCKS + str(8128 - i) for i in range(1, hints)}
+        if hints > 1:
+            wave.add(BLOCKS + HEAD)
+        ready = Barrier(len(wave), timeout=10) if wave else None
+        # An HTTP error, malformed bytes, another message at the requested
+        # slot, a different slot and a missing slot must all fall back.
+        bad_hints = {8127, 8125, 8123, 8121, 8119} if fault == "hints" else set()
 
         class Source(BaseHTTPRequestHandler):
             def log_message(self, *_):
@@ -101,13 +111,34 @@ def exercise(args):
 
             def do_GET(self):
                 requests.append(self.path)
+                if self.path in wave:
+                    try:
+                        ready.wait()
+                    except BrokenBarrierError:
+                        return self.send_error(504)
                 path = files.get(self.path)
+                name = self.path[len(BLOCKS):] if self.path.startswith(BLOCKS) else ""
+                slot = int(name) if name.isdecimal() else 0
+                if slot and fault == "disabled":
+                    return self.send_error(404)
+                if slot in bad_hints:
+                    if slot in (8127, 8119):
+                        return self.send_error(503 if slot == 8127 else 404)
+                    if slot == 8121:
+                        path = files[BLOCKS + "8120"]
                 if self.path == affected and fault in ("missing", "substituted"):
                     path = None if fault == "missing" else files[BLOCKS + "8115"]
                 if path is None:
                     self.send_error(404)
                     return
                 data = path.read_bytes()
+                if slot in bad_hints and slot == 8125:
+                    data = data[:3]
+                if slot in bad_hints and slot == 8123:
+                    pos = int.from_bytes(data[:4], "little") + 48
+                    data = data[:pos] + bytes([data[pos] ^ 1]) + data[pos + 1:]
+                if slot == 8127 and fault == "signature":
+                    data = data[:4] + bytes([data[4] ^ 1]) + data[5:]
                 if self.path == FINALIZED and fault == "wrong-state":
                     data = data.replace(STATE.encode(), ANCHOR.encode())
                 if self.path == FINALIZED and fault == "wrong-head":
@@ -117,9 +148,11 @@ def exercise(args):
                 self.end_headers()
                 self.wfile.write(data)
 
-        with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Source) as server:
+        with tempfile.TemporaryDirectory() as tmp, Server(("127.0.0.1", 0), Source) as server:
             archive, out = Path(tmp) / "archive", Path(tmp) / "checkpoint.ssz"
             modes = ["--by-root"] if by_root else ["--prefetch", "2"] if prefetch else []
+            if hints:
+                modes.extend(["--prefetch-ancestry", str(hints)])
             if fault == "gap":
                 modes.extend(["--max-gap", "1"])
             if fault == "wrong-state":
@@ -135,15 +168,18 @@ def exercise(args):
                 worker.join()
             published = list((archive / "ranges").glob("*"))
             require(requests and requests[0] == FINALIZED, f"missing finality check {result.stderr}")
+            require(not ready or not ready.broken, "ancestry downloads did not overlap")
             if fault != "wrong-head":
                 require(affected in requests, f"did not exercise slot 8114 {result.stderr}")
-            if fault:
+            if error:
                 require(result.returncode == 1 and error in result.stderr,
                         f"unexpected result for {fault} {result.stderr}")
                 unchanged = (sha256(out.read_bytes()).hexdigest() == ANCHOR_SHA
                              if fault == "wrong-state" else not out.exists())
                 require(unchanged and not published and
                         "source_finalized " not in result.stdout, f"published after {fault}")
+                if fault == "signature":
+                    require(BLOCKS + roots[8127] not in requests, "retried a signature failure")
                 return
             require(result.returncode == 0, result.stderr)
             lines = result.stdout.splitlines()
@@ -151,7 +187,22 @@ def exercise(args):
                     f"state_root {STATE}" in lines and "blocks 31 envelopes 32 engine unchecked" in lines
                     and sha256(out.read_bytes()).hexdigest() == STATE_SHA, "incorrect checkpoint")
             seen = [u[len(BLOCKS):] for u in requests if u.startswith(BLOCKS)]
-            if by_root:
+            if hints > 1:
+                numbers = sorted(int(s) for s in seen if s.isdecimal())
+                direct = [s for s in seen if not s.isdecimal()]
+                if fault == "disabled":
+                    require(numbers == list(range(8128 - (2 * hints - 1), 8128)),
+                            f"continued requesting unsupported hints {numbers}")
+                    require(direct == [roots[s] for s in reversed(BRANCH)], "skipped root verification")
+                    hits, retries = 0, hints
+                else:
+                    require(numbers == list(range(8097, 8128)), "wrong hint bounds or duplicate hint")
+                    expect = [8128, *sorted(bad_hints, reverse=True), 8114]
+                    require(direct == [roots[s] for s in expect], "wrong parent root fallbacks")
+                    hits, retries = 29 - len(bad_hints), 1 + len(bad_hints)
+                require(f"ancestry_hits {hits} ancestry_fallbacks {retries}" in lines,
+                        "wrong ancestry counters")
+            elif by_root:
                 require(seen == [roots[s] for s in reversed(BRANCH)], "wrong descending root walk")
             else:
                 require(sorted(seen) == [str(s) for s in SLOTS], "missing numeric request")
@@ -168,6 +219,14 @@ def exercise(args):
                         f"wrong archived {name}")
 
     trial(False, prefetch=True)
+    for width in (1, 2, 4, 8):
+        trial(True, hints=width)
+    trial(True, "hints", hints=3)
+    trial(True, "disabled", hints=4)
+    trial(True, "signature", "invalid XMSS signature", hints=4)
+    trial(True, "missing", "missing block by root", hints=4)
+    trial(True, "gap", "invalid finalized ancestry", hints=4)
+    trial(True, "wrong-state", "finalized state root mismatch", hints=4)
     for by_root in (False, True):
         trial(by_root)
         trial(by_root, "missing",

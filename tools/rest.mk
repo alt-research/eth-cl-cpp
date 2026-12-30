@@ -4,5 +4,5 @@ all: $(BUILD)/beacon-rest
 $(BUILD)/src/rest_main.o: CPPFLAGS += -I.deps
 $(BUILD)/src/rest_main.o: .deps/json.hpp
 REST_BLOBS := $(COLUMN_VERIFICATION) $(addprefix $(BUILD)/src/,archive_columns.o column_responder.o build_columns.o recover_columns.o)
-$(BUILD)/beacon-rest: $(LIGHT_REQ_OBJS) $(REST_BLOBS) $(BUILD)/src/rest_main.o $(LIBS)
-	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
+$(BUILD)/beacon-rest: $(LIGHT_REQ_OBJS) $(REST_BLOBS) $(addprefix $(BUILD)/src/,rest_main.o network.o) $(LIBS)
+	$(CXX) $(LDFLAGS) -pthread $^ $(NET_LIBS) -o $@

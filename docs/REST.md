@@ -1,6 +1,6 @@
 # Local Beacon API for a verified checkpoint
 
-`beacon-rest` serves an immutable view of one SSZ checkpoint on IPv4 loopback. It validates the state schema, fork, internal constraints and expected hash tree root before listening. Obtain the root independently from a trusted source. The server has no peer network, execution engine, signing duties or credentials. Other users on the same machine can read the snapshot. Restart the process to change checkpoints.
+`beacon-rest` serves an immutable view of one SSZ checkpoint on IPv4 loopback. It validates the state schema, fork, internal constraints and expected hash tree root before listening. Obtain the root independently from a trusted source. The server has no peer network, execution engine, signing duties or credentials. Other users on the same machine can read the snapshot. The checkpoint stays fixed by default.
 
 ```sh
 make -j6 build/beacon-rest
@@ -16,6 +16,25 @@ curl -fsS http://127.0.0.1:5052/eth/v1/beacon/headers/head
 curl -fsS -H 'Accept: application/octet-stream' \
     http://127.0.0.1:5052/eth/v2/debug/beacon/states/head -o snapshot.ssz
 ```
+
+## Follow finalized checkpoints
+
+To keep the listener running while new states are verified, provide one Beacon API source and an independently trusted starting state. The follower needs block lookups by root and, from Gloas onward, signed execution payload envelopes. The column flags below also require a Fulu or later starting state, 128 columns and a provider with the debug sidecar endpoint.
+
+```sh
+build/beacon-rest --config config.yaml --state-root "$TRUSTED_ROOT" --port 5052 \
+  --follow-source "$BEACON" --poll-seconds 12 --prefetch-ancestry 4 \
+  --prefetch-envelopes 4 --require-columns .deps/c-kzg/src/trusted_setup.txt \
+  --prefetch-columns 4 state.ssz
+```
+
+The source selects a finalized, canonical, non-optimistic header. The C++ follower resolves its ancestry, verifies signed transitions, checks selected envelopes and compares both target roots. If requested, it verifies 64 data columns per blob-bearing Fulu block or delivered later bid. It then constructs a new view from the local post-state and signed tip. A request retains its original view through the last socket write. Separate requests can observe different checkpoints. Pin by root for related reads and handle a 404 if the view has moved on.
+
+The default poll interval is 12 seconds, with a range of 1 through 3600. The [ancestry window](ORB-SIBLINGS.md#parallel-ancestry-requests) accepts 1 through 8. The envelope and column windows each accept 1 through 4. All default to 1. A failed replay retains the old view and restarts from its verified bytes after one interval. Behind or unchanged headers cannot roll back the published view. The listener keeps this state in memory. A restart uses the supplied anchor. Static archive flags cannot be combined with follow mode.
+
+The upstream header selects the chain. This mode does not establish finality independently, execute transactions, collect gossip or sign duties. Post-merge data remains execution-optimistic locally. An upstream outage can leave the served checkpoint behind the network. Monitor the head slot and sync distance. The [loopback regression](../tests/rest_follow.py) covers simultaneous readers, invalid signatures and KZG proofs, a wrong post-state root, optimistic responses and stale targets.
+
+## Operations
 
 The supported operations follow the [pinned Beacon APIs](https://github.com/ethereum/beacon-APIs/tree/21bc2c853978ec286b85a98e0eaf07546048d4d5). Requests use one HTTP/1.1 connection per response. The server supports four concurrent requests with a 16 KiB request-header limit. Routes support GET and HEAD except for attester, sync and PTC duties, validator liveness, sync committee and attestation rewards, validator identities and builders, which require POST. Validator and balance collections also support POST. It does not enable CORS.
 

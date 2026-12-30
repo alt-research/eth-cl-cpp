@@ -7,9 +7,17 @@ The public Orb devnet 1 Beacon API reported both [8114](https://beacon.orb-devne
              └── 8115
 ```
 
-[The regression](../tests/orbit_siblings.py) verifies the signed transition to 8115 separately, then serves the captured data over loopback with a fixed finalized target at 8128. Numeric follow receives all 32 candidates. It must omit the sibling and verify the remaining chain through the target. With `--by-root`, the follower requests 31 blocks in reverse ancestry order and replays them forward. The test checks each request, the resulting block and state roots, the checkpoint digest and every archive row. All three successful runs, serial, prefetched and by root, publish 31 signed blocks and 32 signed envelopes including the recovered anchor envelope. Neither directory contains 8115.
+[The regression](../tests/orbit_siblings.py) verifies the signed transition to 8115 separately, then serves the captured data over loopback with a fixed finalized target at 8128. Numeric follow receives all 32 candidates. It must omit the sibling and verify the remaining chain through the target. With `--by-root`, the follower requests 31 blocks in reverse ancestry order and replays them forward. The test checks each request, the resulting block and state roots, the checkpoint digest and every archive row. All successful runs publish 31 signed blocks and 32 signed envelopes including the recovered anchor envelope. Neither directory contains 8115.
 
 Each mode must reject a missing 8114, the genuine signed 8115 returned for 8114, a wrong target block or state root and a one-slot gap limit. No rejected run may publish a range or a new checkpoint. The wrong-state case also checks preservation of a prior checkpoint. The substituted block is a sibling from a different slot. The capture contained no second signed block for slot 8114.
+
+## Parallel ancestry requests
+
+Use `beacon follow --by-root --prefetch-ancestry 4` to fetch the target by root while asking for earlier slots in parallel. The window includes the tip and accepts 1 through 8. The default of 1 fetches every block by root. Widths above 1 may send additional requests. Keep the default for servers without numeric lookups or with tight rate limits.
+
+The follower accepts a hint only if its decoded slot and message root match the selected child's parent. A missing slot, sibling, malformed response or HTTP error causes an immediate request by the required root. A full window of consecutive misses turns off hints for the rest of that range. The ring holds at most one HTTP reply per worker, each capped at 64 MiB. The forward replay still checks each signature. A signature failure stops replay without another lookup. No speculative block is sent directly to the Engine.
+
+In the captured branch, 8116 names 8114 as its parent. The numeric lookup at 8115 returns a real signed sibling. The follower discards that hint and fetches 8114 by its authenticated root. The 31 blocks consist of one tip, 29 matching hints and one fallback. The test also forces concurrent arrivals at widths 2, 3, 4 and 8, supplies malformed and unavailable hints, disables numeric lookups, alters a signature and checks that failed replay leaves prior data intact.
 
 ## Import both children into one store
 

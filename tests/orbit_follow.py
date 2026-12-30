@@ -233,6 +233,8 @@ def check_prefetch(source, cmd, read, tmp):
         probe = source.probe = EnvelopeProbe(width, port, fault)
         pending = fault == (135, 404)
         command = [*base, "--prefetch-envelopes", str(width)]
+        if width == 4:
+            command += ["--prefetch-ancestry", "4"]
         if pending:
             command.remove("--update-forkchoice")
             command[command.index("--archive-dir") + 1] = tmp / "terminal-pending"
@@ -254,6 +256,11 @@ def check_prefetch(source, cmd, read, tmp):
                     and not list((archive / "ranges").glob("*")), "published a failed envelope batch")
             return
         require(result.returncode == 0, result.stderr)
+        if width == 4:
+            # Slot 135 is requested by root. Misses at 132, 126 and 98
+            # resolve to parents 130, 125 and 97 across four missed slots.
+            require("ancestry_hits 31 ancestry_fallbacks 3" in result.stdout.splitlines(),
+                    "incorrect ancestry hints on the 96 to 135 restart")
         expected = RESUMED[:-1] if pending else RESUMED
         require(sorted(probe.requested) == RESUMED and probe.submitted == expected,
                 "incorrect envelope set including resumed and terminal bids")
@@ -383,8 +390,11 @@ def run(args, tmp):
                         bad = [*cmd]
                         bad[bad.index(out)] = guarded
                         flag = "--prefetch-envelopes"
+                        ancestry = "--prefetch-ancestry"
                         numeric = [item for item in bad if item != "--by-root"]
                         for invocation in ([*bad, "--prefetch", "2"], [*bad, "--by-root"],
+                                           [*numeric, ancestry, "2"], [*bad, ancestry, "0"],
+                                           [*bad, ancestry, "9"], [*bad, ancestry, "3", ancestry, "3"],
                                            [*numeric, flag, "2"], [*bad, flag, "0"], [*bad, flag, "5"],
                                            [*bad, flag, "2", flag, "2"]):
                             invalid = subprocess.run(invocation, capture_output=True, timeout=15)

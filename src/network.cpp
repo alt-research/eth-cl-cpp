@@ -318,6 +318,81 @@ struct Download {
     Http client;
     std::future<Buffer> result;
 };
+// Numeric lookups can put consecutive downloads on the wire together, but
+// they can also return a sibling. Only the selected child's parent root can
+// authenticate the message. Signatures are checked later in the forward pass.
+class AncestryHints {
+    struct Entry {
+        Download worker;
+        u64 slot = 0;
+    };
+    const std::string &blocks;
+    const u64 lower;
+    std::vector<Entry> ring;
+    usize misses = 0;
+
+  public:
+    usize hits = 0, fallbacks = 0;
+    AncestryHints(const std::string &path, u64 lower, usize width)
+        : blocks(path), lower(lower), ring(width == 1 ? 0 : width) {}
+
+    Buffer read(const Spec &network, u64 child, bool tip, const Root &expected,
+                std::optional<SignedBeaconBlock> &decoded) {
+        if (ring.empty() || child <= lower || child - lower == 1)
+            return {};
+        // The first request is always by root and counts towards the window.
+        // A skipped slot can move the window by more than one position.
+        const usize count = std::min<u64>(child - lower - 1, ring.size() - usize(tip));
+        for (usize i = 1; i <= count; ++i) {
+            auto slot = child - i;
+            auto &entry = ring[slot % ring.size()];
+            if (entry.slot == slot)
+                continue;
+            auto &worker = entry.worker;
+            // Join a displaced speculative read before reusing its curl handle.
+            worker.result = {};
+            entry.slot = slot;
+            auto uri = blocks + std::to_string(slot);
+            worker.result = std::async(std::launch::async, [&client = worker.client, uri] {
+                return client.request(uri, true);
+            });
+        }
+        if (tip)
+            return {};
+        const auto slot = child - 1;
+        Buffer raw;
+        try {
+            raw = ring[slot % ring.size()].worker.result.get();
+        } catch (const std::runtime_error &) {
+            // A slot endpoint failure says nothing about the by-root endpoint.
+        }
+        if (!raw.empty()) {
+            try {
+                if (block_link(network, raw).slot == slot) {
+                    auto fork = network.at(network.fork_at(slot / network.slots_per_epoch));
+                    auto block = decode<SignedBeaconBlock>(fork, raw);
+                    if (hash_tree_root(fork, block.message) == expected) {
+                        decoded.emplace(std::move(block));
+                        ++hits;
+                        misses = 0;
+                        return raw;
+                    }
+                }
+            } catch (const Invalid &) {
+                // Malformed hints are discarded before the authoritative read.
+            }
+        }
+        ++fallbacks;
+        if (++misses == ring.size())
+            ring.clear();
+        return {};
+    }
+    void finish() {
+        ring.clear();
+        if (hits || fallbacks)
+            std::cout << "ancestry_hits " << hits << " ancestry_fallbacks " << fallbacks << "\n";
+    }
+};
 struct RootEndpoint {
     std::string path, query;
     std::string operator()(const Root &root) const { return path + hex(root) + query; }
@@ -392,7 +467,7 @@ FetchEnvelope envelope_reader(FetchEnvelope direct, bool watch, u64 end,
 // transient bytes to an anonymous file so a long range has bounded memory.
 Prefetch follow_roots(Chain &chain, const Options &opts, Http &http, const std::string &blocks, u64 end,
                       const std::string &target, const RootEndpoint &envelopes,
-                      const RootEndpoint &columns) {
+                      const RootEndpoint &columns, Buffer *tip) {
     const auto anchor = chain.step.state.slot;
     if (end == anchor)
         return {};
@@ -410,10 +485,14 @@ Prefetch follow_roots(Chain &chain, const Options &opts, Http &http, const std::
         if (column_window > 1 && !bid.blob_kzg_commitments.empty())
             column_plan.push_back({slot, root});
     };
+    AncestryHints hints(blocks, std::max(anchor, opts.resume_after), opts.ancestry_prefetch.value_or(1));
     u64 child = end;
     while (root != chain.head) {
         ensure(history.size() < 65536 && child > anchor, "finalized ancestry does not reach checkpoint");
-        auto raw = http.request(blocks + hex(root), true);
+        std::optional<SignedBeaconBlock> decoded;
+        auto raw = hints.read(chain.step.s, child, history.empty(), root, decoded);
+        if (raw.empty())
+            raw = http.request(blocks + hex(root), true);
         ensure(!raw.empty(), "missing block by root");
         auto [slot, parent] = block_link(chain.step.s, raw);
         ensure(slot > std::max(anchor, opts.resume_after) &&
@@ -423,8 +502,12 @@ Prefetch follow_roots(Chain &chain, const Options &opts, Http &http, const std::
         if (envelope_window > 1 || column_window > 1) {
             auto fork = chain.step.s.at(chain.step.s.fork_at(slot / chain.step.s.slots_per_epoch));
             if (fork.has(Fork::Gloas) || (fork.fork == Fork::Fulu && column_window > 1)) {
-                auto block = decode<SignedBeaconBlock>(fork, raw);
-                ensure(hash_tree_root(fork, block.message) == root, "fetched block root mismatch");
+                if (!decoded) {
+                    decoded.emplace(decode<SignedBeaconBlock>(fork, raw));
+                    ensure(hash_tree_root(fork, decoded->message) == root,
+                           "fetched block root mismatch");
+                }
+                const auto &block = *decoded;
                 if (fork.fork == Fork::Fulu) {
                     // Fulu carries the payload in the block. It has no
                     // envelope and no child can skip its commitments.
@@ -442,6 +525,7 @@ Prefetch follow_roots(Chain &chain, const Options &opts, Http &http, const std::
         child = slot;
         root = parent;
     }
+    hints.finish();
     ensure(!history.empty() && child - anchor <= opts.max_gap, "disconnected finalized ancestry");
     const auto &anchor_bid = chain.step.state.latest_execution_payload_bid;
     if (chain.needs_envelope() && selected == anchor_bid.block_hash)
@@ -464,10 +548,14 @@ Prefetch follow_roots(Chain &chain, const Options &opts, Http &http, const std::
         chain.apply(raw, slot);
         ensure(chain.head == expected, "fetched block root mismatch");
     }
+    if (tip)
+        *tip = std::move(raw);
     return downloads;
 }
 } // namespace
-void follow(Chain &chain, const Options &opts) {
+void follow(Chain &chain, const Options &opts, const PublishTip &publish) {
+    ensure(!publish || opts.by_root, "signed tip publication requires by-root follow");
+    ensure(opts.poll_seconds && opts.poll_seconds <= 3600, "invalid follow poll interval");
     auto http = std::make_shared<Http>();
     std::string url = opts.source;
     while (!url.empty() && url.back() == '/')
@@ -486,6 +574,9 @@ void follow(Chain &chain, const Options &opts) {
     chain.fetch = direct;
     if (chain.check_columns)
         chain.fetch_columns = direct_columns;
+    ensure(!opts.ancestry_prefetch || (opts.by_root && *opts.ancestry_prefetch &&
+                                       *opts.ancestry_prefetch <= Options::max_prefetch),
+           "invalid ancestry prefetch window");
     ensure(!opts.envelope_prefetch || (opts.by_root && *opts.envelope_prefetch &&
                                        *opts.envelope_prefetch <= Options::max_envelope_prefetch),
            "invalid envelope prefetch window");
@@ -512,9 +603,11 @@ void follow(Chain &chain, const Options &opts) {
         if (end >= state.slot && (!opts.resume_after || end > opts.resume_after)) {
             u64 consumed = std::max(state.slot, opts.resume_after), requested = consumed;
             Prefetch downloads;
+            Buffer tip;
             if (opts.by_root)
-                downloads = follow_roots(chain, opts, *http, blocks, end,
-                                         target.at("root").get<std::string>(), envelopes, columns);
+                downloads =
+                    follow_roots(chain, opts, *http, blocks, end, target.at("root").get<std::string>(),
+                                 envelopes, columns, publish ? &tip : nullptr);
             else if (opts.watch)
                 chain.fetch = envelope_reader(direct, true, end);
             while (!opts.by_root && consumed < end) {
@@ -569,13 +662,15 @@ void follow(Chain &chain, const Options &opts) {
             downloads = {};
             if (saved != end) {
                 chain.persist();
+                if (publish && !tip.empty())
+                    publish(std::move(tip));
                 saved = end;
                 std::cout << "source_finalized " << end << " " << hex(chain.head) << std::endl;
             }
         } else
             ensure(opts.watch, "source is behind the checkpoint");
         if (opts.watch)
-            std::this_thread::sleep_for(std::chrono::seconds(12));
+            std::this_thread::sleep_for(std::chrono::seconds(opts.poll_seconds));
     } while (opts.watch);
 }
 } // namespace cl

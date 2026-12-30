@@ -8,6 +8,7 @@
 #include "cl/node.hpp"
 #include "cl/recover_columns.hpp"
 #include "api_rewards.hpp"
+#include "follow_columns.hpp"
 #include <json.hpp>
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -446,9 +447,9 @@ struct Snapshot {
     Root attester_anchor, proposer_anchor, proposer_v2_anchor;
     Json proposers;
     std::optional<Json> next_proposers;
-    Snapshot(const Spec &s, const NetworkIdentity &identity, const fs::path &path, const Root &expected,
-             const fs::path &block_path, const std::optional<ArchiveInput> &history)
-        : spec(s), spec_json(render_spec(s, identity)), state_bytes(read_file(path)) {
+    Snapshot(const Spec &s, const NetworkIdentity &identity, Buffer bytes, const Root &expected,
+             std::optional<Buffer> signed_block, const std::optional<ArchiveInput> &history)
+        : spec(s), spec_json(render_spec(s, identity)), state_bytes(std::move(bytes)) {
         auto state = load_state(spec, state_bytes);
         state_root = hash_tree_root(spec, state);
         ensure(state_root == expected, "trusted state root mismatch");
@@ -485,8 +486,8 @@ struct Snapshot {
                                      .dump();
             }
         }
-        if (!block_path.empty())
-            load_block(state, block_path);
+        if (signed_block)
+            load_block(state, std::move(*signed_block));
         else if (can_bootstrap() && bootstrap_bytes.empty()) {
             if (!spec.has(Fork::Capella))
                 build_bootstrap(state, nullptr);
@@ -964,10 +965,10 @@ struct Snapshot {
         bootstrap_json =
             Json{{"version", names[usize(spec.fork)]}, {"data", BlockJson(spec).field(value)}}.dump();
     }
-    void load_block(BeaconState &state, const fs::path &block_path) {
+    void load_block(BeaconState &state, Buffer signed_block) {
         ensure(header.slot == slot && slot != 0,
                "--block requires the checkpoint at its nonzero block slot");
-        block_bytes = read_file(block_path);
+        block_bytes = std::move(signed_block);
         auto block = decode<SignedBeaconBlock>(spec, block_bytes);
         ensure(block.message.state_root == state_root &&
                    hash_tree_root(spec, block.message) == block_root,
@@ -2369,7 +2370,55 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
     return attesters ? snapshot.attesters(req, body) : snapshot.get(req, body);
 }
 
-void worker(int server, const Snapshot &snapshot, u16 port) {
+// Requests pin an immutable view, including any borrowed SSZ slices, through
+// the last socket write. Neither replay nor a slow reader holds the lock.
+class Views {
+    mutable std::mutex mutex;
+    std::shared_ptr<const Snapshot> current;
+
+  public:
+    explicit Views(std::shared_ptr<const Snapshot> start) : current(std::move(start)) {}
+    std::shared_ptr<const Snapshot> get() const {
+        std::lock_guard guard(mutex);
+        return current;
+    }
+    void advance(std::shared_ptr<const Snapshot> next) {
+        std::lock_guard guard(mutex);
+        ensure(next->slot > current->slot, "snapshot did not advance");
+        current.swap(next);
+    }
+};
+
+void refresh(Views &views, const NetworkIdentity &identity, const Options &opts,
+             std::shared_ptr<Kzg> setup) {
+    for (;;) {
+        try {
+            // Any rejected transition invalidates its Chain. Rebuild only
+            // from bytes of the last fully published view, never a remote state.
+            auto anchor = views.get();
+            auto spec = anchor->spec;
+            auto state = load_state(spec, anchor->state_bytes);
+            Chain chain(spec, state, opts);
+            ensure(chain.root == anchor->state_root && chain.head == anchor->block_root,
+                   "snapshot anchor mismatch");
+            anchor.reset();
+            if (setup)
+                chain.check_columns = require_columns(chain.fetch_columns, setup);
+            follow(chain, opts, [&](Buffer tip) {
+                const auto &s = chain.step.s;
+                auto next = std::make_shared<const Snapshot>(s, identity, encode(s, state), chain.root,
+                                                             std::move(tip), std::nullopt);
+                ensure(next->block_root == chain.head, "snapshot head mismatch");
+                views.advance(std::move(next));
+            });
+        } catch (const std::exception &e) {
+            std::cerr << "checkpoint retained at " << views.get()->slot << ": " << e.what() << "\n";
+        }
+        std::this_thread::sleep_for(std::chrono::seconds(opts.poll_seconds));
+    }
+}
+
+void worker(int server, const Views &views, u16 port) {
     for (;;) {
         Socket peer(accept(server, nullptr, nullptr));
         if (peer.fd < 0) {
@@ -2383,7 +2432,8 @@ void worker(int server, const Snapshot &snapshot, u16 port) {
             continue;
         bool head = false;
         try {
-            auto response = read_request(peer.fd, snapshot, head, port);
+            auto snapshot = views.get();
+            auto response = read_request(peer.fd, *snapshot, head, port);
             reply(peer.fd, response, head);
         } catch (const Invalid &) {
             reply(peer.fd, Response::error(400, "Invalid request"), head);
@@ -2393,7 +2443,8 @@ void worker(int server, const Snapshot &snapshot, u16 port) {
     }
 }
 
-void listen_local(const Snapshot &snapshot, u16 port) {
+void listen_local(Views &views, u16 port, const NetworkIdentity &identity, const Options &opts,
+                  std::shared_ptr<Kzg> setup) {
     Socket server(socket(AF_INET, SOCK_STREAM, 0));
     ensure(server.fd >= 0, "socket failed");
     int enable = 1;
@@ -2411,9 +2462,12 @@ void listen_local(const Snapshot &snapshot, u16 port) {
     port = ntohs(addr.sin_port);
     std::cout << "http://127.0.0.1:" << port << std::endl;
     std::vector<std::thread> workers;
+    if (opts.watch)
+        workers.emplace_back(refresh, std::ref(views), std::cref(identity), std::cref(opts),
+                             std::move(setup));
     for (int i = 0; i < 3; ++i)
-        workers.emplace_back(worker, server.fd, std::cref(snapshot), port);
-    worker(server.fd, snapshot, port);
+        workers.emplace_back(worker, server.fd, std::cref(views), port);
+    worker(server.fd, views, port);
 }
 } // namespace
 
@@ -2424,6 +2478,8 @@ int main(int argc, char *argv[]) {
         std::optional<Root> expected, archive_root, terminal;
         std::vector<fs::path> ranges;
         bool collect_light = false;
+        Options opts;
+        std::optional<u64> poll;
         u64 port = 5052;
         for (int i = 1; i < argc; ++i) {
             string_view arg = argv[i];
@@ -2435,10 +2491,26 @@ int main(int argc, char *argv[]) {
                 std::cout << "beacon-rest --state-root 0x... [--block SIGNED_BLOCK] [--config FILE] "
                              "[--port N] [--archive-state FILE --archive-state-root HASH "
                              "--archive-head-root HASH --archive-range DIR ... [--archive-light] "
-                             "[--archive-columns DIR --require-columns KZG_SETUP]] STATE\n";
+                             "[--archive-columns DIR --require-columns KZG_SETUP]] STATE\n"
+                             "Or replace the archive flags with --follow-source URL "
+                             "[--poll-seconds N] [--require-columns KZG_SETUP] "
+                             "[--prefetch-ancestry N] [--prefetch-envelopes N] [--prefetch-columns N]\n";
                 return 0;
             }
-            if (arg == "--archive-state" && archive_state.empty())
+            if (arg == "--follow-source" && !opts.watch) {
+                opts.source = value();
+                ensure(opts.source.starts_with("http://") || opts.source.starts_with("https://"),
+                       "expected HTTP(S) follow source");
+                opts.watch = opts.by_root = opts.quiet = true;
+            } else if (arg == "--poll-seconds" && !poll)
+                poll = decimal(value());
+            else if (arg == "--prefetch-ancestry" && !opts.ancestry_prefetch)
+                opts.ancestry_prefetch = decimal(value());
+            else if (arg == "--prefetch-envelopes" && !opts.envelope_prefetch)
+                opts.envelope_prefetch = decimal(value());
+            else if (arg == "--prefetch-columns" && !opts.column_prefetch)
+                opts.column_prefetch = decimal(value());
+            else if (arg == "--archive-state" && archive_state.empty())
                 archive_state = value();
             else if (arg == "--archive-state-root" && !archive_root)
                 archive_root = parse_root(value());
@@ -2469,10 +2541,22 @@ int main(int argc, char *argv[]) {
         }
         ensure(!path.empty() && expected && port <= 65535, "see beacon-rest --help");
         std::signal(SIGPIPE, SIG_IGN);
-        ensure(columns.empty() == setup.empty(),
-               "--archive-columns and --require-columns must be used together");
         const bool history = collect_light || !archive_state.empty() || archive_root || terminal ||
                              !ranges.empty() || !columns.empty();
+        ensure(!history || !opts.watch, "archive flags conflict with --follow-source");
+        ensure(opts.watch || columns.empty() == setup.empty(),
+               "--archive-columns and --require-columns must be used together");
+        ensure(opts.watch || (!poll && !opts.ancestry_prefetch && !opts.envelope_prefetch &&
+                              !opts.column_prefetch),
+               "poll and prefetch flags require --follow-source");
+        opts.poll_seconds = poll.value_or(12);
+        ensure(opts.poll_seconds && opts.poll_seconds <= 3600, "--poll-seconds must be 1..3600");
+        auto window = [](std::optional<u64> n, u64 bound) { return !n || (*n && *n <= bound); };
+        ensure(window(opts.ancestry_prefetch, Options::max_prefetch) &&
+                   window(opts.envelope_prefetch, Options::max_envelope_prefetch) &&
+                   window(opts.column_prefetch, Options::max_column_prefetch) &&
+                   (!opts.column_prefetch || !setup.empty()),
+               "invalid follow prefetch settings");
         ensure(!history || (!archive_state.empty() && archive_root && terminal && !ranges.empty()),
                "archive requires initial state, state root, head root and at least one range");
         std::optional<ArchiveInput> source;
@@ -2481,8 +2565,19 @@ int main(int argc, char *argv[]) {
                                         columns, setup});
         NetworkIdentity identity;
         const auto spec = config.empty() ? Spec{} : read_network(text(config), identity);
-        const Snapshot snapshot(spec, identity, path, *expected, block, source);
-        listen_local(snapshot, u16(port));
+        std::optional<Buffer> signed_block;
+        if (!block.empty())
+            signed_block = read_file(block);
+        Views views(std::make_shared<const Snapshot>(spec, identity, read_file(path), *expected,
+                                                     std::move(signed_block), source));
+        std::shared_ptr<Kzg> kzg;
+        if (opts.watch && !setup.empty()) {
+            const auto &s = views.get()->spec;
+            ensure(s.has(Fork::Fulu) && s.number_of_columns == 128,
+                   "--require-columns needs a Fulu or later checkpoint with 128 columns");
+            kzg = std::make_shared<Kzg>(setup);
+        }
+        listen_local(views, u16(port), identity, opts, std::move(kzg));
     } catch (const std::exception &e) {
         std::cerr << "beacon-rest " << e.what() << '\n';
         return 1;

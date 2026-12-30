@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/node.hpp"
 #ifdef CL_NETWORK
-#include "cl/column_subset.hpp"
+#include "follow_columns.hpp"
 #endif
 #include <chrono>
 #include <iostream>
@@ -21,6 +21,7 @@ beacon engine --execution-endpoint URL --execution-jwt-secret FILE
   --threads N           cryptography and state hashing workers
   --max-gap N           maximum slots per advance (default 8192)
   --by-root             follow finalized ancestry by block root, then replay forward
+  --prefetch-ancestry N  overlap slot hints checked against parent roots (1..8, --by-root)
   --prefetch-envelopes N  concurrent bid envelope reads with --by-root (1..4)
   --prefetch N          concurrent block downloads in follow (1..8, default 1)
   --require-columns FILE  check 64 columns for Fulu blocks and delivered Gloas+ bids with blobs
@@ -41,25 +42,6 @@ static u64 decimal(std::string_view arg, const char *error = "invalid numeric ar
     ensure(parsed.ec == std::errc{} && parsed.ptr == arg.data() + arg.size(), error);
     return n;
 }
-#ifdef CL_NETWORK
-static CheckColumns require_columns(const FetchByRoot &fetch, const fs::path &setup) {
-    std::array<u64, follow_column_count> indices{};
-    for (usize i = 0; i < indices.size(); ++i)
-        indices[i] = i;
-    return [&fetch, indices, kzg = std::make_shared<Kzg>(setup)](
-               const Spec &s, const Root &root, u64 slot, std::span<const Pubkey> commitments,
-               const SignedBeaconBlockHeader *fulu, const ColumnSink &save) {
-        ensure(bool(fetch), "missing data column source");
-        auto data = fetch(slot, root);
-        ensure(!data.empty(), "required data columns unavailable");
-        auto columns = verify_column_subset(s, root, slot, commitments, indices, data, *kzg, fulu);
-        if (save)
-            save(columns.items());
-        std::cout << "verified_columns " << slot << " " << hex(root) << " count " << indices.size()
-                  << " blobs " << commitments.size() << "\n";
-    };
-}
-#endif
 int main(int argc, char *argv[]) {
     std::string where;
     try {
@@ -115,6 +97,12 @@ int main(int argc, char *argv[]) {
             else if (flag == "--by-root") {
                 ensure(mode == "follow" && !opts.by_root, "expected one --by-root in follow");
                 opts.by_root = true;
+            } else if (flag == "--prefetch-ancestry") {
+                ensure(mode == "follow" && !opts.ancestry_prefetch,
+                       "expected one --prefetch-ancestry in follow");
+                auto n = decimal(value());
+                ensure(n && n <= Options::max_prefetch, "prefetch-ancestry must be 1..8");
+                opts.ancestry_prefetch = n;
             } else if (flag == "--prefetch-envelopes") {
                 ensure(mode == "follow" && !opts.envelope_prefetch,
                        "expected one --prefetch-envelopes in follow");
@@ -190,6 +178,7 @@ int main(int argc, char *argv[]) {
         ensure((mode == "state" && files.size() == 1) || (mode == "slots" && files.size() == 2) ||
                    (mode == "blocks" && files.size() > 1) || (mode == "follow" && files.size() == 1),
                "see beacon --help for usage");
+        ensure(!opts.ancestry_prefetch || opts.by_root, "--prefetch-ancestry requires --by-root");
         ensure(!opts.envelope_prefetch || opts.by_root, "--prefetch-envelopes requires --by-root");
         ensure(!opts.column_prefetch || (opts.by_root && !column_setup.empty()),
                "--prefetch-columns requires --by-root and --require-columns");
@@ -220,7 +209,8 @@ int main(int argc, char *argv[]) {
         if (!column_setup.empty()) {
             ensure(s.has(Fork::Fulu) && s.number_of_columns == 128,
                    "--require-columns needs a Fulu or later checkpoint with 128 columns");
-            chain.check_columns = require_columns(chain.fetch_columns, column_setup);
+            chain.check_columns =
+                require_columns(chain.fetch_columns, std::make_shared<Kzg>(column_setup));
         }
         if (!opts.engine.empty())
             chain.execute = engine_client(opts, false, opts.update_forkchoice ? &chain.notify : nullptr);
