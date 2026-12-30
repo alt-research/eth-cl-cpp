@@ -19,9 +19,9 @@ A checkpoint is a trusted state at a nonzero epoch boundary. Normally the signed
 
 | Fork | Start | Execution inputs | Availability |
 | --- | --- | --- | --- |
-| Fulu | Genesis or checkpoint | Each block carries its payload. A signed checkpoint submits its own payload once. | Assumed |
-| Gloas | Checkpoint | Start the log with the signed checkpoint envelope. | Assumed |
-| Heze | Checkpoint | As for Gloas. The historical Hegota devnet 0 encoding requires explicit opt-in. | Assumed |
+| Fulu | Genesis or checkpoint | Each block carries its payload. A signed checkpoint submits its own payload once. | Assumed or checked from saved columns |
+| Gloas | Checkpoint | Start the log with the signed checkpoint envelope. | Assumed or checked from saved columns |
+| Heze | Checkpoint | As for Gloas. The historical Hegota devnet 0 encoding requires explicit opt-in. | Assumed or checked from saved columns |
 | Izar | Genesis or checkpoint | For a checkpoint, start the log with its signed envelope. | Assumed or checked from saved columns |
 
 One run uses a single fork's schema. It rejects events beyond an upgrade and delayed objects from another fork. To test a boundary, use `beacon blocks` to apply the transition and start another store from the trusted boundary block and state. This resets fork-choice history.
@@ -71,7 +71,7 @@ Six more topics update gossip tracking without affecting block weights or applyi
 
 Before a bid, deliver the signed preference for that slot and dependent root. Supply the parent payload through `execution_payload` gossip so the validator can check the gas limit against the signed parent. A direct `envelope` event imports the payload without populating the gossip cache. Builder activation depends on the finality reached by the replay.
 
-For `data_column_sidecar_<subnet>` gossip, supply `--assume-available --kzg-setup FILE` or the existing Izar `--require-columns SETUP --column-dir DIR` options. Fulu checks the signed header and commitment proof. Gloas and later forks require the corresponding signed block in the store. Column packets update gossip tracking and can precede the first slot-1 event. They add no weight and give no availability credit. Each delivered envelope under strict mode still needs the complete saved subset.
+For `data_column_sidecar_<subnet>` gossip, supply `--assume-available --kzg-setup FILE` or `--require-columns SETUP --column-dir DIR`. Fulu checks the signed header and commitment proof. Gloas and later forks require the corresponding signed block in the store. Column packets update gossip tracking and can precede the first slot-1 event. They add no weight and give no availability credit. Checked replay still requires the complete saved subset for every blob-bearing payload.
 
 The runner checks individual and aggregate attestations at receipt, including signatures, committee duties and the applicable subnet or aggregator proof. A future data slot fails replay even within the gossip clock tolerance. The [fork-choice timing rule](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/phase0/fork-choice.md#validate_on_attestation) delays the effect of a current-slot vote. At the next logged slot the runner advances the clock, applies queued votes in receipt order, then processes the first new event. Older eligible votes apply immediately. Direct `attestation` events still require a later receipt slot.
 
@@ -119,9 +119,21 @@ All thirteen supported topics use saved input packets. The tests do not establis
 
 ## Saved column format
 
-For each delivered envelope whose signed bid contains blob commitments, save a single uncompressed Beacon API SSZ list as `DIR/0x<lowercase-beacon-block-root>.ssz`. Include exactly one sidecar per index from 0 through 63, in any order. Each response is limited to 64 MiB. A missing, repeated, misbound or invalid sidecar aborts replay. No file is needed for a skipped bid or an envelope with no blobs. In checked mode `availability` is `verified` and `verified_columns` counts verified sidecars across all delivered envelopes, including competing branches.
+For each payload with blob commitments, save a single uncompressed Beacon API SSZ list as `DIR/0x<lowercase-beacon-block-root>.ssz`. Include exactly one sidecar per index from 0 through 63, in any order. Each response is limited to 64 MiB. A missing, repeated, misbound or invalid sidecar aborts replay before that payload reaches the Engine.
+
+* [Fulu](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/fulu/fork-choice.md#modified-is_data_available) checks each signed block, including a signed checkpoint. Its sidecars must carry the same header and proposer signature as that block, the ordered commitments from its body and a valid commitments branch to the body root. At a missed boundary, use the earlier block's root and slot.
+* [Gloas and later](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/gloas/fork-choice.md#modified-is_data_available) check each delivered signed envelope against the corresponding block's bid. Its sidecars must carry that block's slot and root. An undelivered bid requires no file.
+
+Both paths verify the selected KZG proofs. Blob-free payloads require no file. In checked mode `availability` is `verified` and `verified_columns` counts verified sidecars across all supplied payloads, including competing branches. This records local verification of the saved subset only.
 
 ## Offline tests
+
+The [cross-fork column test](../tests/branch_fork_columns.py) checks two signed Fulu PeerDAS blocks and restarts at a simulated missed boundary. It tests signed Gloas and Heze checkpoints with a blob-free envelope and separately with an undelivered 15-blob bid. It rejects a missing file and unrelated cells and proofs for a real six-blob Gloas envelope. The devnet capture lacks matching columns for that envelope.
+
+```sh
+python3 -B tests/branch_fork_columns.py build --vectors ../eth-cl-refs/vectors/tests \
+    --devnet ../eth-cl-refs/devnet --setup .deps/c-kzg/src/trusted_setup.txt
+```
 
 The Fulu and Gloas fixture exercises genesis to slot 15, a restart at slot 8 and a new Gloas store at slot 16 through 39. The test checks 47 payload submissions across the three successful runs using a mock Engine. It also covers a missing envelope, a delayed block, invalid signatures, incorrect terminal commitments and rejected Engine responses.
 

@@ -48,11 +48,12 @@ STATE.ssz and its root with --anchor-state-root. Supply the earlier signed
 block with --anchor-block and its post-state with --post-block-state.
 Start the event log at the boundary slot. Reports refer to block post-states.
 Fulu carries execution in the signed block. For Gloas and later checkpoints,
-log the anchor envelope before observing. Only Izar supports --require-columns.
+log the anchor envelope before observing.
 End every contiguous slot with one observation. Use observe_head to omit unsigned
 attestation data while tracking head and execution through a long gap. Limit 8192 slots.
 Paths are relative to the working directory or absolute. Use 0x-prefixed roots.
-For delivered envelopes with blobs, --require-columns checks columns 0..63 in
+For Fulu blocks and delivered Gloas+ envelopes with blobs, --require-columns
+checks columns 0..63, including those of signed checkpoint payloads, in
 DIR/0x<lowercase-block-root>.ssz as one uncompressed Beacon API SSZ list.
 --assume-valid skips Engine execution only. --bogota-time activates V6 by timestamp.
 --consensus-only skips the Engine and omits execution labels, including for a
@@ -373,7 +374,8 @@ class PendingVotes {
     }
 };
 
-BeaconBlock checked_anchor(const Args &a, const Spec &s, BeaconState &state, const Root &expected) {
+SignedBeaconBlock checked_anchor(const Args &a, const Spec &s, BeaconState &state,
+                                 const Root &expected) {
     const bool genesis = a.anchor_block.empty();
     ensure(state.fork.epoch == s.start_of(s.fork) && !state.validators.empty() &&
                state.genesis_validators_root != Root{},
@@ -390,7 +392,7 @@ BeaconBlock checked_anchor(const Args &a, const Spec &s, BeaconState &state, con
         if (s.has(Fork::Gloas))
             anchor.body.signed_execution_payload_bid.message = state.latest_execution_payload_bid;
         ensure(hash_tree_root(s, anchor) == block_root, "genesis block mismatch");
-        return anchor;
+        return {.message = std::move(anchor)};
     }
     // expect_block_signature reconstructs the message from the state's header.
     // First bind the entire supplied block, including the body, to that header.
@@ -410,7 +412,7 @@ BeaconBlock checked_anchor(const Args &a, const Spec &s, BeaconState &state, con
         ensure(body.execution_payload.timestamp == step.time_at(state.slot) &&
                    execution_header(s, body.execution_payload) == state.latest_execution_payload_header,
                "anchor execution header mismatch");
-    return std::move(block.message);
+    return block;
 }
 
 // A checkpoint has already transitioned. Recreate its Fulu execution request
@@ -429,20 +431,21 @@ NewPayloadRequest fulu_request(const Spec &s, const BeaconBlock &anchor) {
     return request;
 }
 
-usize check_columns(const Spec &s, const Root &id, const BeaconState &post, const fs::path &dir,
-                    const Kzg &kzg, usize &remaining) {
-    const auto &keys = post.latest_execution_payload_bid.blob_kzg_commitments.items();
+usize check_columns(const Spec &s, const Root &id, u64 slot, std::span<const Pubkey> keys,
+                    const fs::path &dir, const Kzg &kzg, usize &remaining,
+                    const SignedBeaconBlockHeader *fulu = nullptr) {
     if (keys.empty())
         return 0;
     std::array<u64, follow_column_count> indices{};
     for (usize i = 0; i < indices.size(); ++i)
         indices[i] = i;
     // The SSZ list also has a four-byte offset per variable-size sidecar.
-    const auto width = column_sidecar_width(s, id, post.slot, keys);
+    const auto width = fulu ? fulu_column_sidecar_width(s, id, slot, keys.size())
+                            : column_sidecar_width(s, id, slot, keys);
     const auto size = multiply(indices.size(), add(4, width));
     ensure(size <= (64u << 20) && size <= remaining, "oversized column subset response");
     auto data = read_limited(dir / (hex(id) + ".ssz"), size);
-    verify_column_subset(s, id, post.slot, keys, indices, data, kzg);
+    verify_column_subset(s, id, slot, keys, indices, data, kzg, fulu);
     remaining -= data.size();
     return indices.size();
 }
@@ -471,7 +474,6 @@ void replay(const Args &a) {
     ensure(!s.has(Fork::Gloas) || (s.ptc_seats() && s.ptc_seats() <= 4096),
            "invalid payload committee size");
     const bool check_availability = !a.column_dir.empty();
-    ensure(s.fork == Fork::Izar || !check_availability, "--require-columns requires Izar");
     ensure(s.has(Fork::Gloas) || !a.engine.bogota_time, "--bogota-time requires Gloas or later");
     // Bound simultaneous snapshots separately from the total replay length.
     // The SSZ size is an estimate, not the heap cost of a decoded snapshot.
@@ -498,8 +500,9 @@ void replay(const Args &a) {
         post = load_state(post_spec, raw);
     }
     const auto capacity = std::min<usize>(256, (2ull << 30) / snapshot_size - (post ? 1 : 0));
-    auto anchor = checked_anchor(a, s, post ? *post : state,
-                                 post ? state.latest_block_header.state_root : a.anchor);
+    auto signed_anchor = checked_anchor(a, s, post ? *post : state,
+                                        post ? state.latest_block_header.state_root : a.anchor);
+    const auto &anchor = signed_anchor.message;
     const auto genesis = state.genesis_validators_root;
     ForkChoice store = post ? ForkChoice(s, std::move(state), anchor, std::move(*post))
                             : ForkChoice(s, std::move(state), anchor);
@@ -533,13 +536,29 @@ void replay(const Args &a) {
     ForkchoiceUpdate update{};
     std::set<Root> envelopes;
     usize remaining = 1u << 30, verified_columns = 0;
-    auto validate = [&](const Spec &fork, const NewPayloadRequest &request, const Root *id) {
+    auto validate = [&](const Spec &fork, const NewPayloadRequest &request, const Root &id,
+                        const SignedBeaconBlock *fulu = nullptr) {
         ensure(execution_hash(fork, request) == request.execution_payload.block_hash,
                "execution block hash mismatch");
         if (check_availability) {
-            ensure(id, "missing envelope block root");
-            verified_columns +=
-                check_columns(fork, *id, store.state(*id), a.column_dir, *kzg, remaining);
+            if (fulu) {
+                // The transition (or checkpoint) has checked this exact signed
+                // block. The child post-state is not in the store until we return.
+                const auto &b = fulu->message;
+                const auto &keys = b.body.blob_kzg_commitments;
+                if (!keys.empty()) {
+                    const SignedBeaconBlockHeader header{{b.slot, b.proposer_index, b.parent_root,
+                                                          b.state_root, hash_tree_root(fork, b.body)},
+                                                         fulu->signature};
+                    verified_columns += check_columns(fork, id, b.slot, keys.items(), a.column_dir, *kzg,
+                                                      remaining, &header);
+                }
+            } else {
+                const auto &state = store.state(id);
+                const auto &keys = state.latest_execution_payload_bid.blob_kzg_commitments;
+                verified_columns +=
+                    check_columns(fork, id, state.slot, keys.items(), a.column_dir, *kzg, remaining);
+            }
         }
         if (execute)
             execute(fork, request);
@@ -547,14 +566,8 @@ void replay(const Args &a) {
     };
     // Only Fulu submits payloads through the signed block transition. Its
     // synthetic genesis block has no payload to submit.
-    ValidatePayload embedded;
-    if (s.fork == Fork::Fulu) {
-        embedded = [&](const Spec &fork, const NewPayloadRequest &request) {
-            return validate(fork, request, nullptr);
-        };
-        if (slot)
-            embedded(s, fulu_request(s, anchor));
-    }
+    if (s.fork == Fork::Fulu && slot)
+        validate(s, fulu_request(s, anchor), hash_tree_root(s, anchor), &signed_anchor);
     PendingVotes pending;
     for (const auto &event : events) {
         const auto before = store.slot();
@@ -616,9 +629,15 @@ void replay(const Args &a) {
                    "block conflicts with trusted missed slots");
             // ForkChoice accepts a known root to retry previously unknown
             // vote targets. A replay must validate each supplied signature.
-            ensure(!store.contains(hash_tree_root(s, block->message)), "duplicate beacon block");
+            const auto id = hash_tree_root(s, block->message);
+            ensure(!store.contains(id), "duplicate beacon block");
             ensure(store.size() < capacity, "retained state limit exceeded");
-            store.block(*block, true, embedded);
+            if (s.fork == Fork::Fulu)
+                store.block(*block, true, [&](const Spec &fork, const NewPayloadRequest &request) {
+                    return validate(fork, request, id, block);
+                });
+            else
+                store.block(*block, true, {});
         } else if (const auto *envelope = std::get_if<SignedExecutionPayloadEnvelope>(&object)) {
             const auto at = envelope->message.payload.slot_number;
             ensure(same_fork(at), "envelope outside fixed fork");
@@ -628,7 +647,7 @@ void replay(const Args &a) {
             // ForkChoice authenticates the envelope before this synchronous callback.
             // Look up this branch's bid only here, never across a prune operation.
             store.envelope(*envelope, true, [&, id](const Spec &fork, const NewPayloadRequest &request) {
-                return validate(fork, request, &id);
+                return validate(fork, request, id);
             });
         } else if (const auto *single = std::get_if<SingleAttestation>(&object)) {
             ensure(same_fork(single->data.slot), "attestation outside fixed fork");

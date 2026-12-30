@@ -236,13 +236,10 @@ def replay(args, tmp, fork, case, folder, genesis):
         require(proofs[:48] != proofs[48:96], "indistinguishable proofs")
         changed.write_bytes(raw_snappy(raw[:-len(proofs)] + proofs[48:96] + proofs[:48] + proofs[96:]))
         invoke([packet(6500, source=changed)], diagnostic("reject_invalid_kzg_proofs", fork))
-        if fork == "fulu":
-            invoke(packets, "--require-columns requires Izar", strict)
-        else:
-            # No envelope was delivered. Gossip never counts as one of
-            # the 64 systematic columns checked per delivered envelope.
-            checked = [dict(r, availability="verified", verified_columns=0) for r in control]
-            require(invoke(packets, flags=strict) == checked, "gossip counted towards availability")
+        # No Fulu block or Izar envelope was delivered. A gossip sidecar
+        # is never counted as a checked column submission.
+        checked = [dict(r, availability="verified", verified_columns=0) for r in control]
+        require(invoke(packets, flags=strict) == checked, "gossip counted towards availability")
     return "valid"
 
 

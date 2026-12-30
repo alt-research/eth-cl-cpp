@@ -428,7 +428,7 @@ def run(args, tmp):
         invoke(anchor, anchor, proof=corrupt(blocks[anchor]), error="invalid BLS signature")
         invoke(anchor, anchor, proof=blocks[anchor + 1], error="anchor block mismatch")
         invoke(anchor, anchor, availability=("--require-columns", config, "--column-dir", tmp),
-               error="--require-columns requires Izar")
+               error="wrong KZG trusted setup")
     invoke(16, 16, lines=[f"16 1 envelope {corrupt(envelopes[16])}", initial[1]],
            error="invalid BLS signature")
     invoke(16, 16, lines=initial[1:], error="unknown execution payload timestamp")
