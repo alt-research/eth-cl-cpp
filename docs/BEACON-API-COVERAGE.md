@@ -2,11 +2,11 @@
 
 The [inventory](../tools/api-inventory.py) compares the [pinned OpenAPI definition](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/beacon-node-oapi.yaml) with [beacon-rest dispatch](../src/rest_main.cpp). Each HTTP method and versioned path counts once. A match means the source contains a recognized dispatch branch. It says nothing about response correctness, supported forks, historical data, or live operation. For example, the event route serves only the [documented topics](REST.md#follow-events).
 
-Dispatch found for at least one operation on **53 of 86 paths**.
+Dispatch found for at least one operation on **54 of 86 paths**.
 
 | Group | Operations | Routed | Unmatched |
 | --- | ---: | ---: | ---: |
-| Blocks, payloads and genesis | 14 | 9 | 5 |
+| Blocks, payloads and genesis | 14 | 10 | 4 |
 | Config | 3 | 3 | 0 |
 | Debug | 5 | 5 | 0 |
 | Events | 1 | 1 | 0 |
@@ -16,14 +16,14 @@ Dispatch found for at least one operation on **53 of 86 paths**.
 | Rewards | 3 | 3 | 0 |
 | States | 20 | 20 | 0 |
 | Validator | 23 | 7 | 16 |
-| **Total** | **94** | **55** | **39** |
+| **Total** | **94** | **56** | **38** |
 
-Inventory SHA-256 `1869975e1836b4584ee8124e3af9a24714ffd3c04fdb1e4588e00c90e8c1ae9a`
+Inventory SHA-256 `07fae65ef00b5d490813c46583dee56f1eff579035f136c936b3bf433bde7170`
 
 ## Main gaps
 
 - **Validator and pool** operations account for 29 unmatched entries. These include block production, aggregation, committee subscriptions, contributions, registrations and access to operation pools.
-- **Blocks and payloads** lack publication of full or blinded blocks, execution bids and envelopes, plus the proposer preferences query.
+- **Blocks and payloads** lack publication of full or blinded blocks, execution bids and envelopes. The [proposer preferences query](REST.md#signed-proposer-preferences) requires an imported snapshot.
 - **Node** lacks peer and identity queries and the V2 version response. The pinned [client code list](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/types/primitive.yaml) has no entry for this client.
 
 The three debug routes for heads and fork choice require [a verified archive](REST.md#archive-fork-choice). They describe the replayed branch and cannot reconstruct a live peer view.

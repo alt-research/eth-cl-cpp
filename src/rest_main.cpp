@@ -533,12 +533,13 @@ struct Snapshot {
         std::vector<Ptc> slots;
     };
     std::vector<PayloadEpoch> payload_epochs;
+    std::optional<std::map<u64, SignedProposerPreferences>> preferences;
     Root attester_anchor, proposer_anchor, proposer_v2_anchor;
     Json proposers;
     std::optional<Json> next_proposers;
     Snapshot(const Spec &s, const NetworkIdentity &identity, Buffer bytes, const Root &expected,
              std::optional<Buffer> signed_block, const std::optional<ArchiveInput> &history,
-             std::optional<EngineReceipt> receipt = {})
+             std::optional<EngineReceipt> receipt = {}, const fs::path &preference_file = {})
         : spec(s), spec_json(render_spec(s, identity)), state_bytes(std::move(bytes)),
           execution(receipt) {
         auto state = load_state(spec, state_bytes);
@@ -566,6 +567,8 @@ struct Snapshot {
 
         // A state alone contains the unsigned header. Never invent the signature.
         index_duties(state);
+        if (!preference_file.empty())
+            load_preferences(state, preference_file);
         if (history)
             open_archive(*history);
         // Reuse the terminal proof from verified archive replay, when present.
@@ -1014,6 +1017,77 @@ struct Snapshot {
                             {"slot", to_string(first + group / committees_per_slot)}});
         }
         return duties(epoch == slot / spec.slots_per_epoch ? attester_anchor : proposer_anchor, rows);
+    }
+    void load_preferences(BeaconState &state, const fs::path &file) {
+        ensure(spec.checks_signatures && (spec.fork == Fork::Gloas || spec.fork == Fork::Heze),
+               "proposer preferences require Gloas or Heze");
+        // Both API forks have fixed-length BLS records. A single checkpoint
+        // has at most one canonical dependent root per proposal slot.
+        const auto width = Codec<SignedProposerPreferences>::fixed(spec);
+        const auto limit = multiply(width, state.proposer_lookahead.size());
+        ensure(fs::is_regular_file(fs::symlink_status(file)) && fs::file_size(file) <= limit &&
+                   file.extension() != ".ssz_snappy",
+               "expected a bounded uncompressed proposer preferences list");
+        const auto raw = read_file(file);
+        ensure(raw.size() <= limit && raw.size() % width == 0, "wrong proposer preferences length");
+        Shared cache;
+        Step step(spec, state, cache);
+        auto &records = preferences.emplace();
+        for (View bytes(raw); !bytes.empty(); bytes = bytes.subspan(width)) {
+            auto entry = decode<SignedProposerPreferences>(spec, bytes.first(width));
+            const auto &p = entry.message;
+            const auto epoch = step.epoch_of(p.proposal_slot);
+            ensure(p.proposal_slot >= slot && spec.fork_at(epoch) == spec.fork,
+                   "stale or cross-fork preference");
+            ensure(step.proposer_at(p.proposal_slot) == p.validator_index, "wrong preference proposer");
+            const auto first = step.start_of(saturating_sub(epoch, spec.min_seed_lookahead));
+            const auto anchor = slot ? step.block_root_at(saturating_sub(first, 1)) : block_root;
+            ensure(anchor != Root{} && anchor == p.dependent_root, "wrong preference dependent root");
+            const auto &key = step.validator(p.validator_index).pubkey;
+            const auto root = step.message(p, DOMAIN_PROPOSER_PREFERENCES, epoch);
+            step.expect_signature({&key, 1}, root, entry.signature);
+            ensure(records.emplace(p.proposal_slot, std::move(entry)).second,
+                   "duplicate preference slot");
+        }
+        step.settle();
+    }
+    Response proposer_preferences(const Request &req) const {
+        auto query = req.query;
+        std::optional<u64> selected;
+        std::optional<Root> anchor;
+        ensure(!query.ends_with('&'), "empty preference filter");
+        while (!query.empty()) {
+            auto part = split(query, "&");
+            auto key = split(part, "=");
+            if (key == "slot" && !selected)
+                selected = decimal(part);
+            else if (key == "dependent_root" && !anchor)
+                anchor = parse_root(part);
+            else
+                throw Invalid("unknown or duplicate preference filter");
+        }
+        if (!preferences)
+            return Response::error(404, "Proposer preferences unavailable");
+        const auto json = req.quality("application/json");
+        const bool binary = req.quality("application/octet-stream") > json;
+        if (!binary && !json)
+            return Response::error(406, "Request application/json or application/octet-stream");
+        Response result;
+        result.version = names[usize(spec.fork)];
+        result.octet_stream = binary;
+        auto rows = Json::array();
+        for (const auto &[at, entry] : *preferences) {
+            if ((selected && at != *selected) || (anchor && entry.message.dependent_root != *anchor))
+                continue;
+            if (binary) {
+                const auto bytes = encode(spec, entry);
+                result.body.append(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+            } else
+                rows.push_back(BlockJson(spec).field(entry));
+        }
+        if (!binary)
+            result.body = Json{{"version", result.version}, {"data", std::move(rows)}}.dump();
+        return result;
     }
     Response attestation_data(const Request &req) const {
         auto query = req.query;
@@ -2113,6 +2187,8 @@ struct Snapshot {
     Response get(const Request &req, std::optional<string_view> body = {},
                  bool el_offline = true) const {
         auto path = req.path, query = req.query;
+        if (path == "/eth/v1/beacon/proposer_preferences")
+            return proposer_preferences(req);
         if (path == "/eth/v1/validator/attestation_data")
             return attestation_data(req);
         if (path == "/eth/v1/node/health") {
@@ -2779,7 +2855,7 @@ void listen_local(Views &views, u16 port, const NetworkIdentity &identity, const
 int main(int argc, char *argv[]) {
     using namespace cl;
     try {
-        fs::path path, config, block, archive_state, columns, setup;
+        fs::path path, config, block, archive_state, columns, setup, preferences;
         std::optional<Root> expected, archive_root, terminal;
         std::vector<fs::path> ranges;
         bool collect_light = false;
@@ -2796,7 +2872,8 @@ int main(int argc, char *argv[]) {
             };
             if (arg == "--help") {
                 std::cout << "beacon-rest --state-root 0x... [--block SIGNED_BLOCK] [--config FILE] "
-                             "[--port N] [--archive-state FILE --archive-state-root HASH "
+                             "[--port N] [--proposer-preferences FILE] "
+                             "[--archive-state FILE --archive-state-root HASH "
                              "--archive-head-root HASH --archive-range DIR ... [--archive-light] "
                              "[--archive-fork-choice [--archive-anchor-block BLOCK.ssz "
                              "[--archive-anchor-envelope ENVELOPE.ssz]]] "
@@ -2861,6 +2938,9 @@ int main(int argc, char *argv[]) {
             } else if (arg == "--require-columns" && setup.empty()) {
                 setup = value();
                 ensure(!setup.empty(), "empty KZG setup path");
+            } else if (arg == "--proposer-preferences" && preferences.empty()) {
+                preferences = value();
+                ensure(!preferences.empty(), "empty proposer preferences path");
             } else if (arg == "--config" && config.empty())
                 config = value();
             else if (arg == "--block" && block.empty())
@@ -2881,6 +2961,8 @@ int main(int argc, char *argv[]) {
         const bool history = collect_light || forks.enabled || !archive_state.empty() || archive_root ||
                              terminal || !ranges.empty() || !columns.empty();
         ensure(!history || !opts.watch, "archive flags conflict with --follow-source");
+        ensure(!opts.watch || preferences.empty(),
+               "--proposer-preferences conflicts with --follow-source");
         if (!opts.fallback_sources.empty())
             checked_follow_sources(opts);
         configure_engine(opts);
@@ -2911,7 +2993,8 @@ int main(int argc, char *argv[]) {
         if (!block.empty())
             signed_block = read_file(block);
         Views views(std::make_shared<const Snapshot>(spec, identity, read_file(path), *expected,
-                                                     std::move(signed_block), source),
+                                                     std::move(signed_block), source, std::nullopt,
+                                                     preferences),
                     opts.watch);
         std::shared_ptr<Kzg> kzg;
         if (opts.watch && !setup.empty()) {

@@ -100,6 +100,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/debug/beacon/data_column_sidecars/{block_id}` | Verified local data columns in ascending index order, optionally filtered by `indices`. |
 | `v2/debug/beacon/heads`, `v2/debug/fork_choice`, `v1/debug/fork_choice` | JSON leaves and node data from [archive fork choice](#archive-fork-choice). V1 supports pre-Gloas forks only. |
 | `v1/beacon/execution_payload_envelopes/{block_id}` | Archived signed envelope in JSON or SSZ from Gloas onward. |
+| `v1/beacon/proposer_preferences` | [Signed proposer preferences](#signed-proposer-preferences) for a static Gloas or Heze checkpoint. |
 | `v1/beacon/blinded_blocks/{block_id}` | Deprecated companion route through Fulu. Returns 404 from Gloas. |
 | `v1/beacon/light_client/bootstrap/{block_root}` | JSON or SSZ by verified block root from Altair through Heze. |
 | `v1/beacon/light_client/updates` | Best available archive updates by sync committee period. |
@@ -299,6 +300,21 @@ curl -fsS -H 'Content-Type: application/json' --data '["10","27"]' "$state/valid
 ```
 
 An Izar validator record follows the [pinned Rattle schema](https://github.com/jiayaoqijia/eth-cl-rattle/blob/32df904beb911d11afec18de716c78ba67abca05/crates/beacon_api/src/containers.rs). It returns the unpadded `pubkey`, numeric `version` as a decimal string, `vrf_root`, `execution_address` and `max_effective_balance` alongside the shared balance, slashing and lifecycle fields. The Izar validator record omits legacy `withdrawal_credentials`.
+
+## Signed proposer preferences
+
+Supply `--proposer-preferences preferences.ssz` alongside the trusted state. The file is an uncompressed SSZ list of [signed proposer preferences](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/proposer_preferences.yaml). Each Gloas or Heze record occupies 172 bytes. The list can be empty. Without an import the endpoint returns 404.
+
+The server checks the entire file before listening. Each proposal must fall between the checkpoint slot and the end of its proposer lookahead, within the same fork. The checkpoint determines the proposer and the canonical shuffling dependent root for that slot, with the genesis block used when the preceding epoch boundary would underflow. Invalid signatures, duplicate slots and inconsistent records reject the import.
+
+Use `slot` and `dependent_root` together or separately. Results arrive in ascending slot order. Both JSON and SSZ responses include `Eth-Consensus-Version`. Invalid or duplicate filters return 400. The filtering and content negotiation follow the [Nimbus](https://github.com/status-im/nimbus-eth2/blob/0608140f37b2abf9ac3a3bbc1d5579fc0904e019/beacon_chain/rpc/rest_beacon_api.nim) and [Lighthouse](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/beacon_node/http_api/src/lib.rs) handlers. The local snapshot uses the checkpoint slot as its time reference. It has no live gossip feed and cannot be combined with `--follow-source`.
+
+```sh
+curl -fsS 'http://127.0.0.1:5052/eth/v1/beacon/proposer_preferences?slot=8'
+python3 -B tests/rest_preferences.py build/beacon-rest ../eth-cl-refs/vectors/tests
+```
+
+The [HTTP test](../tests/rest_preferences.py) uses the pinned Gloas and Heze minimal gossip fixtures for proposals at slots 1 and 8. It checks both response encodings, the two filters, concurrent reads and rejection of malformed and altered imports.
 
 ## Builders
 
