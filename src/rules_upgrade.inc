@@ -107,7 +107,7 @@ void Step::upgrade_to_electra() {
     for (const auto &[eligibility, place] : waiting) {
         auto balance = this->state.balances.at(place);
         this->state.balances.set(place, 0);
-        auto &validator = this->state.validators.edit(place);
+        auto &validator = this->state.validators.edit_in_step(place);
         validator.effective_balance = 0;
         validator.activation_eligibility_epoch = FAR_FUTURE;
         this->queue_balance_as_deposit(place, balance);

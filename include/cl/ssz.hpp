@@ -174,22 +174,22 @@ template <class T> class RegistryRows {
     }
 };
 
-// RANDAO changes one mix per epoch. Block and state history change
-// consecutive roots, usually in one 64-root Merkle page. Snapshots share
-// the base vector and hold at most one immutable replacement region.
-// Crossing a region boundary or obtaining a writable reference detaches it.
-template <usize Width> class HistoryRows {
+// Block and state history change consecutive roots, as does RANDAO on
+// epoch boundaries. Snapshots share the base vector and hold at most
+// one immutable replacement page. Crossing a page boundary or obtaining
+// a writable reference detaches the vector.
+class HistoryRows {
+    static constexpr usize width = std::tuple_size_v<Page>;
     using Rows = std::vector<Root>;
     RegistryRows<Root> base;
     struct Change {
         const usize first, count;
-        std::array<Root, Width> values;
+        Page values;
         std::once_flag once;
         Rows contiguous;
         Change(usize start, usize n, const Root *source, usize index, const Root &value)
             : first(start), count(n) {
-            if constexpr (Width > 1)
-                std::copy_n(source, n, values.data());
+            std::copy_n(source, n, values.data());
             values[index - first] = value;
         }
         void apply(Rows &target) const { std::copy_n(values.data(), count, target.data() + first); }
@@ -228,10 +228,10 @@ template <usize Width> class HistoryRows {
     // Copy the input first. It can refer to the replacement being folded
     // into the vector (the epoch reset copies the preceding mix).
     void set(usize i, Root value) {
-        const usize first = i - i % Width;
+        const usize first = i - i % width;
         if (base.shared() && (!change || change->first == first)) {
             const auto *source = change ? change->values.data() : base.read().data() + first;
-            change = std::make_shared<Change>(first, std::min(Width, size() - first), source, i, value);
+            change = std::make_shared<Change>(first, std::min(width, size() - first), source, i, value);
         } else
             write(false)[i] = value;
     }
@@ -263,8 +263,7 @@ template <class T, Shape S, bool Track> class Sequence {
         Track && std::is_same_v<T, Root> && (S == Shape::RandaoMixes || S == Shape::HistoricalRootCount);
     static constexpr bool shared =
         history || shared_numbers || (Track && S == Shape::Registry && std::is_same_v<T, Validator>);
-    using History = HistoryRows<S == Shape::RandaoMixes ? 1 : 64>;
-    using Rows = std::conditional_t<history, History, RegistryRows<T>>;
+    using Rows = std::conditional_t<history, HistoryRows, RegistryRows<T>>;
     std::conditional_t<shared, Rows, std::vector<T>> data_;
     std::vector<T> &write(bool escape = false) {
         if constexpr (shared)
@@ -276,6 +275,16 @@ template <class T, Shape S, bool Track> class Sequence {
     [[no_unique_address]] mutable std::conditional_t<Track, Pages, Empty> pages_;
     static constexpr bool basic = std::is_same_v<T, u64> || std::is_same_v<T, u32> ||
                                   std::is_same_v<T, u16> || std::is_same_v<T, u8>;
+    // Transition code holds a validator reference only for the local mutation.
+    // Public edit() must also handle a caller keeping that reference across hashes.
+    friend struct Step;
+    T &edit_in_step(usize i)
+        requires(Track && S == Shape::Registry && std::is_same_v<T, Validator>)
+    {
+        ensure(i < size(), "sequence edit out of range");
+        touch(i);
+        return write()[i];
+    }
     void touch(usize i) {
         if constexpr (Track)
             pages_.touch(basic ? i * sizeof(T) / 32 : i);
@@ -324,7 +333,7 @@ template <class T, Shape S, bool Track> class Sequence {
     const T *data() const { return items().data(); }
     T &edit(usize i) {
         ensure(i < size(), "sequence edit out of range");
-        if constexpr (shared_numbers || history)
+        if constexpr (shared)
             pages_.reset();
         else
             touch(i);
@@ -486,7 +495,7 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
             // A caller can retain a reference from edit() or a vector passed
             // by move. Recompute those sequences until an isolated copy
             // owns the rows. Never reuse or propagate a stale page.
-            if constexpr (L::shared_numbers || L::history)
+            if constexpr (L::shared)
                 if (x.data_.has_aliases() || x.empty()) {
                     r = tree_root(n, ceil_div(b.limit, pack), b.progressive, leaf);
                     return b.fixed ? r : pair_hash(r, number_chunk(x.size()));

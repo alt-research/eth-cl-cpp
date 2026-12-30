@@ -38,7 +38,7 @@ void Step::upgrade_to_izar(u64 quorum) {
         depositors.push_back(shared.place(state.validators, d.pubkey));
     std::vector<u8> registered(state.validators.size());
     for (usize i = 0; i < state.validators.size(); ++i) {
-        auto &v = state.validators.edit(i);
+        auto &v = state.validators.edit_in_step(i);
         auto fields = std::make_shared<IzarValidator>();
         fields->pq_pubkey = legacy_key(v.pubkey, 0);
         fields->vrf_root = legacy_key(v.pubkey, 1);
@@ -53,7 +53,7 @@ void Step::upgrade_to_izar(u64 quorum) {
     for (const auto &r : state.validator_pq_registrations) {
         if (r.slot > final_slot)
             continue;
-        auto &v = state.validators.edit(place(r.validator_index));
+        auto &v = state.validators.edit_in_step(place(r.validator_index));
         if (r.target_index != r.validator_index) {
             if (v.exit_epoch == FAR_FUTURE)
                 consolidations.push_back({r.validator_index, r.target_index});
@@ -103,7 +103,7 @@ void Step::upgrade_to_izar(u64 quorum) {
     for (usize i = 0; i < registered.size(); ++i) {
         if (registered[i])
             continue;
-        auto &v = state.validators.edit(i);
+        auto &v = state.validators.edit_in_step(i);
         if (v.slashed || v.withdrawable_epoch < epoch)
             continue;
         v.withdrawable_epoch = v.exit_epoch == FAR_FUTURE ? delay : max(delay, v.withdrawable_epoch);

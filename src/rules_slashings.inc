@@ -123,6 +123,6 @@ usize Step::check_credentials_change(const SignedBlsToExecutionChange &signed_bl
 
 void Step::process_bls_to_execution_change(const SignedBlsToExecutionChange &signed_block) {
     auto place = this->check_credentials_change(signed_block);
-    this->state.validators.edit(place).withdrawal_credentials =
+    this->state.validators.edit_in_step(place).withdrawal_credentials =
         credentials_for(ETH1_WITHDRAWAL, signed_block.message.to_execution_address);
 }

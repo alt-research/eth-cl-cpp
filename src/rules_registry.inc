@@ -36,7 +36,7 @@ void Step::process_registry_updates() {
             (is_active(validator, epoch) && (validator.effective_balance <= ejection_balance));
         if (is_new) {
             auto eligible = saturating_add(epoch, 1);
-            this->state.validators.edit(i).activation_eligibility_epoch = eligible;
+            this->state.validators.edit_in_step(i).activation_eligibility_epoch = eligible;
         }
         if (is_poor && !(is_electra && is_new)) {
             this->initiate_exit(i);
@@ -46,7 +46,7 @@ void Step::process_registry_updates() {
             if (!is_electra) {
                 queue.push_back(std::pair{validator.activation_eligibility_epoch, i});
             } else if (!is_new && !is_poor) {
-                this->state.validators.edit(i).activation_epoch = activation_epoch;
+                this->state.validators.edit_in_step(i).activation_epoch = activation_epoch;
             }
         }
     }
@@ -61,7 +61,7 @@ void Step::process_registry_updates() {
     u64 k = 0;
     while ((k < queue.size()) && ((static_cast<u64>(k)) < limit)) {
         auto place = queue[k].second;
-        this->state.validators.edit(place).activation_epoch = activation_epoch;
+        this->state.validators.edit_in_step(place).activation_epoch = activation_epoch;
         k += 1;
     }
 }
@@ -150,7 +150,7 @@ void Step::process_effective_balance_updates() {
         }
     }
     for (const auto &[i, next_value] : changes) {
-        this->state.validators.edit(i).effective_balance = next_value;
+        this->state.validators.edit_in_step(i).effective_balance = next_value;
     }
     this->cached_active = std::nullopt;
 }

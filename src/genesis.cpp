@@ -32,10 +32,11 @@ BeaconState genesis(const Spec &s, const Root &block_hash, u64 timestamp,
         step.process_deposit(d);
     }
     for (usize i = 0; i < state.validators.size(); ++i) {
-        auto &v = state.validators.edit(i);
+        auto v = state.validators[i];
         v.effective_balance = effective_balance(s, v.withdrawal_credentials, state.balances[i]);
         if (v.effective_balance == s.max_effective_balance)
             v.activation_epoch = v.activation_eligibility_epoch = 0;
+        state.validators.set(i, v);
     }
     state.genesis_validators_root = hash_tree_root(s, state.validators);
     return state;

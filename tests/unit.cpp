@@ -287,6 +287,10 @@ void check_validator_leaves() {
     compare();
     rejects([&] { validator_leaves(std::vector<Validator>(rows.size() + 1), actual); });
 }
+template <class T>
+concept HasTransitionEdit = requires(T &x) { x.edit_in_step(0); };
+static_assert(!HasTransitionEdit<Validators>);
+
 void check_pages() {
     for (auto fork : {Fork::Phase0, Fork::Gloas, Fork::Heze, Fork::Izar}) {
         Spec s(false, fork);
@@ -330,19 +334,40 @@ void check_pages() {
         ensure(child.pop() == registry[registry.size() - 1] && child.size() + 1 == registry.size(),
                "shared registry pop");
         child = registry;
-        auto &borrow = child.edit(7);
+        // An edit or an imported vector may have a writable alias long after
+        // the first root computation. Exercise a cached page beyond the prefix.
+        auto check_alias = [&](const Validators &rows) {
+            auto expected = hash_tree_root(s, Seq<Validator, Shape::Registry>(rows.to_vec()));
+            ensure(expected != original && hash_tree_root(s, rows) == expected, "stale validator root");
+            auto detached = rows;
+            ensure(hash_tree_root(s, detached) == expected, "stale copied validator root");
+        };
+        auto &borrow = child.edit(147);
+        ensure(hash_tree_root(s, child) == original, "validator edit changed initial root");
         auto isolated = child;
         borrow.slashed = !borrow.slashed;
-        ensure(child[7] != isolated[7] && isolated[7] == registry[7] &&
-                   hash_tree_root(s, isolated) == original && hash_tree_root(s, child) != original,
+        check_alias(child);
+        ensure(isolated[147] == registry[147] && hash_tree_root(s, isolated) == original,
                "mutable validator reference escaped to a copy");
         auto incoming = registry.to_vec();
-        auto &external = incoming[6];
+        auto &external = incoming[146];
         child.replace(std::move(incoming));
+        ensure(hash_tree_root(s, child) == original, "validator import changed initial root");
         isolated = child;
         external.exit_epoch = 31;
-        ensure(child[6] != isolated[6] && isolated[6] == registry[6],
+        check_alias(child);
+        ensure(isolated[146] == registry[146] && hash_tree_root(s, isolated) == original,
                "borrowed input vector escaped to a copy");
+
+        BeaconState st;
+        Shared cache;
+        st.validators = registry;
+        Step(s, st, cache).leave(147, 12);
+        check_alias(st.validators);
+        auto snapshot = st.validators;
+        ensure(snapshot.data() == st.validators.data() && snapshot[147].exit_epoch == 12 &&
+                   hash_tree_root(s, registry) == original,
+               "transition edit escaped or disabled registry sharing");
         child = registry;
         const auto encoded = encode(s, sibling);
         Codec<Validators>::read(s, encoded, child);

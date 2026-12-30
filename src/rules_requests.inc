@@ -125,7 +125,7 @@ void Step::process_consolidation_request(const ConsolidationRequest &request) {
     auto is_owner = (address_of(validator.withdrawal_credentials) == request.source_address);
     if (request.source_pubkey == request.target_pubkey) {
         if ((is_owner && has_eth1_credentials(validator)) && this->is_staying(source)) {
-            auto &validator = this->state.validators.edit(source);
+            auto &validator = this->state.validators.edit_in_step(source);
             validator.withdrawal_credentials[0] = COMPOUNDING_WITHDRAWAL;
             this->queue_excess_balance(source);
         }

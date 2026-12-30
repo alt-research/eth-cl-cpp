@@ -128,7 +128,7 @@ void Step::initiate_exit(usize place) {
 
 void Step::leave(usize place, u64 epoch) {
     auto withdrawable_epoch = add(epoch, this->s.min_validator_withdrawability_delay);
-    auto &validator = this->state.validators.edit(place);
+    auto &validator = this->state.validators.edit_in_step(place);
     validator.exit_epoch = epoch;
     validator.withdrawable_epoch = withdrawable_epoch;
     if (s.hegota_devnet_0 && s.has(Fork::Heze)) {
@@ -161,7 +161,7 @@ u64 Step::slash(usize place) {
     auto epoch = this->current_epoch();
     this->initiate_exit(place);
     auto vector = this->s.epochs_per_slashings_vector;
-    auto &validator = this->state.validators.edit(place);
+    auto &validator = this->state.validators.edit_in_step(place);
     validator.slashed = true;
     validator.withdrawable_epoch = max(validator.withdrawable_epoch, add(epoch, vector));
     auto balance = validator.effective_balance;
