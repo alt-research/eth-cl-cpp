@@ -410,6 +410,26 @@ The same paired command above alternated execution order and excluded the warm-u
 
 The follow-up build `5d71e02` uses a 64-root page for RANDAO changes as well. It also guards the validator cache against retained writes. Against the same `964259b` baseline, [six new pairs](results/history-wide-blocks-arm64.jsonl) reduced median peak memory from 243,810,304 to 122,798,080 bytes. Elapsed time moved from 1.257 to 1.245 seconds. For [451 singles](results/history-wide-singles-arm64.jsonl) peak memory moved from 44,802,048 to 43,122,688 bytes in six pairs.
 
+### Signed Orb blocks 12065 through 13056
+
+On December 30, 2026, both Linux x86-64 clients replayed [976 signed Orb blocks](ORBIT.md#paired-replay-with-data-availability-after-slot-12064) from the same state at slot 12,064, with the same signed envelopes. Four pairs alternated launch order on a shared GCP VM, using six threads per process. All eight output files matched the separately downloaded public state at 13,056. The [individual samples and binary hashes](results/orb-12065-13056-x86_64.jsonl) include full process startup, validation and output. Hash comparisons ran outside the timing window.
+
+| Median per process | C++ | eth-cl-rattle v0.5.1 |
+| --- | ---: | ---: |
+| Elapsed seconds | 8.467 | 39.171 |
+| CPU seconds | 20.025 | 39.430 |
+| Peak RSS in bytes | 44,003,328 | 55,640,064 |
+
+C++ took less time and less peak memory in all four pairs, for **4.63×** the median replay throughput on these inputs. This measures the signed Izar transition with cached files. It excludes fetching, verifying data columns, running the Engine and live validator duties. On [two signed mainnet epochs](#two-signed-mainnet-epochs) C++ took 8.4% longer than Rattle.
+
+Both clients returned exit status 1 on a separate control that replaced the first block's proposer signature with the second block's signature. C++ wrote no state. With `--out`, Rattle wrote a file despite reporting a signature error. The harness discarded that output and repeated the negative check without `--out` before timing the valid sequence.
+
+```sh
+python3 -B tools/compare.py --metrics --threads 6 --runs 4 \
+  --expected "$states/state-13056.ssz" --payload-dir "$range/envelopes" \
+  build/beacon "$RATTLE" "$config" "$states/state-12064.ssz" "$range"/blocks/*.ssz
+```
+
 ### Signed Orb blocks 10977 through 12064
 
 On the M3 Pro, four alternating pairs of `5d71e02` and eth-cl-rattle `32df904` processed [the same 1,070 signed blocks](ORBIT.md#orb-replay-through-slot-12064), with six threads per process. All eight outputs matched the public state's SHA-256. The [raw timing samples](results/orb-10977-12064-arm64.jsonl) show a median of 3.746 seconds in C++ versus 8.680 seconds in Rattle, or 2.32× the throughput. Median peak memory was 49,782,784 versus 59,924,480 bytes. C++ had lower wall time and peak memory in all four pairs. The difference applies to this local replay. It excludes the Engine, HTTP, data availability and live validator work.

@@ -220,7 +220,7 @@ The C++ [validator history check](ORB-VALIDATOR.md#audit-a-validator-across-epoc
 
 ### Paired replay with data availability after slot 12,064
 
-On December 30, 2026 the Linux C++ pair started from the checked state and execution database at 12,064. One 224-slot advance timed out waiting for the final Engine update after payload 11,768. The consensus client published no checkpoint. A timeout leaves the Engine outcome uncertain. We set that database aside and repeated the interval from a fresh copy of the original seed in three shorter runs.
+On December 30, 2026 the Linux C++ pair started from the checked state and execution database at 12,064. One 224-slot advance timed out waiting for the final Engine update after payload 11,768. The consensus client published no checkpoint. A timeout leaves the Engine outcome uncertain. We set that database aside and repeated the interval from a fresh copy of the original seed. The first run covered 96 slots and each subsequent run covered 64.
 
 Each run used the [public Orb Beacon API](https://beacon.orb-devnet-1.ethpandaops.io/eth/v1/beacon/headers/12288), `--by-root`, `--finalized-slot`, `--retry-envelopes`, `--require-columns` and `--recover-columns`. The client required 64 verified columns for each selected blob-bearing payload and shared one archive across restarts. The Engine ran with Bogotá active from time zero. Each run checked the block and state roots against a fresh canonical, finalized header. After each restart, eth-cpp returned the same latest, safe and finalized heights and hashes it reported before shutdown.
 
@@ -229,8 +229,22 @@ Each run used the [public Orb Beacon API](https://beacon.orb-devnet-1.ethpandaop
 | 12,160 | 94 | 95 | 5,824 | 42,496 | 11,640 | 11,576 |
 | 12,224 | 64 | 65 | 3,840 | 28,544 | 11,704 | 11,640 |
 | 12,288 | 63 | 64 | 4,032 | 28,800 | 11,767 | 11,704 |
+| 12,352 | 64 | 65 | 3,776 | 29,056 | 11,831 | 11,767 |
+| 12,416 | 61 | 62 | 3,520 | 27,456 | 11,892 | 11,831 |
+| 12,480 | 62 | 63 | 3,840 | 28,416 | 11,954 | 11,892 |
+| 12,544 | 64 | 65 | 3,840 | 28,224 | 12,018 | 11,954 |
+| 12,608 | 64 | 65 | 3,904 | 28,416 | 12,082 | 12,018 |
+| 12,672 | 64 | 65 | 3,904 | 28,480 | 12,146 | 12,082 |
+| 12,736 | 62 | 63 | 3,776 | 28,480 | 12,208 | 12,146 |
+| 12,800 | 63 | 64 | 3,712 | 28,288 | 12,271 | 12,208 |
+| 12,864 | 64 | 65 | 4,032 | 28,864 | 12,335 | 12,271 |
+| 12,928 | 64 | 65 | 3,776 | 27,904 | 12,399 | 12,335 |
+| 12,992 | 60 | 61 | 3,712 | 28,160 | 12,459 | 12,399 |
+| 13,056 | 63 | 64 | 3,840 | 28,160 | 12,522 | 12,459 |
 
-The [checkpoint record](results/orb-12064-paired.jsonl) counts verification work per process, including rechecked anchor bids. The terminal bid at 12,288 still needed a child to select execution block 11,768. A separate eth-cl-rattle v0.5.1 replay used the same archived blocks and envelopes, starting each range from its own preceding output. Its SSZ matched the C++ pair byte for byte at all three checkpoints. The public service returned HTTP 403 for the historical state at 12,160. The three comparisons use Rattle and the public header roots. Finality still depends on the public source.
+The [checkpoint record](results/orb-12064-paired.jsonl) covers 976 signed blocks. It counts work per process, including rechecked anchor bids. The pair verified 991 envelopes, 59,328 column sidecars and 439,744 cell proofs. One envelope request succeeded on a second attempt after a 250 ms delay at slot 12,867. None of these segments required cell reconstruction.
+
+An independent eth-cl-rattle v0.5.1 replay used the same archived blocks and envelopes, starting each range from its own preceding output. Its SSZ matched the C++ pair byte for byte at all 15 checkpoints. The public service returned HTTP 403 for the historical state at 12,160. The final state at [13,056](https://beacon.orb-devnet-1.ethpandaops.io/eth/v1/beacon/headers/13056) also matched the separately downloaded public state byte for byte, with SHA-256 `f792b5c51c6a412e120e9e61065f8aa8d7f03c5195c0c771e42da94db1e46312`. Finality still depends on the public source.
 
 ## Independent replay
 
