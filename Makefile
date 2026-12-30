@@ -51,6 +51,7 @@ LIGHT_JSON_VECTORS ?= ../eth-cl-refs/vectors/tests
 test-light-json: $(BUILD)/light-json-test $(BUILD)/light
 	$(BUILD)/light-json-test $(LIGHT_JSON_VECTORS)
 	python3 -B tests/ethrex_light.py $(BUILD)/light $(UPSTREAM_EXTRA_REFS)
+	python3 -B tests/ethrex_finality.py $(BUILD)/light "$(UPSTREAM_EXTRA_REFS)"
 $(BUILD)/light-binary-test: $(BASE) $(addprefix $(BUILD)/src/,light_binary.o light.o proof.o) $(BUILD)/tests/light_binary.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 .PHONY: test-light-http

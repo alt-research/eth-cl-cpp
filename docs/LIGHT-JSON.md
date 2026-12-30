@@ -88,4 +88,8 @@ The [Sepolia test](../tests/ethrex_light.py) checks the digests of seven [Ethrex
 | Finalized | 11,393,472 | `0xa8d991bb5d16328401a8b10568b85dcb60bddf62053547069929bab00346a8a7` |
 | Optimistic | 11,393,552 | `0xcf9e14fbb1e4128916beb33dfa6aa55c9fb86a5fd92e5ab424fe81223d2deb83` |
 
-The fixture's trusted root is a test input. It cannot establish trust in a current Sepolia head. These offline comparisons ran the C++ verifier against captured responses. They did not run the Ethrex node.
+The [finality regression](../tests/ethrex_finality.py) uses the same seven files. It verifies an earlier signed update against the supplied bootstrap, then starts a fresh store that explicitly trusts the attested block at slot 11,386,944. The test derives its current committee branch from the captured witnesses and checks the proof against the attested state root. This earlier block has no independent finality proof in the capture.
+
+The C++ verifier advances finality to slot 11,393,472 and its optimistic head to 11,393,552. Eight valid sequences and twelve rejection cases run in each of JSON, raw SSZ and Snappy SSZ. All 24 valid runs returned the expected heads. The 36 invalid runs returned the expected errors without publishing heads.
+
+These trusted roots are test inputs. They cannot establish trust in a current Sepolia head. The offline tests exercise the C++ verifier against captured responses without running an Ethrex node.
