@@ -63,6 +63,31 @@ For both release and development builds, Make detects `.deps/sccache/bin/sccache
 
 `make -j6 test-changed` reuses successful standalone test results when the executable, driver and Makefile are unchanged. A failed run removes its stamp before the next attempt. The stamp does not cover external environment changes. `make test` always executes all standalone groups. Separate targets include `test-unit`, `test-journal`, `test-attestation`, `test-deposit`, `test-reqresp`, `test-keystore` and `test-xmss`.
 
+### Measured compiler cache reuse
+
+On December 30, 2026 a GCP Linux x86-64 guest ran `make -j6 build/beacon build/light build/unit`
+with GCC 13.3 and sccache 0.7.7. The [measurements](results/sccache-gcp-x86_64.json)
+include linking. Third-party dependencies were already built. Each of the first
+three runs started with an empty build directory at the same path.
+
+| Build | Cache hits | Misses | Wall time |
+| --- | ---: | ---: | ---: |
+| Force recompilation with `SCCACHE_RECACHE=1` | 0 | 38 | 59.096 s |
+| Rebuild from the populated cache | 38 | 0 | 0.492 s |
+| Repeat the clean rebuild | 38 | 0 | 0.486 s |
+| Replace only `src/light_json.cpp` with the version at `36cdf29` | 0 | 1 | 8.843 s |
+| Restore the cached decoder | 1 | 0 | 0.358 s |
+
+The two clean rebuilds were 120× and 122× faster than the forced
+recompilation. All three executables had identical SHA-256 digests across
+those builds. With the build directory retained, changing the decoder
+invalidated only its object and changed only `light`. Restoring it recovered
+the original hash. The HTTP tests passed on both decoder versions.
+
+Use normal Make invocations for edits. The forced recache setting above
+supplied a baseline for measurement. Test execution, downloading dependencies
+and client runtime are outside these timings.
+
 ## Scheduling the full release
 
 `JOBS=7 tools/check-all.sh build ../eth-cl-refs/vectors/tests ../eth-cl-refs/extra build/run-1` runs 121 groups of release tests in one queue. Workers take longer state-transition and fork-choice cases early, without waiting for a previous test category to finish. Use a new output directory for each run. Its `timings.json` records wall time and per-group durations. `JOBS` limits simultaneous processes. Each conformance runner uses one thread.

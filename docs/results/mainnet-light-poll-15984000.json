@@ -1,0 +1,130 @@
+{
+  "date_utc": "2026-12-30",
+  "network": "mainnet",
+  "fork": "fulu",
+  "source": "https://ethereum-beacon-api.publicnode.com",
+  "binary_sha256": "6f6f1faf755f7dc6928413c5a5c16c7fe4e5750b0533a014387cc6ec0a676bd7",
+  "config_sha256": "018d5589e77de9732a03aa82f52ad8a62d19032c4cc7e134fc28b2cd604f3ed5",
+  "genesis_validators_root": "0x4b363db94e286120d76eb905340fdd4e54bfe9f06bf33ff6cf5ad27f511bfe95",
+  "anchor": {
+    "slot": 15983936,
+    "block_root": "0x64a30dc0cc0c3d7483749cd6bc436198c1a19032efcf754fb72138c3d8df1a28",
+    "signature_slot": 15984001,
+    "participants": 504,
+    "columns": 64
+  },
+  "rounds_per_session": 3,
+  "full_follower_engine": "unchecked",
+  "sessions": {
+    "ssz": {
+      "start_slot": 15984069,
+      "pairs": [
+        {
+          "finalized": {
+            "slot": 15984000,
+            "block_root": "0x275823eebc57032b972830b9ccb9b1e2694217c395bd4840cbf16a35ea3071be",
+            "state_root": "0x6d1204532ce88afb3c7f17e5a2caded13ac371f55f91a8690c9f14009a81d3cd",
+            "execution_root": "0x0bfb1e2eb6f7016ef0d5cadb8fe428f1dd28463c4d7a2732633e9097735651d4"
+          },
+          "optimistic": {
+            "slot": 15984067,
+            "block_root": "0xb518559e1557d25891c495ab99498974b78e0b1164998e5925549036b05aead9",
+            "state_root": "0x43a7d5edd8e33670deb58d2b16db9be27bf9cb87b0dd5e7c509c50f25cd62205",
+            "execution_root": "0x5c760720e20f4d2d5307e921cbf2abf3bf76fc0276d11d7ca0261cdedbd86f8d"
+          }
+        },
+        {
+          "finalized": {
+            "slot": 15984000,
+            "block_root": "0x275823eebc57032b972830b9ccb9b1e2694217c395bd4840cbf16a35ea3071be",
+            "state_root": "0x6d1204532ce88afb3c7f17e5a2caded13ac371f55f91a8690c9f14009a81d3cd",
+            "execution_root": "0x0bfb1e2eb6f7016ef0d5cadb8fe428f1dd28463c4d7a2732633e9097735651d4"
+          },
+          "optimistic": {
+            "slot": 15984068,
+            "block_root": "0xfa36c238b2914cfe2993e947bc1a74634dae797d92a65fc0906e5ea235b3d1aa",
+            "state_root": "0x7d7cf376b2c3bf890f1cd42f0d38b9c601c8584acfafafed82da85f86f394555",
+            "execution_root": "0x63ddafca20c3df55a5aff8ff03545fbdbb5ad3087d0c9ffd3c679bec19a53ff9"
+          }
+        },
+        {
+          "finalized": {
+            "slot": 15984000,
+            "block_root": "0x275823eebc57032b972830b9ccb9b1e2694217c395bd4840cbf16a35ea3071be",
+            "state_root": "0x6d1204532ce88afb3c7f17e5a2caded13ac371f55f91a8690c9f14009a81d3cd",
+            "execution_root": "0x0bfb1e2eb6f7016ef0d5cadb8fe428f1dd28463c4d7a2732633e9097735651d4"
+          },
+          "optimistic": {
+            "slot": 15984069,
+            "block_root": "0x9d24b81bcccb2d32080b450cf8b1d95463e3d39881fe90a13efa13dbb43bdbe9",
+            "state_root": "0xc99e420d083c6359e4d037a4db9e4d7a61505082d6c035848362a21d7a3cce1f",
+            "execution_root": "0x23d8fabe5fd9ab4d7a07cf7a7bd7ecc1c14c167cc97cf478dd68691ce376b13c"
+          }
+        }
+      ]
+    },
+    "json": {
+      "start_slot": 15984072,
+      "pairs": [
+        {
+          "finalized": {
+            "slot": 15984000,
+            "block_root": "0x275823eebc57032b972830b9ccb9b1e2694217c395bd4840cbf16a35ea3071be",
+            "state_root": "0x6d1204532ce88afb3c7f17e5a2caded13ac371f55f91a8690c9f14009a81d3cd",
+            "execution_root": "0x0bfb1e2eb6f7016ef0d5cadb8fe428f1dd28463c4d7a2732633e9097735651d4"
+          },
+          "optimistic": {
+            "slot": 15984071,
+            "block_root": "0x21f8467c956e3bfaecc2b107e54571a895ea2b805a1a4133a60aa4e1e969fb7d",
+            "state_root": "0x55ce9222354463d70c8bfb615e55d033e78346f643fd6ab4196e7fd17373f523",
+            "execution_root": "0x0d51d7271f1b712022a58c1869456e80fb4013008b3ca1055ee045eb5d1dd0da"
+          }
+        },
+        {
+          "finalized": {
+            "slot": 15984000,
+            "block_root": "0x275823eebc57032b972830b9ccb9b1e2694217c395bd4840cbf16a35ea3071be",
+            "state_root": "0x6d1204532ce88afb3c7f17e5a2caded13ac371f55f91a8690c9f14009a81d3cd",
+            "execution_root": "0x0bfb1e2eb6f7016ef0d5cadb8fe428f1dd28463c4d7a2732633e9097735651d4"
+          },
+          "optimistic": {
+            "slot": 15984072,
+            "block_root": "0x7be1dbc25f542a53c50cdc6e391459df5718c8065144343976bab3726afeb082",
+            "state_root": "0x9ed532218e5597095c69e097996375b230f972151bf4caa703a9806d7c032aae",
+            "execution_root": "0xb1db758a1fedcc0bbc6ee40ae6cc524141b813a654c220c6467d44642a4bd7df"
+          }
+        },
+        {
+          "finalized": {
+            "slot": 15984000,
+            "block_root": "0x275823eebc57032b972830b9ccb9b1e2694217c395bd4840cbf16a35ea3071be",
+            "state_root": "0x6d1204532ce88afb3c7f17e5a2caded13ac371f55f91a8690c9f14009a81d3cd",
+            "execution_root": "0x0bfb1e2eb6f7016ef0d5cadb8fe428f1dd28463c4d7a2732633e9097735651d4"
+          },
+          "optimistic": {
+            "slot": 15984073,
+            "block_root": "0xb675913222a1af641601c8a73ce9b6ee76c6f5b65ddbeaf74751b63384871f00",
+            "state_root": "0x057ef6fd7256caf54b97ce52785723eec868e65249dc20a3f92e1200d6fee69e",
+            "execution_root": "0x9fce1a51b912cb0a7f43bc6cb78b6c39e7ba7e9e2515546307a76a5fdddf9fe6"
+          }
+        }
+      ]
+    }
+  },
+  "full_follower_finality": {
+    "slot": 15984000,
+    "block_root": "0x275823eebc57032b972830b9ccb9b1e2694217c395bd4840cbf16a35ea3071be",
+    "signature_slot": 15984065,
+    "participants": 508,
+    "columns": 64
+  },
+  "canonical_headers_rehashed": [
+    15984000,
+    15984067,
+    15984068,
+    15984069,
+    15984071,
+    15984072,
+    15984073
+  ]
+}

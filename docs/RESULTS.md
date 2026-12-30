@@ -13,14 +13,16 @@ output. The guests were shared. Compare the two times within a row.
 
 | Workload and reference | C++ build | C++ median | Reference median | Faster C++ pairs |
 | --- | --- | ---: | ---: | ---: |
+| 64 mainnet blocks, [Rattle v0.5.1](#selecting-committee-members) | `a0e263f61e84` | 12.405 s | 12.860 s | 6/6 |
 | 64 mainnet blocks, [Rattle v0.5.1](#streaming-mainnet-checkpoints) | `aea8e497ac98` | 12.744 s | 13.096 s | 10/12 |
 | 64 mainnet blocks, [Prysm transition adapter](#prysm-on-two-signed-mainnet-epochs) | `415e63ee0a34` | 14.591 s | 74.885 s | 4/4 |
 | 64 mainnet blocks, [Teku 26.12.1](#teku-on-two-signed-mainnet-epochs) | `415e63ee0a34` | 17.003 s | 115.447 s | 4/4 |
 | 32 signed Orb blocks, [Rattle v0.5.1](results/orb-13441-13472-pack-rattle-8pairs-8cpu-x86_64.jsonl) | `aea8e497ac98` | 0.691 s | 1.457 s | 8/8 |
 
 The largest remaining cost in these comparisons is CPU time on mainnet.
-Against Rattle, C++ used 64.94 versus 42.02 CPU seconds despite finishing
-2.7% sooner by wall time. Peak resident memory was 876.75 versus 1,152.58 MB.
+The packed writer build (`aea8e497ac98`) used 64.94 versus 42.02 CPU seconds
+against Rattle despite finishing 2.7% sooner by wall time. Peak resident
+memory was 876.75 versus 1,152.58 MB.
 On Orb, C++ used 1.53 versus 1.82 CPU seconds, 37.97 versus 51.30 MB and
 achieved 2.11× the replay throughput. The C++ checkpoint writer changed
 between the builds. Earlier results with Rattle below include losses.
@@ -29,6 +31,25 @@ Prysm used a small adapter that checks the proposer before calling its
 transition API. Teku includes Docker and JVM startup. See the separate
 [single-block comparison](#signed-mainnet-block-15976033) for Nimbus and
 Lighthouse. Live head sync and validator performance remain unmeasured.
+
+### Selecting committee members
+
+C++ now selects attesters directly from the epoch's committee slices. It
+also borrows the sync committee's keys and reserves space for participants
+using the vote count. This follows the selection strategy in the
+[Ethrex light client](https://github.com/lambdaclass/ethrex/blob/bf2962772cfb218d11bd0379dc0b3415a99244d0/tooling/partial/src/light_client/sync.rs).
+The comparison uses the same 64 signed mainnet blocks and output checks as above.
+
+| Reference | C++ / reference wall time | C++ / reference CPU seconds | C++ / reference peak MB | Wall wins |
+| --- | ---: | ---: | ---: | ---: |
+| [Previous C++](results/mainnet-committee-previous-8cpu-x86_64.jsonl) | 12.369 / 12.445 s | 64.15 / 64.44 | 877.11 / 876.83 | 3/4 |
+| [Rattle v0.5.1](results/mainnet-committee-rattle-6pairs-8cpu-x86_64.jsonl) | 12.405 / 12.860 s | 64.41 / 41.63 | 876.99 / 1,155.84 | 6/6 |
+
+The difference from the previous C++ build is small at 0.6% of wall time,
+with slightly higher peak memory in all four pairs. On the Rattle comparison
+the C++ process finished 3.5% sooner and used 24.1% less peak memory, but
+spent 54.7% more CPU time. Rattle used less CPU in every pair. These are
+medians of fresh processes. The runs do not measure full network sync.
 
 ## Signed finality on Fulu mainnet
 
@@ -254,6 +275,66 @@ The [Deneb and Electra test driver](BRANCH-BLOB-GOSSIP.md#reproduce-the-checks) 
 | [Linux x86-64 VM](results/batch-blob-x86_64.jsonl) | 133.459 s | 7.216 s | 18.49× |
 
 The improvement comes from amortizing KZG setup across independent tests. It measures the time to run this suite. These numbers give no estimate of network sync speed or relative performance against other clients.
+
+## Reusing the light store
+
+On December 30, 2026, two three-round sessions on GCP used
+[PublicNode](https://ethereum-beacon-api.publicnode.com) and a trusted mainnet
+checkpoint at slot 15,983,936. SSZ tracked optimistic slots 15,984,067–069
+and JSON tracked 15,984,071–073. All six rounds verified the same finalized
+block at 15,984,000. Its root matched the separate C++ follower's signed
+block replay with 64 verified columns and a finality proof signed by 508
+committee members. A separate check recomputed all seven block roots from
+canonical headers fetched by slot. The [run record](results/mainnet-light-poll-15984000.json)
+identifies the binary, inputs and returned heads. Both clients used the same
+HTTP provider. This does not establish independent peer sync or execution validity.
+
+Eight automatic rounds on the pinned Ethrex Sepolia Gloas capture returned
+the same verified heads in both HTTP formats. Keeping the store and connection
+open reduced requests from 32 to 18 and connections from eight to one.
+The server counted the response bodies excluding headers. See the
+[wire counts and output hashes](results/ethrex-poll-x86_64.jsonl).
+
+| Transport | Eight fresh processes | One session | Fewer bytes |
+| --- | ---: | ---: | ---: |
+| Compact JSON | 921,048 B | 150,971 B | 83.6% |
+| SSZ | 432,160 B | 68,804 B | 84.1% |
+
+The loopback server repeated the same signed head. The client verified
+each finality and optimistic update, including repeats. A live provider may
+close connections, return new heads or require more committee pages.
+The test uses 30 ms slots to exercise scheduling. No latency or sync-speed
+claim follows from these byte counts.
+
+### Decoding the Ethrex capture
+
+The C++ JSON reader fills each fixed-size byte field directly and allocates
+each vector once. The [benchmark](../tests/light_json_bench.cpp) compares
+this reader with the one at `36cdf29`. Both benchmark executables linked
+the same objects apart from `light_json.o`. The [pinned Ethrex
+files](https://github.com/lambdaclass/ethrex/tree/bf2962772cfb218d11bd0379dc0b3415a99244d0/tooling/partial/testdata/sepolia)
+supply the inputs. The table compares two C++ builds.
+
+| GCP Linux x86-64 | Previous median | New median | Faster pairs |
+| --- | ---: | ---: | ---: |
+| [First guest](results/ethrex-json-decode-x86_64.jsonl) | 6.017 ms | 4.741 ms | 7/8 |
+| [Second guest](results/ethrex-json-decode-repeat-x86_64.jsonl) | 2.876 ms | 2.300 ms | 7/8 |
+
+Each sample averages 250 in-memory decodes after one warm-up. A decode
+covers 171,267 JSON bytes across the bootstrap, a range of two full updates,
+finality and optimistic responses. Both processes ran on one logical CPU in
+alternating order. Wall time varied on the shared guests. The second guest
+showed a 20.0% reduction. Validation after every decode checked the five SSZ
+bodies against the SHA-256 digest of the independent Python encoding. Timing
+excludes those checks, disk reads, HTTP, signature verification and destruction
+of the returned objects.
+
+```sh
+make -j6 build/light build/light-json-bench
+build/light-json-bench ../eth-cl-refs 250
+python3 -B tests/ethrex_http.py build/light ../eth-cl-refs --bench-polls 8
+python3 -B tests/compare_light.py ../eth-cl-refs
+```
 
 ## Light client HTTP timing
 

@@ -65,15 +65,24 @@ def main():
         ("mainnet-15982656-pack-rattle", "f7e720b6fd4204e73ec746b6367259f4a1da47284793cb991eaf2ebe14ea7acf", 64, "BLS"),
         ("mainnet-15982656-pack-rattle-8pairs", "d0f3ecb286e089cd5fcdfdf4685f8e5d380eb85ce74a8aca3ec8a67f07280cd4", 64, "BLS"),
         ("orb-13441-13472-pack-rattle-8pairs", "f97df9ef5e3ea38e81b01cd3f537cfccb9b2980249fa20791a23d50da101242b", 32, "XMSS"),
+        ("mainnet-committee-previous", "66794f33190bfeca76ce16398de8bf777502063d776d3a77a208fb97277b4353", 64, "BLS"),
+        ("mainnet-committee-rattle-6pairs", "55abdcdf918f05a2935f8a83f74cb7007db9f32f10a65433f59a4d0e5afaff14", 64, "BLS"),
     ]
     mainnet = None
     outputs = 0
     pooled = []
     packed = None
     for name, digest, count, kind in pairs:
-        rounds = 8 if name.endswith("-8pairs") else 4
+        rounds = 8 if name.endswith("-8pairs") else 6 if name.endswith("-6pairs") else 4
         cfg, rows = verify_pairs(LOG.with_name(name + "-8cpu-x86_64.jsonl"), digest, count, kind, rounds)
         outputs += rounds * 2
+        if name.startswith("mainnet-committee-"):
+            check(cfg["binaries"]["cpp"] ==
+                  "a0e263f61e84ca0a94edc55732191d1c34a637307a8db34155f4ae2a8420c6a6",
+                  "wrong committee build")
+            ref = "previous_cpp" if rounds == 4 else "rattle"
+            check(cfg["binaries"][ref] == packed["binaries"]["cpp" if ref == "previous_cpp" else ref],
+                  "wrong committee reference build")
         if name.startswith("mainnet-15982656-pack-rattle"):
             if packed is None:
                 packed = cfg

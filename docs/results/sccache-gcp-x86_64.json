@@ -1,0 +1,111 @@
+{
+  "platform": "GCP Linux x86-64",
+  "date_utc": "2026-12-30",
+  "compiler": "13.3.0",
+  "cache": "sccache 0.7.7",
+  "command": [
+    "nice",
+    "-n",
+    "7",
+    "make",
+    "-j6",
+    "build/beacon",
+    "build/light",
+    "build/unit"
+  ],
+  "prebuilt_dependencies": true,
+  "first_phase_env": {
+    "SCCACHE_RECACHE": "1"
+  },
+  "decoder": "src/light_json.cpp",
+  "edit_baseline": "36cdf298ec61057c3e98525690b3fea7f7786304",
+  "samples": [
+    {
+      "phase": "cold",
+      "elapsed_ns": 59096097483,
+      "targets": {
+        "build/beacon": "a0e263f61e84ca0a94edc55732191d1c34a637307a8db34155f4ae2a8420c6a6",
+        "build/light": "6f6f1faf755f7dc6928413c5a5c16c7fe4e5750b0533a014387cc6ec0a676bd7",
+        "build/unit": "10a971bee3b6207588494d0e4c7fa34dce7874ba8eaedd6dd101423b76de8fb4"
+      },
+      "sccache_delta": {
+        "Compile requests executed": 38,
+        "Cache hits": 0,
+        "Cache misses": 38,
+        "Forced recaches": 38,
+        "Cache read errors": 0,
+        "Cache write errors": 0
+      }
+    },
+    {
+      "phase": "warm",
+      "elapsed_ns": 492025118,
+      "targets": {
+        "build/beacon": "a0e263f61e84ca0a94edc55732191d1c34a637307a8db34155f4ae2a8420c6a6",
+        "build/light": "6f6f1faf755f7dc6928413c5a5c16c7fe4e5750b0533a014387cc6ec0a676bd7",
+        "build/unit": "10a971bee3b6207588494d0e4c7fa34dce7874ba8eaedd6dd101423b76de8fb4"
+      },
+      "sccache_delta": {
+        "Compile requests executed": 38,
+        "Cache hits": 38,
+        "Cache misses": 0,
+        "Forced recaches": 0,
+        "Cache read errors": 0,
+        "Cache write errors": 0
+      }
+    },
+    {
+      "phase": "repeat",
+      "elapsed_ns": 485766530,
+      "targets": {
+        "build/beacon": "a0e263f61e84ca0a94edc55732191d1c34a637307a8db34155f4ae2a8420c6a6",
+        "build/light": "6f6f1faf755f7dc6928413c5a5c16c7fe4e5750b0533a014387cc6ec0a676bd7",
+        "build/unit": "10a971bee3b6207588494d0e4c7fa34dce7874ba8eaedd6dd101423b76de8fb4"
+      },
+      "sccache_delta": {
+        "Compile requests executed": 38,
+        "Cache hits": 38,
+        "Cache misses": 0,
+        "Forced recaches": 0,
+        "Cache read errors": 0,
+        "Cache write errors": 0
+      }
+    },
+    {
+      "phase": "edit",
+      "elapsed_ns": 8842506079,
+      "decoder_sha256": "f3f445de95a6651e8f118261e7e0f5933d89ff017c9269e7cb5c352503c5f495",
+      "targets": {
+        "build/beacon": "a0e263f61e84ca0a94edc55732191d1c34a637307a8db34155f4ae2a8420c6a6",
+        "build/light": "dd1251ee4c47c9f31b24b33aefc5ff7cc7b326da4e5ae82007075fc36fe846f6",
+        "build/unit": "10a971bee3b6207588494d0e4c7fa34dce7874ba8eaedd6dd101423b76de8fb4"
+      },
+      "sccache_delta": {
+        "Compile requests executed": 1,
+        "Cache hits": 0,
+        "Cache misses": 1,
+        "Forced recaches": 0,
+        "Cache read errors": 0,
+        "Cache write errors": 0
+      }
+    },
+    {
+      "phase": "restore",
+      "elapsed_ns": 358180038,
+      "decoder_sha256": "843cf01c32f058bed671695050773a5412d74542585749e583fdbe6bb194b2f3",
+      "targets": {
+        "build/beacon": "a0e263f61e84ca0a94edc55732191d1c34a637307a8db34155f4ae2a8420c6a6",
+        "build/light": "6f6f1faf755f7dc6928413c5a5c16c7fe4e5750b0533a014387cc6ec0a676bd7",
+        "build/unit": "10a971bee3b6207588494d0e4c7fa34dce7874ba8eaedd6dd101423b76de8fb4"
+      },
+      "sccache_delta": {
+        "Compile requests executed": 1,
+        "Cache hits": 1,
+        "Cache misses": 0,
+        "Forced recaches": 0,
+        "Cache read errors": 0,
+        "Cache write errors": 0
+      }
+    }
+  ]
+}
