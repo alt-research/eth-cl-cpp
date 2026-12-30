@@ -18,6 +18,7 @@ LOGS = {
     "first-rattle": "3ed77461809b6e756b53eb35c863924d14919721002e7509cb76c82a47135910",
     "rattle": "779cec597966ebd7b7e5f9d23f2d3181a72f3687128491d017d16f8a9dc8a69b",
     "current-rattle": "7915869c9628723955e951efeeec7446662d16d279dcbe53bff42996e10a48e8",
+    "history-rattle": "fe54fb44cdf43b961e84c6b61b83c11d310c2c92fc96a7224602db1189b343b9",
 }
 PAIRS = 8
 ROUTES = ("validators", "validator_balances", "validator_identities")
@@ -110,9 +111,11 @@ def check(directory, refs):
         report(name, clients, medians, peaks)
     before, first = builds["before"], builds["first-rattle"]
     cached, current = builds["rattle"], builds["current-rattle"]
+    recent = builds["history-rattle"]
     require(before["after"] == first["cpp"] and
             first["rattle_folder"] == cached["rattle_folder"] == current["rattle_folder"] and
-            len(set(before.values()) | set(cached.values()) | set(current.values())) == 5,
+            current["rattle_folder"] == recent["rattle_folder"] and
+            len(set(before.values()) | set(cached.values()) | set(current.values()) | set(recent.values())) == 6,
             "unexpected client changes across runs")
     if refs:
         genesis = MainnetGenesis(pinned(refs, GENESIS))

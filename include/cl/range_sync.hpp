@@ -78,9 +78,10 @@ struct RangeSyncOptions {
     // target roots. Each mode requires a clock and an empty RangeTarget.
     bool peer_finality = false;
     FinalityReader read_finality;
-    // Reserve the original exchange for Status and LightFinality. Choose
-    // the data provider only among sync_peers after checking the proof.
+    // In split mode reserve the first proof_peers identities for Status
+    // and LightFinality only. Never request data from an unused proof peer.
     bool split_finality = false;
+    usize proof_peers = 1;
     // Recover an incomplete HTTP selection only from verified parity.
     // Requires space for all 64 columns in one batch.
     bool recover_columns = false;

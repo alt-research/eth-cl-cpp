@@ -216,7 +216,8 @@ def dispatch(text):
         elif name.endswith("/debug/beacon/states/") and "return binary(req, state_bytes);" in body:
             add(name + "{state}")
         elif name.endswith("/beacon/blocks/") and 'auto id = split(path, "/");' in body:
-            if 'if (path == "root") return block_resource(req, block_slot(id), BlockPart::Root);' in compact(body):
+            if ('if (path == "root") { auto result = block_resource(req, block_slot(id), BlockPart::Root);'
+                    in compact(body) and 'return result;' in body):
                 add(name + "{block}/root")
         elif "return block_resource(req, block_slot(path)," in body:
             if name.endswith(("/beacon/blocks/", "/beacon/blinded_blocks/", "/beacon/headers/")):

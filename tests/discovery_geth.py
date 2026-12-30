@@ -108,6 +108,10 @@ def policy(binary, oracle, work):
                 "plain ENR import triggered discovery")
         target = ["--discover", enr]
         allowed = [*target, "--allow-loopback"]
+        skip = work / "skip.txt"
+        skip.write_text(imported["peers"][0]["node_id"] + "\n")
+        malformed = work / "bad-skip.txt"
+        malformed.write_text("0x1234\n")
         invalid = [
             ("loopback without consent", target),
             ("repeated target", [*allowed, *target]),
@@ -116,7 +120,14 @@ def policy(binary, oracle, work):
             ("repeated timeout", [*allowed, "--timeout-ms", "3000", "--timeout-ms", "3000"]),
             ("repeated distances", [*allowed, "--distances", "0", "--distances", "0"]),
             ("invalid record", ["--discover", "enr:", "--allow-loopback"]),
+            ("missing discovery seed", ["--discovery-rounds", "2", "--distances", "255"]),
+            ("skip without discovery", ["--discovery-skip", skip]),
+            ("denied seed", [*allowed, "--discovery-skip", skip]),
+            ("bad discovery skip ID", [*allowed, "--discovery-skip", malformed]),
+            ("only self distance", [*allowed, "--discovery-rounds", "2"]),
         ]
+        for bad in ("0", "-1", "4", "1x"):
+            invalid.append(("invalid rounds", [*allowed, "--distances", "255", "--discovery-rounds", bad]))
         for bad in ("-1", "257", "0,0", "0,,1", "1,", "x"):
             invalid.append(("malformed distances", [*allowed, "--distances", bad]))
         for bad in ("-1", "0", "3s", "10001", "18446744073709551616"):

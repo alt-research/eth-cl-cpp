@@ -215,7 +215,8 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
                            (default 0..63, requires --require-columns)
   --state-root HASH        trusted starting state root
   --peer-finality          verify a sync committee proof from the selected peer
-  --split-finality         get the proof from the first peer, blocks from another
+  --split-finality         separate proof service from block and column peers
+  --proof-peers N          reserve first N split proof candidates (1..7, default 1)
   --finality-source URL    instead verify the proof from a separate Beacon API
                            (all require a clock and replace all --target-* flags)
   --target-slot N          required final block slot
@@ -298,7 +299,12 @@ int main(int argc, char *argv[]) {
                 opts.peer_finality = true;
             else if (flag == "--split-finality")
                 opts.split_finality = true;
-            else if (flag == "--finality-source")
+            else if (flag == "--proof-peers") {
+                auto count = number(value());
+                ensure(count && count <= RangeSyncOptions::max_sync_peers,
+                       "--proof-peers must be 1..7");
+                opts.proof_peers = count;
+            } else if (flag == "--finality-source")
                 proof_source = value();
             else if (flag == "--sync-peer")
                 add_peer(sync_peers, RangeSyncOptions::max_sync_peers, "too many sync peers",
@@ -396,10 +402,12 @@ int main(int argc, char *argv[]) {
                "--column-range-slots requires a forward requester with --require-columns and "
                "no --column-peer or --column-source");
         const bool prove = opts.peer_finality || opts.split_finality || !proof_source.empty();
+        ensure(opts.split_finality || !seen.contains("--proof-peers"),
+               "--proof-peers requires --split-finality");
         if (opts.split_finality)
             ensure(!opts.peer_finality && proof_source.empty() &&
-                       (targets.automatic() || targets.records.size() + targets.ids.size() > 1 ||
-                        !sync_peers.empty()),
+                       (targets.automatic() || targets.records.size() + targets.ids.size() > opts.proof_peers ||
+                        sync_peers.size() >= opts.proof_peers),
                    "--split-finality requires a separate block peer and no other proof source");
         if (prove) {
             ensure(remote && !listener && !(opts.peer_finality && !proof_source.empty()) &&
@@ -576,11 +584,11 @@ int main(int argc, char *argv[]) {
             auto policy = !custody ? Selection::Consensus
                           : opts.split_finality ? Selection::ProofThenCustody
                                                 : Selection::Custody;
-            peers = targets.resolve(network, epoch, genesis, policy);
+            peers = targets.resolve(network, epoch, genesis, policy, opts.proof_peers);
             if (custody) {
                 const auto usable = targets.automatic() ? enr_custody_eligible : enr_explicit_custody_hint;
                 for (usize i = 0; i < peers.size(); ++i) {
-                    if (opts.split_finality && !i) {
+                    if (opts.split_finality && i < opts.proof_peers) {
                         opts.peer_custody.emplace_back();
                         continue;
                     }
@@ -590,7 +598,7 @@ int main(int argc, char *argv[]) {
                                                              *peer.custody_group_count));
                 }
             }
-            ensure(!opts.split_finality || peers.size() > 1,
+            ensure(!opts.split_finality || peers.size() > opts.proof_peers,
                    "--split-finality requires a separate block peer and no other proof source");
             for (usize i = 0; i < peers.size(); ++i) {
                 auto topics = std::make_shared<p2p::gossipsub::RemoteSubscriptions>(network, genesis, epoch);
@@ -636,7 +644,7 @@ int main(int argc, char *argv[]) {
             opts.envelope_peers.emplace_back(fallback(path, rpc::Protocol::PayloadsByRoot));
         RangeTarget target = prove ? RangeTarget{} : RangeTarget{*slot, *head, *state_root};
         opts.check_status = true;
-        if (opts.retry_ranges)
+        if (opts.retry_ranges || opts.proof_peers > 1)
             opts.rejected_peer = [](usize index, rpc::Protocol method, u64 first, u64 count,
                                     std::string_view why) {
                 std::cerr << "rejected_peer " << index << " protocol " << rpc::id(method)

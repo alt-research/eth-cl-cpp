@@ -110,12 +110,12 @@ Add [`--column-peer PATH`](docs/RANGE-CLI.md#additional-column-peers) to a socke
 
 ## Hegotá devnet 1 with eth-cpp
 
-The [paired test](docs/HEGOTA-1.md) starts at genesis, crosses the Heze and Bogotá fork at slot 640 and checks 18 execution restarts through slot 2,112. For the last 1,312 slots native libp2p supplied the signed blocks, payload envelopes and all 83,712 data column sidecars. The finalized targets came from the public Beacon API.
+The [paired test](docs/HEGOTA-1.md) starts at genesis, crosses the Heze and Bogotá fork at slot 640 and checks 19 execution restarts through slot 2,624. For the last 1,824 slots native libp2p supplied the signed blocks, payload envelopes and all 116,224 data column sidecars. The finalized targets came from the public Beacon API.
 
 ## Replay Orbit with eth-cpp
 
 The [native Orb run](docs/ORBIT.md#native-continuation-from-14784) used the
-public peer's custody assignments for paired replay from 14,784 through 14,976.
+public peer's custody assignments for paired replay from 14,784 through 15,232.
 Use [`--column-indices custody`](docs/RANGE-CLI.md#select-column-indices)
 to derive indices from a signed node record.
 

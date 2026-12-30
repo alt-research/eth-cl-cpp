@@ -21,7 +21,8 @@ PAIRED_ENDS = (*range(12160, 13441, 64), 13472, 13536, 13600, 13696, 13792, 1382
 HASH = re.compile(r"0x[0-9a-f]{64}")
 # Native target slot, signed blocks, blob-bearing envelopes and cell proofs.
 NATIVE = ((14816, 27, 24, 12736), (14822, 6, 7, 3200), (14848, 26, 27, 12032),
-          (14880, 25, 25, 13312), (14912, 29, 30, 14720), (14976, 55, 51, 26048))
+          (14880, 25, 25, 13312), (14912, 29, 30, 14720), (14976, 55, 51, 26048),
+          (15232, 248, 233, 111552))
 SKIPPED_BIDS = {9386, 9696, 10247, 10338, 10467, 10728, 11034, 11089, 11113, 11371,
                 11390, 11592, 11639, 11809, 13187, 13373, 13555, 13962, 14130, 14342,
                 14541, 14641, 14974}
@@ -92,8 +93,14 @@ def native_checkpoint(previous, end, blocks, requests, proofs):
     labels = data["labels_after_restart"]
     height, root = labels["latest"]
     zero = "0x" + "00" * 32
-    requested = previous["execution_hash"] if end == 14976 else zero
-    final = previous["labels"]["latest" if end == 14976 else "finalized"]
+    if end == 15232:
+        # The finalized execution block now falls inside this range. Its
+        # hash must also occur in the signed payload chain below.
+        requested = "0x956680b69690d407c3b46c3ee8f6290010e01fec9f3b74b665f844c30a709dbe"
+        final = [14538, requested]
+    else:
+        requested = previous["execution_hash"] if end == 14976 else zero
+        final = previous["labels"]["latest" if end == 14976 else "finalized"]
     require(type(height) is int and height == previous["latest"] + envelopes - 1 and
             result["execution_head"] == [root, "safe", requested, "finalized", requested] and
             labels["safe"] == labels["finalized"] == final,
@@ -134,6 +141,8 @@ def checkpoints(through=None):
             limit = 1088
         elif (a["slot"], b["slot"]) == (14624, 14752):
             limit = 128
+        elif (a["slot"], b["slot"]) == (14976, 15232):
+            limit = 256
         require(0 < b["blocks"] <= b["slot"] - a["slot"] <= limit and
                 b["envelopes"] == b["blocks"] - skipped, "invalid range dimensions")
     return rows
@@ -188,6 +197,9 @@ def native_inventory(folder, blocks, a, b):
         if slot == b["slot"]:
             require(parent == b["execution_hash"], f"wrong native execution head at {slot}")
         parent = "0x" + header[472:504].hex()
+        finalized, expected = b["labels"]["finalized"]
+        if height == finalized:
+            require(parent == expected, f"wrong finalized execution hash at height {height}")
         blobs, remainder = divmod(unpack_from("<Q", header, 512)[0], 131072)
         require(not remainder, f"invalid blob gas at {slot}")
         if blobs:

@@ -10,7 +10,10 @@ the verified header, signature slot and participation count. A stale proof,
 wrong clock, conflicting Status or incomplete stream cannot publish a target.
 In `peer_finality` mode a clean multistream refusal of the optional proof
 method can move selection to another Status candidate before sending any
-request for the proof. A fixed `split_finality` provider cannot be replaced.
+request for the proof. In `split_finality` mode, `proof_peers` defaults
+to one. Raising the count reserves the first N providers for proofs.
+Only a failed Status or a clean protocol refusal can advance to another
+proof provider. Data peers cannot supply the proof in this mode.
 
 ## Connect a request stream
 

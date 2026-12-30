@@ -170,16 +170,18 @@ used warm snapshots of 21,063 validators and one sequential reader.
 The first C++ encoder lost on all three median response times. After
 adding a [bounded snapshot cache](REST.md), the C++ server used less
 CPU and returned each response sooner, at the cost of more resident
-memory. The current comparison measured 38.32 MB peak RSS for C++ and
-18.37 MB for Rattle's offline server. The [raw pairs](results/registry-genesis-current-rattle-8cpu-x86_64.jsonl)
-include body digests. Rattle's example sleeps for 5 ms when idle, which
+memory. A [repeat with recent root lookups enabled](results/registry-genesis-history-rattle-8cpu-x86_64.jsonl)
+measured 38.96 MB peak RSS for C++ and 18.39 MB for Rattle's offline
+server. All 24 pairs matched the expected normalized JSON. The
+[previous measurements](results/registry-genesis-current-rattle-8cpu-x86_64.jsonl)
+used the same fixture. Rattle's example sleeps for 5 ms when idle, which
 can affect wall time.
 
 | Warm route | Wall ms, C++ / Rattle | Server CPU ms, C++ / Rattle | Wall wins |
 | --- | ---: | ---: | ---: |
-| Validators | 9.596 / 15.955 | 4.293 / 8.418 | 8/8 |
-| Balances | 1.066 / 4.043 | 0.525 / 1.563 | 8/8 |
-| Identities | 2.524 / 6.495 | 1.466 / 3.718 | 8/8 |
+| Validators | 9.313 / 16.744 | 4.073 / 8.135 | 7/8 |
+| Balances | 1.010 / 3.627 | 0.532 / 1.467 | 8/8 |
+| Identities | 2.486 / 4.751 | 1.489 / 3.696 | 8/8 |
 
 ## C++ component measurements
 

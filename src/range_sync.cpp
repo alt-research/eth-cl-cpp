@@ -117,7 +117,11 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     const bool native_proof = settings.peer_finality || settings.split_finality;
     const bool prove = native_proof || settings.read_finality;
     ensure(exchange && spec.slots_per_epoch, "invalid range sync target");
-    ensure(!settings.split_finality || (!settings.peer_finality && !settings.sync_peers.empty()),
+    const usize proof_count = settings.split_finality ? settings.proof_peers : 0;
+    ensure(settings.split_finality || settings.proof_peers == 1,
+           "proof peer count requires split finality");
+    ensure(!settings.split_finality || (!settings.peer_finality && proof_count &&
+                                         settings.sync_peers.size() >= proof_count),
            "split finality requires a dedicated proof peer and a block peer");
     if (prove) {
         ensure(!(native_proof && settings.read_finality) &&
@@ -139,7 +143,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
            "--defer-reserves requires --retry-ranges");
     ensure(!settings.retry_ranges ||
                (settings.column_range_slots && settings.range_peers.empty() &&
-                settings.sync_peers.size() > usize(settings.split_finality)),
+                settings.sync_peers.size() > proof_count),
            "--retry-ranges requires Fulu column ranges and at least two data peers");
     ensure(settings.sync_peers.size() <= RangeSyncOptions::max_sync_peers, "too many sync peers");
     for (const auto &peer : settings.sync_peers)
@@ -190,7 +194,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                    settings.column_peers.empty() && settings.peer_column_indices.empty(),
                "peer custody requires KZG and no other column source or selection");
         CustodyMask available;
-        for (usize i = settings.split_finality; i < advertised.size(); ++i) {
+        for (usize i = proof_count; i < advertised.size(); ++i) {
             ensure(advertised[i].any(), "empty peer custody assignment");
             available |= advertised[i];
         }
@@ -590,7 +594,14 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         bool ready = reserve_only;
         for (usize i = first; i <= settings.sync_peers.size(); ++i) {
             const auto &peer = candidate_peer(i);
-            const bool proof_only = settings.split_finality && !i;
+            const bool proof_only = i < proof_count;
+            // A verified proof fixes the target. Skip unused proof services
+            // without a dial, even if they advertise enough custody.
+            if (proof_only && proof)
+                continue;
+            ensure(!proof_count || proof_only || proof, "split finality proof unavailable");
+            const bool last_candidate = proof_only ? i + 1 == proof_count
+                                                   : i == settings.sync_peers.size();
             if (ready) {
                 // A reserve must replace the entire original set, even when
                 // several peers jointly covered the selected indices.
@@ -627,7 +638,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             } catch (const Invalid &failure) {
                 if (settings.rejected_peer)
                     settings.rejected_peer(i, method, 0, 0, failure.what());
-                if (proof_only || (!ready && i == settings.sync_peers.size()))
+                if (!ready && last_candidate)
                     throw;
                 continue;
             }
@@ -660,7 +671,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 } catch (const rpc::multistream::Unsupported &failure) {
                     if (settings.rejected_peer)
                         settings.rejected_peer(i, LightFinality, 0, 0, failure.what());
-                    if (proof_only || reply || i == settings.sync_peers.size())
+                    if (reply || last_candidate)
                         throw;
                     continue;
                 }

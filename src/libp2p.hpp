@@ -19,7 +19,7 @@ struct Targets {
     void validate() const;
     enum class Selection { Consensus, Custody, ProofThenCustody };
     std::vector<Enr> resolve(const Spec &, u64 epoch, const Root &genesis,
-                             Selection = Selection::Consensus) const;
+                             Selection = Selection::Consensus, usize proof_peers = 1) const;
 };
 
 // A lazy, single-connection requester. sync_range validates the trusted

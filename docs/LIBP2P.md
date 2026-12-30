@@ -22,7 +22,7 @@ Choose a new output path. The peer cannot supply the trust anchors. The requeste
 * To use the [signed directory](PEER-DIRECTORY.md), replace `--peer-enr "$ENR"` with `--peer-cache "$DIR"`. Use the directory written by `beacon-peers --cache "$DIR"`. The range requester takes a read-only snapshot and rechecks the signatures, quarantine, consensus role and fork. It [selects up to eight eligible TCP peers](RANGE-CLI.md#select-peers-from-a-signed-directory). Add `--peer-id "$ID"` to restrict dialing to a specific identity.
 * Repeat either `--peer-id` or `--peer-enr` to select up to eight distinct candidates in the order given. Use one source type per run. An invalid pinned record or endpoint fails input validation. A failed connection or Status exchange can advance to the next candidate. With `--peer-finality` or `--finality-source`, an explicit reset before the first block response starts or a clean empty first range spanning the proven target can also move block retrieval to a new Status peer. The verified proof stays fixed. For Fulu block and column ranges, [`--retry-ranges`](RANGE-CLI.md#retry-a-fulu-range-on-another-peer) preflights additional candidates and lets them take over later failed exchanges.
 * The clock defaults to the target slot. Supply `--current-slot N` to set a fixed ceiling for the peer's head. For a moving head, replace that option with `--wall-clock`. This option works with a native peer or `--stream-socket` in requester mode. It requires an accurate local system clock.
-* To derive the target from a signed sync committee update, use [`--peer-finality`, `--split-finality` or `--finality-source URL`](RANGE-CLI.md#select-a-target-using-signed-finality) with an independent clock in place of the three target arguments. In split mode reserve the first identity for the proof and select the block connection from the remaining identities. Both peers must pass Status.
+* To derive the target from a signed sync committee update, use [`--peer-finality`, `--split-finality` or `--finality-source URL`](RANGE-CLI.md#select-a-target-using-signed-finality) with an independent clock in place of the three target arguments. In split mode reserve the first identity for the proof by default, or specify a larger proof pool with `--proof-peers N`. Select the block connection from the remaining identities. Both peers must pass Status.
 * Add `--by-head` for descending ancestry requests. The peer must support that method. The default uses forward ranges.
 * The command prints the selected `libp2p_peer`, total `status_requests` and zero-based `selected_peer`. A separate proof provider appears as `libp2p_finality_peer`. Error messages identify the connection stage, protocol and number of accepted response chunks. A reset fails the stream even after a complete chunk.
 
@@ -39,11 +39,42 @@ published nothing. A regression now runs Go peers on Yamux and Mplex
 with the first peer omitting this method. In `--peer-finality` mode,
 the next peer must pass Status and supply the signed update before
 replay. In `--split-finality` mode, the first peer's refusal remains
-fatal. The replacement path has been checked on loopback.
+fatal unless the operator reserves additional proof candidates.
 
 With `--wall-clock`, `range-sync` computes the slot from the checkpoint's genesis time, the configured slot duration in milliseconds and the local Unix time. It checks the clock again on receipt of Status. A peer can advance while the connection opens. The requester rejects a clock earlier than the target, a clock that goes backwards during negotiation, a change in fork or fork digest, or a peer head beyond the observed slot.
 
 The clock determines the negotiation fork and request limits. Each historical response still needs its own fork context. The peer must advertise compatible finality and either the requested tip or a later head. In Status v2 the block provider's earliest available slot must also be at or before the target. A proof-only peer may have pruned the blocks. A later head never replaces either trusted target root.
+
+## Mainnet proof and column failover
+
+In [this GCP run](results/mainnet-15985952-split.json), discovery
+completed nine lookups across three rounds, excluded 203 previously
+seen identities and quarantined three of the 139 identities returned.
+An earlier set of candidates ended with a peer error after the proof
+request. That run produced no checkpoint.
+
+Starting at slot 15,985,920, the next run used `--split-finality
+--proof-peers 3` with two data candidates. The first proof candidate
+timed out. The second supplied a finality update with 508 participants
+at signature slot 15,986,023. The client skipped the third candidate.
+The first data peer supplied 32 blocks and then sent Goodbye during
+the column request starting at 15,985,946. The client checked Status
+with the remaining data peer and retried the four-slot window.
+
+The replay verified 1,856 columns and 16,320 cell proofs across 29
+blob-bearing blocks. The slot 15,985,952 state matched the signed HTTP
+follower and Sigma Prime byte for byte. The proof, blocks and columns
+all came from native libp2p. Execution was unchecked. The final
+`libp2p_peer` identifies the replacement. The report also records the
+original block provider. The failed column request closed before its
+first response chunk. Partial response recovery has only been exercised
+in controlled tests.
+
+Two attempts to resume that checkpoint with fresh peers produced no
+new checkpoint. On the first attempt, one candidate declined Status
+and the data peer sent Goodbye on the column window starting at
+15,985,977. The second attempt exhausted its proof candidates during
+connection setup. Continuous native sync remains open.
 
 ## Connection behavior
 

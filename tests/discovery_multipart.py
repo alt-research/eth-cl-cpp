@@ -161,6 +161,75 @@ def multiple(binary, oracle, work):
             "wrong multipart batch diagnostics")
 
 
+def traversal(binary, oracle, work):
+    for mode in ("walk-two", "walk-three", "walk-stop", "walk-stale", "walk-short"):
+        base = [binary, "--cache", work / mode]
+        with fixture(oracle, mode) as meta:
+            seed, alias, second, third, leaf = meta["records"]
+            count = 2 if mode == "walk-two" else 3
+            args = [*base, "--discover", seed["ENR"], "--allow-loopback", "--timeout-ms", "1000",
+                    "--distances", "0,255,256", "--discovery-rounds", str(count)]
+            expected = [seed, alias, second]
+            targets = [seed]
+            if mode == "walk-stop":
+                # A skipped ID remains a valid directory entry. The alias
+                # shares the seed's socket and the cache-only third identity
+                # was never returned in a complete reply.
+                skip = work / "skip.txt"
+                skip.write_text(second["ID"][2:] + "\n")
+                cached = work / "cached.enr"
+                cached.write_text(third["ENR"] + "\n")
+                subprocess.check_output([*base, cached], timeout=5)
+                args += ["--discovery-skip", skip]
+                expected.append(third)
+            elif mode == "walk-stale":
+                # A stale relay authorizes neither the obsolete address
+                # nor the newer endpoint supplied in a local file.
+                known = work / "newer.enr"
+                known.write_text(meta["newer"]["ENR"] + "\n")
+                args.append(known)
+                expected[-1] = meta["newer"]
+            else:
+                targets.append(second)
+                if mode != "walk-short":
+                    expected.append(third)
+                if mode == "walk-three":
+                    targets.append(third)
+                    expected.append(leaf)
+            report = json.loads(subprocess.check_output(args, timeout=6))
+        info = report["discovery"]
+        failed = int(mode == "walk-short")
+        require(info["succeeded"] == len(targets) - failed and info["failed"] == failed and
+                info["rounds"] == len(targets) and
+                [(r["round"], r["node_id"]) for r in info["attempts"]] ==
+                [(i, target["ID"]) for i, target in enumerate(targets, 1)],
+                f"{mode} followed a stale, skipped or repeated endpoint")
+        if failed:
+            require(info["attempts"][-1]["error"] == ERRORS["short"], "lost relay timeout")
+        if mode == "walk-stale":
+            require(report["stale"] == 1, "missing stale relay")
+        found = {r["ID"]: (r["ENR"], str(r["Sequence"])) for r in expected}
+        require(records(report) == found and
+                records(json.loads(subprocess.check_output(base, timeout=5))) == found,
+                f"{mode} missing signed results or retained a partial reply")
+
+    # The seed fits but the second response exceeds capacity. No earlier
+    # round can have published its intermediate snapshot.
+    base = [binary, "--cache", work / "walk-overflow"]
+    with fixture(oracle, "walk-two") as meta:
+        seed = meta["seed"]["ENR"]
+        known = work / "start.enr"
+        known.write_text(seed + "\n")
+        subprocess.check_output([*base, known], timeout=5)
+        saved = base[-1] / "peers.enr"
+        snapshot = saved.read_bytes()
+        result = subprocess.run([*base, "--discover", seed, "--allow-loopback", "--capacity", "3",
+                                 "--distances", "0,255,256", "--discovery-rounds", "2"],
+                                capture_output=True, text=True, timeout=6)
+        require(result.returncode == 1 and not result.stdout and "peer directory full" in result.stderr
+                and saved.read_bytes() == snapshot, "published incomplete discovery rounds")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -171,5 +240,6 @@ if __name__ == "__main__":
         for mode in ("complete", "relays", "full", "six", "singletons", *ERRORS, "conflict"):
             check(args.binary, args.oracle, Path(tmp), mode, expected)
         multiple(args.binary, args.oracle, Path(tmp))
+        traversal(args.binary, args.oracle, Path(tmp))
     print(f"Verified geth multipart NODES, {len(expected)} signed identities, self plus 16 neighbors, "
-          f"seed updates, conflict quarantine and {len(ERRORS)} rejections")
+          f"bounded relay traversal, seed updates, conflict quarantine and {len(ERRORS)} rejections")

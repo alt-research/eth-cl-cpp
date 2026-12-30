@@ -1574,6 +1574,32 @@ with serve("--state-root", state_root, before) as port:
     standalone_live = liveness(before.read_bytes(), "gloas")
     assert len(standalone_live[3]) == 256 and len(standalone_live[4]) == 224
     liveness_rejections(standalone_live)
+    # No archive or signed head. Compare both rings against the post-state
+    # committed by each signed block and the parent named by its child.
+    for n in (0, 1, 15, 16, 17, 24, 38):
+        child = (capture / f"blocks/{n+1:08}.ssz").read_bytes()
+        block_hash = hexstr(child[116:148])
+        post_hash = hexstr((capture / f"blocks/{n:08}.ssz").read_bytes()[148:180]) if n else genesis_root
+        for kind, value in (("blocks", block_hash), ("states", post_hash)):
+            aliases = [str(n), value]
+            if not n:
+                aliases.append("genesis")
+            if n == 16:
+                aliases.append("finalized")
+            if n == 24 and kind == "states":
+                aliases.append("justified")
+            for name in aliases:
+                assert request(f"v1/beacon/{kind}/{name}/root")[0] == {
+                    "data": {"root": value}, "finalized": n <= 16, "execution_optimistic": True}
+    for kind in ("states", "blocks"):
+        for invalid in (zero, "40", "18446744073709551615"):
+            request(f"v1/beacon/{kind}/{invalid}/root", 404)
+        request(f"v1/beacon/{kind}/16/root", 406, Accept=binary_type)
+        request(f"v1/beacon/{kind}/16/root", method="HEAD")
+    request("v1/beacon/blocks/justified/root", 400)
+    request("v1/beacon/headers/16", 404)
+    request("v1/beacon/states/finalized/fork", 404)
+    request("v2/debug/beacon/states/16", 404, Accept=binary_type)
     # Post-Capella execution proofs require the body, even for the correct root.
     assert data("beacon/blocks/head/root")["root"] == head
     request(bootstrap_path + head, 404)
@@ -1663,7 +1689,7 @@ with serve("--state-root", state_root, "--block", signed, before) as port:
     request("v1/beacon/execution_payload_envelopes/head", 404)
     request("v1/beacon/headers?slot=39&slot=39", 400)
     request("v1/beacon/states/" + head + "/root", 404)
-    request("v1/beacon/states/finalized/root", 404)
+    assert data("beacon/states/finalized/root") == data("beacon/states/16/root")
     request("v1/beacon/headers/finalized", 404)
     request("v1/beacon/genesis", 403, Host="other.invalid")
     request("v1/beacon/genesis", 405, method="POST")
@@ -2157,7 +2183,9 @@ if args.replay_fork:
             assert data("beacon/states/head/root") == {"root": state_root}
             assert data("beacon/states/head/finality_checkpoints") != expected["finality_checkpoints"]["data"]
             request("v1/beacon/states/finalized/randao?epoch=4", 400)
-            for unavailable in ("15", "17", "justified", finalized, zero):
+            for unavailable in ("15", "17", "justified"):
+                request(f"v1/beacon/states/{unavailable}/fork", 404)
+            for unavailable in (finalized, zero):
                 request(f"v1/beacon/states/{unavailable}/root", 404)
             update_checks("gloas", 38, 39, 1)
             if args.light and args.light_checkpoint:
@@ -2221,7 +2249,8 @@ if args.replay_fork:
             assert data("beacon/headers?slot=40") == []
             request("v1/beacon/headers/40", 404)
             request("v1/beacon/headers/0", 404)
-            request("v1/beacon/states/finalized/root", 404)
+            assert data("beacon/states/finalized/root") == {"root": fork_root}
+            request("v1/beacon/states/finalized/validators", 404)
             request("v2/debug/beacon/states/15", 404)
             masked = data("beacon/blinded_blocks/15")["message"]["body"]
             assert "execution_payload_header" in masked and "execution_payload" not in masked
@@ -2715,6 +2744,42 @@ if args.refs:
                            "--archive-head-root", selected, "--archive-range", directory, "--archive-light", output) as port:
                     update_checks(fork, 88, 89, 2, digest)
                 if fork == "altair":
+                    # At slot 89 the 64-slot ring covers 25..88. Slots 40..49
+                    # and the epoch boundary at 64 are empty on this branch.
+                    raw = output.read_bytes()
+                    with serve("--state-root", terminal_state, output) as port:
+                        for n in (25, 26, 39, 40, 49, 50, 64, 72, 88):
+                            at = 176 + 32 * (64 + n % 64)
+                            value = hexstr(raw[at:at+32])
+                            for name in (str(n), value):
+                                assert request(f"v1/beacon/states/{name}/root")[0] == {
+                                    "data": {"root": value}, "finalized": n <= 72,
+                                    "execution_optimistic": False}
+                        for n in ("genesis", "24", "90"):
+                            request(f"v1/beacon/states/{n}/root", 404)
+                        for n in (24, 25, 40, 49, 64):
+                            request(f"v1/beacon/blocks/{n}/root", 404)
+                        for n in (26, 39, 50, 63, 65, 72, 88):
+                            at = 176 + 32 * (n % 64)
+                            value = hexstr(raw[at:at+32])
+                            assert data(f"beacon/blocks/{n}/root") == {"root": value}
+                            assert data(f"beacon/blocks/{value}/root") == {"root": value}
+                    # Replay a prefix pinned by the slot-89 commitment. Its
+                    # finalized epoch starts on the missed slot 64.
+                    prior = root / "slot80.ssz"
+                    at = 176 + 32 * (64 + 80 % 64)
+                    trusted = hexstr(raw[at:at+32])
+                    subprocess.run([build / "beacon", "blocks", "--quiet", "--config", cfg,
+                                    "--out", prior, initial, *blocks[:slots.index(80)+1]],
+                                   check=True, timeout=30, stdout=subprocess.PIPE)
+                    with serve("--state-root", trusted, prior) as port:
+                        cp = data("beacon/states/head/finality_checkpoints")["finalized"]
+                        assert cp == {"epoch": "8", "root": data("beacon/blocks/63/root")["root"]}
+                        assert data("beacon/blocks/finalized/root") == {"root": cp["root"]}
+                        request("v1/beacon/blocks/64/root", 404)
+                        boundary = request("v1/beacon/states/finalized/root")[0]
+                        assert boundary["finalized"] and boundary["data"] == data("beacon/states/64/root")
+                        assert boundary["data"] != data("beacon/states/63/root")
                     # The first block has no participating sync committee seats.
                     replay_archive(root, cfg, initial, root / "first.ssz", folder, blocks[:1])
                     short = next(item for item in (root / "archive/ranges").iterdir() if item != directory)

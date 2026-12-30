@@ -1,6 +1,6 @@
 # Outbound discovery v5.1
 
-`beacon-peers` can contact up to eight explicitly supplied [signed Ethereum
+`beacon-peers` starts with up to eight explicitly supplied [signed Ethereum
 node records](ENR.md) over UDP. Each query uses a fresh, in-memory discovery identity.
 It neither reads validator material nor writes identity keys. A normal
 file import or cache reload still runs offline.
@@ -23,8 +23,8 @@ The default distance is zero, which asks the responder for its own
 record. Other distances are the bit length of the XOR of the responder
 and neighbor discovery IDs in network byte order. Pass distinct values
 from 0 through 256. A request with only nonzero distances may return
-no neighbors. The client still imports the authenticated seed. It never
-contacts advertised neighbors automatically.
+no neighbors. The client still imports the authenticated seed. The
+default single round contacts only the explicit seeds.
 
 The default timeout is 2,000 ms. The accepted range is 1 to 10,000 ms
 for the whole exchange. The [UDP client](../src/discovery.cpp) prefers a
@@ -49,8 +49,7 @@ The client checks every seed against the cache and file imports before
 sending any datagram. Invalid records, stale or quarantined sequences,
 duplicate discovery IDs and duplicate selected UDP endpoints reject the
 whole command. Each valid seed gets one concurrent lookup, an independent
-deadline and the same distance list. Returned addresses never start
-another query.
+deadline and the same distance list.
 
 When at least one lookup completes, the client merges complete replies in
 argument order and saves the directory once. A timeout or malformed reply
@@ -65,6 +64,48 @@ For two or more seeds, the JSON `discovery` object has `succeeded` and
 uses the single-seed fields below. Each failure gives the signed seed's
 `node_id` and an `error`. If every lookup fails, the command exits with
 status 1, prints the attempts to stderr and leaves the cache unchanged.
+
+## Follow signed neighbors
+
+To expand a small pool, request two or three rounds and include at least
+one nonzero distance. The explicit seeds count as round one. For example,
+this command queries at most two additional peers after the two seeds.
+
+```sh
+build/beacon-peers --cache "$DIR" --discover "$SEED_A" --discover "$SEED_B" \
+  --distances 0,255,256 --discovery-rounds 2 --timeout-ms 3000 \
+  --discovery-skip previously-contacted.txt
+```
+
+The optional `--discovery-skip` file lists discovery node IDs from the
+`node_id` fields, one 32-byte hex value per line, with or without `0x`.
+Blank lines and repeated IDs are allowed. Supply at least one ID, at most
+65,536 distinct IDs and at most 8 MiB of text. A listed explicit seed
+rejects the command before any network traffic. A listed neighbor can
+remain in the signed directory but cannot receive a discovery request.
+This filter applies to discovery only.
+
+After each round the client merges all complete replies before choosing
+more peers. In ascending discovery ID order it considers records returned
+by any complete lookup in this run. The exact signed record must still be
+current and free of conflicts in the merged directory. A stale relay
+cannot trigger a dial to a newer address held only in the cache. Every
+new destination passes the original address and port checks. Each node
+ID and selected UDP endpoint can receive at most one lookup over the
+whole search, including attempts that time out. The search stops early
+when no eligible candidates remain.
+
+Each round uses the same distances and per-lookup timeout and contacts
+at most the initial seed count. With eight seeds and three rounds the
+maximum is 24 lookups, eight concurrent, and 408 returned records before
+deduplication. All rounds share one atomic directory update. A failed
+follow-up contributes no records. A capacity failure discards the entire
+update. Role, fork and result limits apply to the final selection.
+
+For `--discovery-rounds 2` or `3`, even a single seed uses the aggregate
+`discovery` report. Its `rounds` field counts the rounds actually attempted.
+Each entry in `attempts` has a one-based `round` and a `node_id`, including
+failed attempts. Save those IDs to avoid contacting them on a later run.
 
 ## Verification and persistence
 
@@ -96,7 +137,7 @@ status 1, prints the attempts to stderr and leaves the cache unchanged.
    same sequence, the cache retains both and excludes that identity from
    selection. Independently verified neighbors remain eligible.
 
-For one seed the JSON `discovery` object reports the authenticated responder's node ID,
+For one seed and one round the JSON `discovery` object reports the authenticated responder's node ID,
 PONG sequence, NODES packet count and returned record count before
 quarantine and role selection. The query provides no evidence of a relayed
 peer's reachability, chain head, custody performance or libp2p session.
@@ -121,6 +162,10 @@ wrong IDs, unrequested distances and silent failures. The batch cases
 check a silent seed alongside two responders, rejected duplicate identities
 and endpoints, rollback on capacity exhaustion, and exclusion of an
 oversized multipart reply between two full, valid sets.
+The traversal fixture links three authenticated loopback responders.
+It checks a repeated socket under another ID, a link back to the seed,
+the skip list, stale and cache-only records, a partial follow-up timeout
+and rollback on a capacity failure in round two.
 
 ## Live bootstrap results
 

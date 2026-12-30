@@ -2,14 +2,17 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Execute cached mainnet witnesses between two independently pinned Fulu states."""
 import argparse
+import fcntl
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import runpy
+import stat
 import subprocess
 import sys
-from tempfile import TemporaryDirectory
+from tempfile import NamedTemporaryFile, TemporaryDirectory
 
 
 single = runpy.run_path(str(Path(__file__).with_name("mainnet-witness.py")))
@@ -119,7 +122,7 @@ def verify(result, row, expected):
     require(re.fullmatch(pattern, result.stderr), "invalid eth-cpp replay summary")
 
 
-def check_block(args, staged, number, expected, start, end, position):
+def check_block(args, staged, number, expected, start, end, position, *, replay=True):
     path = args.cache / f"{number}.json"
     require(not path.is_symlink() and path.is_file() and 0 < path.stat().st_size <= LIMIT,
             f"missing or oversized witness {number}")
@@ -138,44 +141,122 @@ def check_block(args, staged, number, expected, start, end, position):
     slot, parent = position
     require(row["timestamp"] == GENESIS_TIME + 12 * slot and row["parentBeaconRoot"] == parent,
             f"wrong beacon slot or parent at {number}")
-    # Only this private copy is opened by eth-cpp. The cache may be shared.
-    staged.write_bytes(raw)
-    result = subprocess.run([args.execution, "replay", "--network", "mainnet", "--jobs",
-                             str(args.jobs), staged], text=True, capture_output=True, timeout=240)
-    verify(result, row, expected)
+    if replay:
+        # Only this private copy is opened by eth-cpp. The cache may be shared.
+        staged.write_bytes(raw)
+        result = subprocess.run([args.execution, "replay", "--network", "mainnet", "--jobs",
+                                 str(args.jobs), staged], text=True, capture_output=True, timeout=240)
+        verify(result, row, expected)
     # Match the descending, insertion-ordered JSONL of tools/replay_rattle.py.
     record = dict(number=number, hash=expected, gas=row["gas"], parentHash=row["parentHash"],
                   witnessFileSHA256=sha256(raw).hexdigest())
     return record, row["transactions"], len(raw)
 
 
+def snapshot(report):
+    return (json.dumps(dict(format="mainnet-witness-range-v1", **report),
+                       sort_keys=True, separators=(",", ":")) + "\n").encode()
+
+
+def previous(path, pin):
+    if pin is None:
+        require(not path.is_symlink() and not path.exists(), "progress already exists, supply its pin")
+        return None
+    require(re.fullmatch("[0-9a-f]{64}", pin), "invalid progress pin")
+    require(path.is_file() and not path.is_symlink(), "expected regular progress file")
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as file:
+        info = os.fstat(file.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and 0 < info.st_size <= 256 << 10,
+                "invalid progress file")
+        raw = file.read((256 << 10) + 1)
+    require(len(raw) == info.st_size and sha256(raw).hexdigest() == pin, "progress digest mismatch")
+    return raw
+
+
+def publish(path, pin, raw):
+    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        # Serialize cooperating publishers and reject a stale continuation.
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        if previous(path, pin) == raw:
+            return
+        with NamedTemporaryFile(dir=path.parent, delete=False) as file:
+            tmp = Path(file.name)
+            try:
+                file.write(raw)
+                file.flush()
+                os.fsync(file.fileno())
+                if pin is None:
+                    os.link(tmp, path)
+                    tmp.unlink()
+                else:
+                    os.replace(tmp, path)
+                os.fsync(directory)
+            finally:
+                tmp.unlink(missing_ok=True)
+    finally:
+        os.close(directory)
+
+
 def run(args):
     require(1 <= args.jobs <= 64, "jobs must be 1..64")
+    require(args.progress or (args.resume_sha256 is None and args.max_blocks is None),
+            "bounded work and resume require --progress")
+    require(args.max_blocks is None or 1 <= args.max_blocks <= 8192, "max blocks must be 1..8192")
+    old = None
+    if args.progress:
+        require(args.progress.parent.resolve() != args.cache.resolve() or
+                not re.fullmatch(r"[0-9]+\.json", args.progress.name), "progress overlaps witness cache")
+        old = previous(args.progress, args.resume_sha256)
     args.execution = args.execution.resolve(strict=True)
     beacon_sha, execution_sha = digest(args.beacon), digest(args.execution)
     start = single["beacon_header"](args.beacon, args.start, args.start_root)
     end = single["beacon_header"](args.beacon, args.end, args.end_root, history_from=start["slot"])
     positions, skipped, history_sha = schedule(start, end)
     base, tip = int(start["number"], 16), int(end["number"], 16)
+    context = dict(start=start, end=end, last=tip, history_sha256=history_sha, skipped_slots=skipped,
+                   beacon_sha256=beacon_sha, execution_sha256=execution_sha, engine_synced=False)
+    restored = 0
+    if old is not None:
+        saved = json.loads(old.decode("utf-8"), object_pairs_hook=single["unique"],
+                           parse_constant=invalid_constant)
+        require(isinstance(saved, dict) and type(saved.get("blocks")) is int and
+                0 < saved["blocks"] <= len(positions) and
+                all(saved.get(k) == v for k, v in context.items()), "incompatible progress")
+        restored = saved["blocks"]
+    limit = min(len(positions), restored + (args.max_blocks or len(positions)))
     expected, records = end["hash"], sha256()
     transactions = gas = size = 0
+
+    def report(count):
+        return dict(**context, first=tip - count + 1, blocks=count, gas=gas,
+                    transactions=transactions, input_bytes=size, records_sha256=records.hexdigest(),
+                    witness_replayed=count == len(positions))
+
     with TemporaryDirectory() as tmp:
-        for number in range(tip, base, -1):
+        for offset in range(limit):
+            number = tip - offset
             record, count, length = check_block(args, Path(tmp) / "input.json", number, expected,
-                                                start, end, positions[number - base - 1])
+                                                start, end, positions[number - base - 1],
+                                                replay=offset >= restored)
             records.update((json.dumps(record) + "\n").encode())
             expected = record["parentHash"]
             gas += record["gas"]
             transactions += count
             size += length
-    require(expected == start["hash"], "disconnected witness chain")
+            # Rebuild every field, including the ordered exact-file digest,
+            # before using the previous run's parent hash for new execution.
+            if offset + 1 == restored:
+                require(snapshot(report(restored)) == old, "changed witness cache or progress")
+    require(limit < len(positions) or expected == start["hash"], "disconnected witness chain")
     require(beacon_sha == digest(args.beacon) and execution_sha == digest(args.execution),
             "client changed during replay")
-    return dict(start=start, end=end, first=base + 1, last=tip, blocks=tip - base, gas=gas,
-                transactions=transactions, input_bytes=size, records_sha256=records.hexdigest(),
-                history_sha256=history_sha, skipped_slots=skipped,
-                beacon_sha256=beacon_sha, execution_sha256=execution_sha,
-                witness_replayed=True, engine_synced=False)
+    result = report(limit)
+    if args.progress:
+        raw = snapshot(result)
+        publish(args.progress, args.resume_sha256, raw)
+        result["progress_sha256"] = sha256(raw).hexdigest()
+    return result
 
 
 def arguments():
@@ -188,6 +269,9 @@ def arguments():
     parser.add_argument("--execution", type=Path, required=True)
     parser.add_argument("--cache", type=Path, required=True)
     parser.add_argument("--jobs", type=int, default=2)
+    parser.add_argument("--progress", type=Path, help="publish progress after this run succeeds")
+    parser.add_argument("--resume-sha256", help="pin from the previous trusted run's progress_sha256")
+    parser.add_argument("--max-blocks", type=int, help="maximum new executions for this run")
     return parser.parse_args()
 
 

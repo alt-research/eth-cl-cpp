@@ -51,9 +51,9 @@ def pinned(refs, name):
 
 
 @contextmanager
-def serve(binary, genesis, *, with_pid=False):
+def serve(binary, genesis, *, with_pid=False, state_root=STATE_ROOT):
     with tempfile.TemporaryDirectory() as work:
-        command = [binary.resolve(), "--port", "0", "--state-root", STATE_ROOT, genesis.resolve()]
+        command = [binary.resolve(), "--port", "0", "--state-root", state_root, genesis.resolve()]
         with subprocess.Popen(command, cwd=work, stdout=subprocess.PIPE, text=True) as proc:
             try:
                 with selectors.DefaultSelector() as sel:

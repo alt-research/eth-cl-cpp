@@ -201,8 +201,10 @@ void Targets::validate() const {
 }
 
 std::vector<Enr> Targets::resolve(const Spec &s, u64 epoch, const Root &genesis,
-                                  Selection policy) const {
+                                  Selection policy, usize proof_peers) const {
     validate();
+    ensure(proof_peers && proof_peers <= RangeSyncOptions::max_sync_peers,
+           "invalid proof peer count");
     std::vector<Enr> result;
     std::set<Root> used;
     auto add = [&](const Enr &e) {
@@ -221,11 +223,19 @@ std::vector<Enr> Targets::resolve(const Spec &s, u64 epoch, const Root &genesis,
         if (automatic()) {
             if (policy != Selection::Consensus) {
                 if (policy == Selection::ProofThenCustody) {
+                    // Preserve the single-service policy. With an explicit
+                    // pool, leave the largest custody advertisements for data.
+                    if (proof_peers > 1)
+                        std::stable_sort(candidates.begin(), candidates.end(), [](auto *a, auto *b) {
+                            return a->enr.custody_group_count < b->enr.custody_group_count;
+                        });
                     for (const auto *entry : candidates)
                         if (!Endpoint::problem(entry->enr, loopback)) {
                             add(entry->enr);
-                            break;
+                            if (result.size() == proof_peers)
+                                break;
                         }
+                    ensure(result.size() == proof_peers, "insufficient cached proof peers");
                 }
                 // Filter the entire directory before applying the connection
                 // limit. Keep directory order among equal custody counts.

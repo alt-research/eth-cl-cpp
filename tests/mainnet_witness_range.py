@@ -8,6 +8,7 @@ from pathlib import Path
 import runpy
 from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 
 tool = runpy.run_path(str(Path(__file__).resolve().parents[1] / "tools/mainnet-witness-range.py"))
@@ -101,10 +102,63 @@ def controls(args, report, cache):
            dict(row, transactions=row["transactions"] + 1), end["hash"])
 
 
+def progress_controls(args, root):
+    local = copy(args)
+    local.max_blocks = 1
+    reject("require --progress", tool["run"], local)
+    local.progress = args.cache / "1.json"
+    reject("progress overlaps", tool["run"], local)
+    path = local.progress = root / "progress.json"
+    partial = tool["run"](local)
+    raw = path.read_bytes()
+    pin = partial.pop("progress_sha256")
+    require(sha256(raw).hexdigest() == pin and raw == tool["snapshot"](partial),
+            "wrong progress commitment")
+    tip = partial["last"]
+    complete = tip == int(partial["start"]["number"], 16) + 1
+    require(partial["blocks"] == 1 and partial["first"] == tip and
+            partial["witness_replayed"] is complete and partial["engine_synced"] is False,
+            "incorrect bounded replay status")
+    reject("progress already exists", tool["run"], local)
+    local.max_blocks = None
+    local.resume_sha256 = pin
+    path.write_bytes(raw + b" ")
+    reject("progress digest mismatch", tool["run"], local)
+    path.write_bytes(raw)
+    link = root / "link"
+    link.symlink_to(path)
+    reject("expected regular progress", tool["previous"], link, pin)
+    # Even a correctly hashed snapshot from a different backend cannot resume.
+    other = tool["snapshot"](dict(partial, execution_sha256="0" * 64))
+    path.write_bytes(other)
+    local.resume_sha256 = sha256(other).hexdigest()
+    reject("incompatible progress", tool["run"], local)
+    path.write_bytes(raw)
+    local.resume_sha256 = pin
+    local.cache = root
+    name = f"{tip}.json"
+    (root / name).write_bytes((args.cache / name).read_bytes() + b"\n")
+    reject("changed witness cache", tool["run"], local)
+    require(path.read_bytes() == raw, "failed resume overwrote progress")
+    local.cache = args.cache
+    with patch("subprocess.run", wraps=tool["subprocess"].run) as calls:
+        report = tool["run"](local)
+        executed = sum(call.args[0][1] == "replay" for call in calls.call_args_list)
+        require(executed == report["blocks"] - 1, "unexpected resumed execution count")
+    final = report.pop("progress_sha256")
+    require(tool["previous"](path, final) == tool["snapshot"](report), "wrong final progress")
+    if not complete:
+        reject("progress digest mismatch", tool["publish"], path, pin, raw)
+    return report
+
+
 def main():
     args = tool["arguments"]()
+    require(not args.progress and args.max_blocks is None and args.resume_sha256 is None,
+            "regression supplies its own temporary progress")
     history_controls()
-    report = tool["run"](args)
+    with TemporaryDirectory() as tmp:
+        report = progress_controls(args, Path(tmp))
     require(report["witness_replayed"] is True and report["engine_synced"] is False,
             "wrong execution status")
     require(report["last"] - report["first"] + 1 == report["blocks"] > 0 and

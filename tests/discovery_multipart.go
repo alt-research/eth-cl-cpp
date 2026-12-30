@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Loopback-only go-ethereum v1.14.5 oracle. Geth handles all wire encoding,
-// authentication and session state. Each invocation answers one requester.
+// authentication and session state. Each endpoint answers one requester.
 package main
 
 import (
@@ -14,6 +14,7 @@ import (
 	"net/netip"
 	"os"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/ethereum/go-ethereum/common/mclock"
@@ -56,6 +57,56 @@ func record(n *enode.Node) publicRecord {
 	return publicRecord{n.String(), "0x" + n.ID().String(), n.Seq()}
 }
 
+// The seed advertises a second ID on its own socket and one fresh peer.
+// That peer links back to the seed and is the only source of the third
+// endpoint. Each step uses geth's real handshake and FINDNODE decoder.
+func walk(db *enode.DB, socket *net.UDPConn, first *enode.LocalNode, key *ecdsa.PrivateKey, mode string) {
+	neighbor := func(c *net.UDPConn, from *enode.Node) (*enode.LocalNode, *ecdsa.PrivateKey) {
+		for i := 0; i < 256; i++ {
+			node, k := identity(db, c)
+			if enode.LogDist(from.ID(), node.ID()) >= 255 {
+				return node, k
+			}
+		}
+		log.Fatal("no loopback neighbor at requested distance")
+		return nil, nil
+	}
+	second, third, leaf := listen(), listen(), listen()
+	defer second.Close()
+	defer third.Close()
+	defer leaf.Close()
+	a := first.Node()
+	alias, _ := neighbor(socket, a)
+	next, nextKey := neighbor(second, a)
+	b := next.Node()
+	last, lastKey := neighbor(third, b)
+	c := last.Node()
+	tail, _ := neighbor(leaf, c)
+	d := tail.Node()
+	distances := []uint{0, 255, 256}
+	meta := map[string]interface{}{
+		"seed":    record(a),
+		"records": []publicRecord{record(a), record(alias.Node()), record(b), record(c), record(d)},
+	}
+	if mode == "walk-stale" {
+		next.Set(enr.WithEntry("fixture", uint64(1)))
+		meta["newer"] = record(next.Node())
+	}
+	require(json.NewEncoder(os.Stdout).Encode(meta) == nil, "walk announcement")
+	serve(socket, first, key, "complete", a, []*enode.Node{a, alias.Node(), b}, distances)
+	if mode == "walk-stop" || mode == "walk-stale" {
+		return
+	}
+	reply := "complete"
+	if mode == "walk-short" {
+		reply = "short"
+	}
+	serve(second, next, nextKey, reply, b, []*enode.Node{b, c, a}, distances)
+	if mode == "walk-three" {
+		serve(third, last, lastKey, "complete", c, []*enode.Node{c, b, d}, distances)
+	}
+}
+
 func main() {
 	require(len(os.Args) == 2, "mode")
 	mode := os.Args[1]
@@ -65,6 +116,10 @@ func main() {
 	c := listen()
 	defer c.Close()
 	local, key := identity(db, c)
+	if strings.HasPrefix(mode, "walk-") {
+		walk(db, c, local, key, mode)
+		return
+	}
 	seed := local.Node()
 	// Publish a newer signed self record at the same UDP address.
 	if mode != "relays" && mode != "conflict" {
@@ -127,8 +182,6 @@ func main() {
 	} else if mode == "relays" {
 		distances = distances[1:]
 	}
-	codec := v5wire.NewCodec(local, key, mclock.System{}, nil)
-	require(c.SetDeadline(time.Now().Add(8*time.Second)) == nil, "deadline")
 	records := make([]publicRecord, len(nodes))
 	for i, n := range nodes {
 		records[i] = record(n)
@@ -144,7 +197,13 @@ func main() {
 	}
 	err = json.NewEncoder(os.Stdout).Encode(meta)
 	require(err == nil, "announcement")
+	serve(c, local, key, mode, seed, nodes, distances)
+}
 
+func serve(c *net.UDPConn, local *enode.LocalNode, key *ecdsa.PrivateKey, mode string,
+	seed *enode.Node, nodes []*enode.Node, distances []uint) {
+	codec := v5wire.NewCodec(local, key, mclock.System{}, nil)
+	require(c.SetDeadline(time.Now().Add(8*time.Second)) == nil, "deadline")
 	var remote netip.AddrPort
 	var id enode.ID
 	receive := func() v5wire.Packet {
@@ -168,11 +227,12 @@ func main() {
 	first, ok := receive().(*v5wire.Unknown)
 	require(ok, "initial message")
 	challenge := &v5wire.Whoareyou{Nonce: first.Nonce}
-	_, err = rand.Read(challenge.IDNonce[:])
+	_, err := rand.Read(challenge.IDNonce[:])
 	require(err == nil, "challenge")
 	send(challenge)
 	ping, ok := receive().(*v5wire.Ping)
 	require(ok && len(ping.ReqID) == 8, "ping")
+	self := nodes[0]
 	seq := self.Seq()
 	if mode == "stale-pong" {
 		seq = seed.Seq() - 1
@@ -191,7 +251,7 @@ func main() {
 		}
 		send(batch)
 	}
-	if full {
+	if len(nodes) > 3 {
 		if mode == "six" || mode == "singletons" {
 			// Long records can force a packet boundary after three ENRs.
 			width := 3

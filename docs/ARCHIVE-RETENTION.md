@@ -55,8 +55,8 @@ continues until the next change. Set the first range's selection with
 and checks each list against the replayed branch.
 
 For example, the Orb captures through slot 14,784 used indices 0 through 63.
-The six native ranges starting at that checkpoint used the same
-[mixed selection](results/orb-14976-native.json). Given that independently
+The seven native ranges starting at that checkpoint used the same
+[mixed selection](results/orb-15232-native.json). Given that independently
 recorded list in `$native_indices`, run
 
 ```sh
@@ -159,15 +159,15 @@ python3 -B tests/archive_retention.py build --paired-states "$orb120" \
   --paired-archive "$orb120/paired138/archive" --config "$orb_config" \
   --setup .deps/c-kzg/src/trusted_setup.txt
 
-# In Bash, supply the thirteen archive roots for the 45-range replay.
+# In Bash, supply the fourteen archive roots for the 46-range replay.
 archives=()
 for dir in "$orb120"/paired{138,148,182,210,258,267,293}/archive \
-           "$native_root"/orbnative{338,345,367,395,427,455}/archive
+           "$native_root"/orbnative{338,345,367,395,427,455,474}/archive
 do
   archives+=(--paired-archive "$dir")
 done
 python3 -B tests/archive_retention.py build --paired-states "$orb120" \
-  --paired-through 14976 "${archives[@]}" --config "$orb_config" --setup "$setup"
+  --paired-through 15232 "${archives[@]}" --config "$orb_config" --setup "$setup"
 ```
 
 The tests build disposable ranges from the signed 39-block Fulu/Gloas capture,
@@ -194,8 +194,8 @@ a switch inside a range and a corrupted cell proof. It then replays from
 and checks every exported file. `--paired-retained FILE` can specify an
 alternate location for the pinned restart state.
 
-On GCP the 45 ranges through 14,976 required 170,368 sidecar checks
-and 1,278,656 cell proofs. The slot 14,784 restart state required a
-signed witness at 14,718. The export retained eight ranges spanning
+On GCP the 46 ranges through 15,232 required 185,280 sidecar checks
+and 1,390,208 cell proofs. The slot 14,784 restart state required a
+signed witness at 14,718. The export retained nine ranges spanning
 both column selections. The test verified the exported bytes and
 confirmed that the input was unchanged.

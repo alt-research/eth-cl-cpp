@@ -111,6 +111,35 @@ def native_split(binary, peer, common, start, out, expected, verified, fault=Non
     print(f"Native {mux} {fault or 'split'} matched the expected peer trace and checkpoint outcome")
 
 
+def native_pool(binary, peer, common, start, out, expected, verified, mux):
+    from libp2p_replay import service
+
+    # The first host has no LightFinality protocol. The second serves
+    # only the proof, and the third should never receive a proof request.
+    other = "--mplex" if mux == "--both" else "--both"
+    cmd = [binary, peer, "637c25d280000038ffffffffffffffff", "--reciprocal"]
+    with service([*cmd, mux, "--no-finality"]) as one, service([*cmd, other]) as two, \
+            service([*cmd, mux]) as three:
+        hosts = [h.split() for h, _ in (one, two, three)]
+        require(len({h[1] for h in hosts}) == 3, "expected three different identities")
+        args = [*common, "--split-finality", "--proof-peers", "2", "--allow-loopback"]
+        for host in hosts:
+            args.extend(["--peer-enr", host[2]])
+        result = subprocess.run([*args, "--out", out, start], text=True, capture_output=True,
+                                timeout=90)
+        lines = result.stdout.splitlines()
+        require(result.returncode == 0 and verified in lines and out.read_bytes() == expected and
+                "status_requests 3 selected_peer 2" in lines and "rejected_peer 0" in result.stderr and
+                f"libp2p_finality_peer {hosts[1][1]}" in lines and f"libp2p_peer {hosts[2][1]}" in lines,
+                result)
+    for (_, trace), methods in ((one, ["status/2"]), (two, ["status/2", "light_client_finality_update/1"]),
+                                (three, ["status/2", "beacon_blocks_by_range/2",
+                                         "execution_payload_envelopes_by_root/1"])):
+        require(trace.result() == [f"{i} /eth2/beacon_chain/req/{m}/ssz_snappy 1\n"
+                                   for i, m in enumerate(methods, 1)], trace.result())
+    print(f"Native {mux} used the second proof service and a separate data peer")
+
+
 def exercise(build, data, tmp, native=None):
     config = data / "config.yaml"
     states, trusted = {0: data / "states/start.ssz"}, {0: GENESIS}
@@ -153,6 +182,7 @@ def exercise(build, data, tmp, native=None):
                                  expected, verified, fault, mux)
                 native_split(native, peer, common, states[15], tmp / f"fixed{mux}.ssz",
                              expected, verified, "--no-finality", mux, fixed_proof=True)
+                native_pool(native, peer, common, states[15], tmp / f"pool{mux}.ssz", expected, verified, mux)
         advertised = GLOAS + TARGET + u64(2) + bytes.fromhex(TIP[2:]) + u64(39) + u64(1)
         proof_step = (0, FINAL, b"", None)
         advance = (0, RANGE, interval(16, 1), None)
@@ -306,6 +336,23 @@ def exercise(build, data, tmp, native=None):
         run("handoff-no-envelope", [*before, advance, (0, ENVELOPES, payload[2], b"")],
             alternate=True)
         split("advance", [*selected, data_step, payload_step], success=True)
+        pool = ("--proof-peers", "2")
+        data_two = [status(15, provider=2), (2, RANGE, advance[2], None),
+                    (2, ENVELOPES, payload[2], None)]
+        split("proof-pool-skip", [*before, *data_two], extra=pool, providers=2, success=True)
+        split("proof-pool-retry", [status(15, b""), status(15, provider=1),
+                                   (1, FINAL, b"", None), *data_two],
+              extra=pool, providers=2, success=True)
+        split("proof-pool-empty", [status(15, b""), status(15, b"", 1)], extra=pool, providers=2)
+        split("proof-pool-forged", [status(15), (0, FINAL, b"", packet(damaged(proof, -9)))],
+              extra=pool, providers=2, error="bad sync committee signature")
+        split("proof-pool-broken", [status(15), (0, FINAL, b"", packet(proof) + b"\0")],
+              extra=pool, providers=2)
+        split("proof-pool-no-data", [], extra=pool, error="--split-finality requires a separate block")
+        for count in ("0", "8"):
+            split("proof-count-" + count, [], extra=("--proof-peers", count),
+                  error="--proof-peers must be 1..7")
+        run("not-split", [], extra=("--proof-peers", "1"), error="requires --split-finality")
         # The light client service need not retain the block range. Its
         # retention floor cannot advance the data provider's replay cursor.
         pruned = b"\0" + frame(advertised[:-8] + u64(37))

@@ -72,7 +72,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/node/health` | Degraded HTTP 206 by default. `syncing_status` accepts a final HTTP response code from 200 to 599. |
 | `v1/config/spec` | Effective numeric settings, fork versions and epochs, constants, domains, blob and gas schedules as JSON. |
 | `v1/config/fork_schedule`, `v1/config/deposit_contract`, `v1/beacon/genesis` | Scheduled forks, deposit contract and genesis metadata from the supplied configuration and state. |
-| `v1/beacon/states/{state_id}/root`, `.../fork`, `.../finality_checkpoints` | State metadata. Returned finality checkpoints can refer to historical states outside this snapshot. |
+| `v1/beacon/states/{state_id}/root`, `.../fork`, `.../finality_checkpoints` | State metadata. The root route can also use [recent history](#recent-roots) without retaining earlier states. |
 | `v1/beacon/states/{state_id}/validators/{id}` | Single validator by index or public key. Through Heze this is a 48-byte BLS public key. Izar accepts a 40-byte public key directly or left-padded with eight zero bytes. |
 | `v1/beacon/states/{state_id}/validators` | Validator records, balances and statuses, optionally filtered by ID and status. |
 | `v1/beacon/states/{state_id}/validator_balances` | Validator indices and balances in JSON or SSZ, optionally filtered by ID. |
@@ -100,7 +100,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/rewards/sync_committee/{block_id}` | POST for signed rewards and penalties by validator for a block in the checkpoint epoch. |
 | `v1/beacon/rewards/attestations/{epoch}` | POST for ideal and individual attestation rewards using the checkpoint at the end of the following epoch. |
 | `v1/beacon/rewards/blocks/{block_id}` | JSON breakdown of consensus proposer rewards on an archived branch from Altair onward. |
-| `v1/beacon/blocks/{block_id}/root` | Latest block root or a verified historical block root. The latest block can precede the state slot after skipped slots. |
+| `v1/beacon/blocks/{block_id}/root` | Latest block root or a historical root from the [recent history](#recent-roots) or verified archive. The latest block can precede the state slot after skipped slots. |
 | `v1/beacon/headers`, `v1/beacon/headers/{block_id}` | Verified signed header. Query the collection by `slot` and `parent_root`. |
 | `v2/beacon/blocks/{block_id}` | Full signed block in JSON or SSZ. With no `Accept` header the server retains its SSZ default. |
 | `v2/beacon/blocks/{block_id}/attestations` | All included attestations in block order, as versioned JSON or the SSZ list. |
@@ -166,6 +166,29 @@ build/light config.yaml "$GENESIS_VALIDATORS_ROOT" "$TRUSTED_BLOCK_ROOT" "$CURRE
 Set `FORK` to the block's fork name in lowercase. The bootstrap initializes the light client at the caller's trusted root. It cannot establish that the root is finalized, verify execution or provide later light client updates.
 
 The [HTTP light client](LIGHT-JSON.md#sync-from-a-beacon-api) can also request the same bootstrap directly. Pass the `bootstrap` action for a snapshot without archive history.
+
+## Recent roots
+
+The [mainnet regression](../tests/rest_recent.py) reads both SSZ root
+vectors directly from the pinned Fulu state at slot 15,985,728. On GCP,
+lookups by slot and digest matched 129 states and 126 blocks, including
+the finalized boundary at 15,985,664. The three missed slots returned
+state roots and HTTP 404 for block roots. Execution remained optimistic.
+Run `python3 -B tests/rest_recent.py build/beacon-rest "$end_ssz"` with
+the [mainnet replay checkpoint](MAINNET-ENGINE.md).
+
+The [state root](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/root.yaml) and [block root](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/blocks/root.yaml) routes use the two history vectors covered by the trusted state root. No archive is required. For a state at slot `S`, these vectors cover up to `SLOTS_PER_HISTORICAL_ROOT` previous slots, ending at `S - 1`. The server resolves the current slot separately. A root lookup searches only the retained interval. A historical root alone cannot supply a signed header, validator registry or SSZ state.
+
+```sh
+api=http://127.0.0.1:5052/eth/v1/beacon
+curl -fsS "$api/states/finalized/root"
+curl -fsS "$api/states/justified/root"
+curl -fsS "$api/blocks/finalized/root"
+```
+
+For a missed slot the state advances and the block root repeats. A numeric block query for that slot returns 404. At a missed epoch boundary, the state alias selects the boundary state while the block alias selects the earlier block. Both require the recorded block root at the boundary to match the checkpoint. After the history wraps, the earliest block entry lacks a predecessor. The server withholds that block when it cannot establish the block's slot independently. The state at that slot remains addressable.
+
+History before Bellatrix has no execution payload. When the state has passed the Merge, the roots alone cannot place the transition within Bellatrix, so a query that lacks other evidence returns 404 for that fork. From Capella onward roots remain optimistic unless covered by local execution validation. If a verified archive block is available it takes precedence. A changed or missing archive file still returns 503.
 
 ## Verified block history
 

@@ -76,10 +76,10 @@ and finality against the resulting target. An invalid proof ends the run.
 Status alone cannot select a target.
 
 A Status-compatible peer may explicitly decline the optional finality
-protocol with a multistream \`na\`. Only when this happens before sending
-the request does \`--peer-finality\` try the next candidate with a fresh
+protocol with a multistream `na`. Only when this happens before sending
+the request does `--peer-finality` try the next candidate with a fresh
 Status. A malformed negotiation, reset, empty update or invalid proof
-is fatal. With \`--split-finality\`, the dedicated proof peer stays fixed.
+is fatal. By default `--split-finality` reserves one fixed proof peer.
 
 By default, for forward sync with `--peer-finality` or `--finality-source`, the first
 block peer may send a reset, GOAWAY or Goodbye before the first block
@@ -104,14 +104,24 @@ build/range-sync --config "$CONFIG" --peer-cache "$DIR" \
   --column-source "$BEACON" --out next.ssz checkpoint.ssz
 ```
 
-An invalid initial Status or proof stops the run before dialing a block
-peer. After proof verification the client negotiates a fresh Status with
-the next peer. Further block candidates are eligible only on Status
-failure. Both accepted peers' finalized checkpoint claims are checked
+For more than one light service, use `--split-finality --proof-peers N`.
+The first N identities are reserved exclusively for proofs. Choose 1 to 7
+and leave at least one data peer, or two with `--retry-ranges`. With
+automatic custody selection and N greater than one, the client prefers
+proof candidates advertising fewer custody groups. Explicit peer IDs
+keep their given order.
+
+A failed initial Status or clean refusal to negotiate LightFinality can
+advance within the proof list. Exhaustion stops the run. Once a proof
+request goes out, errors are fatal. After verifying the update, the
+client skips unused proof identities and negotiates a fresh Status
+with the first data candidate. Both accepted peers' finality claims are checked
 against replay when they fall in the range. Only the block provider's
 history floor affects the starting slot. For local streams supply the
-proof socket with `--stream-socket` and a separate `--sync-peer` socket
-for each block candidate. This policy must be chosen before the request.
+first proof socket with `--stream-socket` and one `--sync-peer` per
+additional proof service, then one per block candidate. The
+[mainnet run](LIBP2P.md#mainnet-proof-and-column-failover) used three proof
+candidates and two data candidates.
 
 For peers without light client service, replace `--peer-finality` with
 `--finality-source "$BEACON"`. The client verifies the signed SSZ update

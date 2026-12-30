@@ -21,8 +21,10 @@ struct Result {
 // The returned records are for checking sequence numbers against a snapshot.
 inline constexpr usize max_seeds = 8;
 std::vector<Enr> checked_seeds(std::span<const std::string> seeds, const Query &query);
+// Compare the actual UDP destinations chosen for validated records.
+bool contains_endpoint(std::span<const Enr> contacts, const Enr &candidate);
 
-// Exchange with exactly one explicitly configured, signed UDP endpoint.
-// Only a complete authenticated result may be imported. No recursive dials.
+// Exchange with exactly one signed UDP endpoint. Only a complete
+// authenticated result may be imported. This call never follows relays.
 Result lookup(std::string_view seed, const Query &query);
 } // namespace cl::discovery

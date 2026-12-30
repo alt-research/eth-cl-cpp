@@ -684,6 +684,7 @@ struct Snapshot {
     Buffer attestation_bytes, blinded_bytes, bootstrap_bytes;
     string block_json, attestations_json, blinded_json, bootstrap_json;
     decltype(BeaconState::randao_mixes) mixes;
+    decltype(BeaconState::state_roots) recent_states, recent_blocks;
     Buffer state_bytes, block_bytes, deposit_bytes, partial_withdrawal_bytes, consolidation_bytes;
     Root state_root, block_root, genesis_validators_root;
     BeaconBlockHeader header;
@@ -845,6 +846,10 @@ struct Snapshot {
             builder_withdrawal_bytes = encode(spec, state.builder_pending_withdrawals);
         }
         mixes = std::move(state.randao_mixes);
+        if (!historical) {
+            recent_states = std::move(state.state_roots);
+            recent_blocks = std::move(state.block_roots);
+        }
     }
     bool pending_tip() const { return followed && spec.has(Fork::Gloas) && head_envelope.empty(); }
     void retain_tip(FollowTip &&tip, const Kzg *setup) {
@@ -1897,6 +1902,60 @@ struct Snapshot {
         return id.starts_with("0x") ? parse_root(id) == post.root : decimal(id) == post.slot;
     }
     bool state_finalized() const { return historical || at_checkpoint(finalized, true); }
+    // process_slot records both roots before advancing the state. An empty
+    // slot has its own state but repeats the previous block. The terminal slot
+    // has not entered either ring yet, so it must be handled by the head view.
+    std::optional<Response> recent_root(const Request &req, string_view id, bool state) const {
+        const auto span = spec.slots_per_historical_root;
+        const auto first = saturating_sub(slot, span);
+        const auto &roots = (state ? recent_states : recent_blocks).items();
+        const auto &blocks = recent_blocks.items();
+        auto block = [&](u64 at) -> const Root & { return blocks[at % span]; };
+        auto boundary = [&](const Checkpoint &cp) -> std::optional<u64> {
+            if (cp.epoch > slot / spec.slots_per_epoch)
+                return {};
+            const auto at = cp.epoch * spec.slots_per_epoch;
+            if (at < first || at >= slot || cp.root == Root{} || block(at) != cp.root)
+                return {};
+            return at;
+        };
+        const auto final = boundary(finalized);
+        u64 at = 0;
+        if (id == "finalized" || id == "justified") {
+            const auto selected = id == "finalized" ? final : boundary(justified);
+            if (!selected)
+                return {};
+            at = *selected;
+            if (!state)
+                while (at > first && block(at - 1) == block(at))
+                    --at;
+        } else if (id.starts_with("0x")) {
+            const auto target = parse_root(id);
+            if (target == Root{})
+                return {};
+            // Search only populated entries in chronological order so a
+            // repeated block root resolves to its earliest recorded slot.
+            for (at = first; at < slot && roots[at % span] != target; ++at) {}
+        } else if (id != "genesis")
+            at = decimal(id);
+        if (at < first || at >= slot || block(at) == Root{} || roots[at % span] == Root{})
+            return {};
+        // The first entry after wraparound has no predecessor to distinguish
+        // a block produced there from one carried forward through a miss.
+        if (!state && at && (at == first || block(at - 1) == Root{} || block(at - 1) == block(at)))
+            return {};
+        const auto fork = spec.fork_at(at / spec.slots_per_epoch);
+        bool unchecked = fork >= Fork::Capella;
+        if (execution && at >= execution->first_slot && !optimistic)
+            unchecked = false;
+        else if (fork == Fork::Bellatrix && merged)
+            return {}; // Roots cannot establish the exact Merge slot.
+        if (!req.accepts("application/json"))
+            return Response::error(406, "Request application/json");
+        return Response::json({{"data", {{"root", hex(roots[at % span])}}},
+                               {"execution_optimistic", unchecked},
+                               {"finalized", at == 0 || (final && at <= *final)}});
+    }
     Response view(const Json &data, bool state) const {
         return Response::json({{"data", data},
                                {"execution_optimistic", optimistic},
@@ -2984,6 +3043,9 @@ struct Snapshot {
             path.remove_prefix(states_route.size());
             const auto id = split(path, "/");
             if (!historical && !matches(id, true)) {
+                if (path == "root")
+                    if (auto result = recent_root(req, id, true))
+                        return std::move(*result);
                 if (!retained_state(id))
                     return Response::error(404, "State unavailable");
                 // Resolve the ID once against the terminal checkpoint. Keep the
@@ -3104,8 +3166,14 @@ struct Snapshot {
         if (path.starts_with("/eth/v1/beacon/blocks/")) {
             path.remove_prefix(string_view("/eth/v1/beacon/blocks/").size());
             auto id = split(path, "/");
-            if (path == "root")
-                return block_resource(req, block_slot(id), BlockPart::Root);
+            if (path == "root") {
+                auto result = block_resource(req, block_slot(id), BlockPart::Root);
+                // Never replace an archive authentication error with a ring hit.
+                if (result.status == 404)
+                    if (auto recent = recent_root(req, id, false))
+                        return std::move(*recent);
+                return result;
+            }
         }
         if (path.starts_with("/eth/v1/beacon/headers/")) {
             path.remove_prefix(string_view("/eth/v1/beacon/headers/").size());

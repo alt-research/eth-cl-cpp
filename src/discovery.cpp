@@ -104,22 +104,27 @@ struct Datagram {
 };
 } // namespace
 
+bool contains_endpoint(std::span<const Enr> contacts, const Enr &candidate) {
+    // Match Datagram::bind_peer, including the IPv6 port fallback.
+    return std::ranges::any_of(contacts, [&](const Enr &e) {
+        if (candidate.ip && candidate.udp)
+            return e.ip == candidate.ip && e.udp == candidate.udp;
+        return !(e.ip && e.udp) && e.ip6 == candidate.ip6 &&
+               (e.udp6 ? e.udp6 : e.udp) == (candidate.udp6 ? candidate.udp6 : candidate.udp);
+    });
+}
+
 std::vector<Enr> checked_seeds(std::span<const std::string> seeds, const Query &query) {
     ensure(!seeds.empty() && seeds.size() <= max_seeds, "invalid discovery seed count");
     check_timeout(query.timeout_ms);
     std::vector<Enr> records;
     std::set<Root> identities;
-    std::set<std::pair<Bytes<4>, u16>> ipv4;
-    std::set<std::pair<Bytes<16>, u16>> ipv6;
     for (const auto &text : seeds) {
-        const auto &e = records.emplace_back(Enr::parse(text));
+        auto e = Enr::parse(text);
         check_endpoint(e, query.loopback_only);
         ensure(identities.insert(e.node_id).second, "duplicate discovery seed identity");
-        // Match the endpoint selected by Datagram::bind_peer. Multiple
-        // signing keys must not direct repeated queries to the same socket.
-        const bool unique = e.ip && e.udp ? ipv4.emplace(*e.ip, e.udp).second
-                                         : ipv6.emplace(*e.ip6, e.udp6 ? e.udp6 : e.udp).second;
-        ensure(unique, "duplicate discovery seed endpoint");
+        ensure(!contains_endpoint(records, e), "duplicate discovery seed endpoint");
+        records.push_back(std::move(e));
     }
     return records;
 }

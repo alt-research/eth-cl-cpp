@@ -110,6 +110,38 @@ can change that digest even if execution results match. The
 arguments and adds rejection cases and [reference totals](https://github.com/jiayaoqijia/eth-cpp/blob/eee754b0a5d6b3ec10eff2f95a9b38e47353379c/docs/mainnet-rattle-26744694.json).
 Witness replay leaves `engine_synced` false and creates no persistent EL state.
 
+### Resuming a bounded replay
+
+By default the tool runs every block and writes no progress file. To split the
+work, append `--progress "$work/native.json" --max-blocks 25` to the range
+command. Use a new file in a private directory and a separate file per
+execution binary. Save `progress_sha256` from the successful JSON output in
+a trusted location separate from the file. To continue, repeat the command
+with the same inputs and add `--resume-sha256 "$previous_pin"`. Omit
+`--max-blocks` to finish all remaining blocks.
+
+Each successful batch publishes one atomic snapshot and syncs the file and
+directory. Keep the latest output pin. If the pin is lost or does not match,
+start over with a fresh path. Computing a replacement pin from an untrusted
+file would let that file assert that execution already happened.
+
+Every resume verifies the Beacon states and history again, checks both
+binary digests and rereads all previously checked files to rebuild the
+exact pinned report before executing new blocks. The limit applies to new
+executions. The regression splits at one block and checks that the resumed
+run executes exactly the remainder. Partial reports count the verified
+suffix ending at `last` and keep `witness_replayed` false until the chain
+reaches the start. The progress file never sets `engine_synced`.
+
+The [GCP restart record](results/mainnet-15985728-resume.json) covers
+four separate invocations per eth-cpp backend. The first three executed
+32, 47 and 46 new blocks in descending order. Both backends reached
+10,639, 25,909 and 40,028 cumulative transactions with identical input
+digests at every stop. Reopening the completed snapshot preserved its
+digest. The finished reports matched the uninterrupted runs. The
+regression also rejects a changed cache, a snapshot from a different
+binary and a stale output pin.
+
 ## What still prevents a stateful mainnet pair
 
 At eth-cpp revision `eee754b`, the

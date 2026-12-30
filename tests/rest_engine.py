@@ -364,6 +364,14 @@ def run(build, data, tmp, cache):
                                     expect(stream, "finalized_checkpoint", dict(
                                         block=heads[16], state=states[16], epoch="2",
                                         execution_optimistic=False))
+                                    for kind, values in (("blocks", heads), ("states", states)):
+                                        old = request(port, f"/eth/v1/beacon/{kind}/genesis/root")
+                                        require(old["execution_optimistic"] is True,
+                                                "credited an unchecked anchor with Engine validation")
+                                        recent = request(port, f"/eth/v1/beacon/{kind}/finalized/root")
+                                        require(recent == {"data": {"root": values[16]}, "finalized": True,
+                                                           "execution_optimistic": False},
+                                                f"wrong historical {kind} verdict")
                                     reference = (data / "states/before.ssz").read_bytes()
                                     require(get(port, STATE, True) == reference,
                                             "wrong terminal SSZ checkpoint")

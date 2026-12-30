@@ -129,43 +129,100 @@ Json import_lookup(Imports &inputs, const string &seed, const discovery::Result 
             {"packets", result.packets}, {"records", result.records.size()}};
 }
 
-Json discover(Imports &inputs, const std::vector<string> &seeds, const discovery::Query &query) {
-    const auto targets = discovery::checked_seeds(seeds, query);
+std::set<Root> skip_ids(const string &path) {
+    std::set<Root> ids;
+    if (path.empty())
+        return ids;
+    const auto raw = read_bounded(path, 8u << 20);
+    string_view rows(raw);
+    while (!rows.empty()) {
+        auto value = trim(line(rows));
+        if (value.empty())
+            continue;
+        Root id;
+        ensure(value.size() <= 66, "invalid discovery skip ID");
+        auto bytes = unhex(value);
+        ensure(bytes.size() == id.size(), "invalid discovery skip ID");
+        std::copy(bytes.begin(), bytes.end(), id.begin());
+        ids.insert(id);
+        ensure(ids.size() <= PeerDirectory::max_capacity, "too many discovery skip IDs");
+    }
+    ensure(!ids.empty(), "empty discovery skip list");
+    return ids;
+}
+
+Json discover(Imports &inputs, const std::vector<string> &seeds, const discovery::Query &query,
+              usize rounds, const std::set<Root> &skip) {
+    auto contacts = discovery::checked_seeds(seeds, query);
     const auto &entries = inputs.dir.entries();
-    for (usize i = 0; i < targets.size(); ++i) {
-        const auto &remote = targets[i];
+    for (usize i = 0; i < contacts.size(); ++i) {
+        const auto &remote = contacts[i];
+        ensure(!skip.contains(remote.node_id), "discovery seed is on skip list");
         if (auto it = entries.find(remote.node_id); it != entries.end()) {
             const auto &known = it->second;
             ensure(remote.sequence > known.enr.sequence || (!known.conflicted && known.text == seeds[i]),
                    "stale or conflicting discovery seed");
         }
     }
-    if (seeds.size() == 1)
+    if (seeds.size() == 1 && rounds == 1)
         return import_lookup(inputs, seeds.front(), discovery::lookup(seeds.front(), query));
 
-    // Workers own independent sessions and deadlines. Only the caller
-    // merges complete results, in argument order regardless of arrival.
-    std::vector<std::future<discovery::Result>> jobs;
-    for (const auto &seed : seeds)
-        jobs.push_back(std::async(std::launch::async, discovery::lookup, seed, query));
+    // Keep all attempted identities and sockets, even on timeout. Only
+    // exact records from complete replies in this run can enter the queue.
+    std::set<string> announced;
+    auto batch = seeds;
     Json attempts = Json::array();
-    usize succeeded = 0;
-    for (usize i = 0; i < jobs.size(); ++i) {
-        discovery::Result result;
-        try {
-            result = jobs[i].get();
-        } catch (const Invalid &error) {
-            attempts.push_back({{"node_id", hex(targets[i].node_id)}, {"error", error.what()}});
-            continue;
+    usize succeeded = 0, completed = 0;
+    while (!batch.empty()) {
+        // Workers own independent sessions and deadlines. Merge complete
+        // results on the caller in scheduled order regardless of arrival.
+        ++completed;
+        std::vector<std::future<discovery::Result>> jobs;
+        for (const auto &seed : batch)
+            jobs.push_back(std::async(std::launch::async, discovery::lookup, seed, query));
+        for (usize i = 0; i < jobs.size(); ++i) {
+            Json attempt;
+            std::optional<discovery::Result> result;
+            try {
+                result = jobs[i].get();
+            } catch (const Invalid &error) {
+                const auto &target = contacts[contacts.size() - batch.size() + i];
+                attempt = {{"node_id", hex(target.node_id)}, {"error", error.what()}};
+            }
+            if (result) {
+                // Capacity and other import errors abort the entire search.
+                attempt = import_lookup(inputs, batch[i], *result);
+                if (completed < rounds)
+                    announced.insert(result->records.begin(), result->records.end());
+                ++succeeded;
+            }
+            if (rounds > 1)
+                attempt["round"] = completed;
+            attempts.push_back(std::move(attempt));
         }
-        // Import errors such as capacity exhaustion abort the entire batch.
-        attempts.push_back(import_lookup(inputs, seeds[i], result));
-        ++succeeded;
+        if (!succeeded)
+            throw Invalid("all discovery seeds failed " + attempts.dump());
+        if (completed == rounds)
+            break;
+        batch.clear();
+        // Recheck the merged directory between rounds. Never follow an
+        // old relay, a conflicted ID or a newer address seen only on disk.
+        for (const auto &[id, entry] : entries) {
+            if (entry.conflicted || skip.contains(id) || !announced.contains(entry.text) ||
+                std::ranges::find(contacts, id, &Enr::node_id) != contacts.end() ||
+                discovery::contains_endpoint(contacts, entry.enr))
+                continue;
+            batch.push_back(entry.text);
+            contacts.push_back(entry.enr);
+            if (batch.size() == seeds.size())
+                break;
+        }
     }
-    if (!succeeded)
-        throw Invalid("all discovery seeds failed " + attempts.dump());
-    return {{"succeeded", succeeded}, {"failed", jobs.size() - succeeded},
-            {"attempts", std::move(attempts)}};
+    Json report{{"succeeded", succeeded}, {"failed", contacts.size() - succeeded},
+                {"attempts", std::move(attempts)}};
+    if (rounds > 1)
+        report["rounds"] = completed;
+    return report;
 }
 } // namespace
 
@@ -175,15 +232,16 @@ int main(int argc, char **argv) {
             std::cout << "beacon-peers [--cache DIR] [--beacon URL ...] [FILE ...]\n"
                          "  [--capacity N] [--limit N] [--role bootnode|consensus|custody]\n"
                          "  [--discover ENR ... (up to 8) [--distances 0,255,256] [--timeout-ms N] [--allow-loopback]]\n"
+                         "  [--discovery-rounds 1..3] [--discovery-skip FILE]\n"
                          "  [--config YAML] [--epoch N --genesis-root ROOT]\n";
             return 0;
         }
         std::vector<string> files, sources, seeds;
-        string cache_path, config, role = "bootnode";
+        string cache_path, config, skip_path, role = "bootnode";
         discovery::Query query;
         std::optional<Root> genesis;
         std::optional<u64> epoch;
-        usize capacity = 1024, limit = PeerDirectory::max_capacity;
+        usize capacity = 1024, limit = PeerDirectory::max_capacity, rounds = 1;
         std::set<string> seen;
         for (int i = 1; i < argc; ++i) {
             string key = argv[i];
@@ -206,7 +264,11 @@ int main(int argc, char **argv) {
             } else if (key == "--discover") {
                 ensure(seeds.size() < discovery::max_seeds, "too many discovery seeds");
                 seeds.push_back(value);
-            } else if (key == "--distances")
+            } else if (key == "--discovery-rounds")
+                rounds = decimal(value);
+            else if (key == "--discovery-skip")
+                skip_path = value;
+            else if (key == "--distances")
                 query.distances = distances(value);
             else if (key == "--timeout-ms")
                 query.timeout_ms = decimal(value);
@@ -233,8 +295,12 @@ int main(int argc, char **argv) {
         }
         ensure(limit && limit <= PeerDirectory::max_capacity, "invalid result limit");
         ensure(!seeds.empty() || (!query.loopback_only && !seen.contains("--distances") &&
-                                  !seen.contains("--timeout-ms")),
+                                  !seen.contains("--timeout-ms") && !seen.contains("--discovery-rounds") &&
+                                  skip_path.empty()),
                "discovery options require --discover ENR");
+        ensure(rounds && rounds <= 3, "--discovery-rounds must be 1..3");
+        ensure(rounds == 1 || std::ranges::any_of(query.distances, [](u16 d) { return d != 0; }),
+               "multiple discovery rounds require a nonzero --distances entry");
         ensure(seeds.empty() || sources.empty(), "use --discover and --beacon separately");
         ensure(role == "consensus" || role == "custody" || role == "bootnode", "invalid role");
         const auto kind = role == "consensus" ? PeerRole::Consensus
@@ -258,7 +324,7 @@ int main(int argc, char **argv) {
             inputs.beacon(source);
         Json discovery_result;
         if (!seeds.empty())
-            discovery_result = discover(inputs, seeds, query);
+            discovery_result = discover(inputs, seeds, query, rounds, skip_ids(skip_path));
         ensure(directory.size(), "no signed records");
         usize quarantined = 0;
         for (const auto &[id, entry] : directory.entries())
