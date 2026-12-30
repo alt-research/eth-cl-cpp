@@ -1,5 +1,7 @@
 # Local Beacon API for a verified checkpoint
 
+The [Beacon API inventory](BEACON-API-COVERAGE.md) lists route coverage against the pinned OpenAPI definitions. The [cross-client tests](UPSTREAM-REST.md) check actual responses on public fixtures.
+
 `beacon-rest` serves an immutable view of one SSZ checkpoint on IPv4 loopback. It validates the state schema, fork, internal constraints and expected hash tree root before listening. Obtain the root independently from a trusted source. The server has no peer network or validator credentials. In follow mode it can ask a [local execution client](REST-ENGINE.md) to validate payloads. Other users on the same machine can read the snapshot. The checkpoint stays fixed by default.
 
 ```sh

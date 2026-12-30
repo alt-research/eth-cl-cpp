@@ -188,6 +188,11 @@ $(BUILD)/orb-deposit-test: $(BUILD)/tests/orb_deposit.o $(BUILD)/src/io.o $(BUIL
 include tools/attestation.mk
 include tools/inclusion.mk
 
+.PHONY: test-api-inventory
+test: test-api-inventory
+test-api-inventory:
+	python3 -B tests/api_inventory.py
+
 $(BUILD)/orb-watch-test: $(BUILD)/tests/orb_watch.o
 	$(CXX) $(LDFLAGS) -pthread $^ -o $@
 

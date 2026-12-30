@@ -1,0 +1,39 @@
+# Beacon API route inventory
+
+The [inventory](../tools/api-inventory.py) compares the [pinned OpenAPI definition](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/beacon-node-oapi.yaml) with [beacon-rest dispatch](../src/rest_main.cpp). Each HTTP method and versioned path counts once. A match means the source contains a recognized dispatch branch. It says nothing about response correctness, supported forks, historical data, or live operation. For example, the event route serves only the [documented topics](REST.md#follow-events).
+
+Dispatch found for at least one operation on **50 of 86 paths**.
+
+| Group | Operations | Routed | Unmatched |
+| --- | ---: | ---: | ---: |
+| Blocks, payloads and genesis | 14 | 9 | 5 |
+| Config | 3 | 3 | 0 |
+| Debug | 5 | 2 | 3 |
+| Events | 1 | 1 | 0 |
+| Light client | 4 | 4 | 0 |
+| Node | 8 | 3 | 5 |
+| Operation pool | 13 | 0 | 13 |
+| Rewards | 3 | 3 | 0 |
+| States | 20 | 20 | 0 |
+| Validator | 23 | 7 | 16 |
+| **Total** | **94** | **52** | **42** |
+
+Inventory SHA-256 `fc69d6d330a62d7b57ef9df08b78f6e586418a938b47870025957cf7570e0592`
+
+## Main gaps
+
+- **Validator and pool** operations account for 29 unmatched entries. These include block production, aggregation, committee subscriptions, contributions, registrations and access to operation pools.
+- **Blocks and payloads** lack publication of full or blinded blocks, execution bids and envelopes, plus the proposer preferences query.
+- **Node and debug** lack peer and identity queries, node version v2, fork-choice dumps and the list of heads.
+
+## Reproduce offline
+
+```sh
+python3 -B tests/api_inventory.py
+python3 -B tools/api-inventory.py ../eth-cl-refs/beacon-APIs
+python3 -B tools/api-inventory.py ../eth-cl-refs/beacon-APIs --check
+```
+
+The standard-library tests use synthetic definitions and local source. The tool verifies the revision in [references.tsv](../tools/references.tsv) and a content digest over the OpenAPI index and 86 local path files. Use `--list-files` for their relative names. The default report lists every unmatched operation. Use `--json` for all operations. The `--check` mode compares the table and a digest of the sorted operation records, catching changes even when totals are unchanged.
+
+The scanner normalizes parameter names only when they fill a segment. It keeps the HTTP method, version, segment count and fixed suffixes. It recognizes the current C++ method gates, exact comparisons and selected prefix handlers. A new dispatch idiom can be missed, and a branch can be unreachable or return an error for particular inputs. Review changes to the source layout, method gates or pinned YAML structure before updating the baseline. See the [fixture tests](UPSTREAM-REST.md) for actual HTTP behavior.
