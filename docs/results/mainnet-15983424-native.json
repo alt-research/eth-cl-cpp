@@ -1,0 +1,76 @@
+{
+  "network": "mainnet",
+  "date_utc": "2026-12-30",
+  "platform": "Linux x86_64",
+  "range_sync_sha256": "51de5823c0eb3e11561147347b2d3a1df89216400431bfd8614aff4be590d1dc",
+  "config_sha256": "018d5589e77de9732a03aa82f52ad8a62d19032c4cc7e134fc28b2cd604f3ed5",
+  "setup_sha256": "d39b9f2d047cc9dca2de58f264b6a09448ccd34db967881a6713eacacf0f26b7",
+  "trusted_anchor": {
+    "slot": 15983360,
+    "block_root": "0xe0114e52d28ed244ee2f3160dc34dda9f81e58fa736faa9f65ad588a430ac594",
+    "state_root": "0x70fc8d56bb40dd69299a0fb4657966df242fed60588e941e0c340af21fd871ae",
+    "sha256": "cdfa611007fd37e57b6e55fa051bafb4e9a9f6132b3ba65e64c16b431ee9ca49"
+  },
+  "block_transport": "native TCP libp2p",
+  "peer_id": "16Uiu2HAmCZX6v7XonuAcKUFcwX65EjN6EcbWfcun8wpdjv36EWAk",
+  "wall_clock": true,
+  "slots_per_request": 96,
+  "timeout_ms": 40000,
+  "threads": 5,
+  "finality_source": "https://ethereum-beacon-api.publicnode.com",
+  "column_source": "https://ethereum-beacon-api.publicnode.com",
+  "reference": "separate beacon follow --watch --verify-finality --by-root with the same HTTP provider and required columns",
+  "execution_checked": false,
+  "runs": [
+    {
+      "start_slot": 15983360,
+      "target_slot": 15983392,
+      "block_root": "0xd41b4bc98dcfdf5525cd2054070fcf93f87673a916509df1d4a9514e597eb169",
+      "state_root": "0xf262fa7dd9862d3658c6bf3ac3b86c6e0e84392af4e8a78a4b18a4f8041ae231",
+      "signature_slot": 15983472,
+      "participants": 508,
+      "reference_signature_slot": 15983457,
+      "reference_participants": 495,
+      "status_requests": 1,
+      "exchanges": 2,
+      "blocks": 32,
+      "peak_buffered_bytes": 8709149,
+      "column_requests": 26,
+      "verified_columns": 1664,
+      "output_sha256": "b6fcc7772e0e6d3c9f1a4bea4b2caeca82b267a2c276e763751214eb77d13f44",
+      "byte_identical_to_reference": true
+    },
+    {
+      "start_slot": 15983392,
+      "target_slot": 15983424,
+      "block_root": "0xfb001005c33f31a5deb2b0f7dd7681783d7648cc3bac21a2eb639eaed2e93452",
+      "state_root": "0x0a602c96781ab09250d3d075480a378282bd645f8454f8eebf23a920c3c7979d",
+      "signature_slot": 15983506,
+      "participants": 508,
+      "reference_signature_slot": 15983489,
+      "reference_participants": 506,
+      "status_requests": 1,
+      "exchanges": 2,
+      "blocks": 32,
+      "peak_buffered_bytes": 9077045,
+      "column_requests": 27,
+      "verified_columns": 1728,
+      "output_sha256": "bc92de6919fd15f71064d8b4c670f2cf0cfdb7bec8ce022ce2f886c51d1f96a7",
+      "byte_identical_to_reference": true
+    }
+  ],
+  "peer_finality_trials": [
+    {
+      "start_slot": 15983360,
+      "first_block_stream": "yamux stream reset",
+      "accepted_block_chunks": 0,
+      "published": false
+    },
+    {
+      "start_slot": 15983392,
+      "first_block_stream": "yamux GOAWAY",
+      "accepted_block_chunks": 0,
+      "published": false
+    }
+  ]
+}

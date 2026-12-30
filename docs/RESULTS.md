@@ -34,6 +34,17 @@ advances added 3,520 sidecars and 27,648 cell proofs. The saved state at
 SHA-256 `fd67e6562d56eccc58f294b5db9a904d9675c0f156d2727f879eca0fe7dc7a3d`.
 Their state root was `0x6000519dae18fb025b25190662d1ba0c15764aa7853ed1c6c60be8f8463a66b2`.
 
+## Native mainnet blocks and signed finality
+
+On December 30 a [native libp2p requester](LIBP2P.md#public-mainnet-observations) fetched two consecutive ranges from one authenticated public peer. Starting from a trusted post-block state, each process derived its target from a sync committee proof. PublicNode served the proofs and selected columns over HTTPS. Each process negotiated Status and downloaded signed blocks over TCP. The second process restarted from the first checkpoint.
+
+| Start | Target | Signature slot | Participants | Signed blocks | Verified sidecars |
+| ---: | ---: | ---: | ---: | ---: | ---: |
+| 15,983,360 | 15,983,392 | 15,983,472 | 508/512 | 32 | 1,664 |
+| 15,983,392 | 15,983,424 | 15,983,506 | 508/512 | 32 | 1,728 |
+
+Both saved files matched an HTTPS-only follower byte for byte. That follower used the same provider with different signed updates. The [run record](results/mainnet-15983424-native.json) includes the signature slots, roots, file hashes and two failed attempts to obtain both proofs and blocks on the same native connection. These tests cover finalized replay and checkpoint restart. Execution validation, independent live head selection and peer-only data availability remain open.
+
 ## Fulu mainnet with verified columns
 
 On December 30, 2026 the Linux x86-64 follower at `40a2fa5` resumed from
