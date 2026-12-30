@@ -65,6 +65,8 @@ def plan(args):
                 targets.add(f"{build}/beacon")
                 checks.append((sys.executable, "-B", "tests/rest_evidence_pool.py", build,
                                str(args.vectors)))
+                checks.append((sys.executable, "-B", "tests/rest_payload_attestation.py", build,
+                               str(args.vectors)))
             continue
         if name == "peers":
             captures = [args.devnet] + ([args.orb_cache] if args.orb_cache else [])

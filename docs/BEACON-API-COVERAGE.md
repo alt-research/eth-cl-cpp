@@ -2,7 +2,7 @@
 
 The [inventory](../tools/api-inventory.py) compares the [pinned OpenAPI definition](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/beacon-node-oapi.yaml) with [beacon-rest dispatch](../src/rest_main.cpp). Each HTTP method and versioned path counts once. A match means the source contains a recognized dispatch branch. It says nothing about response correctness, supported forks, historical data, or live operation. For example, the event route serves only the [documented topics](REST.md#follow-events).
 
-Dispatch found for at least one operation on **58 of 86 paths**.
+Dispatch found for at least one operation on **59 of 86 paths**.
 
 | Group | Operations | Routed | Unmatched |
 | --- | ---: | ---: | ---: |
@@ -12,17 +12,17 @@ Dispatch found for at least one operation on **58 of 86 paths**.
 | Events | 1 | 1 | 0 |
 | Light client | 4 | 4 | 0 |
 | Node | 8 | 3 | 5 |
-| Operation pool | 13 | 4 | 9 |
+| Operation pool | 13 | 5 | 8 |
 | Rewards | 3 | 3 | 0 |
 | States | 20 | 20 | 0 |
 | Validator | 23 | 7 | 16 |
-| **Total** | **94** | **60** | **34** |
+| **Total** | **94** | **61** | **33** |
 
-Inventory SHA-256 `1e9ed5423fbb17b7cff105420300962e19c7c8fa2fe4d2257946c7494affe254`
+Inventory SHA-256 `7e3c10c6b5ebf0419046180da673d9ee56195f8e1bd69b20a6c2c80ba9be91ac`
 
 ## Main gaps
 
-- **Validator and pool** operations account for 25 unmatched entries. These include block production, aggregation, committee subscriptions, contributions, registrations and all pool submissions. [Read-only pools](REST.md#operation-pools) support four GET operations for imported records.
+- **Validator and pool** operations account for 24 unmatched entries. These include block production, aggregation, committee subscriptions, contributions, registrations and all pool submissions. [Read-only pools](REST.md#operation-pools) support five GET operations for imported records.
 - **Blocks and payloads** lack publication of full or blinded blocks, execution bids and envelopes. The [proposer preferences query](REST.md#signed-proposer-preferences) requires an imported snapshot.
 - **Node** lacks peer and identity queries and the V2 version response. The pinned [client code list](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/types/primitive.yaml) has no entry for this client.
 

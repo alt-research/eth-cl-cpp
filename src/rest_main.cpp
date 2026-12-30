@@ -478,7 +478,7 @@ struct EngineReceipt {
 };
 
 struct StaticInputs {
-    fs::path preferences, slashings, changes, exits, attester_slashings;
+    fs::path preferences, slashings, changes, exits, attester_slashings, payload_attestations;
 };
 
 struct Snapshot {
@@ -539,6 +539,11 @@ struct Snapshot {
     std::vector<PayloadEpoch> payload_epochs;
     std::optional<std::map<u64, SignedProposerPreferences>> preferences;
     string slashing_pool, change_pool, exit_pool, attester_pool;
+    struct PayloadPool {
+        Buffer ssz;
+        string json;
+    };
+    std::optional<PayloadPool> payload_pool;
     Root attester_anchor, proposer_anchor, proposer_v2_anchor;
     Json proposers;
     std::optional<Json> next_proposers;
@@ -587,6 +592,8 @@ struct Snapshot {
         }
         if (!inputs.attester_slashings.empty())
             attester_pool = load_pool(state, inputs.attester_slashings, &Step::check_attester_slashing);
+        if (!inputs.payload_attestations.empty())
+            load_payload_pool(state, inputs.payload_attestations);
         if (history)
             open_archive(*history);
         // Reuse the terminal proof from verified archive replay, when present.
@@ -1106,6 +1113,68 @@ struct Snapshot {
         result.cached_json = pool;
         if (versioned)
             result.version = names[usize(spec.fork)];
+        return result;
+    }
+    void load_payload_pool(BeaconState &state, const fs::path &file) {
+        ensure(spec.checks_signatures && (spec.fork == Fork::Gloas || spec.fork == Fork::Heze),
+               "payload attestations require Gloas or Heze");
+        // Gloas validator.md groups votes by data. For a single parent there
+        // are at most four combinations of payload presence and availability.
+        const auto width = Codec<PayloadAttestation>::fixed(spec);
+        const auto limit = multiply(width, 4);
+        ensure(fs::is_regular_file(fs::symlink_status(file)) && file.extension() != ".ssz_snappy" &&
+                   fs::file_size(file) <= limit,
+               "expected a bounded uncompressed payload attestation pool");
+        auto raw = read_file(file);
+        ensure(raw.size() <= limit && raw.size() % width == 0, "wrong payload attestation length");
+        Shared cache;
+        Step step(spec, state, cache);
+        std::set<std::pair<bool, bool>> groups;
+        std::set<u64> seen;
+        auto rows = Json::array();
+        for (View bytes(raw); !bytes.empty(); bytes = bytes.subspan(width)) {
+            auto item = decode<PayloadAttestation>(spec, bytes.first(width));
+            const auto &data = item.data;
+            ensure(slot && header.slot == slot && header.state_root == state_root &&
+                       data.slot == slot && data.beacon_block_root == block_root,
+                   "payload vote does not match checkpoint head");
+            ensure(groups.emplace(data.payload_present, data.blob_data_available).second,
+                   "duplicate payload vote data");
+            auto indices = step.payload_attesters(item);
+            // Repeated PTC seats contribute multiple signatures to one
+            // aggregate, but a validator cannot vote for conflicting data.
+            step.expect_payload_attesters(indices, data, item.signature);
+            indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
+            for (auto index : indices)
+                ensure(seen.insert(index).second, "conflicting payload votes");
+            rows.push_back(BlockJson(spec).field(item));
+        }
+        step.settle();
+        Json result = {{"version", names[usize(spec.fork)]}, {"data", std::move(rows)}};
+        payload_pool.emplace(PayloadPool{std::move(raw), result.dump()});
+    }
+    Response payload_attestations(const Request &req) const {
+        auto query = req.query;
+        bool match = true;
+        if (!query.empty()) {
+            ensure(split(query, "=") == "slot", "unknown payload attestation filter");
+            match = decimal(query) == slot;
+        }
+        if (!payload_pool)
+            return Response::error(404, "Payload attestation pool unavailable");
+        const auto json = req.quality("application/json");
+        Response result;
+        result.version = names[usize(spec.fork)];
+        if (req.quality("application/octet-stream") > json) {
+            result.octet_stream = true;
+            if (match)
+                result.ssz = &payload_pool->ssz;
+        } else if (!json)
+            return Response::error(406, "Request application/json or application/octet-stream");
+        else if (match)
+            result.cached_json = payload_pool->json;
+        else
+            result.body = Json{{"version", result.version}, {"data", Json::array()}}.dump();
         return result;
     }
     void load_preferences(BeaconState &state, const fs::path &file) {
@@ -2285,6 +2354,8 @@ struct Snapshot {
             return operation_pool(req, exit_pool);
         if (path == "/eth/v2/beacon/pool/attester_slashings")
             return operation_pool(req, attester_pool, true);
+        if (path == "/eth/v1/beacon/pool/payload_attestations")
+            return payload_attestations(req);
         if (path == "/eth/v1/beacon/proposer_preferences")
             return proposer_preferences(req);
         if (path == "/eth/v1/validator/attestation_data")
@@ -2976,6 +3047,7 @@ int main(int argc, char *argv[]) {
                              "[--port N] [--proposer-preferences FILE] "
                              "[--pool-proposer-slashings FILE] [--pool-bls-changes FILE] "
                              "[--pool-voluntary-exits FILE] [--pool-attester-slashings FILE] "
+                             "[--pool-payload-attestations FILE] "
                              "[--archive-state FILE --archive-state-root HASH "
                              "--archive-head-root HASH --archive-range DIR ... [--archive-light] "
                              "[--archive-fork-choice [--archive-anchor-block BLOCK.ssz "
@@ -3062,6 +3134,9 @@ int main(int argc, char *argv[]) {
             } else if (arg == "--pool-attester-slashings" && inputs.attester_slashings.empty()) {
                 inputs.attester_slashings = value();
                 ensure(!inputs.attester_slashings.empty(), "empty attester slashings path");
+            } else if (arg == "--pool-payload-attestations" && inputs.payload_attestations.empty()) {
+                inputs.payload_attestations = value();
+                ensure(!inputs.payload_attestations.empty(), "empty payload attestations path");
             } else if (arg == "--config" && config.empty())
                 config = value();
             else if (arg == "--block" && block.empty())
@@ -3090,7 +3165,8 @@ int main(int argc, char *argv[]) {
         ensure(!opts.watch || inputs.preferences.empty(),
                "--proposer-preferences conflicts with --follow-source");
         ensure(!opts.watch || (inputs.slashings.empty() && inputs.changes.empty() &&
-                               inputs.exits.empty() && inputs.attester_slashings.empty()),
+                               inputs.exits.empty() && inputs.attester_slashings.empty() &&
+                               inputs.payload_attestations.empty()),
                "operation pools conflict with --follow-source");
         if (!opts.fallback_sources.empty())
             checked_follow_sources(opts);

@@ -105,6 +105,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/proposer_preferences` | [Signed proposer preferences](#signed-proposer-preferences) for a static Gloas or Heze checkpoint. |
 | `v1/beacon/pool/proposer_slashings`, `v1/beacon/pool/bls_to_execution_changes` | [Operation pools](#operation-pools) verified against a static checkpoint. |
 | `v1/beacon/pool/voluntary_exits`, `v2/beacon/pool/attester_slashings` | Signed exits and conflicting indexed attestations from [operation pools](#operation-pools). |
+| `v1/beacon/pool/payload_attestations` | Gloas and Heze payload attestations from a [verified pool](#operation-pools), with an optional `slot` filter. |
 | `v1/beacon/blinded_blocks/{block_id}` | Deprecated companion route through Fulu. Returns 404 from Gloas. |
 | `v1/beacon/light_client/bootstrap/{block_root}` | JSON or SSZ by verified block root from Altair through Heze. |
 | `v1/beacon/light_client/updates` | Best available archive updates by sync committee period. |
@@ -307,7 +308,7 @@ An Izar validator record follows the [pinned Rattle schema](https://github.com/j
 
 ## Operation pools
 
-Load any combination of pools at startup. Each file holds an uncompressed SSZ list of signed operations. All four routes support GET and HEAD with JSON. A successful response lists the records in file order under `data`.
+Load any combination of pools at startup. Each file holds an uncompressed SSZ list of signed operations. All five routes support GET and HEAD with JSON. A successful response lists the records in file order under `data`.
 
 | Flag | Contents | Supported checkpoints |
 | --- | --- | --- |
@@ -315,12 +316,15 @@ Load any combination of pools at startup. Each file holds an uncompressed SSZ li
 | `--pool-bls-changes FILE` | [Signed BLS to execution changes](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/pool/bls_to_execution_changes.yaml) | Capella through Heze |
 | `--pool-voluntary-exits FILE` | [Signed voluntary exits](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/pool/voluntary_exits.yaml) | Phase 0 through Heze |
 | `--pool-attester-slashings FILE` | [Conflicting indexed attestations](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/pool/attester_slashings.v2.yaml) | Phase 0 through Heze, plus Izar with `pq_signatures` |
+| `--pool-payload-attestations FILE` | [Signed PTC aggregates](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/pool/payload_attestations.yaml) | Gloas and Heze |
 
 The server verifies every signature and checks slashability, withdrawal credentials or exit eligibility at the checkpoint. A signed exit must already be valid at that epoch. From Deneb onward, exit signatures use the Capella fork version. Each proposer, withdrawal credential change or exit may appear once per validator within its own pool.
 
 Attester slashings require the SSZ list offset table, including a four-byte offset of 4 for a single record. Each record must establish at least one additional slashable validator. During the configured slashing pause, only an empty list is accepted. Izar checks the witness limit per slashing. The V2 response carries the checkpoint fork in both `version` and `Eth-Consensus-Version`.
 
-Each file is limited to 1,024 records and 1 MiB. Any invalid import stops startup. A supplied empty file returns an empty array. A missing flag leaves that pool unavailable with status 404.
+The payload attestation pool accepts one aggregate per combination of payload presence and blob availability at the checkpoint head. It verifies the committee signatures and rejects overlapping voters across different aggregates. The response includes the fork version and supports SSZ as well as JSON. A different `slot` filter returns an empty list. The [fixture tests](../tests/rest_payload_attestation.py) use signed votes from the pinned fork-choice vectors. This route cannot determine when an envelope arrived or generate live votes.
+
+Payload attestations are limited to four fixed-size records. Other files are limited to 1,024 records and 1 MiB each. Any invalid import stops startup. A supplied empty file returns an empty array. A missing flag leaves that pool unavailable with status 404.
 
 The imported lists remain fixed until restart. The server never applies the operations to the checkpoint, broadcasts them or accepts POST submissions. The flags cannot be combined with `--follow-source`. The JSON layout follows the [Nimbus GET handlers](https://github.com/status-im/nimbus-eth2/blob/0608140f37b2abf9ac3a3bbc1d5579fc0904e019/beacon_chain/rpc/rest_beacon_api.nim#L1540-L1573) and the [Lighthouse slashing pool test](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/beacon_node/http_api/tests/tests.rs#L3715-L3726). Izar headers extend the pinned API.
 
