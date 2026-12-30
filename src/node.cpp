@@ -23,47 +23,99 @@ BeaconState load_state(Spec &s, View data) {
     return state;
 }
 namespace {
-// Beacon states are dominated by lists of fixed-width records. Measure these
-// without walking the registry, so appending balances after the validators
-// does not relocate a several-hundred-megabyte output buffer.
-struct StateSize : Gaps {
+// The regular SSZ writer emits the fixed section with empty offset slots.
+// Fill those slots before streaming the body so writes stay sequential.
+struct StateOffsets : Gaps {
     const Spec &s;
-    usize size = 0;
-    template <class T> void operator()(const T &value, const char *) {
-        const auto width = Codec<T>::fixed(s);
-        size += width == dynamic ? 4 + encode(s, value).size() : width;
-    }
+    Buffer &head;
+    usize size, pos = 0;
+    template <class T> usize bytes(const T &value) { return encode(s, value).size(); }
     template <class T, Shape S, bool Track>
-    void operator()(const Sequence<T, S, Track> &list, const char *) {
+    usize bytes(const Sequence<T, S, Track> &list) {
+        bounds(S, s).check(list.size());
         const auto width = Codec<T>::fixed(s);
         if (width == dynamic)
-            size += 4 + encode(s, list).size();
-        else
-            size += (bounds(S, s).fixed ? 0 : 4) + width * list.size();
+            return encode(s, list).size();
+        ensure(!width || list.size() <= UINT32_MAX / width, "checkpoint too large");
+        return width * list.size();
+    }
+    template <class T> void operator()(const T &value, const char *) {
+        const auto width = Codec<T>::fixed(s);
+        if (width != dynamic) {
+            pos += width;
+            return;
+        }
+        const auto n = bytes(value);
+        ensure(n <= UINT32_MAX - size, "checkpoint too large");
+        offset_to(head, pos, size);
+        pos += 4;
+        size += n;
+    }
+};
+struct StateWriter : Gaps {
+    const Spec &s;
+    int fd;
+    usize written = 0;
+    void emit(View bytes) {
+        while (!bytes.empty()) {
+            auto n = write(fd, bytes.data(), bytes.size());
+            if (n < 0 && errno == EINTR)
+                continue;
+            if (n <= 0)
+                throw std::runtime_error("checkpoint write failed");
+            bytes = bytes.subspan(usize(n));
+            written += usize(n);
+        }
+    }
+    template <class T> void field(const T &value) { emit(encode(s, value)); }
+    template <class T, Shape S, bool Track> void field(const Sequence<T, S, Track> &list) {
+        // StateOffsets checked each dynamic list's bound. Basic integer
+        // lists use their native little-endian representation in SSZ.
+        if constexpr (std::is_same_v<T, u8> || std::is_same_v<T, u64>) {
+            emit({reinterpret_cast<const u8 *>(list.data()), list.size() * sizeof(T)});
+        } else {
+            // Fixed-width records have no intervening offsets. Reuse one
+            // scratch buffer for the entire registry, including Izar.
+            const auto width = Codec<T>::fixed(s);
+            constexpr usize batch = 4096;
+            if (width == dynamic || list.size() <= batch)
+                return emit(encode(s, list));
+            Buffer chunk;
+            chunk.reserve(batch * width);
+            for (usize i = 0; i < list.size(); i += batch) {
+                chunk.clear();
+                const auto end = std::min(i + batch, list.size());
+                for (usize j = i; j < end; ++j)
+                    Codec<T>::write(s, chunk, list[j]);
+                ensure(chunk.size() == (end - i) * width, "wrong checkpoint record size");
+                emit(chunk);
+            }
+        }
+    }
+    template <class T> void operator()(const T &value, const char *) {
+        if (Codec<T>::fixed(s) == dynamic)
+            field(value);
     }
 };
 } // namespace
 void save_state(const fs::path &path, const Spec &s, const BeaconState &state) {
-    StateSize shape{{}, s};
+    Buffer head;
+    head.reserve(Codec<BeaconState>::layout(s, state).size);
+    Writer fixed{{}, s, head, 0, false};
+    BeaconState::visit(s, state, fixed);
+    ensure(head.size() <= UINT32_MAX, "checkpoint too large");
+    StateOffsets shape{{}, s, head, head.size()};
     BeaconState::visit(s, state, shape);
-    ensure(shape.size <= UINT32_MAX, "checkpoint too large");
-    Buffer bytes;
-    bytes.reserve(shape.size);
-    Codec<BeaconState>::write(s, bytes, state);
+    ensure(shape.pos == head.size(), "wrong checkpoint header size");
     auto tmp = path.string() + ".tmp.XXXXXX";
     int fd = mkstemp(tmp.data());
     if (fd < 0)
         throw std::runtime_error("cannot open temporary checkpoint");
     try {
-        usize pos = 0;
-        while (pos < bytes.size()) {
-            auto n = write(fd, bytes.data() + pos, bytes.size() - pos);
-            if (n < 0 && errno == EINTR)
-                continue;
-            if (n <= 0)
-                throw std::runtime_error("checkpoint write failed");
-            pos += n;
-        }
+        StateWriter writer{{}, s, fd};
+        writer.emit(head);
+        BeaconState::visit(s, state, writer);
+        ensure(writer.written == shape.size, "wrong checkpoint size");
         if (fsync(fd) != 0)
             throw std::runtime_error("checkpoint sync failed");
         if (close(std::exchange(fd, -1)) != 0)

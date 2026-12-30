@@ -328,8 +328,8 @@ int main(int argc, char *argv[]) {
         chain.finish();
         if (mode != "follow") {
             // Offline replay has settled the last signatures and envelopes.
-            // Release the point, registry and committee caches before allocating
-            // a full checkpoint buffer. The follower still needs its caches.
+            // Release the point, registry and committee caches before streaming
+            // the checkpoint. The follower still needs its caches.
             if (!opts.output.empty()) {
                 chain.step.forget();
                 chain.step.shared = Shared{};

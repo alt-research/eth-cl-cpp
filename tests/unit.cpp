@@ -2,6 +2,7 @@
 #include "cl/node.hpp"
 #include "cl/execution.hpp"
 #include <atomic>
+#include <cstdlib>
 #include <iostream>
 #include <numeric>
 #include <thread>
@@ -14,6 +15,60 @@ template <class F> void rejects(F f) {
         return;
     }
     throw Invalid("bad input was accepted");
+}
+
+void check_checkpoint_writer() {
+    auto name = (fs::temp_directory_path() / "checkpoint.XXXXXX").string();
+    ensure(mkdtemp(name.data()), "cannot create checkpoint test directory");
+    struct Temporary {
+        fs::path path;
+        ~Temporary() {
+            std::error_code ignored;
+            fs::remove_all(path, ignored);
+        }
+    } tmp{name};
+    auto file = tmp.path / "state.ssz";
+    for (auto fork : FORKS) {
+        Spec s(true, fork);
+        auto state = zero<BeaconState>(s);
+        if (s.has(Fork::Bellatrix) && !s.has(Fork::Gloas))
+            state.latest_execution_payload_header.extra_data.push_back(42);
+        // Exercise empty lists, exact batches and a one-record final batch.
+        const usize n = fork == Fork::Fulu ? 8193 : fork == Fork::Izar ? 8192 : 7;
+        for (usize i = 0; i < n; ++i) {
+            Validator v{};
+            v.pubkey[0] = u8(i);
+            v.activation_epoch = i;
+            v.slashed = i % 3 == 0;
+            state.validators.push_back(v);
+            state.balances.push_back(i * 1000000000ULL);
+            if (s.has(Fork::Altair)) {
+                state.inactivity_scores.push_back(2 * i);
+                state.previous_epoch_participation.push_back(u8(i % 8));
+                state.current_epoch_participation.push_back(0);
+            }
+        }
+        auto expected = encode(s, state);
+        save_state(file, s, state);
+        ensure(read_file(file) == expected, "streamed checkpoint differs from SSZ");
+        if (fork == Fork::Phase0) {
+            auto target = tmp.path / "directory";
+            fs::create_directory(target);
+            try {
+                save_state(target, s, state);
+                throw Invalid("checkpoint replaced directory");
+            } catch (const fs::filesystem_error &) {
+                ensure(fs::is_directory(target), "failed save deleted directory");
+            }
+            for (auto &entry : fs::directory_iterator(tmp.path))
+                ensure(entry.path() == file || entry.path() == target, "temporary checkpoint left behind");
+        }
+        if (fork == Fork::Fulu) {
+            s.validator_registry_limit = n - 1;
+            rejects([&] { save_state(file, s, state); });
+            ensure(read_file(file) == expected, "invalid registry replaced a checkpoint");
+        }
+    }
 }
 
 void check_epoch_rewards(Fork fork, usize count) {
@@ -1047,6 +1102,7 @@ int main() {
         check_root_history();
         check_plain_edits();
         check_epoch_snapshots();
+        check_checkpoint_writer();
         check_signer_cache();
         check_signer_reduction();
         std::cout << "Execution headers, SSZ, hashing, workers, shuffle and rejection checks passed\n";
