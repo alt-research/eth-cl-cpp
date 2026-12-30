@@ -3,6 +3,7 @@
 #include "block_spool.hpp"
 #include "cl/build_payload.hpp"
 #include "cl/get_blobs.hpp"
+#include "cl/light.hpp"
 #include "cl/beacon_http.hpp"
 #include "cl/execution.hpp"
 #include "http.hpp"
@@ -771,8 +772,14 @@ struct FollowTarget {
 };
 FollowTarget next_target(const Chain &chain, const Options &opts, Http &http, const std::string &url) {
     if (opts.read_finality) {
-        // Only this read precedes all changes to the chain and archive.
-        // Never retry a failed verification or a partially applied range.
+        // Only this read precedes all changes to the chain and archive. A
+        // minority update supplies no target. Request a new proof on the
+        // next poll, without ever replaying a partially applied range.
+        auto retry = [&](const std::exception &e) {
+            std::cerr << "retry_finality " << chain.step.state.slot << " after "
+                      << opts.poll_seconds << "s: " << e.what() << '\n';
+            std::this_thread::sleep_for(std::chrono::seconds(opts.poll_seconds));
+        };
         for (;;) {
             try {
                 auto cert = opts.read_finality(chain.step.s, chain.step.state, chain.root);
@@ -782,9 +789,11 @@ FollowTarget next_target(const Chain &chain, const Options &opts, Http &http, co
             } catch (const Http::Unavailable &e) {
                 if (!opts.watch)
                     throw;
-                std::cerr << "retry_finality " << chain.step.state.slot << " after "
-                          << opts.poll_seconds << "s: " << e.what() << '\n';
-                std::this_thread::sleep_for(std::chrono::seconds(opts.poll_seconds));
+                retry(e);
+            } catch (const InsufficientFinality &e) {
+                if (!opts.watch)
+                    throw;
+                retry(e);
             }
         }
     }

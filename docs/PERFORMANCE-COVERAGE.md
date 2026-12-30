@@ -5,7 +5,9 @@ measure signed blocks from a saved checkpoint. They cover elapsed time and,
 where available, process CPU time and peak resident memory. The [single-block
 commands](RESULTS.md#signed-mainnet-block-15976033) include startup and writing
 a full state. Neither experiment establishes which node keeps up best under
-live peer, execution, validator and API load.
+live peer, execution, validator and API load. The later watch-mode fix
+has a [separate restart record](RESULTS.md#resuming-after-an-update-below-the-participation-threshold).
+The timing tables identify the binaries actually measured.
 
 ## Signed block replay
 
@@ -21,8 +23,8 @@ user and system time over all threads.
 | [64 mainnet, 8 CPUs](results/mainnet-read-rattle-8cpu-x86_64.jsonl) | `a518c7fd2b5a` | Rattle v0.5.1 | 11.916 / 13.043 | 63.62 / 42.03 | 588.29 / 1,155.31 | 6/6 |
 | [64 mainnet, 1 CPU](results/mainnet-read-rattle-1cpu-x86_64.jsonl) | `a518c7fd2b5a` | Rattle v0.5.1 | 63.118 / 41.649 | 62.73 / 41.62 | 588.38 / 1,093.55 | 0/2 |
 | [32 Orb, 8 CPUs](results/orb-read-rattle-8cpu-x86_64.jsonl) | `a518c7fd2b5a` | Rattle v0.5.1 | 0.553 / 1.438 | 1.35 / 1.79 | 35.67 / 50.83 | 8/8 |
-| [64 mainnet, 8 CPUs](results/mainnet-committee-prysm-8cpu-x86_64.jsonl) | `a0e263f61e84` | Prysm adapter | 15.262 / 74.256 | 77.58 / 98.46 | 876.76 / 3,847.64 | 4/4 |
-| [64 mainnet, 8 CPUs](results/mainnet-15982656-teku-8cpu-x86_64.jsonl) | `415e63ee0a34` | Teku 26.12.1 | 17.003 / 115.447 | — | — | 4/4 |
+| [64 mainnet, 8 CPUs](results/mainnet-read-prysm-8cpu-x86_64.jsonl) | `a518c7fd2b5a` | Prysm adapter | 12.527 / 73.765 | 65.12 / 98.27 | 588.21 / 3,851.23 | 4/4 |
+| [64 mainnet, 8 CPUs](results/mainnet-read-teku-8cpu-x86_64.jsonl) | `a518c7fd2b5a` | Teku 26.12.1 | 12.124 / 132.113 | — | — | 4/4 |
 
 On eight CPUs the new checkpoint reader delivered 5.37 versus 4.91 mainnet
 blocks/s and 57.84 versus 22.25 Orb blocks/s against Rattle. Rattle used
@@ -37,12 +39,34 @@ with C++ `071070c1a067` lost three of four pairs before the change.
 Its [Orb baseline](results/orb-current-rattle-8cpu-x86_64.jsonl) won eight
 of eight. To isolate the [checkpoint changes](RESULTS.md#reading-the-mainnet-checkpoint),
 compare builds within their own alternating pairs. These guests are shared.
-Prysm and Teku measurements used earlier C++ builds. The Prysm adapter
-checks the proposer before calling the transition API. Teku includes JVM
-and Docker startup. The launcher's process counters do not measure that
-container. Earlier, different fixtures include both a
+The Prysm adapter checks the proposer before calling the transition API.
+C++ used 65.12 versus 98.27 CPU seconds and less memory in all four pairs.
+Teku includes JVM and Docker startup. Its times ranged from 91.64 to
+147.95 seconds. The launcher's counters do not measure the JVM's CPU time
+or memory. Earlier, different fixtures include both a
 [Hoodi loss](results/release-hoodi.jsonl) and a
 [Sepolia win](results/release-sepolia.jsonl) against Rattle.
+
+## One signed mainnet block
+
+The [same C++ binary](results/mainnet-15976033-read-8cpu-x86_64.jsonl)
+also ran alongside Lighthouse, Nimbus and Teku on block 15,976,033.
+These fresh processes read a 341 MB state and wrote the full post-state.
+The four qualifying clients all rejected the changed proposer signature.
+The standalone Prysm command returned the expected root for the altered
+block and was excluded. The 64-block Prysm adapter above checks signatures.
+
+| Command, 8 CPUs | Median | Range across four rounds |
+| --- | ---: | ---: |
+| C++ beacon | 3.934 s | 2.777–4.279 s |
+| Nimbus ncli | 23.895 s | 21.123–28.672 s |
+| Teku 26.12.0 | 41.843 s | 36.346–57.063 s |
+| Lighthouse lcli v8.3.3 | 66.333 s | 58.406–106.259 s |
+
+The starting client rotated each round. Teku and Lighthouse include
+container startup. The wide ranges on this shared guest limit conclusions
+about small differences. These measurements do not estimate time per block
+inside a running node.
 
 ## Advancing one empty epoch
 

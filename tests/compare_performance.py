@@ -163,6 +163,10 @@ def main():
                "2eeb7b19b0f51455688a1c332106e441f6c5bcd2a0a3deed14e49edb67a1af73"),
         repeat(mainnet, "mainnet-read-previous", CPP, 4,
                "22e27f710606f53db391673021da7c40ae4afc830bb3992edb4335d6285c4c05", reference="previous_cpp"),
+        repeat(prysm[0], "mainnet-read-prysm", CPP, 4,
+               "1831b5235bee50c4b4841098fbffb9ca33f9d85573c22ae6811cb7e2437d22c4", reference="prysm"),
+        repeat(teku[0], "mainnet-read-teku", CPP, 4,
+               "d3580f1cc83a2f86d234abfad895ed51a3ce9cc169daf585b1907bcc6b798a68", reference="teku"),
         prysm, teku,
     ]
     for config, rows in comparisons:

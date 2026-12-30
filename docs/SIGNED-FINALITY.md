@@ -26,8 +26,12 @@ checkpoint untouched. The CLI polls the same proof provider again after
 `--poll-seconds N` (1 to 3600 seconds, default 12). A `retry_finality`
 line identifies the retained slot and cause. This applies to HTTP 408,
 429, 502, 503 and 504 and to connection, DNS or timeout failures before
-any response. A 404, malformed proof, bad signature or failed replay stops
-the CLI. A one-shot invocation always reports the first failure.
+any response. A decoded update with nonzero participation below two thirds
+also triggers another poll. The follower discards it before signature
+verification and fetches no blocks for it. It never lowers the threshold.
+A 404, malformed SSZ, zero participants, failed signature or branch check,
+or failed replay stops the CLI. A one-shot invocation always reports the
+first failure.
 
 The proof endpoint defaults to the block provider. An independent provider
 can serve just the proof.
@@ -86,6 +90,11 @@ Gloas transition from slot 15 to 16, with an update signed at slot 39. It
 compares the published state with direct replay. It checks combined and
 separate providers, failed proofs before and after publication, corrupt
 blocks and envelopes, clock errors, malformed HTTP metadata, temporary
-outages and retained archive bytes. The [native tests](../tests/light_req.cpp) include minority
+outages and retained archive bytes. In watch mode the fixture first sends
+an unavailable response, then a 21-of-32 participation mask. Neither
+triggers a block request or a checkpoint write. A genuine proof advances
+to slot 16. A later bad signature still stops the follower. The one-shot
+command rejects the same minority mask immediately.
+The [native tests](../tests/light_req.cpp) include minority
 updates and a synthetic rotation of the trusted committee period. See the
 [mainnet restart results](RESULTS.md#signed-finality-on-fulu-mainnet).

@@ -17,6 +17,8 @@ output. The guests were shared. Compare the two times within a row.
 | Workload and reference | C++ build | C++ median | Reference median | Faster C++ pairs |
 | --- | --- | ---: | ---: | ---: |
 | 64 mainnet blocks, [Rattle v0.5.1](results/mainnet-read-rattle-8cpu-x86_64.jsonl) | `a518c7fd2b5a` | 11.916 s | 13.043 s | 6/6 |
+| 64 mainnet blocks, [Prysm transition adapter](results/mainnet-read-prysm-8cpu-x86_64.jsonl) | `a518c7fd2b5a` | 12.527 s | 73.765 s | 4/4 |
+| 64 mainnet blocks, [Teku 26.12.1](results/mainnet-read-teku-8cpu-x86_64.jsonl) | `a518c7fd2b5a` | 12.124 s | 132.113 s | 4/4 |
 | 64 mainnet blocks, [Rattle v0.5.1](results/mainnet-current-rattle-8cpu-x86_64.jsonl) | `071070c1a067` | 15.034 s | 14.956 s | 1/4 |
 | 32 signed Orb blocks, [Rattle v0.5.1](results/orb-read-rattle-8cpu-x86_64.jsonl) | `a518c7fd2b5a` | 0.553 s | 1.438 s | 8/8 |
 | 64 mainnet blocks, [Rattle v0.5.1](#selecting-committee-members) | `a0e263f61e84` | 12.405 s | 12.860 s | 6/6 |
@@ -103,6 +105,26 @@ spent 54.7% more CPU time. Rattle used less CPU in every pair. These are
 medians of fresh processes. The runs do not measure full network sync.
 
 ## Signed finality on Fulu mainnet
+
+### Resuming after an update below the participation threshold
+
+The original follower stopped on a proof below the two-thirds threshold.
+Its last signed checkpoint at 15,984,480 was intact. Both the old and new
+decoder reproduced its state root and the last verified block root, and
+the canonical finalized header agreed. The new follower restarted from a
+copy, keeping the original checkpoint untouched.
+
+The [restart record](results/mainnet-15984576-watch.json) covers the next
+96 slots through 15,984,576. The client verified a finality proof with
+508 of 512 participants at signature slot 15,984,654. Across 85 blocks
+with blobs it checked 5,440 column sidecars and 43,904 cell proofs.
+The saved state matched the independent
+[Sigma Prime state](https://mainnet.checkpoint.sigp.io/eth/v2/debug/beacon/states/15984576)
+byte for byte. PublicNode supplied blocks, proofs and columns. Execution
+was disabled. The [loopback test](SIGNED-FINALITY.md#tests) separately
+exercises a below-threshold update followed by a valid one.
+
+### Initial checkpoints
 
 On December 30, 2026 a Linux x86-64 guest started at the trusted state
 for slot 15,982,592 and ran [signed finality follow](SIGNED-FINALITY.md)
@@ -1061,6 +1083,13 @@ The 341 MB starting state, process startup and full state write make this
 a latency test. The two Docker commands include container startup. The
 large differences between samples on this shared VM also limit conclusions.
 Use `taskset -c 0-7` before the Python command below for this CPU set.
+
+The [repeat with the checkpoint reader](results/mainnet-15976033-read-8cpu-x86_64.jsonl)
+used `a518c7fd2b5a` with the same fixtures, reference binaries and CPU set.
+The same four commands qualified and all 16 timed SSZ files matched.
+See [the four medians and ranges](PERFORMANCE-COVERAGE.md#one-signed-mainnet-block).
+The shared guest's load changed across runs. Use the paired C++ results
+above to assess the effect of the checkpoint reader.
 
 Use the initial public checkpoint described [above](#captured-chains) as `anchor.ssz`, the matching mainnet `config.yaml` and the uncompressed signed blocks `15976033.ssz` and `15976034.ssz`. The runner checks four input digests. It needs local Docker images and native pcli and ncli binaries. The log identifies each executable or image by digest. The Nimbus source checkout was `51b25eb399f41c94937527c93669affba5664332`. The signature control determines which commands qualify here independently of the earlier synthetic comparison.
 

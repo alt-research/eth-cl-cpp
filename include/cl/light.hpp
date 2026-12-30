@@ -25,6 +25,11 @@ struct LightHead {
     BeaconBlockHeader beacon;
     Root execution;
 };
+// Nonempty participation below the finality threshold. No header from
+// such an update is authenticated or eligible for publication.
+struct InsufficientFinality : Invalid {
+    using Invalid::Invalid;
+};
 // The caller must already have authenticated the exact post-block state
 // against trusted_state_root. A later head still needs an ancestry check.
 LightHead verified_finality(const Spec &network, const BeaconState &anchor,

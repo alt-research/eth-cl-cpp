@@ -42,7 +42,11 @@ def main():
     binaries["cpp"] = "415e63ee0a34a2cceb4855b0d1fd6c4015330b64522bec8c07eaa45c061a4b80"
     check({**repeat, "cpus": list(range(8)), "cpp_threads": 8, "binaries": binaries} == eight,
           "changed inputs or other client builds in the eight-CPU comparison")
-    print("Three mainnet runs, fifteen controls and 48 timed SSZ results verified")
+    streamed = verify(tool, LOG.with_name("mainnet-15976033-read-8cpu-x86_64.jsonl"),
+                      "f5c566df73d9873db9c15616ffd4dce947aa55ecb2c2cdf8367854c82f88e2df")
+    builds = dict(eight["binaries"], cpp="a518c7fd2b5af07cdfea58ef87aa463ccdfb96aadf329d0931575a184dc41d1d")
+    check(streamed == dict(eight, binaries=builds), "changed single-block inputs or reference clients")
+    print("Four mainnet runs, twenty controls and 64 timed SSZ results verified")
     manifest = LOG.with_name("mainnet-15982656.sha256").read_bytes()
     check(hashlib.sha256(manifest).hexdigest() ==
           "8404783a439bb6d7b80073e64e5634c5f5c0d0952ea22174701a6f5634d96f17", "changed input manifest")
