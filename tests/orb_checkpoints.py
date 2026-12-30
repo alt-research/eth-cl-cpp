@@ -1,0 +1,188 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""Replay signed public Orb ranges from one checkpoint against saved Beacon API state digests."""
+import argparse
+from hashlib import sha256
+import json
+from pathlib import Path
+import re
+import subprocess
+from tempfile import TemporaryDirectory
+
+from orbit import CONFIG_SHA, require
+
+CHECKPOINTS = Path(__file__).resolve().parents[1] / "docs/results/orb-8320-10656.jsonl"
+SKIPPED_BIDS = {9386, 9696, 10247, 10338, 10467}
+
+
+def checkpoints():
+    rows = [json.loads(line) for line in CHECKPOINTS.read_text().splitlines()]
+    require(len(rows) == 74 and rows[0]["slot"] == 8320 and rows[-1]["slot"] == 10656,
+            "incomplete Orb checkpoint table")
+    for row in rows:
+        roots = ("block", "state", "execution_hash")
+        require(re.fullmatch("[0-9a-f]{64}", row["sha256"]) and row["latest"] > 0 and
+                all(re.fullmatch("0x[0-9a-f]{64}", row[key]) for key in roots),
+                "invalid Orb checkpoint digest")
+    for a, b in zip(rows, rows[1:]):
+        # Per-range verification includes the final bid. The Engine head
+        # instead counts the anchor bid if the next signed block selected it.
+        skipped = sum(a["slot"] < n < b["slot"] for n in SKIPPED_BIDS)
+        advance = b["blocks"] - skipped - (a["slot"] in SKIPPED_BIDS)
+        require(b["latest"] == a["latest"] + advance, "wrong checkpoint execution height")
+        require(0 < b["blocks"] <= b["slot"] - a["slot"] <= 33 and
+                b["envelopes"] == b["blocks"] - skipped, "invalid range dimensions")
+    return rows
+
+
+def inputs(archive, a, b):
+    slot = b["slot"]
+    matches = list((archive / "ranges").glob(f'*-{slot:020d}-{b["block"]}'))
+    require(len(matches) == 1, f"need one published range ending at {slot}")
+    folder, = matches
+    blocks = sorted((folder / "blocks").glob("*.ssz"))
+    require(len(blocks) == b["blocks"] and all(re.fullmatch(r"[0-9]{20}\.ssz", p.name) for p in blocks)
+            and int(blocks[0].stem) > a["slot"] and int(blocks[-1].stem) == slot,
+            f"wrong block list ending at {slot}")
+    # SignedBeaconBlock starts with a little-endian message offset. The
+    # message starts with two uint64 fields and the parent block root.
+    with blocks[0].open("rb") as first:
+        first.seek(int.from_bytes(first.read(4), "little") + 16)
+        require("0x" + first.read(32).hex() == a["block"], f'wrong parent at {a["slot"]}')
+    return folder / "envelopes", blocks
+
+
+def batches(archive, selected, tmp, uninterrupted):
+    if uninterrupted:
+        # Keep argv small even with long archive paths. Only temporary
+        # symlinks are created. The children read their inputs from tmp.
+        payloads = tmp / "payloads"
+        payloads.mkdir()
+        combined = []
+    for a, b in zip(selected, selected[1:]):
+        folder, blocks = inputs(archive, a, b)
+        if not uninterrupted:
+            yield [a, b], folder, blocks
+            continue
+        for block in blocks:
+            name = Path(block.name)
+            (tmp / name).symlink_to(block)
+            combined.append(name)
+            envelope = folder / f"{int(block.stem)}.ssz"
+            if envelope.is_file():
+                (payloads / envelope.name).symlink_to(envelope)
+    if uninterrupted:
+        yield selected, payloads, combined
+
+
+def check_cpp(report, rows, blocks, previous):
+    end = rows[-1]
+    # A range ending at 9696 verifies its own envelope. A single pass
+    # extending through 9697 skips it because the child chose its parent.
+    slots = [int(p.stem) for p in blocks]
+    selected = [n for n in slots if n not in SKIPPED_BIDS or n == end["slot"]]
+    count = len(selected)
+    if len(rows) == 2:
+        require(count == end["envelopes"], "wrong range envelope count")
+    expected = [f'state_root {end["state"]}', f'block_root {end["block"]}',
+                f'blocks {len(blocks)} envelopes {count} engine unchecked']
+    require(all(line in report for line in expected), f'unexpected C++ replay report at {end["slot"]}')
+    headers = [line.split() for line in report if line[:1].isdigit()]
+    require([int(row[0]) for row in headers] == slots, "signed slots differ from archive names")
+    by_slot = {int(row[0]): row for row in headers}
+    for row in rows[1:]:
+        slot = row["slot"]
+        require(by_slot[slot] == [str(slot), row["block"], "state", row["state"]],
+                f"wrong checkpoint roots at {slot}")
+    payloads = [line.split() for line in report if line.startswith("payload ")]
+    require([int(p[1]) for p in payloads] == selected, "wrong selected envelope slots")
+    # Compare against the execution labels recorded by eth-cpp at capture.
+    # A checkpoint identifies the parent of the pending payload. In the
+    # skipped case the next selected bid extends that same parent.
+    for row in rows[1:]:
+        p = next(p for p in payloads if int(p[1]) >= row["slot"])
+        require(int(p[2]) == row["latest"] + 1 and p[4] == row["execution_hash"],
+                f'execution label mismatch at {row["slot"]}')
+    for p in payloads:
+        # Include range boundaries. A terminal envelope may be valid on
+        # its own but skipped by the next signed block.
+        if previous:
+            require(int(previous[2]) + 1 == int(p[2]) and previous[3] == p[4],
+                    f"execution chain discontinuity at slot {p[1]}")
+        if int(p[1]) not in SKIPPED_BIDS:
+            previous = p
+    return previous, count
+
+
+def replay(args, tmp):
+    require(sha256(args.config.read_bytes()).hexdigest() == CONFIG_SHA, "wrong Orb configuration")
+    initial = args.state.read_bytes()
+    start = int.from_bytes(initial[40:48], "little")
+    selected = [r for r in checkpoints() if start <= r["slot"] <= args.through]
+    require(len(selected) >= 2 and selected[0]["slot"] == start and selected[-1]["slot"] == args.through,
+            "select a saved start state and a later checkpoint")
+    require(sha256(initial).hexdigest() == selected[0]["sha256"], "wrong start state SSZ")
+    # In the pinned mainnet-preset Izar layout both old sync committees
+    # have no SSZ bytes. latest_block_hash follows the inactivity offset.
+    flags = 176 + 2 * 8192 * 32 + 3 * 4 + 65536 * 32 + 8192 * 8
+    latest = flags + 2 * 4 + 1 + 3 * (8 + 32) + 4
+    require("0x" + initial[latest:latest + 32].hex() == selected[0]["execution_hash"],
+            "wrong start execution hash")
+    del initial
+    clients = {"cpp": args.beacon.resolve(strict=True)}
+    if args.rattle:
+        clients["rattle"] = args.rattle.resolve(strict=True)
+    digests = {name: sha256(exe.read_bytes()).hexdigest() for name, exe in clients.items()}
+    require(len(set(digests.values())) == len(clients), "expected distinct client executables")
+    print("Executable SHA-256", json.dumps(digests), flush=True)
+    sources = dict.fromkeys(clients, args.state.resolve())
+    total = envelopes = 0
+    previous = None
+    work = batches(args.archive.resolve(), selected, tmp, args.uninterrupted)
+    for step, (rows, folder, blocks) in enumerate(work):
+        a, b = rows[0], rows[-1]
+        slot = b["slot"]
+        # Each client extends its own prior output. Keep at most two snapshots
+        # per client, and never write to the source archive or starting state.
+        for name, exe in clients.items():
+            dest = tmp / f"{name}-{step % 2}.ssz"
+            require(not dest.exists(), "unexpected output file")
+            cmd = [exe, "blocks", "--config", args.config.resolve(), "--threads", str(args.threads),
+                   "--payload-dir", folder, "--out", dest]
+            if name == "cpp":
+                cmd.extend(["--trace-payloads", "--state-root", a["state"], "--target-root", b["block"]])
+            cmd.extend([sources[name], *blocks])
+            report = subprocess.check_output(cmd, cwd=tmp, text=True, timeout=600).splitlines()
+            if name == "cpp":
+                previous, count = check_cpp(report, rows, blocks, previous)
+                envelopes += count
+            require(sha256(dest.read_bytes()).hexdigest() == b["sha256"],
+                    f"{name} post-state differs from the public SSZ at slot {slot}")
+            if step:
+                sources[name].unlink()
+            sources[name] = dest
+        if args.rattle:
+            require(sources["cpp"].read_bytes() == sources["rattle"].read_bytes(),
+                    f"clients disagree at {slot}")
+        total += len(blocks)
+        print(f'{a["slot"]} to {slot} matched {b["sha256"]}', flush=True)
+    count = len(selected) - 1
+    label = "range" if count == 1 else "ranges"
+    print(f"Matched {', '.join(clients)} over {count} {label}, "
+          f"blocks {total}, envelopes {envelopes}, missed slots {args.through - start - total}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("beacon", type=Path)
+    parser.add_argument("--config", type=Path, required=True)
+    parser.add_argument("--state", type=Path, required=True, help="one starting state from the checkpoint table")
+    parser.add_argument("--archive", type=Path, required=True, help="public Orb archive containing ranges/")
+    parser.add_argument("--rattle", type=Path, help="also replay each range with the reference beacon executable")
+    parser.add_argument("--threads", type=int, default=2)
+    parser.add_argument("--through", type=int, default=10656)
+    parser.add_argument("--uninterrupted", action="store_true",
+                        help="check every C++ checkpoint root and only the final SSZ in one pass per client")
+    options = parser.parse_args()
+    with TemporaryDirectory() as directory:
+        replay(options, Path(directory).resolve())

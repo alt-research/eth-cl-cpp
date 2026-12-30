@@ -170,6 +170,24 @@ On December 30 Singapore time, the C++ follower downloaded 30 signed blocks and 
 
 The C++ archive responder then served this range through the loopback libp2p bridge. The descending range requester reconstructed the same state and all 91 archive files in 34 exchanges. Starting from the 8992 root, backfill independently verified 29 historical envelope signatures down to 8962 in two requests. The download and peer replays used consensus and column checks. Only the separate observer executed the transactions.
 
+### Continuous checkpoint replay
+
+The [checkpoint table](results/orb-8320-10656.jsonl) records 74 Orb checkpoints from slot 8,320 through 10,656. The public source supplied the finalized block roots. At capture time the C++ follower imported signed data with a local eth-cpp. We compared the SSZ bytes at each checkpoint with a separate public Beacon API download. The table pins the consensus block root, state root, SHA-256 of each serialized state and the execution height and hash reported as latest by eth-cpp. After the first row it also gives the block and envelope counts since the preceding checkpoint.
+
+The [offline regression](../tests/orb_checkpoints.py) needs just one of these starting states, the matching Orb configuration and the corresponding [published archive ranges](ARCHIVE.md#published-layout). Retain the original checkpoint boundaries, including the ranges that end before a missed slot. Each invocation extends the client's own previous output. The test checks every resulting state against the public digest and, with `--rattle`, compares both clients' SSZ bytes directly. It also checks C++ block and state roots and the reported envelope counts.
+
+```sh
+python3 -B tests/orb_checkpoints.py build/beacon \
+  --config "$config" --state "$states/state-8320.ssz" --archive "$archive" \
+  --rattle "$RATTLE" --threads 1
+```
+
+Use `--through 8415` to stop at an earlier checkpoint. Starting from slot 8,320, the C++ client and eth-cl-rattle at `32df904` reproduced all 73 subsequent states byte for byte. The history spans 2,288 signed blocks and 48 missed slots. Per-range replay checks 2,284 envelopes. The C++ trace checks the selected heights, parent hashes and checkpoint execution labels.
+
+Add `--uninterrupted` for one invocation per client without intermediate restarts. This mode checks every recorded C++ checkpoint root and compares the final SSZ. It checks **2,283 envelopes**. The signed children skipped bids at slots 9,386, 9,696, 10,247, 10,338 and 10,467. In particular, the range ending at 9,696 verifies a valid terminal envelope. Block 9,697 extends its parent at execution height 9,228 instead. The execution chain ends with a verified terminal envelope at height 10,167. The captured Engine head at slot 10,656 was its parent at 10,166.
+
+The test checks signed consensus transitions offline. It does not send payloads to an Engine, check data availability or measure throughput. The repository includes the public checkpoint digests. The large state and archive files must be supplied separately.
+
 ## Independent replay
 
 Build this repository and [eth-cpp at 330108f](https://github.com/jiayaoqijia/eth-cpp/tree/330108f8ceb96b09094b6ac0c923bea8e18b43d9). The second argument is the execution repo containing `build/eth-cpp` and `tools/orbit.py`.
