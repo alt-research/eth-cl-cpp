@@ -8,6 +8,13 @@ endif
 ifeq ($(origin COMPILER_CACHE),undefined)
 COMPILER_CACHE := $(firstword $(wildcard .deps/sccache/bin/sccache) $(shell command -v sccache))
 endif
+# A source archive can preserve timestamps older than existing objects.
+# Recheck just the requested compilations through the cache, leaving
+# third-party builds, downloaded fixtures and other targets alone.
+ifeq ($(RECOMPILE),1)
+.PHONY: force-compile
+RECOMPILE_DEP := force-compile
+endif
 BUILD ?= build
 BLST := .deps/blst
 TREE := .deps/hashtree
@@ -77,7 +84,7 @@ $(BUILD)/differential: $(BASE) $(BUILD)/tests/differential.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 ZLIB_LIBS ?= -lz
 $(BUILD)/tests/archive.o: CPPFLAGS += $(NET_INCLUDES)
-$(BUILD)/tests/fixture_io.o: src/io.cpp | .deps/blst.ready
+$(BUILD)/tests/fixture_io.o: src/io.cpp $(RECOMPILE_DEP) | .deps/blst.ready
 	@mkdir -p $(@D)
 	$(COMPILER_CACHE) $(CXX) $(CPPFLAGS) $(CXXFLAGS) -DCL_FIXTURE_AUDIT -std=c++20 -pthread -MMD -MP -c $< -o $@
 $(BUILD)/clients: $(BUILD)/src/kzg.o $(BUILD)/src/ckzg.o $(filter-out $(BUILD)/src/io.o,$(BASE)) $(BUILD)/tests/fixture_io.o $(EXECUTION) $(addprefix $(BUILD)/src/,light.o proof.o node.o) $(addprefix $(BUILD)/tests/,clients.o corpus.o builder.o archive.o other_fixtures.o states.o) $(LIBS)
@@ -86,7 +93,7 @@ $(BUILD)/unit: $(BASE) $(EXECUTION) $(BUILD)/src/node.o $(BUILD)/tests/unit.o $(
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 $(BUILD)/registry-bench: $(BASE) $(EXECUTION) $(BUILD)/src/node.o $(BUILD)/tests/registry_bench.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
-$(BUILD)/%.o: %.cpp | .deps/blst.ready
+$(BUILD)/%.o: %.cpp $(RECOMPILE_DEP) | .deps/blst.ready
 	@mkdir -p $(@D)
 	$(COMPILER_CACHE) $(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -pthread -MMD -MP -c $< -o $@
 
@@ -99,7 +106,7 @@ $(BUILD)/src/hash.o: | .deps/hashtree.ready
 $(TREE)/build/lib/libhashtree.a: | .deps/hashtree.ready
 	$(MAKE) -C $(TREE)/src OUT_DIR=../build ../build/lib/libhashtree.a
 
-$(BUILD)/src/keccak.o: .deps/ethash.ready
+$(BUILD)/src/keccak.o: .deps/ethash.ready $(RECOMPILE_DEP)
 	@mkdir -p $(@D)
 	$(COMPILER_CACHE) $(CC) -O3 -std=c11 -MMD -MP -I.deps/ethash/include -c .deps/ethash/lib/keccak/keccak.c -o $@
 $(BUILD)/src/izar.o: CPPFLAGS += $(NET_INCLUDES)
@@ -129,7 +136,7 @@ clean:
 	rm -rf $(BUILD)
 -include $(wildcard $(BUILD)/*/*.d)
 
-$(BUILD)/src/ckzg.o: .deps/kzg.ready | .deps/blst.ready
+$(BUILD)/src/ckzg.o: .deps/kzg.ready $(RECOMPILE_DEP) | .deps/blst.ready
 	@mkdir -p $(@D)
 	$(COMPILER_CACHE) $(CC) -O3 -std=c11 -MMD -MP -I.deps/c-kzg/src -I$(BLST)/bindings -c .deps/c-kzg/src/ckzg.c -o $@
 $(BUILD)/src/kzg.o $(BUILD)/tests/crypto.o: CPPFLAGS += -I.deps/c-kzg/src
@@ -137,7 +144,7 @@ $(BUILD)/src/kzg.o $(BUILD)/tests/crypto.o: | .deps/kzg.ready
 
 $(BUILD)/src/config.o: CPPFLAGS += -I.deps/yaml/include
 $(BUILD)/src/config.o: | .deps/yaml.ready
-$(YAML): $(BUILD)/yaml/%.o: .deps/yaml.ready
+$(YAML): $(BUILD)/yaml/%.o: .deps/yaml.ready $(RECOMPILE_DEP)
 	@mkdir -p $(@D)
 	$(COMPILER_CACHE) $(CC) -O3 -std=c11 -MMD -MP -D_POSIX_C_SOURCE=200809L -I.deps/yaml/include -DYAML_VERSION_MAJOR=0 -DYAML_VERSION_MINOR=2 -DYAML_VERSION_PATCH=5 -DYAML_VERSION_STRING='"0.2.5"' -c .deps/yaml/src/$*.c -o $@
 $(BUILD)/clients: $(BUILD)/src/fork_choice.o $(BUILD)/src/confirmation.o $(BUILD)/src/topics.o $(BUILD)/src/wire.o $(BUILD)/tests/wire.o

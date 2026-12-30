@@ -14,8 +14,8 @@ $(RULE_HEADER): tools/dev.mk src/transition.cpp
 	@mkdir -p $(@D)
 	@echo '#include "cl/transition.hpp"' > $@
 
-$(RULE_HEADER).gch: $(RULE_HEADER) | .deps/blst.ready
+$(RULE_HEADER).gch: $(RULE_HEADER) $(RECOMPILE_DEP) | .deps/blst.ready
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -pthread -MMD -MP -MF $(BUILD)/rules/base.d -x c++-header $< -o $@
 
-$(BUILD)/rules/%.o: src/%.inc tools/rule.cpp $(RULE_HEADER).gch
+$(BUILD)/rules/%.o: src/%.inc tools/rule.cpp $(RULE_HEADER).gch $(RECOMPILE_DEP)
 	$(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -pthread -MMD -MP -include $(RULE_HEADER) -I. -DCL_RULE_FILE='"$<"' -c tools/rule.cpp -o $@

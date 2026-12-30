@@ -69,6 +69,24 @@ The default selection checks six block header cases, 71 attestations and 41 goss
 
 For both release and development builds, Make detects `.deps/sccache/bin/sccache` or a system `sccache`. Ordinary C and C++ compilation uses that cache. The precompiled header and its rule objects compile directly. With no sccache, builds still work. Set `COMPILER_CACHE=` to disable it. Use a fresh build directory after changing compilers or flags.
 
+### Rebuild after transferring source
+
+An archive can restore a changed source file with a timestamp older than
+its object. In that case Make can skip the compiler before sccache sees the
+change. After copying source into a populated workspace, run the desired
+targets once with `RECOMPILE=1`.
+
+```sh
+make -j7 RECOMPILE=1 build/beacon-forks build/range-sync test-libp2p test-gossipsub
+```
+
+This sends the requested C and C++ compilations back through the configured
+launcher and relinks their binaries. It leaves existing fixtures, dependency
+checkouts and unrelated targets in place. The development profile regenerates
+its precompiled header and rule objects directly. Without a cache the compiler
+does the work. Leave `RECOMPILE` unset for normal incremental edits.
+Keep `SCCACHE_RECACHE` unset to allow cache hits.
+
 `make -j6 test-changed` reuses successful standalone test results when the executable, driver and Makefile are unchanged. A failed run removes its stamp before the next attempt. The stamp does not cover external environment changes. `make test` always executes all standalone groups. Separate targets include `test-unit`, `test-journal`, `test-attestation`, `test-deposit`, `test-reqresp`, `test-keystore` and `test-xmss`.
 
 ### Measured compiler cache reuse
