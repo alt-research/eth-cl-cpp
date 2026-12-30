@@ -652,9 +652,15 @@ template <class T> struct Codec {
         r.flush(data.size());
     }
     static void write(const Spec &s, Buffer &b, const T &x) {
+        // The layout pass already knows the complete size of fixed-width
+        // containers. Reserve only for a fresh encoding. List writers append
+        // many items and must retain the buffer's geometric growth.
+        const auto shape = layout(s, x);
+        if (b.empty() && !shape.variable)
+            b.reserve(shape.size);
         Writer w{{}, s, b, b.size(), false};
         T::visit(s, x, w);
-        if (layout(s, x).variable) {
+        if (shape.variable) {
             w.tail = true;
             w.pos = 0;
             T::visit(s, x, w);

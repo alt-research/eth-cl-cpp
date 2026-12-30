@@ -127,6 +127,42 @@ changed. C++ created no output file. Rattle wrote a state at slot
 empty-slot transition to 15,982,369. Neither client accepted the
 altered block. Check the process exit code before using a saved state.
 
+## Encoding fixed-width SSZ containers
+
+The writer now uses the existing layout calculation to reserve the full
+size when starting a fixed-width container in an empty buffer. Appends to
+nonempty buffers retain geometric growth. On December 30, a shared GCP
+Linux x86-64 guest ran the [same driver](../tests/ssz_encode_bench.cpp)
+against the headers from `096f834` and the updated headers. Only
+`cl/ssz.hpp` differed. Both builds used GCC 13.3.0 and `-O3`.
+
+| Object | Bytes | Previous ns | Updated ns |
+| --- | ---: | ---: | ---: |
+| Fulu single attestation | 240 | 208.79 | 83.93 |
+| Fulu proposer slashing | 416 | 219.66 | 77.16 |
+| Fulu signed header | 208 | 167.43 | 50.65 |
+| Fulu signed BLS change | 172 | 113.35 | 42.06 |
+| Izar single attestation | 2,408 | 260.79 | 133.18 |
+| Izar signed header | 2,376 | 218.04 | 101.95 |
+
+Each value is the median time per encoding across [12 paired runs](results/ssz-encode-x86_64.jsonl)
+with alternating process order. Each process warmed up with 500 encodings
+per object and timed 150,000 more, including buffer allocation, a rotating
+byte read and destruction. The driver decoded a deterministic byte pattern,
+checked the full encoding before and after timing, and checked the sum of
+sampled bytes. The measurement covers serialization of these six objects
+only. It excludes signature verification and does not compare clients.
+
+To reproduce from the updated checkout with blst headers available, run
+
+```sh
+mkdir -p build/ssz-previous
+git archive 096f834 -- include | tar xf - -C build/ssz-previous
+g++ -std=c++20 -O3 -g0 -Wall -Wextra -Ibuild/ssz-previous/include -I.deps/blst/bindings tests/ssz_encode_bench.cpp -o build/ssz-baseline
+g++ -std=c++20 -O3 -g0 -Wall -Wextra -Iinclude -I.deps/blst/bindings tests/ssz_encode_bench.cpp -o build/ssz-candidate
+python3 -B tests/ssz_encode_bench.py build/ssz-baseline build/ssz-candidate
+```
+
 ## Batching offline branch checks
 
 The [Deneb and Electra test driver](BRANCH-BLOB-GOSSIP.md#reproduce-the-checks) ran twice in each mode, reversing order for the second pair. Each run used two workers. We compared `--single` to [batch mode](BRANCH-BATCH.md) on the same binary and pinned fixtures. The timer covers the whole Python command, including process launches, proof checks, and additional protocol and isolation tests in batch mode. Each host used the same test revision in both modes, before the two competing-child cases were added.
