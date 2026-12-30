@@ -313,6 +313,7 @@ void check_engine_checkpoint(const Options &opts, const Spec &s, const Execution
     }
 }
 Execution engine_client(const Options &opts, bool report, NotifyForkchoice *notify) {
+    ensure(opts.payload_retries <= Options::max_payload_retries, "invalid Engine retry count");
     auto client = std::make_shared<Engine>(opts);
     if (report)
         for (const auto &method : client->methods)
@@ -343,18 +344,33 @@ Execution engine_client(const Options &opts, bool report, NotifyForkchoice *noti
                 ensure(status.at("inclusionListSatisfied") == true,
                        "fork choice inclusion list not satisfied");
         };
-    return [client](const Spec &s, const NewPayloadRequest &req) {
+    return [client, retries = opts.payload_retries](const Spec &s, const NewPayloadRequest &req) {
         int v = client->payload_version(s, req.execution_payload.timestamp);
         ensure(v != 6 || s.has(Fork::Gloas), "Bogota requires an Amsterdam payload");
         auto method = "engine_newPayloadV" + std::to_string(v);
         ensure(std::find(client->methods.begin(), client->methods.end(), method) !=
                    client->methods.end(),
                "execution client did not advertise required payload version");
-        auto params = request_params(s, req);
-        // Historical imports have no locally collected proposer inclusion list.
-        if (v == 6)
-            params.push_back(Json::array());
-        auto status = client->call(method, std::move(params));
+        auto submit = [&] {
+            auto params = request_params(s, req);
+            // Historical imports have no locally collected proposer inclusion list.
+            if (v == 6)
+                params.push_back(Json::array());
+            return client->call(method, std::move(params));
+        };
+        auto status = submit();
+        for (unsigned i = 0; i < retries; ++i) {
+            const auto &verdict = status.at("status");
+            if (verdict != "SYNCING" && verdict != "ACCEPTED")
+                break;
+            // Neither response authorizes an optimistic transition. Only retry a
+            // complete pending verdict, on this same connection's Engine endpoint.
+            ensure(status.contains("latestValidHash") && status.at("latestValidHash").is_null() &&
+                       status.contains("validationError") && status.at("validationError").is_null(),
+                   "malformed pending payload status");
+            std::this_thread::sleep_for(std::chrono::milliseconds(250u << i));
+            status = submit();
+        }
         ensure(status.at("status") == "VALID", "execution engine did not return VALID");
         if (v == 6)
             ensure(status.at("inclusionListSatisfied") == true, "payload inclusion list not satisfied");

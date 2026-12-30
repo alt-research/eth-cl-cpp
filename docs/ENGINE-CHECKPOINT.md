@@ -14,6 +14,23 @@ Success prints `execution_checkpoint matched` with the chain ID, execution block
 
 A match establishes that the Engine reports the expected block and can answer one state query. It cannot establish full trie availability, execution validity of subsequent payloads or independent consensus finality. Gloas and later checkpoints need separate handling for their split payloads. The check cannot start execution sync. A missing ancestor requires an execution client with the correct chain and state before execution-checked follow can proceed.
 
+## Wait for an independently syncing Engine
+
+For `blocks` and `follow` with a trusted `--state-root` and an execution
+endpoint, `--payload-retries N` allows one to six additional attempts for
+each payload. The default is zero retries. Each attempt submits the same
+payload to the same endpoint with a fresh JSON-RPC ID. The delays start at
+250 ms and double, for at most 15.75 seconds of sleep per payload in
+addition to the requests themselves.
+
+Only `SYNCING` and `ACCEPTED` with null `latestValidHash` and
+`validationError` can trigger another attempt. A pending response never
+authorizes a fork-choice update or a checkpoint write. A final `VALID`
+response must carry the exact expected hash, and Bogota imports still
+require inclusion list satisfaction. Invalid responses, transport failures
+and timeouts abort the replay. This option cannot bootstrap an empty
+execution database.
+
 ## Offline tests
 
 ```sh

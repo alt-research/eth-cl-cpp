@@ -35,6 +35,7 @@ class Server(BaseHTTPRequestHandler):
     fault = ""
     update = False
     heads = []
+    submitted = []
 
     @classmethod
     def begin(cls, fault):
@@ -42,6 +43,7 @@ class Server(BaseHTTPRequestHandler):
         cls.verdict = fault if fault.isupper() else "VALID"
         cls.methods.clear()
         cls.heads.clear()
+        cls.submitted.clear()
 
     def log_message(self, *_):
         pass
@@ -134,8 +136,24 @@ class Server(BaseHTTPRequestHandler):
         block = req["params"][0]
         assert ("slotNumber" in block) == (req["method"] == "engine_newPayloadV5")
         self.methods.append(req["method"])
+        self.submitted.append(req)
+        if self.fault.startswith("pending-") and not self.heads:
+            count = len(self.submitted)
+            if self.fault == "pending-exhaust" or count == 1 or (
+                    self.fault == "pending-recover" and count == 2):
+                result = dict(status="SYNCING" if count == 1 else "ACCEPTED",
+                              latestValidHash=None, validationError=None)
+                if self.fault == "pending-hash":
+                    result["latestValidHash"] = block["blockHash"]
+                elif self.fault == "pending-error":
+                    result["validationError"] = "unexpected error"
+                elif self.fault == "pending-incomplete":
+                    del result["validationError"]
+                self.answer(json.dumps(dict(jsonrpc="2.0", id=req["id"], result=result)).encode())
+                return
         self.heads.append(block["blockHash"])
-        latest = "0x" + "00" * 32 if self.fault == "wrong-hash" else block["blockHash"]
+        wrong = self.fault in ("wrong-hash", "pending-wrong-hash")
+        latest = "0x" + "00" * 32 if wrong else block["blockHash"]
         result = dict(status=self.verdict, latestValidHash=latest)
         self.answer(json.dumps(dict(jsonrpc="2.0", id=req["id"], result=result)).encode())
 
@@ -194,6 +212,28 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
     update = cmd[:2] + ["--update-forkchoice"] + cmd[2:]
     assert subprocess.run(update, capture_output=True, timeout=30).returncode != 0
     update[2:2] = ["--state-root", trusted]
+    for flags in (["--payload-retries", "0"], ["--payload-retries", "7"],
+                  ["--payload-retries", "1", "--payload-retries", "2"]):
+        Server.begin("")
+        result = subprocess.run([*update, *flags], capture_output=True, timeout=10)
+        assert result.returncode == 1 and not Server.methods, (flags, result.stderr)
+    for fault, retries, attempts in (("pending-recover", 0, 1), ("pending-recover", 2, 3),
+                                     ("pending-exhaust", 1, 2), ("pending-wrong-hash", 2, 2),
+                                     ("pending-hash", 2, 1), ("pending-error", 2, 1),
+                                     ("pending-incomplete", 2, 1), ("INVALID", 2, 1)):
+        Server.begin(fault)
+        out.write_bytes(b"last-good")
+        extra = ["--payload-retries", str(retries)] if retries else []
+        result = subprocess.run([*update, *extra], capture_output=True, timeout=45)
+        success = fault == "pending-recover" and retries == 2
+        assert result.returncode == int(not success), (fault, result.stderr)
+        assert out.read_bytes() == (expected if success else b"last-good")
+        assert Server.methods.count("engine_forkchoiceUpdatedV4") == int(success)
+        assert len(Server.submitted) == attempts + (38 if success else 0)
+        first = Server.submitted[:attempts]
+        assert all(r["method"] == first[0]["method"] and r["params"] == first[0]["params"] for r in first)
+        assert len({r["id"] for r in first}) == attempts
+    print("Bounded Engine retries required a matching VALID response before publication")
     for fault in ("", "no-fcu", "fcu-invalid", "fcu-hash", "fcu-id", "target", "signature", "state", "fork", "unfinalized", "optimistic", "missing-flags"):
         Server.begin(fault)
         out.write_bytes(b"last-good")

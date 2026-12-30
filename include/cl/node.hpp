@@ -35,6 +35,9 @@ struct Options {
     ColumnSelection column_indices = default_column_indices;
     static constexpr usize max_fallback_sources = 3;
     std::vector<std::string> fallback_sources;
+    // Zero means fail immediately if an execution client is still syncing.
+    static constexpr unsigned max_payload_retries = 6;
+    unsigned payload_retries = 0;
 };
 using FetchByRoot = std::function<Buffer(u64, const Root &)>;
 using FetchEnvelope = FetchByRoot;

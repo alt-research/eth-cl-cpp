@@ -31,6 +31,7 @@ beacon engine --execution-endpoint URL --execution-jwt-secret FILE [--state-root
   --archive-dir DIR     store checked block and envelope SSZ ranges (blocks, follow)
   --payload-dir DIR     verify signed Gloas envelopes DIR/SLOT.ssz
   --execution-endpoint URL --execution-jwt-secret FILE
+  --payload-retries N   retry SYNCING or ACCEPTED imports (1..6, disabled by default)
   --bogota-time SEC     require Engine V6 from this execution timestamp
   --update-forkchoice   set EL head after checked replay, safe follows finality
   --out FILE            atomically save the verified SSZ state
@@ -157,7 +158,12 @@ int main(int argc, char *argv[]) {
                 opts.engine = value();
             else if (flag == "--execution-jwt-secret")
                 opts.secret = value();
-            else if (flag == "--bogota-time") {
+            else if (flag == "--payload-retries") {
+                ensure(!opts.payload_retries, "duplicate --payload-retries");
+                auto n = decimal(value());
+                ensure(n && n <= Options::max_payload_retries, "payload-retries must be 1..6");
+                opts.payload_retries = unsigned(n);
+            } else if (flag == "--bogota-time") {
                 ensure(!opts.bogota_time, "duplicate Bogota activation");
                 opts.bogota_time = decimal(value());
             } else if (flag == "--update-forkchoice")
@@ -173,6 +179,9 @@ int main(int argc, char *argv[]) {
         }
         ensure(opts.fallback_sources.empty() || primary_sources == 1,
                "--fallback-source requires one --source");
+        ensure(!opts.payload_retries || ((mode == "blocks" || mode == "follow") &&
+                                         !opts.engine.empty() && expected.has_value()),
+               "payload retries require blocks or follow, an Engine endpoint and --state-root");
 #ifdef CL_NETWORK
         if (!opts.fallback_sources.empty())
             checked_follow_sources(opts);
