@@ -129,8 +129,7 @@ void streaming(const gs::Codec &codec) {
         reject([&] { partial.finish(); });
     }
 
-    // A supported update followed by a ControlMessage must fail atomically.
-    // Mesh maintenance is outside this codec's supported subset.
+    // A valid subscription followed by an empty ControlMessage must fail atomically.
     auto unsupported = second;
     unsupported.front() += 2;
     append(unsupported, Buffer{0x1a, 0});
@@ -141,6 +140,184 @@ void streaming(const gs::Codec &codec) {
     input = second;
     reject([&] { failed.next(input); });
     reject([&] { failed.finish(); });
+}
+Buffer control_frame(View records) {
+    return sized(record(0x1a, records));
+}
+void controls(const gs::Codec &codec) {
+    // libp2p-rattle 9b532036, crates/gossipsub/src/tests.rs::announcements.
+    // Frame the single IWANT for [2; 20] independently of the C++ codec.
+    auto request = unhex("1a1a1812160a14");
+    append(request, Buffer(20, 2));
+    gs::MessageId id{};
+    id.fill(2);
+    gs::Rpc want;
+    want.control.emplace().iwant.push_back({{id}});
+    ensure(codec.encode(want) == request && codec.decode(request) == want, "Rattle IWANT differs");
+
+    // Nethermind Eth2MessageIdTests.cs as in tests/wire.cpp. Both IDs are opaque
+    // to mesh control, including the ID computed in the invalid Snappy domain.
+    constexpr std::string_view block = "/eth2/8c9f62fe/beacon_block/ssz_snappy";
+    const auto topic = wire::Topic::parse(block);
+    const Spec fulu(false, Fork::Fulu);
+    const auto a = wire::gossip_id(fulu, block, unhex("051068656c6c6f"));
+    const auto b = wire::gossip_id(fulu, block, unhex("ffffffff"));
+    const auto ids = unhex("1214d58fc6bfe68c6db632dfb39698a85bdf1ff5975a"
+                           "1214baeefcde2929c18a17edafb95a98bd25d7faf18f");
+    const auto iwant = unhex("122c0a14baeefcde2929c18a17edafb95a98bd25d7faf18f"
+                             "0a14d58fc6bfe68c6db632dfb39698a85bdf1ff5975a");
+    gs::Rpc rpc;
+    auto &c = rpc.control.emplace();
+    c.ihave.push_back({topic, {a, b}});
+    c.iwant.push_back({{b, a}});
+    c.graft.push_back(exit_topic);
+    c.prune.push_back({topic, 300});
+    auto offer = named(0x0a, block);
+    append(offer, ids);
+    auto prune = named(0x0a, block);
+    append(prune, unhex("18ac02"));
+    const auto graft = record(0x1a, named(0x0a, name));
+    auto body = record(0x0a, offer);
+    append(body, iwant);
+    append(body, graft);
+    append(body, record(0x22, prune));
+    const auto frame = control_frame(body);
+    ensure(codec.encode(rpc) == frame && codec.decode(frame) == rpc, "mesh control protobuf differs");
+
+    // Reverse nested and outer field order, mix in a publication and a
+    // subscription, then fragment even the multibyte length prefix.
+    offer = ids;
+    append(offer, named(0x0a, block));
+    prune = unhex("18ac02");
+    append(prune, named(0x0a, block));
+    body = record(0x22, prune);
+    append(body, graft);
+    append(body, iwant);
+    append(body, record(0x0a, offer));
+    auto mixed = record(0x1a, body);
+    append(mixed, View(one_msg(name, packed)).subspan(1));
+    append(mixed, View(one_sub(name)).subspan(1));
+    rpc.publish.push_back({exit_topic, packed});
+    rpc.subscriptions.push_back({true, exit_topic});
+    auto stream = codec;
+    auto raw = sized(mixed);
+    for (usize i = 0; i < raw.size(); ++i) {
+        auto byte = View(raw).subspan(i, 1);
+        auto result = stream.next(byte);
+        ensure(byte.empty() && (i + 1 == raw.size() ? result == rpc : !result), "fragmented mesh RPC");
+    }
+    stream.finish();
+    ensure(codec.decode(codec.encode(rpc)) == rpc, "mixed mesh RPC");
+
+    gs::Rpc leave;
+    auto &prunes = leave.control.emplace().prune;
+    body.clear();
+    for (auto suffix : {"", "1800", "18ffffffffffffffffff01"}) {
+        auto entry = named(0x0a, name);
+        append(entry, unhex(suffix));
+        append(body, record(0x22, entry));
+    }
+    prunes = {{exit_topic, std::nullopt}, {exit_topic, 0}, {exit_topic, UINT64_MAX}};
+    ensure(codec.decode(control_frame(body)) == leave && codec.encode(leave) == control_frame(body),
+           "PRUNE absent, zero or maximum backoff");
+}
+void malformed_controls(const gs::Codec &codec) {
+    auto bad = [&](View bytes) { reject([&] { codec.decode(control_frame(bytes)); }); };
+    const auto topic = named(0x0a, name);
+    const auto id = record(0x12, gs::MessageId{});
+    auto duplicate = topic;
+    append(duplicate, topic);
+    bad(record(0x1a, duplicate));
+    bad(record(0x22, duplicate));
+    append(duplicate, id);
+    bad(record(0x0a, duplicate));
+    auto twice = record(0x1a, record(0x1a, topic));
+    append(twice, record(0x1a, record(0x1a, topic)));
+    reject([&] { codec.decode(sized(twice)); });
+    bad(record(0x0a, topic));
+    bad(record(0x0a, id));
+    bad(record(0x22, unhex("1801")));
+    bad(record(0x2a, record(0x0a, gs::MessageId{}))); // IDONTWANT requires meshsub 1.2.
+    for (auto bytes : {"0a00", "1200", "1a00", "2200", "1a01ff", "12020a14", "1801", "1a8000"})
+        bad(unhex(bytes));
+    for (usize size : {0, 19, 21}) {
+        auto offer = topic;
+        append(offer, record(0x12, Buffer(size)));
+        bad(record(0x0a, offer));
+        bad(record(0x12, record(0x0a, Buffer(size))));
+    }
+    // Reject PRUNE peer exchange, duplicate backoff, wrong wire type,
+    // truncation, non-minimal varints and 64-bit overflow.
+    for (auto extra : {"12030a0101", "18001801", "1a0100", "1880", "188000", "18ffffffffffffffffff02",
+                       "188080808080808080808001"}) {
+        auto prune = topic;
+        append(prune, unhex(extra));
+        bad(record(0x22, prune));
+    }
+    gs::Rpc rpc;
+    auto &c = rpc.control.emplace();
+    reject([&] { codec.encode(rpc); });
+    c.ihave.push_back({exit_topic, {}});
+    reject([&] { codec.encode(rpc); });
+    c.ihave.clear();
+    c.iwant.emplace_back();
+    reject([&] { codec.encode(rpc); });
+    for (auto invalid : {wire::Topic{exit_topic.digest, wire::Kind::Column, 128},
+                         wire::Topic{{}, wire::Kind::Exit}}) {
+        auto field = named(0x0a, invalid.name());
+        bad(record(0x1a, field));
+        bad(record(0x22, field));
+        append(field, id);
+        bad(record(0x0a, field));
+        c = {};
+        c.graft.push_back(invalid);
+        reject([&] { codec.encode(rpc); });
+        c = {};
+        c.prune.push_back({invalid, 1});
+        reject([&] { codec.encode(rpc); });
+        c = {};
+        c.ihave.push_back({invalid, {gs::MessageId{}}});
+        reject([&] { codec.encode(rpc); });
+    }
+}
+void control_limits(const gs::Codec &codec) {
+    // Simultaneously saturate both budgets across record kinds. Duplicates
+    // are valid on the wire but cannot avoid either accounting limit.
+    static_assert(gs::Codec::max_controls == 500 && gs::Codec::max_ids == 5000);
+    gs::Rpc rpc;
+    auto &c = rpc.control.emplace();
+    const gs::MessageId id{};
+    c.ihave.push_back({exit_topic, std::vector<gs::MessageId>(4999, id)});
+    c.iwant.push_back({{id}});
+    c.graft.resize(497, exit_topic);
+    c.prune.push_back({exit_topic, 1});
+    auto offer = named(0x0a, name);
+    const auto have_id = record(0x12, id);
+    for (usize i = 0; i < 4999; ++i)
+        append(offer, have_id);
+    auto tail = record(0x12, record(0x0a, id));
+    const auto graft = record(0x1a, named(0x0a, name));
+    for (usize i = 0; i < 497; ++i)
+        append(tail, graft);
+    auto prune = named(0x0a, name);
+    append(prune, Buffer{0x18, 1});
+    append(tail, record(0x22, prune));
+    auto raw = [&] {
+        auto body = record(0x0a, offer);
+        append(body, tail);
+        return control_frame(body);
+    };
+    ensure(codec.decode(raw()) == rpc && codec.encode(rpc) == raw(), "exact control limits");
+    c.ihave.front().ids.push_back(id);
+    append(offer, have_id);
+    reject([&] { codec.encode(rpc); });
+    reject([&] { codec.decode(raw()); });
+    c.ihave.front().ids.pop_back();
+    offer.resize(offer.size() - have_id.size());
+    c.graft.push_back(exit_topic);
+    append(tail, graft);
+    reject([&] { codec.encode(rpc); });
+    reject([&] { codec.decode(raw()); });
 }
 void malformed(const gs::Codec &codec) {
     for (auto hex : {"", "00", "0100", "020a00", "021200", "021a00", "022200", "01ff", "020a01",
@@ -288,11 +465,13 @@ int main() try {
     const gs::Codec codec(Spec{}, mainnet_genesis, epoch);
     interoperability(codec);
     streaming(codec);
+    controls(codec);
+    malformed_controls(codec);
+    control_limits(codec);
     malformed(codec);
     topics(codec);
     limits(codec);
-    std::cout << "GossipSub v1.1 subscriptions and anonymous publications passed "
-                 "(mesh control unsupported)\n";
+    std::cout << "GossipSub v1.1 subscriptions, anonymous publications and mesh controls passed\n";
     return 0;
 } catch (const std::exception &e) {
     std::cerr << "gossipsub-test: " << e.what() << '\n';

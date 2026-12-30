@@ -15,14 +15,38 @@ struct Message {
     Buffer data; // Original raw Snappy block for Gossip::receive or wire::gossip_id.
     bool operator==(const Message &) const = default;
 };
+using MessageId = Bytes<20>;
+struct IHave {
+    wire::Topic topic{};
+    std::vector<MessageId> ids;
+    bool operator==(const IHave &) const = default;
+};
+struct IWant {
+    std::vector<MessageId> ids;
+    bool operator==(const IWant &) const = default;
+};
+struct Prune {
+    wire::Topic topic{};
+    // Wire value in seconds. Consumers must bound it before scheduling.
+    std::optional<u64> backoff{};
+    bool operator==(const Prune &) const = default;
+};
+struct Control {
+    std::vector<IHave> ihave;
+    std::vector<IWant> iwant;
+    std::vector<wire::Topic> graft;
+    std::vector<Prune> prune;
+    bool operator==(const Control &) const = default;
+};
 struct Rpc {
     std::vector<Subscription> subscriptions;
     std::vector<Message> publish;
+    std::optional<Control> control{};
     bool operator==(const Rpc &) const = default;
 };
 
-// One subscription epoch per decoder. Only subscription and anonymous publish
-// records are supported. Reject the whole RPC on mesh control or unknown fields.
+// One subscription epoch per decoder. Mesh control is data only. This codec
+// rejects PRUNE peer exchange (PX) and unknown fields and never dials a peer.
 // A valid SSZ shape is not a consensus verdict. A caller must still check each
 // message (including signatures, subnets and timing) before acting on it.
 class Codec {
@@ -37,6 +61,9 @@ class Codec {
     // Prysm's pubsub_filter.go caps subscriptions at 500. The publication
     // count and aggregate decompression budget are additional local bounds.
     static constexpr usize max_subscriptions = 500, max_publications = 1024;
+    // Shared by all control kinds within a single RPC. Duplicate records
+    // and IDs count towards the limits, regardless of their order.
+    static constexpr usize max_controls = 500, max_ids = 5000;
     Codec(const Spec &, const Root &genesis, u64 epoch);
     usize max_message_size() const;
     // These take or return exactly one length-prefixed protobuf RPC.

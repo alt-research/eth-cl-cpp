@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // consensus-specs/phase0/p2p-interface.md, "The gossip domain" and
-// "Gossipsub size limits". This is the subscriptions/publish subset of RPC.
+// "Gossipsub size limits". Mesh control uses the v1.1 fields in
+// go-libp2p-pubsub v0.19.0 pb/rpc.proto.
 #include "cl/gossipsub.hpp"
 #include "cl/io.hpp"
 
@@ -9,7 +10,7 @@ namespace {
 usize compressed_limit(const Spec &s) {
     return 32 + s.max_payload_size + s.max_payload_size / 6;
 }
-usize width(usize n) {
+usize width(u64 n) {
     usize bytes = 1;
     while (n >= 128) {
         n >>= 7;
@@ -21,7 +22,7 @@ usize width(usize n) {
 usize field_size(usize n) {
     return 1 + width(n) + n;
 }
-void put(Buffer &out, usize n) {
+void put(Buffer &out, u64 n) {
     while (n >= 128) {
         out.push_back(u8(n | 128));
         n >>= 7;
@@ -108,6 +109,111 @@ Message publication(View input, const Spec &network, const Root &genesis, u64 ep
     check_payload(network, name->kind, *data, remaining);
     return {*name, Buffer(data->begin(), data->end())};
 }
+
+// ControlMessage fields 1..4 contain nested protobufs. Ethereum message
+// IDs contain 20 opaque bytes and can include arbitrary byte sequences.
+constexpr u8 ihave = 0x0a, iwant = 0x12, graft = 0x1a, prune = 0x22;
+
+u64 seconds(View &input) {
+    u64 n = 0;
+    for (unsigned shift = 0; shift <= 63; shift += 7) {
+        const auto b = byte(input);
+        ensure(shift < 63 || b <= 1, "GossipSub backoff overflow");
+        n |= u64(b & 127) << shift;
+        if (b < 128) {
+            ensure(!shift || b, "noncanonical GossipSub backoff");
+            return n;
+        }
+    }
+    throw Invalid("overlong GossipSub backoff");
+}
+
+Control read_control(View input, const Spec &network, const Root &genesis, u64 epoch) {
+    ensure(!input.empty(), "empty GossipSub control");
+    Control out;
+    usize records = 0, count = 0;
+    while (!input.empty()) {
+        ensure(++records <= Codec::max_controls, "too many GossipSub control records");
+        const auto kind = byte(input);
+        ensure(kind == ihave || kind == iwant || kind == graft || kind == prune,
+               "unsupported GossipSub control");
+        auto item = field(input);
+        std::optional<wire::Topic> name;
+        std::optional<u64> backoff;
+        std::vector<MessageId> ids;
+        while (!item.empty()) {
+            const auto tag = byte(item);
+            if (kind != iwant && tag == 0x0a && !name)
+                name = topic(item, network, genesis, epoch);
+            else if ((kind == ihave && tag == 0x12) || (kind == iwant && tag == 0x0a)) {
+                ensure(++count <= Codec::max_ids, "too many GossipSub message IDs");
+                const auto id = field(item);
+                ensure(id.size() == MessageId{}.size(), "invalid GossipSub message ID size");
+                std::copy(id.begin(), id.end(), ids.emplace_back().begin());
+            } else if (kind == prune && tag == 0x18 && !backoff)
+                backoff = seconds(item);
+            else if (kind == prune && tag == 0x12)
+                throw Invalid("unsupported GossipSub PRUNE peer exchange");
+            else
+                throw Invalid("unexpected GossipSub control field");
+        }
+        ensure(kind == iwant || name, "missing GossipSub control topic");
+        ensure((kind != ihave && kind != iwant) || !ids.empty(), "missing GossipSub message IDs");
+        if (kind == ihave)
+            out.ihave.push_back({*name, std::move(ids)});
+        else if (kind == iwant)
+            out.iwant.push_back({std::move(ids)});
+        else if (kind == graft)
+            out.graft.push_back(*name);
+        else
+            out.prune.push_back({*name, backoff});
+    }
+    return out;
+}
+
+Buffer write_control(const Control &control, const Spec &network, const Root &genesis, u64 epoch) {
+    Buffer out;
+    usize records = 0, remaining = Codec::max_ids;
+    auto write = [&](u8 kind, const wire::Topic *topic, std::span<const MessageId> ids,
+                     std::optional<u64> backoff = {}) {
+        ensure(++records <= Codec::max_controls, "too many GossipSub control records");
+        ensure((kind != ihave && kind != iwant) || !ids.empty(), "missing GossipSub message IDs");
+        ensure(ids.size() <= remaining, "too many GossipSub message IDs");
+        remaining -= ids.size();
+        usize size = ids.size() * field_size(MessageId{}.size());
+        std::string name;
+        if (topic) {
+            topic->validate(network, epoch, genesis);
+            name = topic->name();
+            size += field_size(name.size());
+        }
+        if (backoff)
+            size += 1 + width(*backoff);
+        header(out, kind, size);
+        if (topic) {
+            header(out, 0x0a, name.size());
+            append(out, {reinterpret_cast<const u8 *>(name.data()), name.size()});
+        }
+        for (const auto &id : ids) {
+            header(out, kind == ihave ? 0x12 : 0x0a, id.size());
+            append(out, id);
+        }
+        if (backoff) {
+            out.push_back(0x18);
+            put(out, *backoff);
+        }
+    };
+    for (const auto &notice : control.ihave)
+        write(ihave, &notice.topic, notice.ids);
+    for (const auto &request : control.iwant)
+        write(iwant, nullptr, request.ids);
+    for (const auto &name : control.graft)
+        write(graft, &name, {});
+    for (const auto &drop : control.prune)
+        write(prune, &drop.topic, {}, drop.backoff);
+    ensure(records, "empty GossipSub control");
+    return out;
+}
 } // namespace
 
 Codec::Codec(const Spec &s, const Root &genesis, u64 epoch)
@@ -120,7 +226,8 @@ usize Codec::max_message_size() const {
 Buffer Codec::encode(const Rpc &rpc) const {
     ensure(rpc.subscriptions.size() <= max_subscriptions && rpc.publish.size() <= max_publications,
            "too many GossipSub records");
-    // Compute the exact framed size before allocating or copying any data.
+    // Control scratch is bounded by max_controls and max_ids. Compute the
+    // exact framed size before allocating the frame or copying publications.
     usize size = 0, remaining = network_.max_payload_size;
     std::vector<std::string> names;
     names.reserve(rpc.subscriptions.size() + rpc.publish.size());
@@ -136,6 +243,12 @@ Buffer Codec::encode(const Rpc &rpc) const {
         ensure(msg.data.size() <= compressed_limit(network_), "oversize GossipSub data");
         count(msg.topic, field_size(msg.data.size()));
         check_payload(network_, msg.topic.kind, msg.data, remaining);
+    }
+    Buffer control;
+    if (rpc.control) {
+        control = write_control(*rpc.control, network_, genesis_, epoch_);
+        size += field_size(control.size());
+        ensure(size + width(size) <= max_message_size(), "oversize GossipSub RPC");
     }
     ensure(size, "empty GossipSub RPC");
     Buffer out;
@@ -159,6 +272,10 @@ Buffer Codec::encode(const Rpc &rpc) const {
         append(out, msg.data);
         write_name(0x22);
     }
+    if (rpc.control) {
+        header(out, 0x1a, control.size());
+        append(out, control);
+    }
     return out;
 }
 Rpc Codec::decode(View input) const {
@@ -175,7 +292,9 @@ Rpc Codec::decode(View input) const {
         } else if (tag == 0x12) {
             ensure(rpc.publish.size() < max_publications, "too many GossipSub publications");
             rpc.publish.push_back(publication(field(body), network_, genesis_, epoch_, remaining));
-        } else
+        } else if (tag == 0x1a && !rpc.control)
+            rpc.control = read_control(field(body), network_, genesis_, epoch_);
+        else
             throw Invalid("unsupported GossipSub RPC field");
     }
     return rpc;
