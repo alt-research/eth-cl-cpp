@@ -17,7 +17,8 @@ with tempfile.TemporaryDirectory(prefix="orb-cache-import-") as prefix:
     previous_prefix = sys.pycache_prefix
     try:
         sys.pycache_prefix = prefix
-        from orb_cache import COLUMN_FILES, COLUMN_VECTORS, column_inputs, missed_inputs, selected as run_selected
+        from orb_cache import (COLUMN_FILES, COLUMN_VECTORS, FULU_COLUMNS, column_inputs, missed_inputs,
+                               selected as run_selected)
     finally:
         sys.pycache_prefix = previous_prefix
 
@@ -94,6 +95,19 @@ def suites(args):
                 argv.extend(["--vectors", args.vectors])
     selected = set(args.only or ())
     minimal = args.vectors and args.vectors / "minimal"
+    if args.vectors or "branch_column_gossip" in selected:
+        public = []
+        if args.missed and (args.missed / "state-8416.ssz").is_file():
+            public = ["--orb-fixture", args.missed, "--orb-config", args.cache and args.cache / "cl/config.yaml"]
+        tasks.insert(0, ("branch_column_gossip", [
+            args.build / "beacon-forks", "--vectors", args.vectors, "--setup", args.setup,
+            "--jobs", str(min(4, args.threads)), *public]))
+    for index, name in enumerate(FULU_COLUMNS, 1):
+        if args.vectors or name in selected:
+            cmd = [args.build, "--vectors", args.vectors, "--setup", args.setup]
+            if name == "follow_fulu_columns":
+                cmd.extend(["--jobs", str(min(4, args.threads))])
+            tasks.insert(index, (name, cmd))
     for name in ("branch_payload_gossip", "branch_aggregate_gossip", "branch_slashing_gossip",
                  "branch_operations_gossip", "branch_bids_gossip"):
         if args.vectors or name in selected:
@@ -171,7 +185,7 @@ def suites(args):
             for path in column_inputs(args, name):
                 if not path.is_file():
                     raise ValueError(f"{name} needs file {path}")
-        if name in ("branch_missed", "orb_probe_history"):
+        if name in ("branch_missed", "orb_probe_history") or (name == "branch_column_gossip" and args.missed in argv):
             files = [args.cache / "cl/config.yaml", *missed_inputs(args.missed, name)]
             if name == "branch_missed":
                 files.append(args.setup)
@@ -201,8 +215,10 @@ def suites(args):
             bins = argv[:2]
         elif name == "build_payload":
             bins = [*argv[:2], args.build / "izar-proposal"]
-        elif name in COLUMN_VECTORS or name in COLUMN_FILES:
-            if name == "rest_blobs":
+        elif name in COLUMN_VECTORS or name in COLUMN_FILES or name in FULU_COLUMNS or name == "branch_column_gossip":
+            if name in FULU_COLUMNS:
+                bins = [args.build / exe for exe in FULU_COLUMNS[name]]
+            elif name == "rest_blobs":
                 bins = [beacon, args.build / "beacon-rest"]
             elif name == "range_column_selection":
                 bins = [beacon, args.build / "range-sync"]

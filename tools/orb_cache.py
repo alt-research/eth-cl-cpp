@@ -12,6 +12,12 @@ import tempfile
 ROOT = Path(__file__).resolve().parents[1]
 STORE = ".orb-passes-v1.json"
 COLUMN_VECTORS = ("column_responder", "build_columns", "availability", "recover_columns", "column_subset")
+FULU_COLUMNS = {
+    "range_fulu_columns": ("beacon", "range-sync"),
+    "serve_fulu_columns": ("beacon", "range-sync"),
+    "rest_fulu_columns": ("beacon", "beacon-rest"),
+    "follow_fulu_columns": ("beacon",),
+}
 EXTENDED_COLUMNS = ("parent", "block", "envelope", "columns", "parent-envelope", "parent-columns")
 COLUMN_FILES = {
     "column_sync": ("parent", "block", "envelope", "first", "second", "blobs", "columns"),
@@ -41,6 +47,13 @@ def vectors(base, name):
     # checkout includes many GB of unrelated state transition vectors.
     fulu = base / "minimal/fulu"
     heads = fulu / "fork_choice/get_head/pyspec_tests"
+    if name == "branch_column_gossip":
+        for fork in ("fulu", "izar"):
+            yield base / "minimal" / fork / "networking/gossip_data_column_sidecar/pyspec_tests"
+        return
+    if name in FULU_COLUMNS:
+        yield fulu / "fork_choice/on_block/pyspec_tests/on_block_peerdas__ok"
+        return
     if name == "branch_bids_gossip":
         for topic in ("proposer_preferences", "execution_payload_bid"):
             yield base / "minimal/izar/networking" / ("gossip_" + topic) / "pyspec_tests"
@@ -95,6 +108,11 @@ def vectors(base, name):
 
 
 def missed_inputs(directory, name):
+    if name == "branch_column_gossip":
+        for item in ("state-8415.ssz", "state-8416.ssz", "blocks/8415.ssz", "envelopes/8415.ssz",
+                     "columns/8415.ssz"):
+            yield directory / item
+        return
     for slot in (8415, 8447):
         yield directory / f"state-{slot}.ssz"
     for slot in range(8415, 8419):
@@ -111,7 +129,7 @@ def inputs(args, name, cmd, binaries):
     for path in cmd:
         if not isinstance(path, Path):
             continue
-        if name in ("branch_missed", "orb_probe_history") and path == args.missed:
+        if name in ("branch_missed", "orb_probe_history", "branch_column_gossip") and path == args.missed:
             yield from missed_inputs(path, name)
         elif name in COLUMN_FILES and path in (args.columns, args.deposit, args.selection):
             yield from column_inputs(args, name)
@@ -133,8 +151,9 @@ def inputs(args, name, cmd, binaries):
         elif path == args.build:
             # These drivers take a directory argument and invoke the
             # explicit binaries validated by suites(), already included above.
-            if name not in ("rest", "rest_rewards", "rest_block_rewards", "range_light", "orb_missed_anchor",
-                            "backfill_cli", "backfill_peer", "rest_blobs"):
+            if name not in FULU_COLUMNS and name not in (
+                    "rest", "rest_rewards", "rest_block_rewards", "range_light", "orb_missed_anchor",
+                    "backfill_cli", "backfill_peer", "rest_blobs"):
                 raise ValueError("build directory cannot be a fixture")
         elif name == "branch_hegota" and path == args.hegota:
             for part in ("config.yaml", "start.ssz", "expected.ssz", "blocks", "envelopes"):

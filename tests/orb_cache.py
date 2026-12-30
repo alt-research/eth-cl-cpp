@@ -27,6 +27,16 @@ if name == "orb_probe_history":
 if name == "rest_blobs":
     assert sys.argv[1:] == [str(root / "bin"), "--cache", str(root / "capture"),
                            "--columns", str(root / "columns"), "--setup", str(root / "setup")]
+if name.endswith("_fulu_columns"):
+    extra = ["--jobs", "1"] if name == "follow_fulu_columns" else []
+    assert sys.argv[1:] == [str(root / "bin"), "--vectors", str(root / "vectors"),
+                           "--setup", str(root / "setup"), *extra]
+if name == "branch_column_gossip":
+    assert sys.argv[1:8] == [str(root / "bin/beacon-forks"), "--vectors", str(root / "vectors"),
+                            "--setup", str(root / "setup"), "--jobs", "1"]
+    assert sys.argv[8:] == (["--orb-fixture", str(root / "missed"),
+                            "--orb-config", str(root / "capture/cl/config.yaml")]
+                           if (root / "missed/state-8416.ssz").is_file() else [])
 if name == "inclusion":
     assert sys.argv[1:] == [str(root / "bin/inclusion"), "--beacon", str(root / "bin/beacon"),
                            "--cache", str(root / "capture")]
@@ -69,7 +79,8 @@ class OrbCache(unittest.TestCase):
                      "backfill_cli", "backfill_peer", "branch_missed", "branch_hegota", "branch_payload_gossip",
                      "branch_aggregate_gossip", "branch_slashing_gossip", "orb_probe_history",
                      "orb_probe_empty", "rest_blobs", "branch_operations_gossip", "branch_bids_gossip",
-                     "inclusion",
+                     "inclusion", "branch_column_gossip", "rest_fulu_columns",
+                     "range_fulu_columns", "serve_fulu_columns", "follow_fulu_columns",
                      "deposit_check", "orbit_availability", "build_columns", "build_blob",
                      "range_light", "range_columns", "range_column_selection", "availability_engine"):
             (self.root / "tests" / (name + ".py")).write_text(DRIVER)
@@ -415,6 +426,37 @@ class OrbCache(unittest.TestCase):
         rules = cache.read_text() + "\nif 0:\n    def selected(*args): raise ValueError('new rules')\n"
         edit(cache, rules, rules.replace("if 0:", "if 1:"))
         self.assertIn("new rules", self.invoke("network", executed=[], code=2))
+
+    def test_column_gossip_and_fulu_archive(self):
+        root = self.root / "vectors/minimal"
+        groups = [root / fork / "networking/gossip_data_column_sidecar/pyspec_tests"
+                  for fork in ("fulu", "izar")]
+        fulu = root / "fulu/fork_choice/on_block/pyspec_tests/on_block_peerdas__ok"
+        missed = self.root / "missed"
+        for group in (*groups, fulu, missed / "blocks", missed / "envelopes", missed / "columns"):
+            group.mkdir(parents=True, exist_ok=True)
+        names = ("branch_column_gossip", "rest_fulu_columns", "follow_fulu_columns",
+                 "serve_fulu_columns", "range_fulu_columns")
+        flags = ["--vectors", "vectors", "--missed", "missed"]
+        self.invoke(*names, options=flags, executed=names)
+        for name in ("state-8415.ssz", "blocks/8415.ssz", "envelopes/8415.ssz", "columns/8415.ssz"):
+            (missed / name).write_text("test")
+        self.invoke(*names, options=flags, executed=[])
+        for file in (missed / "state-8416.ssz", missed / "columns/8415.ssz", groups[0] / "packet",
+                     groups[1] / "packet", self.build / "beacon-forks", self.root / "capture/cl/config.yaml"):
+            file.write_text("changed")
+            self.invoke(*names, options=flags, executed=names[:1])
+        for file in (fulu / "steps.yaml", self.build / "beacon"):
+            file.write_text("changed")
+            self.invoke(*names, options=flags, executed=names[1:])
+        (self.build / "beacon-rest").write_text("changed")
+        self.invoke(*names, options=flags, executed=["rest_fulu_columns"])
+        (self.build / "range-sync").write_text("changed")
+        self.invoke(*names, options=flags, executed=names[3:])
+        (self.root / "setup").write_text("changed")
+        self.invoke(*names, options=flags, executed=names)
+        (missed / "columns/8415.ssz").unlink()
+        self.assertIn("columns/8415.ssz", self.invoke(*names, options=flags, code=2))
 
     def test_bids_and_earlier_inclusion(self):
         root = self.root / "vectors/minimal/izar/networking"
