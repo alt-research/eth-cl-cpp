@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Replay signed public Orb ranges from one checkpoint against saved Beacon API state digests."""
+"""Replay signed Orb ranges against saved public and cross-client checkpoint digests."""
 import argparse
 from hashlib import sha256
 import json
@@ -13,8 +13,31 @@ from orbit import CONFIG_SHA, require
 
 CHECKPOINTS = Path(__file__).resolve().parents[1] / "docs/results/orb-8320-10656.jsonl"
 CONTINUATION = CHECKPOINTS.with_name("orb-after-10656.jsonl")
+PAIRED = CHECKPOINTS.with_name("orb-12064-paired.jsonl")
 SKIPPED_BIDS = {9386, 9696, 10247, 10338, 10467, 10728, 11034, 11089, 11113, 11371,
-                11390, 11592, 11639, 11809}
+                11390, 11592, 11639, 11809, 13187, 13373, 13555}
+
+
+def paired_checkpoints(path):
+    start = 12064
+    for line in path.read_text().splitlines():
+        row = json.loads(line)
+        end = row["end"]
+        require(row["start"] == start and start < end <= start + 96 and end % 32 == 0,
+                "discontinuous paired Orb checkpoint table")
+        require(row["restart_checked"] is True and row["canonical_header_checked"] is True
+                and row["rattle_byte_match"] is True, f"unverified paired checkpoint at {end}")
+        labels = row["execution_labels"]
+        height, root = labels["latest"]
+        require(labels["safe"] == labels["finalized"] and 0 < labels["safe"][0] <= height,
+                f"unexpected paired execution labels at {end}")
+        # The live follower imports a selected anchor bid. Offline 'blocks'
+        # starts with the first child and only counts envelopes in the input.
+        yield dict(slot=end, state=row["state"], block=row["block"], sha256=row["sha256"],
+                   blocks=row["blocks"], envelopes=row["envelopes"] - (start not in SKIPPED_BIDS),
+                   latest=height, execution_hash=root)
+        start = end
+    require(start == 13824, "incomplete paired Orb checkpoint table")
 
 
 def checkpoints():
@@ -25,6 +48,7 @@ def checkpoints():
     require([row["slot"] for row in tail] == [*range(10688, 10977, 32), 12064],
             "incomplete Orb continuation table")
     rows.extend(tail)
+    rows.extend(paired_checkpoints(PAIRED))
     for row in rows:
         roots = ("block", "state", "execution_hash")
         require(re.fullmatch("[0-9a-f]{64}", row["sha256"]) and row["latest"] > 0 and
@@ -36,7 +60,9 @@ def checkpoints():
         skipped = sum(a["slot"] < n < b["slot"] for n in SKIPPED_BIDS)
         advance = b["blocks"] - skipped - (a["slot"] in SKIPPED_BIDS)
         require(b["latest"] == a["latest"] + advance, "wrong checkpoint execution height")
-        limit = 1088 if (a["slot"], b["slot"]) == (10976, 12064) else 33
+        limit = 96 if a["slot"] >= 12064 else 33
+        if (a["slot"], b["slot"]) == (10976, 12064):
+            limit = 1088
         require(0 < b["blocks"] <= b["slot"] - a["slot"] <= limit and
                 b["envelopes"] == b["blocks"] - skipped, "invalid range dimensions")
     return rows
@@ -164,7 +190,7 @@ def replay(args, tmp):
                 previous, count = check_cpp(report, rows, blocks, previous)
                 envelopes += count
             require(sha256(dest.read_bytes()).hexdigest() == b["sha256"],
-                    f"{name} post-state differs from the public SSZ at slot {slot}")
+                    f"{name} post-state differs from the checkpoint SSZ at slot {slot}")
             if step:
                 sources[name].unlink()
             sources[name] = dest

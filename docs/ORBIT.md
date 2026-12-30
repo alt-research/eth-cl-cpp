@@ -277,8 +277,10 @@ Rattle replay starting from its own previous state.
 | 13,536 | 64 | 65 | 4,032 | 28,800 | 12,992 | 12,928 |
 | 13,600 | 60 | 60 | 3,520 | 27,520 | 13,051 | 12,992 |
 | 13,696 | 92 | 93 | 5,568 | 42,176 | 13,143 | 13,082 |
+| 13,792 | 96 | 97 | 5,888 | 42,816 | 13,239 | 13,175 |
+| 13,824 | 32 | 33 | 1,920 | 14,528 | 13,271 | 13,207 |
 
-The source confirmed the canonical finalized headers for all three rows.
+The source confirmed the canonical finalized headers for all five rows.
 It returned HTTP 403 for the older states at 13,536 and 13,600. Slot 13,664
 had a state but no canonical block. We resumed from 13,600 and verified the
 96-slot range through [13,696](https://beacon.orb-devnet-1.ethpandaops.io/eth/v1/beacon/headers/13696)
@@ -286,10 +288,44 @@ including four missed slots. The output matched both the public state at
 13,696 and the separately downloaded finalized state, with SHA-256
 `4059af94a5b686b385707058c6121a2fa4e451ca01ed5806299709c057ded635`.
 
-Across [25 restarts since 12,064](results/orb-12064-paired.jsonl), the C++ pair
-checked 1,600 signed blocks, 1,622 envelopes, 97,472 column sidecars and 724,096
+The first attempt at 13,792 timed out after payload import, before the
+client received a fork-choice confirmation. The client withheld the
+checkpoint and archive range. We left the affected database aside and
+started again from a fresh copy of the stopped 13,696 database with
+[`--forkchoice-timeout-ms 300000`](ENGINE-CHECKPOINT.md#waiting-for-a-fork-choice-update).
+Both new ranges passed the same checks, including eth-cpp restart and
+comparison with the public SSZ states. This run did not measure how much
+time the update itself needed. The state at
+[13,824](https://beacon.orb-devnet-1.ethpandaops.io/eth/v1/beacon/headers/13824)
+also matched the separately downloaded finalized state with SHA-256
+`a431f331f53720eb45bcfba311e1834b4fba90f5e5ae4e9cbd1ff158058a8055`.
+
+Across [27 restarts since 12,064](results/orb-12064-paired.jsonl), the C++ pair
+checked 1,728 signed blocks, 1,752 envelopes, 105,280 column sidecars and 781,440
 cell proofs. The observer and replay still use the public Beacon API for chain
 selection.
+
+### Offline replay from 12,064 to 13,824
+
+The [checkpoint test](../tests/orb_checkpoints.py) can repeat these 27
+ranges from the original consensus state without running the Engine. Use
+the archives from each capture, with one published range per end slot.
+
+```sh
+python3 -B tests/orb_checkpoints.py build/beacon \
+  --config "$config" --state "$states/state-12064.ssz" --through 13824 \
+  --archive "$first" --archive "$second" --archive "$third" --archive "$fourth" \
+  --rattle "$rattle"
+```
+
+The default checks each output against the recorded SSZ digest and compares
+both clients byte for byte. All 27 digests have an independent Rattle
+comparison. Five also have a separate public state download. With
+`--uninterrupted`, each client processes the entire input in one invocation.
+The test still checks every C++ checkpoint root and execution parent, then
+compares the final states. The offline replay checks 1,725 envelopes. The
+children skipped bids at 13,187, 13,373 and 13,555. The 27 extra envelopes
+in the paired run are the anchor bids checked when resuming.
 
 ## Independent replay
 
