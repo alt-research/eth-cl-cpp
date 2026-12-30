@@ -178,6 +178,8 @@ void usage() {
 range-sync [options] --stream-socket PATH STATE
 range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --stream-socket PATH     primary Unix socket for negotiated streams
+  --sync-peer PATH         alternative primary if Status fails (repeat up to
+                           7 times with --stream-socket)
   --range-peer PATH        extra forward block socket (repeat up to 7 times
                            with --stream-socket, without --by-head)
   --head-peer PATH         extra ancestry socket (repeat up to 7 times with
@@ -226,7 +228,7 @@ int main(int argc, char *argv[]) {
         fs::path config, endpoint, column_dir, setup;
         std::optional<int> listener;
         bool collect_light = false;
-        std::vector<fs::path> files, column_peers, head_peers, envelope_peers, range_peers;
+        std::vector<fs::path> files, sync_peers, column_peers, head_peers, envelope_peers, range_peers;
         std::optional<Root> trusted, head, state_root;
         std::optional<u64> slot;
         u64 timeout = 30000;
@@ -238,7 +240,7 @@ int main(int argc, char *argv[]) {
                 continue;
             }
             ensure(seen.insert(flag).second || flag == "--column-peer" || flag == "--head-peer" ||
-                       flag == "--envelope-peer" || flag == "--range-peer",
+                       flag == "--envelope-peer" || flag == "--range-peer" || flag == "--sync-peer",
                    "duplicate option");
             auto value = [&](const char *error = "missing option value") {
                 ensure(++i < argc && argv[i][0], error);
@@ -253,6 +255,9 @@ int main(int argc, char *argv[]) {
                 config = value();
             else if (flag == "--stream-socket")
                 endpoint = value();
+            else if (flag == "--sync-peer")
+                add_peer(sync_peers, RangeSyncOptions::max_sync_peers, "too many sync peers",
+                         "invalid sync peer path");
             else if (flag == "--column-peer")
                 add_peer(column_peers, RangeSyncOptions::max_column_peers, "too many column peers",
                          "invalid column peer path");
@@ -325,8 +330,19 @@ int main(int argc, char *argv[]) {
                    "--current-slot requires --stream-socket or --serve-fd");
             ensure(!slot || *opts.current_slot >= *slot, "current slot precedes target");
         }
+        std::set<fs::path> alternatives;
+        if (!sync_peers.empty()) {
+            ensure(!listener && !endpoint.empty(),
+                   "--sync-peer requires --stream-socket in requester mode");
+            ensure(valid_socket_path(endpoint), "invalid primary socket for sync peers");
+            alternatives.insert(fs::absolute(endpoint).lexically_normal());
+            for (const auto &path : sync_peers)
+                ensure(alternatives.insert(fs::absolute(path).lexically_normal()).second,
+                       "duplicate sync peer path");
+        }
         auto distinct = [&](const auto &peers, const char *error) {
-            std::set<fs::path> paths{fs::absolute(endpoint).lexically_normal()};
+            auto paths = alternatives;
+            paths.insert(fs::absolute(endpoint).lexically_normal());
             for (const auto &path : peers)
                 ensure(paths.insert(fs::absolute(path).lexically_normal()).second, error);
         };
@@ -444,13 +460,15 @@ int main(int argc, char *argv[]) {
             else
                 stream_exchange(endpoint, timeout, spec, method, request, receive);
         };
-        auto fallback = [&](const fs::path &path, rpc::Protocol allowed) {
+        auto fallback = [&](const fs::path &path, std::optional<rpc::Protocol> allowed) {
             return [path, allowed, timeout, &spec](rpc::Protocol method, View request,
                                                    const std::function<void(View)> &receive) {
-                ensure(method == allowed, "unexpected fallback peer protocol");
+                ensure(!allowed || method == *allowed, "unexpected fallback peer protocol");
                 stream_exchange(path, timeout, spec, method, request, receive);
             };
         };
+        for (const auto &path : sync_peers)
+            opts.sync_peers.emplace_back(fallback(path, std::nullopt));
         for (const auto &path : column_peers)
             opts.column_peers.emplace_back(fallback(path, rpc::Protocol::ColumnsByRoot));
         for (const auto &path : head_peers)
@@ -470,6 +488,9 @@ int main(int argc, char *argv[]) {
                   << result.envelopes << " engine " << (opts.execute ? "enabled" : "unchecked")
                   << "\nexchanges " << result.requests << " peak_buffered_bytes "
                   << result.peak_buffered_bytes << "\n";
+        if (!opts.sync_peers.empty())
+            std::cout << "status_requests " << result.status_requests << " selected_peer "
+                      << result.selected_peer << "\n";
         if (opts.require_columns)
             std::cout << "verified_columns " << result.verified_columns << " column_requests "
                       << result.column_requests << "\n";

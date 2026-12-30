@@ -256,10 +256,11 @@ void exercise(const fs::path &data, bool orb) {
     config.check_status = true;
     auto result = sync(initial, anchor, target);
     ensure(result.blocks == (orb ? 177 : 39) && result.envelopes == (orb ? 176 : 24) &&
-               result.state.slot == end && peer.status_calls == 1 && !result.column_requests &&
-               !result.verified_columns && !result.column_fallbacks &&
-               !result.rejected_column_responses && result.range_requests == peer.block_calls &&
-               !result.range_fallbacks && !result.rejected_range_responses &&
+               result.state.slot == end && peer.status_calls == 1 && result.status_requests == 1 &&
+               !result.selected_peer && !result.column_requests && !result.verified_columns &&
+               !result.column_fallbacks && !result.rejected_column_responses &&
+               result.range_requests == peer.block_calls && !result.range_fallbacks &&
+               !result.rejected_range_responses &&
                result.envelope_requests == peer.range_calls + peer.root_calls &&
                !result.envelope_fallbacks && !result.rejected_envelope_responses &&
                result.requests ==
@@ -323,6 +324,12 @@ void exercise(const fs::path &data, bool orb) {
     };
     // Invalid fallback configuration must fail before contacting either peer.
     const auto status_before = peer.status_calls;
+    config.sync_peers.emplace_back();
+    reject("", "missing sync exchange", target, resume_root);
+    config.sync_peers.resize(RangeSyncOptions::max_sync_peers + 1, std::ref(peer));
+    reject("", "too many sync peers", target, resume_root);
+    config.sync_peers.clear();
+    ensure(peer.status_calls == status_before, "contacted peer with invalid sync settings");
     config.column_indices = default_column_indices;
     reject("", "column indices require a KZG setup", target, resume_root);
     config.column_indices.reset();
@@ -374,6 +381,13 @@ void exercise(const fs::path &data, bool orb) {
     // the exact target. An explicit clock enables Status for subranges.
     reject("", "selected target", near, resume_root);
     config.check_status = false;
+    // Explicit alternatives require Status even without a clock or check_status.
+    Peer alternate{responder, source.step.s, genesis, "finality"};
+    config.sync_peers = {std::ref(alternate)};
+    reject("digest", "conflicting finalized", target, resume_root);
+    ensure(alternate.status_calls == 1 && !alternate.block_calls && peer.block_calls == before,
+           "unselected peer served a block");
+    config.sync_peers.clear();
     config.current_slot = near.slot - 1;
     const auto prior = peer.status_calls;
     reject("", "current slot precedes target", near, resume_root);
@@ -387,6 +401,45 @@ void exercise(const fs::path &data, bool orb) {
     reject("premature", "future finalized", near, resume_root);
     reject("finality", "conflicting finalized", near, resume_root);
     ensure(peer.block_calls == before, "downloaded from incompatible advanced peer");
+    {
+        // A complete Status followed by a reset cannot contribute a history
+        // floor or deferred checkpoint to the next candidate. On the Gloas
+        // capture the first peer reports slot 16, the second a later epoch.
+        Peer unused{responder, source.step.s, genesis};
+        alternate.fault = "beyond target";
+        config.current_slot = end + spec.slots_per_epoch;
+        config.sync_peers = {std::ref(alternate), std::ref(unused)};
+        auto reset = [&](rpc::Protocol method, View raw, const auto &send) {
+            peer(method, raw, send);
+            throw Invalid("lost Status stream");
+        };
+        auto network = spec;
+        auto start = load_state(network, middle);
+        auto settings = config;
+        settings.archive_dir.clear();
+        settings.output.clear();
+        peer.fault.clear();
+        auto resolved = sync_range(network, std::move(start), resume_root, near, reset, settings);
+        ensure(resolved.status_requests == 2 && resolved.selected_peer == 1 &&
+                   resolved.requests ==
+                       2 + alternate.block_calls + alternate.range_calls + alternate.root_calls &&
+                   resolved.state.finalized_checkpoint == near_finality && !unused.status_calls &&
+                   alternate.status_calls == 2 && alternate.block_calls && peer.block_calls == before,
+               "failed Status changed selected sync or retained an unverified checkpoint");
+        config.current_slot = end;
+        alternate.fault.clear();
+        const auto handshakes = alternate.status_calls;
+        config.execute = [](const Spec &, const NewPayloadRequest &) {
+            throw Invalid("execution rejected after selection");
+        };
+        reject("", "execution rejected after selection", near, resume_root);
+        config.execute = {};
+        if (!orb)
+            reject("checkpoint root", "advertised finality", near, resume_root);
+        ensure(alternate.status_calls == handshakes && !unused.status_calls,
+               "renegotiated after execution or replay error");
+        config.sync_peers.clear();
+    }
     // Orb's advertised checkpoint at 128 is in the anchor's history.
     // On the Gloas capture the checkpoint at 16 must be replayed first.
     std::vector<ForkchoiceUpdate> updates;

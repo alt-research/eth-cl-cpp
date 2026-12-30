@@ -37,6 +37,9 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                spec.max_payload_size && spec.max_payload_size <= (64u << 20),
            "invalid range sync bounds");
     ensure(!settings.notify || settings.execute, "range fork choice requires execution validation");
+    ensure(settings.sync_peers.size() <= RangeSyncOptions::max_sync_peers, "too many sync peers");
+    for (const auto &peer : settings.sync_peers)
+        ensure(bool(peer), "missing sync exchange");
     ensure(settings.column_peers.size() <= RangeSyncOptions::max_column_peers,
            "too many range column peers");
     for (const auto &peer : settings.column_peers)
@@ -100,12 +103,14 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     usize head_requests = 0, head_fallbacks = 0, rejected_heads = 0;
     usize envelope_requests = 0, envelope_fallbacks = 0, rejected_envelopes = 0;
     usize range_requests = 0, range_fallbacks = 0, rejected_ranges = 0;
+    usize status_requests = 0, selected_peer = 0;
+    const RangeExchange *primary = &exchange;
     auto request = [&](rpc::Request q, auto consume, const RangeExchange *source = nullptr,
                        usize *remaining = nullptr) {
         auto bytes = q.write(network);
         rpc::Response response(network, state.genesis_validators_root, q);
         ++calls;
-        const auto &peer = source ? *source : exchange;
+        const auto &peer = source ? *source : *primary;
         bool complete = true;
         peer(q.method, bytes, [&](View packet) {
             ensure(complete, "range exchange suppressed a response failure");
@@ -211,7 +216,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
 
     std::optional<wire::Status> advertised;
     std::optional<u64> checkpoint_slot;
-    if (settings.check_status || settings.current_slot) {
+    if (settings.check_status || settings.current_slot || !settings.sync_peers.empty()) {
         // The requester only retains the trusted anchor, without a signed block.
         const auto &genesis = state.genesis_validators_root;
         const auto &cp = state.finalized_checkpoint;
@@ -220,8 +225,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                            state.latest_block_header.slot,       {}};
         if (method == StatusV2)
             local.earliest_available_slot = state.slot + 1;
-        request({method, local}, [&](const rpc::Chunk &chunk) {
-            const auto &remote = std::get<wire::Status>(chunk);
+        auto validate = [&](const wire::Status &remote) {
+            std::optional<u64> pending;
             ensure(remote.head_slot <= now, "range peer does not advertise selected target");
             std::optional<Root> known;
             if (remote.finalized_epoch == cp.epoch)
@@ -238,7 +243,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 else if (slot == state.slot)
                     known = chain.head;
                 else if (slot > state.slot)
-                    checkpoint_slot = slot;
+                    pending = slot;
                 else if (state.slot - slot <= spec.slots_per_historical_root)
                     known = chain.step.block_root_at(slot);
             }
@@ -251,8 +256,34 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                     remote.finalized_epoch <= remote.head_slot / spec.slots_per_epoch &&
                     (!remote.earliest_available_slot || *remote.earliest_available_slot <= target.slot),
                 "range peer does not advertise selected target");
-            advertised = remote;
-        });
+            return pending;
+        };
+        // Commit no history floor or deferred finality claim before clean
+        // EOF. Even a valid first Status may be followed by a stream error.
+        for (usize i = 0;; ++i) {
+            const auto &peer = i ? settings.sync_peers[i - 1] : exchange;
+            wire::Status candidate{};
+            std::optional<u64> pending;
+            ++status_requests;
+            try {
+                request(
+                    {method, local},
+                    [&](const rpc::Chunk &chunk) {
+                        candidate = std::get<wire::Status>(chunk);
+                        pending = validate(candidate);
+                    },
+                    &peer);
+            } catch (const Invalid &) {
+                if (i == settings.sync_peers.size())
+                    throw;
+                continue;
+            }
+            advertised = candidate;
+            checkpoint_slot = pending;
+            primary = &peer;
+            selected_peer = i;
+            break;
+        }
     }
     BlockSpool history;
     std::vector<Hint> hints;
@@ -578,6 +609,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             rejected_envelopes,
             range_requests,
             range_fallbacks,
-            rejected_ranges};
+            rejected_ranges,
+            status_requests,
+            selected_peer};
 }
 } // namespace cl

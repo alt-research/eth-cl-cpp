@@ -427,6 +427,88 @@ def interval(slot, count):
     return frame(u64(slot) + u64(count) + u64(1))
 
 
+def sync_peers(client, peer, blocks, tmp, advertised):
+    """Negotiate one primary, then trace every stream through the Gloas fork."""
+    binary = client.build / "range-sync"
+    start, out = tmp / "prefix-15.ssz", tmp / "selection.ssz"
+    root, post = client.roots[20]
+    base = [binary, "--config", client.config, "--threads", "2", "--current-slot", "39",
+            "--state-root", client.roots[15][1], "--target-slot", "20",
+            "--target-root", root, "--target-state-root", post, "--out", out]
+    # The requester has only a trusted post-state. Its earliest available
+    # slot is 16. The child of each requested block commits to its root.
+    roots = {i: blocks[i].read_bytes()[116:148] for i in range(15, 21)}
+    status = method("status", 2)
+    local = frame(advertised[:4] + bytes(40) + roots[15] + u64(15) + u64(16))
+    remote = b"\0" + frame(advertised + u64(1))
+    forward = RANGE, interval(16, 5)
+    payloads = method("execution_payload_envelopes_by_range"), frame(u64(16) + u64(4))
+    terminal = ENVELOPES, frame(roots[20])
+    reverse = HEAD, frame(roots[20] + u64(5))
+    all_bids = ENVELOPES, frame(b"".join(roots[i] for i in range(16, 21)))
+
+    def check(replies, data, *, selected=0, reverse=False, providers=False, error=None):
+        steps = [(i, status, local, reply) for i, reply in enumerate(replies)] + data
+        out.write_bytes(b"existing checkpoint")
+        # Four candidates, plus one optional method-specific provider.
+        with scripted_peers(peer, None, 4, steps) as (primary, extras):
+            command = [*base, "--stream-socket", primary]
+            for path in extras[:3]:
+                command += ["--sync-peer", path]
+            if reverse:
+                command.append("--by-head")
+            if providers:
+                command += ["--range-peer", extras[3], "--envelope-peer", extras[3]]
+            result = subprocess.run([*command, start], text=True, capture_output=True, timeout=60)
+            require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, result)
+        if error:
+            require(result.returncode == 1 and not result.stdout and error in result.stderr and
+                    out.read_bytes() == b"existing checkpoint", result)
+            return
+        require(result.returncode == 0 and f"exchanges {len(steps)} " in result.stdout and
+                f"status_requests {len(replies)} selected_peer {selected}" in result.stdout.splitlines() and
+                out.read_bytes() == (tmp / "prefix-20.ssz").read_bytes(), result)
+
+    def transfer(i):
+        return [(i, *forward, None), (i, *payloads, None), (i, *terminal, None)]
+
+    check([None], transfer(0))
+    # A complete frame followed by a partial second frame or a second Status
+    # must not select a peer, even when the first frame is acceptable.
+    check([remote + remote[:2], remote * 2, b"\3\0", None], transfer(3), selected=3)
+    wrong_digest = b"\0" + frame(damaged(advertised, 0) + u64(1))
+    too_late = b"\0" + frame(advertised + u64(21))
+    check([wrong_digest, too_late, None], [(2, *reverse, None), (2, *all_bids, None)],
+          selected=2, reverse=True)
+    check([b"", None], [(1, *forward, b""), (4, *forward, None), (1, *payloads, None),
+                        (1, *terminal, b""), (4, *terminal, None)], selected=1, providers=True)
+    wrong_tip = b"\0" + frame(advertised[:44] + roots[19] + u64(20) + u64(1))
+    check([remote[:-1], wrong_digest, wrong_tip, too_late], [], error="selected target")
+    # Discovering a conflicting slot-16 checkpoint requires signed replay.
+    # Once selected, a failed peer must never trigger a second Status.
+    conflict = b"\0" + frame(damaged(advertised, 4) + u64(1))
+    check([b"", conflict], transfer(1), error="advertised finality")
+    check([wrong_digest, None], [(1, *forward, b"\3\0")], error="peer returned error 3")
+    absent = peer.with_name("absent")
+    result = subprocess.run([*base, "--stream-socket", absent, "--sync-peer", peer, start],
+                            text=True, capture_output=True, timeout=60)
+    require(result.returncode == 0 and "status_requests 2 selected_peer 1" in result.stdout and
+            out.read_bytes() == (tmp / "prefix-20.ssz").read_bytes(), result)
+
+    remote_flags = ["--stream-socket", peer]
+    extra = ["--sync-peer", absent]
+    for flags, reason in ((extra, "--sync-peer requires"),
+                          ([*remote_flags, "--serve-fd", "3", *extra], "--sync-peer requires"),
+                          ([*remote_flags, "--sync-peer", peer], "duplicate sync peer path"),
+                          ([*remote_flags, *extra, *extra], "duplicate sync peer path"),
+                          ([*remote_flags, *extra, "--range-peer", absent], "duplicate range peer path"),
+                          ([*remote_flags, "--sync-peer", "--by-head"], "invalid sync peer path"),
+                          ([*remote_flags, *(extra * 8)], "too many sync peers")):
+        result = subprocess.run([binary, *flags], text=True, capture_output=True, timeout=10)
+        require(result.returncode == 1 and reason in result.stderr, result)
+    print("Status selected one primary for signed range and ancestry replay, including method fallbacks")
+
+
 def range_peers(client, peer, blocks, tmp, digest):
     """Check forward provider rotation and the exact suffix of each signed response."""
     binary = client.build / "range-sync"
@@ -660,6 +742,7 @@ def devnet(build, data, tmp, libp2p):
             require(not query(path, HEAD, bytes(32) + u64(5)), "unknown head returned data")
             if enabled:
                 gloas_prefix(client, path, state, blocks, tmp)
+                sync_peers(client, path, blocks, tmp, advertised)
                 head_peers(client, path, blocks, tmp, gloas)
                 range_peers(client, path, blocks, tmp, gloas)
                 envelope_peers(client, path, blocks, tmp, gloas)

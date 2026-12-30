@@ -34,7 +34,7 @@ struct RangeSyncOptions {
     // An independent clock enables Status even if check_status is false.
     // A peer may be ahead of the target, up to this absolute slot.
     std::optional<u64> current_slot;
-    // Ordered BlocksByHead fallbacks. The primary still negotiates Status.
+    // Ordered BlocksByHead fallbacks after the selected primary.
     // Each provider gets one attempt per missing root.
     static constexpr usize max_head_peers = 7;
     std::vector<RangeExchange> head_peers;
@@ -44,12 +44,17 @@ struct RangeSyncOptions {
     static constexpr usize max_envelope_peers = 7;
     std::vector<RangeExchange> envelope_peers;
     // Forward BlocksByRange only. Each eligible provider gets one attempt
-    // at a given starting slot. The primary remains the sole Status peer.
+    // at a given starting slot. These callbacks never receive Status.
     static constexpr usize max_range_peers = 7;
     std::vector<RangeExchange> range_peers;
     // When set, require_columns must be supplied. The C++ API accepts
     // strictly increasing indices. The CLI parser normalizes its input.
     std::optional<ColumnSelection> column_indices;
+    // Ordered alternatives for the entire sync, selected by Status before
+    // any data requests. Supplying these implies check_status. Only Invalid
+    // during negotiation advances to another candidate.
+    static constexpr usize max_sync_peers = 7;
+    std::vector<RangeExchange> sync_peers;
 };
 struct RangeSyncResult {
     BeaconState state;
@@ -59,6 +64,8 @@ struct RangeSyncResult {
     usize head_requests = 0, head_fallbacks = 0, rejected_head_responses = 0;
     usize envelope_requests = 0, envelope_fallbacks = 0, rejected_envelope_responses = 0;
     usize range_requests = 0, range_fallbacks = 0, rejected_range_responses = 0;
+    // Zero denotes the original exchange. Alternatives are numbered from one.
+    usize status_requests = 0, selected_peer = 0;
 };
 // Replay a branch into a private state. Publish only after checking the
 // requested slot and both independently supplied target roots.

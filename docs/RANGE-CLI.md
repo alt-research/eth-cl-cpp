@@ -23,6 +23,25 @@ Provide independently trusted roots and a target slot containing a block. Supply
 
 The peer replays the archive before serving. The client independently loads the same anchor, requests blocks and envelopes, verifies signed transitions and checks both final roots. Reported exchanges count request attempts, including fallback and column requests. Peak buffered bytes count the client's queued SSZ data.
 
+## Choose a primary peer by Status
+
+A requester can give up to seven alternative Unix sockets with repeated
+`--sync-peer PATH` options alongside `--stream-socket PATH`. This works in
+forward and `--by-head` mode. The requester tries the original socket first,
+then each alternative in order until one returns a compatible Status and a
+clean end of stream. An interrupted response, extra frame, incompatible fork,
+wrong target or unavailable history can disqualify a candidate. No SSZ data
+requests go to unsuccessful candidates.
+
+The chosen socket becomes the primary for the entire transfer. Method-specific
+fallbacks below remain available. Each primary candidate must have a distinct
+normalized path and must be separate from every method-specific fallback.
+After selection, a failed signature, conflicting deferred finality claim,
+Engine rejection or storage failure ends the run without a second negotiation.
+When alternatives are configured, `status_requests` counts negotiations and
+`selected_peer` gives the selected position, starting at zero for the original
+socket. The target roots still come from the caller.
+
 ## Additional forward block peers
 
 For forward sync, a `--stream-socket` requester can add up to seven Unix sockets with repeated `--range-peer PATH` flags. These providers handle [BeaconBlocksByRange v2](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/p2p-interface.md#beaconblocksbyrange-v2). The primary socket remains responsible for Status. Each path must differ from the primary and from the other range paths after absolute path normalization. The same socket can also supply envelopes or columns when listed for those roles. Local range directories, `--serve-fd` and `--by-head` cannot use `--range-peer`.
