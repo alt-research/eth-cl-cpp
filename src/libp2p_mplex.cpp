@@ -9,11 +9,12 @@ namespace {
 constexpr u8 new_stream = 0, receiver_data = 1, initiator_data = 2, receiver_close = 3,
              initiator_close = 4, receiver_reset = 5, initiator_reset = 6;
 constexpr usize message_limit = 1 << 20, chunk = 4096 - 20;
-constexpr usize peer_limit = 64 << 10, session_limit = 2 * message_limit;
+constexpr usize peer_limit = InboundQuota::control_limit, session_limit = 2 * message_limit;
 constexpr u64 last_id = (u64(1) << 60) - 1;
 } // namespace
 
-Mplex::Mplex(const IO &io, InboundFactory incoming) : io_(io), incoming_(std::move(incoming)) {
+Mplex::Mplex(const IO &io, InboundFactory incoming, bool allow_streaming)
+    : io_(io), incoming_(std::move(incoming)), allow_streaming_(allow_streaming) {
     ensure(io_.write && io_.read_exact, "missing mplex transport");
 }
 
@@ -91,6 +92,7 @@ void Mplex::deliver(PeerStream &peer, View input, bool eof) const {
         send(peer.id, receiver_reset);
         return;
     }
+    peer.quota.accept(input.size(), reply, allow_streaming_, claimed_);
     peer.sent += reply.data.size();
     reply_bytes_ += reply.data.size();
     reply.respond([&] {
@@ -108,11 +110,6 @@ void Mplex::deliver(PeerStream &peer, View input, bool eof) const {
 }
 
 void Mplex::inbound(u64 id, u8 tag, usize length) const {
-    // Mplex has no flow control. Bound all peer streams together, including
-    // ignored names and bytes sent before a refusal could reach the peer.
-    ensure(++peer_frames_ <= 4096, "mplex inbound frame limit exceeded");
-    ensure(length <= session_limit - peer_bytes_, "mplex discard limit exceeded");
-    peer_bytes_ += length;
     auto it = std::ranges::find(peers_, id, &PeerStream::id);
     if (tag == new_stream) {
         ensure(it == peers_.end(), "duplicate inbound mplex stream");
@@ -123,7 +120,20 @@ void Mplex::inbound(u64 id, u8 tag, usize length) const {
         ensure(it != peers_.end(), "unknown inbound mplex stream");
 
     auto &peer = *it;
+    // Mplex has no flow control. Only DATA for the negotiated stream gets
+    // its own budget. Charge names, discarded bytes and in-flight fragments
+    // of retired streams to the original session-wide control limits.
+    if (peer.handler && peer.quota.streaming && tag == initiator_data) {
+        ensure(++stream_frames_ <= 8192, "mplex streaming frame limit exceeded");
+        ensure(length <= InboundQuota::stream_limit - peer.quota.received,
+               "mplex streaming byte limit exceeded");
+    } else {
+        ensure(++peer_frames_ <= 4096, "mplex inbound frame limit exceeded");
+        ensure(length <= session_limit - peer_bytes_, "mplex discard limit exceeded");
+        peer_bytes_ += length;
+    }
     if (tag == initiator_reset) {
+        ensure(!peer.handler || !peer.quota.streaming, "inbound mplex stream reset");
         peer.handler = {};
         return;
     }
@@ -133,17 +143,19 @@ void Mplex::inbound(u64 id, u8 tag, usize length) const {
         return;
     }
     if (tag == initiator_data && peer.handler) {
-        if (!length)
-            return;
-        if (length <= peer_limit - peer.received) {
-            Buffer bytes(length);
+        Buffer bytes;
+        while (length && peer.handler) {
+            auto n = peer.quota.fragment(length, allow_streaming_);
+            if (!n) {
+                peer.handler = {};
+                send(id, receiver_reset);
+                break;
+            }
+            bytes.resize(n);
             io_.read_exact(bytes);
-            peer.received += length;
+            length -= n;
             deliver(peer, bytes, false);
-            return;
         }
-        peer.handler = {};
-        send(id, receiver_reset);
     }
 
     // Never deliver a stream name or payload belonging to a retired ID.
@@ -162,9 +174,9 @@ void Mplex::inbound(u64 id, u8 tag, usize length) const {
     }
 }
 
-void Mplex::next_frame() const {
+void Mplex::next_frame(bool inbound_only) const {
     // Also bound control traffic without progress on our own request.
-    for (usize i = 0; i < 256; ++i) {
+    for (usize i = 0; i < (inbound_only ? 1u : 256u); ++i) {
         const auto header = number();
         const auto id = header >> 3;
         const auto tag = u8(header & 7);
@@ -178,6 +190,7 @@ void Mplex::next_frame() const {
                 continue;
             ensure(id == stream_, "wrong mplex stream");
             ensure(tag != receiver_reset, "mplex stream reset");
+            ensure(!inbound_only, "unexpected data or close on mplex subscription");
             if (tag == receiver_close) {
                 received_close_ = true;
                 return;
@@ -190,7 +203,17 @@ void Mplex::next_frame() const {
 
         inbound(id, tag, usize(length));
     }
-    throw Invalid("excess mplex control frames");
+    if (!inbound_only)
+        throw Invalid("excess mplex control frames");
+}
+
+void Mplex::pump_inbound() const try {
+    ensure(opened_ && !failed_ && !sent_close_ && !received_close_ && !remaining_,
+           "inactive or undrained mplex subscription");
+    next_frame(true);
+} catch (...) {
+    failed_ = true;
+    throw;
 }
 
 usize Mplex::read(std::span<u8> output) const {
@@ -199,7 +222,7 @@ usize Mplex::read(std::span<u8> output) const {
         return 0;
     try {
         if (!remaining_)
-            next_frame();
+            next_frame(false);
         if (received_close_)
             return 0;
         // Read only the requested part. A single message can span several

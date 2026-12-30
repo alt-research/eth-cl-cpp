@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "libp2p_control.hpp"
+#include "libp2p.hpp"
+#include "cl/gossipsub.hpp"
 #include "cl/light.hpp"
 #include "cl/multistream.hpp"
 #include <memory>
@@ -20,6 +22,18 @@ void check_status_head(const Spec &s, const Root &genesis, u64 now, const wire::
 }
 
 namespace {
+// A dial can cross a slot boundary. Both directions must use the receipt
+// slot for the remote head while keeping the same negotiated network.
+u64 status_slot(const Spec &s, const Root &genesis, u64 now, const wire::Status &local,
+                const std::function<u64()> &clock) {
+    const auto received = clock ? clock() : now;
+    const auto epoch = received / s.slots_per_epoch;
+    ensure(received >= now && s.fork_at(epoch) == s.fork &&
+               fork_digest(s, epoch, genesis) == local.fork_digest,
+           "invalid Status clock");
+    return received;
+}
+
 using namespace rpc::multistream;
 using enum rpc::Protocol;
 constexpr std::string_view identify = "/ipfs/id/1.0.0", echo = "/ipfs/ping/1.0.0";
@@ -47,13 +61,14 @@ struct Profile {
     Root genesis;
     u64 now;
     std::function<u64()> slot_clock;
+    InboundFactory mesh;
     wire::Status local;
     std::vector<std::string_view> protocols;
     Buffer message;
 
     Profile(const Spec &s, const Root &root, u64 slot, rpc::Protocol method, View request,
-            View identity, const std::function<u64()> &clock)
-        : network(s), genesis(root), now(slot), slot_clock(clock) {
+            View identity, const std::function<u64()> &clock, InboundFactory factory)
+        : network(s), genesis(root), now(slot), slot_clock(clock), mesh(std::move(factory)) {
         ensure(identity.size() == 37 && std::ranges::equal(identity.first(4), Bytes<4>{8, 2, 18, 33})
                    && (identity[4] == 2 || identity[4] == 3),
                "invalid local Identify key");
@@ -67,6 +82,8 @@ struct Profile {
             protocols.push_back(rpc::id(MetadataV3));
         if (s.has(Fork::Izar))
             protocols.push_back(rpc::id(MetadataV4));
+        if (mesh)
+            protocols.push_back(gossipsub::protocol);
         Buffer record;
         field(record, 1, identity);
         for (auto protocol : protocols)
@@ -82,10 +99,7 @@ struct Profile {
         rpc::Response response(network, genesis, request);
         Buffer out;
         if (method == StatusV1 || method == StatusV2) {
-            auto received = slot_clock ? slot_clock() : now;
-            ensure(received >= now && network.fork_at(received / network.slots_per_epoch) == network.fork &&
-                       fork_digest(network, received / network.slots_per_epoch, genesis) == local.fork_digest,
-                   "invalid crossed Status clock");
+            const auto received = status_slot(network, genesis, now, local, slot_clock);
             check_status_head(network, genesis, received, local, std::get<wire::Status>(request.params));
             out = response.write(local);
         } else if (method == Goodbye) {
@@ -104,30 +118,38 @@ struct Profile {
     }
 };
 
-// Return a token only once both the canonical length and the complete
-// delimiter-terminated text have arrived. Leave any pipelined payload alone.
-std::optional<std::string_view> token(View &input) {
-    if (input.empty())
+// Accumulate one token across fragments. Stop at its delimiter so that a
+// pipelined mesh payload can pass straight to its own decoder.
+std::optional<std::string_view> token(View &input, Buffer &pending) {
+    auto take = [&](usize size) {
+        if (pending.size() < size) {
+            auto n = std::min(size - pending.size(), input.size());
+            append(pending, input.first(n));
+            input = input.subspan(n);
+        }
+        return pending.size() >= size;
+    };
+    if (!take(1))
         return {};
-    usize prefix = 1, length = input[0] & 127;
-    if (input[0] & 128) {
-        if (input.size() == 1)
+    usize prefix = 1, length = pending[0] & 127;
+    if (pending[0] & 128) {
+        if (!take(2))
             return {};
-        ensure(input[1] && input[1] <= 8, "invalid multistream varint");
-        length |= usize(input[1]) << 7;
+        ensure(pending[1] && pending[1] <= 8, "invalid multistream varint");
+        length |= usize(pending[1]) << 7;
         prefix = 2;
     }
     ensure(length > 1 && length <= token_limit, "invalid multistream token size");
-    if (length > input.size() - prefix)
+    if (!take(prefix + length))
         return {};
-    std::string_view text(reinterpret_cast<const char *>(input.data() + prefix), length);
+    std::string_view text(reinterpret_cast<const char *>(pending.data() + prefix), length);
     ensure(text.find('\n') == length - 1, "invalid multistream delimiter");
-    input = input.subspan(prefix + length);
     return text.substr(0, length - 1);
 }
 
 struct Handler {
     std::shared_ptr<const Profile> peer;
+    InboundStream mesh;
     Buffer pending;
     std::string_view selected;
     usize offers = 0;
@@ -137,31 +159,48 @@ struct Handler {
 
     InboundReply operator()(View input, bool eof) try {
         ensure(input.size() <= 8192, "oversize control fragment");
-        append(pending, input);
-        View bytes = pending;
         InboundReply out;
         while (selected.empty()) {
-            auto next = token(bytes);
-            if (!next)
-                break;
+            auto next = token(input, pending);
+            if (!next) {
+                ensure(!eof, "truncated multistream negotiation");
+                return out;
+            }
             if (!greeted) {
                 ensure(*next == version, "unsupported multistream version");
                 append_token(out.data, version);
                 greeted = true;
-                continue;
+            } else {
+                ensure(++offers <= offer_limit, "too many multistream offers");
+                auto found = std::ranges::find(peer->protocols, *next);
+                if (found == peer->protocols.end())
+                    append_token(out.data, "na");
+                else {
+                    selected = *found;
+                    append_token(out.data, selected);
+                }
             }
-            ensure(++offers <= offer_limit, "too many multistream offers");
-            auto found = std::ranges::find(peer->protocols, *next);
-            if (found == peer->protocols.end()) {
-                append_token(out.data, "na");
-                continue;
-            }
-            selected = *found;
-            append_token(out.data, selected);
+            pending.clear();
         }
-        if (selected.empty()) {
-            ensure(!eof, "truncated multistream negotiation");
-        } else if (selected == identify) {
+        if (selected == gossipsub::protocol) {
+            if (!mesh) {
+                mesh = peer->mesh();
+                ensure(bool(mesh), "refused inbound mesh stream");
+            }
+            if (!input.empty() || eof) {
+                auto reply = mesh(input, eof);
+                if (!out.data.empty() && !reply.reset) {
+                    append(out.data, reply.data);
+                    reply.data = std::move(out.data);
+                }
+                out = std::move(reply);
+            }
+            out.streaming = true;
+            return out;
+        }
+        append(pending, input);
+        View bytes = pending;
+        if (selected == identify) {
             ensure(bytes.empty(), "unexpected Identify data");
             append(out.data, peer->message);
             out.finish = true;
@@ -190,9 +229,33 @@ struct Handler {
 };
 } // namespace
 
+void handshake(const RangeExchange &peer, const Spec &s, const Root &genesis, u64 now,
+               wire::Status local, const std::function<u64()> &slot_clock) {
+    ensure(s.slots_per_epoch && local.head_slot <= now && local.head_root != Root{},
+           "invalid local Status head");
+    const auto epoch = now / s.slots_per_epoch;
+    local.fork_digest = fork_digest(s, epoch, genesis);
+    const bool v2 = s.has(Fork::Fulu);
+    if (!v2)
+        local.earliest_available_slot.reset();
+    const rpc::Request query{v2 ? rpc::Protocol::StatusV2 : rpc::Protocol::StatusV1, local};
+    rpc::Response response(s, genesis, query);
+    auto request = query.write(s);
+    peer(query.method, request, [&](View packet) {
+        auto chunk = response.read(packet);
+        auto remote = std::get_if<wire::Status>(&chunk);
+        ensure(remote && packet.empty(), "expected a single peer Status");
+        const auto received = slot_clock ? status_slot(s, genesis, now, local, slot_clock) : now;
+        check_status_head(s, genesis, received, local, *remote);
+    });
+    response.finish();
+}
+
 InboundFactory control_streams(const Spec &s, const Root &genesis, u64 now, rpc::Protocol method,
-                               View request, View identity, const std::function<u64()> &slot_clock) {
-    auto view = std::make_shared<const Profile>(s, genesis, now, method, request, identity, slot_clock);
+                               View request, View identity, const std::function<u64()> &slot_clock,
+                               InboundFactory mesh) {
+    auto view = std::make_shared<const Profile>(s, genesis, now, method, request, identity,
+                                               slot_clock, std::move(mesh));
     return [view] { return Handler(view); };
 }
 } // namespace cl::p2p

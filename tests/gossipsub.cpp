@@ -59,6 +59,72 @@ Buffer one_msg(std::string_view topic, View data) {
     append(msg, named(0x22, topic));
     return sized(record(0x12, msg));
 }
+void subscription_stream(const gs::Codec &codec) {
+    auto make = [] {
+        const Spec fulu(false, Fork::Fulu);
+        return gs::SubscriptionStream(fulu, mainnet_genesis, epoch, exit_topic);
+    };
+    const auto join = one_sub(name);
+    const auto publish = one_msg(name, packed);
+    const auto part = View(join).first(1);
+    auto subscribe = [&](auto &stream) {
+        ensure(stream.next_write() == join && stream.next_write().empty(), "subscription repeated");
+        stream.receive(part, false);
+        ensure(stream.next_write().empty(), "GRAFT on partial subscription");
+        stream.receive(View(join).subspan(1), false);
+        auto request = codec.decode(stream.next_write());
+        gs::Rpc expected;
+        expected.control.emplace().graft.push_back(exit_topic);
+        ensure(request == expected && stream.next_write().empty(), "incorrect mesh GRAFT");
+    };
+    for (usize n = 0; n < publish.size(); ++n) {
+        auto stream = make();
+        subscribe(stream);
+        stream.receive(View(publish).first(n), false);
+        ensure(!stream.complete(), "partial mesh message");
+        stream.receive(View(publish).subspan(n), true);
+        ensure(stream.complete() && std::move(stream).take() == packed, "changed mesh message");
+    }
+    // Peer-initiated negotiation and subscription can cross our Status.
+    auto early = make();
+    early.receive(join, false);
+    auto out = codec.decode(early.next_write());
+    ensure(out.subscriptions == codec.decode(join).subscriptions && out.control &&
+               out.control->graft.size() == 1 && out.control->graft.front() == exit_topic,
+           "missed early mesh subscription");
+    early.receive(join, false);
+    ensure(early.next_write().empty(), "repeated mesh GRAFT");
+    reject([&] { (void)std::move(early).take(); });
+    auto coalesced = join;
+    append(coalesced, View(publish).first(1));
+    auto held = make();
+    (void)held.next_write();
+    held.receive(coalesced, false);
+    ensure(held.next_write().empty(), "GRAFT halfway through a publication");
+    reject([&] { held.receive(View(publish).subspan(1), true); });
+    auto unsubscribed = make();
+    subscribe(unsubscribed);
+    reject([&] { unsubscribed.receive(codec.encode({{{false, exit_topic}}, {}}), false); });
+    auto truncated = make();
+    subscribe(truncated);
+    reject([&] { truncated.receive(part, true); });
+    auto unrelated = make();
+    subscribe(unrelated);
+    reject([&] { unrelated.receive(one_msg("/eth2/8c9f62fe/beacon_block/ssz_snappy", packed), true); });
+    auto extra = make();
+    subscribe(extra);
+    auto trailing = publish;
+    append(trailing, join);
+    reject([&] { extra.receive(trailing, false); });
+    ensure(!extra.complete(), "publication leaked after rejection");
+    reject([&] { (void)std::move(extra).take(); });
+    reject([&] { extra.receive(publish, true); });
+    reject([&] { (void)extra.next_write(); });
+    auto flood = make();
+    for (usize i = 0; i < 64; ++i)
+        flood.receive(join, false);
+    reject([&] { flood.receive(join, false); });
+}
 void interoperability(const gs::Codec &codec) {
     // Rattle bin/beacon/src/tests/waiting.rs, many_nodes_behind_a_private_address_are_heard:
     // a framed SubOpts followed by a separate anonymous publication of 112
@@ -73,6 +139,12 @@ void interoperability(const gs::Codec &codec) {
     const gs::Rpc message{{}, {{exit_topic, packed}}};
     ensure(codec.decode(join) == subscription && codec.encode(subscription) == join,
            "subscription protobuf differs");
+    for (auto options : {"1800", "2000", "18002000", "20001800"}) {
+        auto sub = unhex("0801");
+        append(sub, named(0x12, name));
+        append(sub, unhex(options));
+        ensure(codec.decode(sized(record(0x0a, sub))) == subscription, "Go v1.1 subscription differs");
+    }
     ensure(codec.decode(publish) == message && codec.encode(message) == publish,
            "anonymous publication protobuf differs");
     const Spec fulu(false, Fork::Fulu);
@@ -330,7 +402,8 @@ void malformed(const gs::Codec &codec) {
     auto bad_size = unhex("2f0aac00");
     append(bad_size, View(sub).subspan(3));
     reject([&] { codec.decode(bad_size); });
-    for (auto start : {"", "0802", "088000", "08000801", "1001", "08011200"}) {
+    for (auto start : {"", "0802", "088000", "08000801", "1001", "08011200", "08011801", "08012001",
+                       "080118001800", "080120002000", "0801188000", "08012800"}) {
         auto bytes = unhex(start);
         append(bytes, named(0x12, name));
         reject([&] { codec.decode(sized(record(0x0a, bytes))); });
@@ -464,6 +537,7 @@ void limits(const gs::Codec &codec) {
 int main() try {
     const gs::Codec codec(Spec{}, mainnet_genesis, epoch);
     interoperability(codec);
+    subscription_stream(codec);
     streaming(codec);
     controls(codec);
     malformed_controls(codec);

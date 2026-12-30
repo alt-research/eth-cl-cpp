@@ -1,6 +1,6 @@
 # Native libp2p requests
 
-The [GossipSub v1.1 codec](../include/cl/gossipsub.hpp) handles subscriptions, anonymous publications and IHAVE, IWANT, GRAFT and PRUNE control records, including fragmented streams. It checks fork-specific topics, raw Snappy limits and SSZ types. The codec accepts up to 500 control records and 5,000 opaque 20-byte message IDs in total per RPC. It preserves optional PRUNE backoff in seconds. PRUNE peer exchange and unknown fields fail the entire RPC. Run `make test-gossipsub` for the [wire tests](../tests/gossipsub.cpp). A live router still needs to maintain the mesh, enforce backoff, validate gossip and deliver accepted objects to fork choice.
+The [GossipSub v1.1 codec](../include/cl/gossipsub.hpp) handles subscriptions, anonymous publications and IHAVE, IWANT, GRAFT and PRUNE control records, including fragmented streams. It checks fork-specific topics and raw Snappy limits. The codec accepts up to 500 control records and 5,000 opaque 20-byte message IDs in total per RPC. It preserves optional PRUNE backoff in seconds. PRUNE peer exchange and unknown fields fail the entire RPC. Run `make test-gossipsub` for the [wire tests](../tests/gossipsub.cpp). The [single-block subscription](#receive-one-block-over-gossipsub) passes the compressed publication to the consensus gossip validator for SSZ and signature checks.
 
 The C++ requester opens one outbound TCP connection per selected Ethereum peer. It authenticates the peer against its signed Ethereum node record (ENR), exchanges Status, then opens a fresh stream for each request. This supports a bounded [range sync](RANGE-CLI.md), [light client sync](LIGHT-REQ.md) or [historical backfill](BACKFILL.md). The requester uses OpenSSL 3. Only the interoperability tests need Go.
 
@@ -54,9 +54,43 @@ While processing an outbound request, both multiplexers can serve [control strea
 | Ethereum Goodbye | Reply with one zero uint64 chunk, close the session and report the peer's numeric reason. |
 | Ethereum Metadata | Serve v1, adding v2 from Altair, v3 from Fulu and v4 from Izar. Downloading columns creates no custody claim. |
 
-Ethereum requests require a write half-close. Unsupported offers receive `na` during negotiation. Malformed control requests reset that stream. Each multiplexer tracks up to 64 peer-initiated stream IDs per connection, with at most eight active handlers. Each handler can receive and send up to 64 KiB per direction. The outbound request deadline still applies. Exceeding session limits or violating mux framing can terminate the connection.
+Ethereum requests require a write half-close. Unsupported offers receive `na` during negotiation. Malformed control requests reset that stream. Each multiplexer tracks up to 64 peer-initiated stream IDs per connection, with at most eight active handlers. Each control handler can receive and send up to 64 KiB per direction. The outbound request deadline still applies. Exceeding session limits or violating mux framing can terminate the connection.
 
-A malformed Goodbye resets its stream. A valid Goodbye ends the session on both multiplexers, even if the other side closes before receiving the reply. Yamux GOAWAY also reports its reason code. Neither diagnostic authorizes continuing a range on a different connection. The requester has no listening socket, peer-facing block or column server, QUIC transport, persistent identity, automatic peer maintenance or live gossip.
+A malformed Goodbye resets its stream. A valid Goodbye ends the session on both multiplexers, even if the other side closes before receiving the reply. Yamux GOAWAY also reports its reason code. Neither diagnostic authorizes continuing a range on a different connection. The requester has no listening socket, peer-facing block or column server, QUIC transport, persistent identity or automatic peer maintenance.
+
+## Receive one block over GossipSub
+
+In a [`beacon-forks` event log](BRANCH-REPLAY.md#event-log), replace one block file event with `SLOT OFFSET_MS mesh_block`. The event takes no filename. Select one peer with `--peer-enr "$ENR"` or `--peer-cache "$DIR" --peer-id "$ID"`. Batch mode disables peer access.
+
+The requester authenticates the peer and exchanges Status using its checked local head. The two peers open separate `/meshsub/1.1.0` streams on the same connection. The requester subscribes to `beacon_block` for the scheduled fork digest and sends GRAFT once the peer has advertised a matching subscription. A matching PRUNE, an unsubscribe or a publication before GRAFT ends the run. The receiver accepts one anonymous publication and checks the signed block through [consensus gossip and fork choice](../src/branch_main.cpp). The peer's Status cannot choose the target.
+
+* The connection admits one inbound mesh stream with a 16 MiB receive budget and a limit of 64 GossipSub RPCs. `--peer-timeout-ms` covers connection setup, Status, negotiation and receipt. The default is 15,000 ms and the accepted range is 1 to 300,000 ms.
+* On public addresses, the local wall clock must place the requested slot at the current or next slot with the same fork digest. Receipt must occur in the requested slot at or after the event offset. The following observation must allow for the actual receipt time. `--allow-loopback` confines the connection to loopback and uses the event log clock for fixture replay.
+* If negotiation crosses a slot boundary, both directions of Status check the peer's head at receipt. A backward clock, a future head or a change of fork or digest fails the check.
+* The report counts imported blocks in `mesh_blocks`. Normally the final observation must match both supplied target roots. To inspect a candidate without those roots, use `--observe-mesh --consensus-only` and end the log with `mesh_block` followed by `observe_head`. Every observation then has `verified=false`.
+
+This subscription ends after one block. It does not relay publications, score peers, maintain a persistent mesh or follow the public head continuously.
+
+### Loopback checks with signed blocks
+
+Build the native client and the [Go test peer](../tests/libp2p_native.go) using Prysm's pinned module graph. Set `DEVNET` to the signed 39-block Fulu/Gloas capture.
+
+```sh
+make -j4 build/beacon build/range-sync build/beacon-forks test-libp2p test-gossipsub
+make build/libp2p-native PRYSM=../eth-cl-refs/prysm
+python3 -B tests/libp2p_mesh.py build "$DEVNET"
+```
+
+The [devnet test](../tests/libp2p_mesh.py) compares fork-choice heads against local replay for the first signed block and for a second block extending a local first block. On both Yamux and Mplex, the Go peer runs the `go-libp2p-pubsub` v0.20.0 router with StrictNoSign. Its event tracer checks the subscriber identity and GRAFT before publication. The test also uses a direct handler to split frames across writes and check the subscription and GRAFT bytes. On each multiplexer the handler tests a corrupted proposer signature, wrong fork digest, forbidden `from` field, PRUNE and a publication in the subscription RPC. Each rejection must leave stdout empty.
+
+For the [mainnet capture test](../tests/libp2p_mesh_mainnet.py), set `CONFIG` and `SETUP` to the pinned mainnet configuration and KZG setup. Use the post-state at 15,982,656 for `STATE` and the [archive ranges](results/mainnet-15982688-libp2p.json) ending at 15,982,656 and 15,982,688 for `FIRST` and `SECOND`. Each directory must contain its signed blocks and column lists. The driver checks the fixture digests before starting the peers.
+
+```sh
+python3 -B tests/libp2p_mesh_mainnet.py build "$CONFIG" "$SETUP" "$STATE" "$FIRST" "$SECOND"
+python3 -B tests/libp2p_mesh_mainnet.py build "$CONFIG" "$SETUP" "$STATE" "$FIRST" "$SECOND" --router
+```
+
+The [recorded runs](results/mainnet-15982657-mesh.jsonl) delivered the signed proposal at 15,982,657 over loopback. The direct handler and Go router each ran on Yamux and Mplex. C++ matched the expected block and post-state roots and verified 64 columns each for the anchor and its child from local files. These runs used `--consensus-only`. Public mesh delivery, peer-supplied columns and execution validation remain untested by this replay.
 
 ## Public mainnet observations
 

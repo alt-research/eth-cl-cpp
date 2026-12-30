@@ -114,6 +114,27 @@ Use normal Make invocations for edits. The forced recache setting above
 supplied a baseline for measurement. Test execution, downloading dependencies
 and client runtime are outside these timings.
 
+### Rechecking the native GossipSub build
+
+On December 30 two GCP guests used sccache 0.7.7 with `RECOMPILE=1`. The
+first run after the Status clock edit had 130 of 137 release hits and
+50 of 56 sanitizer hits. The next two runs used the populated caches.
+One started in a fresh output directory and the other reused that directory.
+Both ran the selected tests. Times include compilation, linking and those
+tests. Every object and executable in the final output matched the earlier
+build of the same configuration byte for byte.
+
+| Configuration | Fresh output | Reused output | Hits per warm run | Matching executables |
+| --- | ---: | ---: | ---: | ---: |
+| Release, seven jobs | 9.576 s | 9.239 s | 137/137 | 58 |
+| AddressSanitizer and UndefinedBehaviorSanitizer, five jobs | 1.496 s | 1.473 s | 56/56 | 9 |
+
+The release selection included `all test orb-tests test-enr`. The sanitizer
+selection built `beacon`, `light`, `range-sync`, `beacon-forks` and ran
+`test-libp2p test-gossipsub`. Both used prebuilt dependencies. The separate
+consensus vectors, paired execution suites and network replays are outside
+these timings.
+
 ## Scheduling the full release
 
 `JOBS=7 tools/check-all.sh build ../eth-cl-refs/vectors/tests ../eth-cl-refs/extra build/run-1` runs 121 groups of release tests in one queue. Workers take longer state-transition and fork-choice cases early, without waiting for a previous test category to finish. Use a new output directory for each run. Its `timings.json` records wall time and per-group durations. `JOBS` limits simultaneous processes. Each conformance runner uses one thread.

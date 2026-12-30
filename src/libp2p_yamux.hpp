@@ -10,6 +10,8 @@ namespace cl::p2p {
 class Yamux {
     IO io_;
     InboundFactory incoming_;
+    bool allow_streaming_;
+    mutable bool claimed_{};
     u32 stream_{};
     mutable bool failed_{}, acknowledged_{}, sent_fin_{}, received_fin_{};
     mutable u32 send_credit_{}, receive_credit_{}, consumed_{};
@@ -22,15 +24,17 @@ class Yamux {
         u32 id, remaining, credit;
         InboundStream handle;
         usize sent{};
+        InboundQuota quota{};
     };
     mutable std::vector<Inbound> inbound_;
 
     void send(u8 type, u16 flags, u32 id, u32 value, View payload = {}) const;
     void incoming_frame(u8 type, u16 flags, u32 id, u32 value) const;
-    void pump(bool need_credit) const;
+    enum class Wait { Reply, Credit, Inbound };
+    void pump(Wait) const;
 
   public:
-    explicit Yamux(const IO &, InboundFactory incoming = {});
+    explicit Yamux(const IO &, InboundFactory incoming = {}, bool allow_streaming = false);
     Yamux(const Yamux &) = delete;
     Yamux &operator=(const Yamux &) = delete;
     // Call only after both FINs and after consuming the previous reply.
@@ -39,5 +43,8 @@ class Yamux {
     void close_write() const;
     usize read(std::span<u8>) const;
     void read_exact(std::span<u8>) const;
+    // After outbound subscription negotiation, serve exactly one frame.
+    // The caller bounds the number of frames and enforces the deadline.
+    void pump_inbound() const;
 };
 } // namespace cl::p2p

@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "../src/libp2p_control.hpp"
+#include "../src/libp2p.hpp"
+#include "cl/gossipsub.hpp"
 #include "cl/light.hpp"
 #include "cl/multistream.hpp"
 #include <iostream>
@@ -71,7 +73,7 @@ void negotiation(const InboundFactory &make) {
     }
 }
 
-void identification(const InboundFactory &make) {
+void identification(const InboundFactory &make, bool mesh = false) {
     auto offer = tokens({ms::version, identify});
     auto answer = make()(offer, false); // Identify cannot require a remote FIN.
     View data = answer.data;
@@ -92,8 +94,82 @@ void identification(const InboundFactory &make) {
     append(field, identity);
     ensure(length == data.size() && !std::ranges::search(data, field).empty(),
            "wrong Identify length or public identity");
+    Buffer protocol{26, u8(gossipsub::protocol.size())}; // Identify.protocols
+    protocol.insert(protocol.end(), gossipsub::protocol.begin(), gossipsub::protocol.end());
+    ensure(!std::ranges::search(data, protocol).empty() == mesh, "wrong Identify mesh advertisement");
     offer.push_back(0);
     ensure(make()(offer, true).reset, "accepted Identify request body");
+}
+
+void mesh_streams(const Spec &s, rpc::Protocol method, View initial, const InboundFactory &plain) {
+    auto configured = [&](InboundFactory mesh) {
+        return control_streams(s, genesis, now, method, initial, identity, {}, std::move(mesh));
+    };
+    const auto offer = tokens({ms::version, gossipsub::protocol});
+    auto declined = plain()(offer, false);
+    expect(declined, tokens({ms::version, "na"}));
+    ensure(!declined.streaming, "plain control enabled streaming");
+
+    usize opened = 0, calls = 0;
+    View expected;
+    auto make = configured([&] {
+        ++opened;
+        return [&](View body, bool eof) {
+            ++calls;
+            ensure(body.size() == expected.size() && (body.empty() || body.data() == expected.data()),
+                   "mesh payload was buffered or included negotiation bytes");
+            return InboundReply{{42}, eof, false, eof ? "done" : ""};
+        };
+    });
+    identification(make, true);
+    auto truncated = View(offer).first(offer.size() - 1);
+    ensure(make()(truncated, true).reset && !opened, "accepted truncated mesh negotiation");
+
+    // Pipelined request, payload and FIN. Preserve the protocol's reply
+    // and disconnect reason after the multistream tokens.
+    Buffer input = offer, answer = offer;
+    input.resize(8192, 17);
+    answer.push_back(42);
+    expected = View(input).subspan(offer.size());
+    auto reply = make()(input, true);
+    expect(reply, answer, true);
+    ensure(reply.streaming && reply.disconnect == "done" && opened == 1 && calls == 1,
+           "lost coalesced mesh reply");
+
+    auto stream = make();
+    Buffer output;
+    for (u8 byte : offer) {
+        reply = stream(Bytes<1>{byte}, false);
+        ensure(!reply.reset && !reply.finish, "fragmented mesh offer failed");
+        append(output, reply.data);
+    }
+    ensure(reply.streaming && output == offer && opened == 2 && calls == 1,
+           "empty negotiation payload reached the mesh decoder");
+    expected = input;
+    for (usize i = 0; i < 9; ++i) {
+        reply = stream(input, false);
+        expect(reply, Bytes<1>{42});
+        ensure(reply.streaming, "streaming flag lost after negotiation");
+    }
+    expected = {};
+    expect(stream({}, true), Bytes<1>{42}, true);
+    ensure(opened == 2 && calls == 11, "missing or repeated mesh handler");
+    ensure(negotiate(make, echo)(Buffer(8193), false).reset, "mesh weakened control limits");
+
+    auto refuse = configured([] { return InboundStream{}; });
+    ensure(refuse()(offer, false).reset, "missing mesh decoder accepted");
+    auto malformed = configured([] {
+        return [](View, bool) -> InboundReply { throw Invalid("bad mesh payload"); };
+    });
+    ensure(malformed()(input, true).reset, "accepted malformed mesh payload");
+    auto failed = configured([] {
+        return [](View, bool) -> InboundReply { throw std::logic_error("mesh consumer failed"); };
+    });
+    try {
+        failed()(input, false);
+        throw Invalid("mesh consumer error swallowed");
+    } catch (const std::logic_error &) {
+    }
 }
 
 void pings(const InboundFactory &make) {
@@ -167,6 +243,64 @@ void metadata(const InboundFactory &make, const Spec &s) {
     check(MetadataV4, Fork::Izar, 24);
 }
 
+void status_clocks(const Spec &s, wire::Status local, wire::Status remote) {
+    const auto method = s.has(Fork::Fulu) ? StatusV2 : StatusV1;
+    const auto initial = rpc::Request{method, local}.write(s);
+    auto check = [&](const Spec &network, wire::Status reply, std::optional<u64> receipt,
+                     std::string_view failure = {}) {
+        bool requested = false, sampled = false;
+        RangeExchange peer = [&](rpc::Protocol query, View request, const auto &receive) {
+            ensure(!requested && query == method && std::ranges::equal(request, initial),
+                   "unexpected outbound Status request");
+            requested = true;
+            receive(success(reply.encode()));
+        };
+        std::function<u64()> clock;
+        if (receipt)
+            clock = [&] {
+                ensure(requested && !sampled, "wrong Status clock sampling point");
+                sampled = true;
+                return *receipt;
+            };
+        try {
+            handshake(peer, network, genesis, now, local, clock);
+            ensure(failure.empty(), "accepted incompatible outbound Status");
+        } catch (const Invalid &error) {
+            ensure(!failure.empty() && std::string_view(error.what()) == failure, error.what());
+        }
+        ensure(requested && sampled == receipt.has_value(), "missing outbound Status or clock sample");
+    };
+    check(s, remote, {});
+    ++remote.head_slot;
+    check(s, remote, {}, "invalid peer Status head");
+    check(s, remote, now + 1);
+    check(s, remote, now, "invalid peer Status head");
+    check(s, local, now - 1, "invalid Status clock");
+    if (s.fork != Fork::Fulu)
+        return;
+    const auto next = now / s.slots_per_epoch + 1;
+    const auto boundary = next * s.slots_per_epoch;
+    remote.head_slot = boundary;
+    check(s, remote, boundary);
+    for (bool fork : {false, true}) {
+        auto changed = s;
+        if (fork)
+            changed.epochs[usize(Fork::Gloas)] = next;
+        else
+            changed.blob_schedule.emplace_back(next, 15);
+        // Even if the peer now agrees with the new digest, the request
+        // was negotiated under the old digest. Check both directions.
+        remote.fork_digest = fork_digest(changed, next, genesis);
+        ensure(remote.fork_digest != local.fork_digest, "test requires a digest rotation");
+        check(changed, remote, boundary, "invalid Status clock");
+        auto crossed = control_streams(changed, genesis, now, method, initial, identity,
+                                       [=] { return boundary; });
+        auto request = rpc::Request{method, remote}.write(changed);
+        ensure(negotiate(crossed, rpc::id(method))(request, true).reset,
+               "accepted changed digest on crossed Status");
+    }
+}
+
 void exercise(Fork fork) {
     Spec s(true, fork);
     for (auto f : FORKS)
@@ -186,6 +320,7 @@ void exercise(Fork fork) {
     remote.head_root = Root{3};
     if (method == StatusV2)
         remote.earliest_available_slot = 1;
+    status_clocks(s, local, remote);
     auto request = rpc::Request{method, remote}.write(s);
     auto stream = negotiate(make, rpc::id(method));
     expect(stream(View(request).first(1), false), {});
@@ -229,6 +364,7 @@ void exercise(Fork fork) {
     if (fork == Fork::Izar) {
         negotiation(make);
         identification(make);
+        mesh_streams(s, method, initial, make);
         pings(make);
     }
 }
@@ -237,7 +373,7 @@ void exercise(Fork fork) {
 int main() try {
     for (auto f : {Fork::Phase0, Fork::Altair, Fork::Fulu, Fork::Izar})
         exercise(f);
-    std::cout << "Inbound Identify, Ping, crossed Status and fork-specific metadata passed\n";
+    std::cout << "Inbound Identify, Ping, crossed Status, metadata and opt-in mesh streams passed\n";
 } catch (const std::exception &e) {
     std::cerr << e.what() << '\n';
     return 1;

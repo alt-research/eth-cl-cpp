@@ -4,7 +4,10 @@
 #include "cl/fork_choice.hpp"
 #include "cl/gossip.hpp"
 #include "cl/gossipsub.hpp"
+#include "cl/light.hpp"
+#include "libp2p.hpp"
 #include <charconv>
+#include <chrono>
 #include <cstdlib>
 #include <deque>
 #include <fstream>
@@ -19,7 +22,9 @@ namespace {
 constexpr auto usage = R"(beacon-forks --config FILE --events FILE
              (--genesis-state-root ROOT | --anchor-state-root ROOT --anchor-block FILE)
              [--post-block-state FILE] [--hegota-devnet-0]
-             --target-block-root ROOT --target-state-root ROOT
+             (--target-block-root ROOT --target-state-root ROOT | --observe-mesh)
+             [--peer-enr ENR | --peer-cache DIR --peer-id ID]
+             [--allow-loopback] [--peer-timeout-ms N]
              (--assume-available [--kzg-setup FILE] | --require-blobs SETUP --blob-dir DIR |
               --require-columns SETUP --column-dir DIR)
              (--assume-valid | --consensus-only |
@@ -31,6 +36,7 @@ Each line contains
   SLOT OFFSET_MS block|envelope|attestation|payload_vote|slashing SSZ_FILE
   SLOT OFFSET_MS gossip TOPIC SSZ_SNAPPY_FILE
   SLOT OFFSET_MS gossipsub TOPIC FRAMED_FILE
+  SLOT OFFSET_MS mesh_block
   SLOT OFFSET_MS observe|observe_head
 Gossip requires a full /eth2/.../ssz_snappy topic and one raw Snappy block.
 For gossipsub supply one length-prefixed /meshsub/1.1.0 RPC containing only
@@ -67,6 +73,12 @@ DIR/0x<lowercase-block-root>.ssz as one uncompressed Beacon API SSZ list.
 history where no ancestral envelope establishes the execution timestamp.
 Reports appear after both terminal roots and any final Engine update pass.
 
+One mesh_block event subscribes to beacon_block on a single authenticated
+peer, with a 15000 ms deadline (1..300000). Public sessions use the wall
+clock. Use --allow-loopback only with local fixtures and simulated times.
+--observe-mesh requires --consensus-only, a terminal mesh_block followed
+by observe_head, and no target roots. Its observations are unverified.
+
 beacon-forks --batch
 Replay up to 1024 independent offline commands from stdin. Each request has a
 decimal byte count, LF and that many NUL-separated argument bytes (64 KiB,
@@ -79,6 +91,9 @@ struct Args {
     fs::path config, state_file, anchor_block, post_block, events, setup, column_dir, blob_dir;
     Root anchor{}, block{}, state{};
     Options engine;
+    p2p::Targets peer;
+    u64 peer_timeout_ms = 15000;
+    bool observe_mesh = false;
     bool hegota = false, consensus_only = false;
 };
 
@@ -120,6 +135,14 @@ Args parse(int argc, char **argv) {
             a.consensus_only = true;
             continue;
         }
+        if (flag == "--allow-loopback") {
+            a.peer.loopback = true;
+            continue;
+        }
+        if (flag == "--observe-mesh") {
+            a.observe_mesh = true;
+            continue;
+        }
         if (flag == "--assume-valid" || flag == "--assume-available")
             continue;
         ensure(++i < argc && *argv[i] && !std::string_view(argv[i]).starts_with("--"),
@@ -134,6 +157,14 @@ Args parse(int argc, char **argv) {
             a.post_block = argv[i];
         else if (flag == "--events")
             a.events = argv[i];
+        else if (flag == "--peer-enr")
+            a.peer.records.emplace_back(argv[i]);
+        else if (flag == "--peer-cache")
+            a.peer.cache = argv[i];
+        else if (flag == "--peer-id")
+            a.peer.ids.emplace_back(argv[i]);
+        else if (flag == "--peer-timeout-ms")
+            a.peer_timeout_ms = number(argv[i], "invalid peer timeout");
         else if (flag == "--require-columns" || flag == "--require-blobs" || flag == "--kzg-setup")
             a.setup = argv[i];
         else if (flag == "--column-dir")
@@ -159,9 +190,17 @@ Args parse(int argc, char **argv) {
            "supply --genesis-state-root or both --anchor-state-root and --anchor-block");
     ensure(a.post_block.empty() || checkpoint,
            "--post-block-state requires --anchor-state-root and --anchor-block");
-    ensure(!a.state_file.empty() && !a.config.empty() && !a.events.empty() &&
-               flags.contains("--target-block-root") && flags.contains("--target-state-root"),
-           usage);
+    a.peer.validate();
+    ensure(!flags.contains("--peer-timeout-ms") ||
+               (a.peer.enabled() && a.peer_timeout_ms && a.peer_timeout_ms <= 300000),
+           "--peer-timeout-ms requires one peer and a timeout of 1..300000");
+    if (a.observe_mesh)
+        ensure(a.peer.enabled() && a.consensus_only && !flags.contains("--target-block-root") &&
+                   !flags.contains("--target-state-root"),
+               "--observe-mesh requires a peer, --consensus-only and no target roots");
+    else
+        ensure(flags.contains("--target-block-root") && flags.contains("--target-state-root"), usage);
+    ensure(!a.state_file.empty() && !a.config.empty() && !a.events.empty(), usage);
     const bool assume = flags.contains("--assume-available");
     const bool columns = flags.contains("--require-columns");
     const bool blobs = flags.contains("--require-blobs");
@@ -219,9 +258,9 @@ void reserve_gossip(View prefix, usize compressed, usize wire_size, usize limit,
         if (byte < 128)
             break;
     }
-    ensure(plain && plain <= limit && plain <= remaining && plain <= compressed * 64,
+    ensure(plain && plain <= limit && plain <= remaining && wire_size <= remaining &&
+               plain <= compressed * 64,
            "invalid Snappy length");
-    // open_limited already bounded the file size by remaining.
     remaining -= std::max(wire_size, usize(plain));
 }
 Buffer read_gossip(const fs::path &path, usize limit, usize &remaining) {
@@ -281,6 +320,8 @@ std::vector<Event> schedule(const fs::path &file, const Spec &s, const Root &gen
         if (observation(op)) {
             ensure(op != "observe" || s.has(Fork::Electra), "Deneb requires observe_head");
             expected = add(expected, 1);
+        } else if (op == "mesh_block") {
+            topic = wire::Topic{fork_digest(s, n / s.slots_per_epoch, genesis), wire::Kind::Block}.name();
         } else if (packet) {
             ensure(bool(row >> topic >> path), op == "gossip" ? "expected gossip topic and Snappy file"
                                                             : "expected gossip topic and GossipSub file");
@@ -343,12 +384,15 @@ SignedExecutionPayloadEnvelope read_envelope(const Spec &s, View raw, u64 curren
 }
 
 wire::GossipObject read_event(const Spec &s, const Root &genesis, const Event &event, Gossip &gossip,
-                              const Kzg *setup, usize &remaining) {
+                              const Kzg *setup, usize &remaining, u64 receipt, View publication) {
     if (!event.topic.empty()) {
         const auto epoch = event.slot / s.slots_per_epoch;
         Buffer bytes;
         View raw;
-        if (event.operation == "gossipsub") {
+        if (event.operation == "mesh_block") {
+            raw = publication;
+            reserve_gossip(raw, raw.size(), raw.size(), s.max_payload_size, remaining);
+        } else if (event.operation == "gossipsub") {
             const p2p::gossipsub::Codec codec(s, genesis, epoch);
             bytes = read_limited(event.file, std::min(remaining, codec.max_message_size()));
             raw = codec.single_publication(bytes, wire::Topic::parse(event.topic));
@@ -357,7 +401,7 @@ wire::GossipObject read_event(const Spec &s, const Root &genesis, const Event &e
             bytes = read_gossip(event.file, s.max_payload_size, remaining);
             raw = bytes;
         }
-        gossip.time_ms(event.time_ms);
+        gossip.time_ms(receipt);
         try {
             auto packet = gossip.receive(epoch, event.topic, raw, setup);
             if (auto *proof = std::get_if<SignedAggregateAndProof>(&packet.object))
@@ -555,13 +599,61 @@ struct BatchSetup {
     }
 };
 
+// The only Status inputs are the checked branch and its state. The remote
+// head is never a target or evidence of finality. Only an authenticated
+// loopback fixture may use the event log as the gossip clock.
+Buffer receive_block(const Args &a, const Spec &s, const Root &genesis, const Enr &peer,
+                     const Event &event, ForkChoice &store) {
+    auto clock = [&] {
+        if (a.peer.loopback)
+            return event.time_ms;
+        using namespace std::chrono;
+        auto ms = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+        ensure(ms >= 0 && u64(ms) >= store.genesis_ms(), "invalid mesh clock");
+        return u64(ms);
+    };
+    const auto start = clock();
+    const auto now = (start - store.genesis_ms()) / s.slot_duration_ms;
+    const auto epoch = event.slot / s.slots_per_epoch;
+    const auto topic = wire::Topic::parse(event.topic);
+    ensure(now <= event.slot && event.slot - now <= 1 &&
+               s.fork_at(now / s.slots_per_epoch) == s.fork &&
+               fork_digest(s, now / s.slots_per_epoch, genesis) == topic.digest,
+           "mesh event requires the current or next slot on the same fork");
+    const auto head = store.head().root;
+    const auto &state = store.state(head);
+    const auto &cp = state.finalized_checkpoint;
+    wire::Status status{topic.digest, cp.root, cp.epoch, head, state.latest_block_header.slot, {}};
+    if (s.has(Fork::Fulu))
+        status.earliest_available_slot = add(status.head_slot, 1);
+    p2p::gossipsub::SubscriptionStream subscription(s, genesis, epoch, topic);
+    auto observed = start;
+    auto status_clock = [&] {
+        const auto ms = clock();
+        ensure(ms >= observed, "mesh clock moved backwards");
+        observed = ms;
+        return (ms - store.genesis_ms()) / s.slot_duration_ms;
+    };
+    p2p::exchange_mesh(peer, a.peer.loopback, a.peer_timeout_ms, s, genesis, now, status,
+                       {[&](View input, bool eof) { subscription.receive(input, eof); },
+                        [&] { return subscription.next_write(); },
+                        [&] { return subscription.complete(); }}, status_clock);
+    const auto receipt = clock();
+    ensure(receipt >= observed && receipt >= event.time_ms &&
+               (receipt - store.genesis_ms()) / s.slot_duration_ms == event.slot,
+           "mesh block received outside the requested slot");
+    store.tick(receipt);
+    return std::move(subscription).take();
+}
+
 std::string replay(const Args &a, BatchSetup *batch) {
     auto config = read_limited(a.config, 1u << 20);
     auto s = read_network(std::string(config.begin(), config.end()));
     ensure(s.checks_signatures && s.slots_per_epoch && s.slot_duration_ms && s.max_payload_size &&
                s.max_payload_size <= (64u << 20),
            "expected signed replay network");
-    auto bytes = read_limited(a.state_file, 128u << 20, true);
+    const auto state_limit = a.peer.enabled() ? 512u << 20 : 128u << 20;
+    auto bytes = read_limited(a.state_file, state_limit, true);
     const auto slot = read_slot(bytes, 40);
     if (a.anchor_block.empty())
         ensure(slot == 0, "expected a genesis state");
@@ -599,7 +691,7 @@ std::string replay(const Args &a, BatchSetup *batch) {
         if (s.has(Fork::Gloas))
             ensure(state.latest_execution_payload_bid.block_hash != state.latest_block_hash,
                    "expected a pending bid after missed slots");
-        auto raw = read_limited(a.post_block, 128u << 20, true);
+        auto raw = read_limited(a.post_block, state_limit, true);
         ensure(fixed_slot(s, raw, 40, "post-block state outside fixed fork") == header.slot,
                "wrong post-block state");
         snapshot_size = std::max(snapshot_size, raw.size());
@@ -615,6 +707,17 @@ std::string replay(const Args &a, BatchSetup *batch) {
                             : ForkChoice(s, std::move(state), anchor);
     const auto events =
         schedule(a.events, s, genesis, store.genesis_ms(), slot ? slot : 1, !a.setup.empty());
+    const auto mesh_events = std::ranges::count(events, "mesh_block", &Event::operation);
+    ensure(mesh_events == int(a.peer.enabled()), "one mesh_block event requires one explicit peer");
+    std::optional<Enr> peer;
+    if (a.peer.enabled()) {
+        const auto &event = *std::ranges::find(events, "mesh_block", &Event::operation);
+        if (a.observe_mesh)
+            ensure(events.size() >= 2 && &event == &events[events.size() - 2] &&
+                       events.back().operation == "observe_head",
+                   "--observe-mesh requires a final mesh_block and observe_head");
+        peer = a.peer.resolve(s, event.slot / s.slots_per_epoch, genesis).front();
+    }
     Gossip gossip(store);
 
     std::optional<Kzg> local;
@@ -682,8 +785,10 @@ std::string replay(const Args &a, BatchSetup *batch) {
     if (!s.has(Fork::Gloas) && slot)
         validate(s, block_request(s, anchor), hash_tree_root(s, anchor), &signed_anchor);
     PendingVotes pending;
+    usize mesh_blocks = 0;
     for (const auto &event : events) {
         const auto before = store.slot();
+        ensure(event.time_ms >= store.time_ms(), "event precedes mesh block receipt");
         store.tick(event.time_ms);
         if (store.slot() != before)
             pending.apply(store);
@@ -698,7 +803,7 @@ std::string replay(const Args &a, BatchSetup *batch) {
                 update = store.confirmed_execution_update();
             const auto head_slot = store.state(tip.root).slot;
             const auto post = hash_tree_root(s, store.state(tip.root));
-            const bool last = &event == &events.back();
+            const bool last = !a.observe_mesh && &event == &events.back();
             if (last) {
                 ensure(tip.root == a.block, "target block root mismatch");
                 ensure(post == a.state, "target state root mismatch");
@@ -720,6 +825,8 @@ std::string replay(const Args &a, BatchSetup *batch) {
                        << "\",\"finalized\":\"" << hex(update.finalized) << "\"";
             output << ",\"removed\":" << removed << ",\"retained\":" << store.size();
             output << ",\"confirmed\":\"" << hex(confirmed) << "\"";
+            if (peer)
+                output << ",\"mesh_blocks\":" << mesh_blocks;
             if (columns)
                 output << ",\"availability\":\"verified\",\"verified_columns\":" << verified_columns;
             else if (blobs)
@@ -735,11 +842,17 @@ std::string replay(const Args &a, BatchSetup *batch) {
         // Gossip validates the packet. Only this common path mutates fork
         // choice and submits payloads. Preserve the object's own fork and
         // slot bounds even within the gossip clock disparity allowance.
-        const auto object = read_event(s, genesis, event, gossip, kzg, remaining);
+        Buffer publication;
+        if (op == "mesh_block")
+            publication = receive_block(a, s, genesis, *peer, event, store);
+        const auto object = read_event(s, genesis, event, gossip, kzg, remaining, store.time_ms(),
+                                       publication);
         auto same_fork = [&](u64 at) { return s.fork_at(at / s.slots_per_epoch) == s.fork; };
         if (const auto *block = std::get_if<SignedBeaconBlock>(&object)) {
             ensure(same_fork(block->message.slot), "block outside fixed fork");
             ensure(block->message.slot <= event.slot, "future beacon block");
+            if (op == "mesh_block")
+                ensure(block->message.slot == event.slot, "wrong mesh block slot");
             ensure(a.post_block.empty() || block->message.slot > slot,
                    "block conflicts with trusted missed slots");
             // ForkChoice accepts a known root to retry previously unknown
@@ -753,6 +866,7 @@ std::string replay(const Args &a, BatchSetup *batch) {
                 });
             else
                 store.block(*block, true, {});
+            mesh_blocks += op == "mesh_block";
         } else if (const auto *envelope = std::get_if<SignedExecutionPayloadEnvelope>(&object)) {
             const auto at = envelope->message.payload.slot_number;
             ensure(same_fork(at), "envelope outside fixed fork");
@@ -820,6 +934,7 @@ std::string command(int argc, char **argv, BatchSetup *batch) {
         return usage;
     auto args = parse(argc, argv);
     ensure(!batch || args.engine.engine.empty(), "Engine access is disabled in batch mode");
+    ensure(!batch || !args.peer.enabled(), "peer access is disabled in batch mode");
     return replay(args, batch);
 }
 

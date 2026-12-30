@@ -219,6 +219,107 @@ void inbound_bounds() {
     large.check(expected);
 }
 
+void subscription() {
+    Script s;
+    usize opened = 0, streamed = 0, control = 0, ends = 0;
+    Mplex mux(s.transport(), [&] {
+        return [&, id = ++opened](View bytes, bool eof) -> InboundReply {
+            ensure(bytes.size() <= 8192, "oversize mplex subscription fragment");
+            if (id == 2) {
+                control += bytes.size();
+                return {};
+            }
+            bool negotiate = !streamed;
+            streamed += bytes.size();
+            ends += eof;
+            return {{}, eof, false, {}, negotiate};
+        };
+    }, true);
+    mux.open();
+    s.input = {0, 0, 8, 0}; // peer stream zero and a separate control stream
+    mux.pump_inbound();
+    ensure(s.cursor == 2 && opened == 1, "overread mplex frame");
+    mux.pump_inbound();
+    // The first frame coalesces negotiation and data. The streamed data
+    // exceeds the ordinary session cap, while control keeps its own limit.
+    for (unsigned i = 0; i < 3; ++i) {
+        s.input.push_back(2);
+        varint(s.input, 1 << 20);
+        s.input.resize(s.input.size() + (1 << 20), 9);
+        mux.pump_inbound();
+    }
+    s.input.push_back(10);
+    varint(s.input, 65537);
+    s.input.resize(s.input.size() + 65537);
+    mux.pump_inbound();
+    s.input.insert(s.input.end(), {4, 0});
+    mux.pump_inbound();
+    ensure(streamed == (3 << 20) && control == 65536 && ends == 1,
+           "wrong mplex subscription delivery");
+    s.check({0, 1, '0', 13, 0, 3, 0});
+}
+
+void subscription_limits() {
+    auto receive = [] {
+        return [](View, bool eof) -> InboundReply { return {{}, eof, false, {}, true}; };
+    };
+    Script s;
+    Mplex mux(s.transport(), receive, true);
+    mux.open();
+    s.input = {0, 0};
+    mux.pump_inbound();
+    for (unsigned i = 0; i < 16; ++i) {
+        s.input = {2, 0x80, 0x80, 0x40};
+        s.cursor = 0;
+        s.input.resize(s.input.size() + (1 << 20));
+        mux.pump_inbound();
+        s.check({0, 1, '0'});
+    }
+    s.input.insert(s.input.end(), {2, 1});
+    rejects([&] { mux.pump_inbound(); }, "streaming byte limit");
+    for (bool duplicate : {false, true}) {
+        Script p;
+        Mplex receiver(p.transport(), receive, duplicate);
+        receiver.open();
+        p.input = {0, 0, 2, 1, 42};
+        receiver.pump_inbound();
+        if (duplicate) {
+            receiver.pump_inbound();
+            p.input.insert(p.input.end(), {8, 0, 10, 1, 42});
+            receiver.pump_inbound();
+        }
+        rejects([&] { receiver.pump_inbound(); }, "unexpected inbound streaming");
+    }
+    for (unsigned fault = 0; fault < 6; ++fault) {
+        Script p;
+        Mplex receiver(p.transport(), receive, true);
+        receiver.open();
+        receiver.close_write();
+        p.input = {3, 0, 5, 0}; // close, then late reset for the status stream
+        Bytes<1> byte;
+        ensure(!receiver.read(byte), "unexpected mplex reply");
+        receiver.open();
+        receiver.pump_inbound();
+        p.input.insert(p.input.end(), {9, u8(fault == 3 ? 2 : 1), 1});
+        if (fault == 3)
+            p.input.push_back(9); // trailing byte in the negotiation frame
+        receiver.read_exact(byte);
+        if (fault == 0)
+            p.input.insert(p.input.end(), {9, 1, 42});
+        if (fault == 1 || fault == 2 || fault == 4)
+            p.input.insert(p.input.end(), {u8(fault == 2 ? 13 : 11), 0});
+        if (fault == 4)
+            ensure(!receiver.read(byte), "unexpected mplex data before close");
+        if (fault == 5) {
+            p.input.insert(p.input.end(), {0, 0, 2, 1, 9, 6, 0});
+            receiver.pump_inbound();
+            receiver.pump_inbound();
+        }
+        rejects([&] { receiver.pump_inbound(); }, fault == 2 || fault == 5 ? "reset" : "subscription");
+        rejects([&] { receiver.open(); }, "failed mplex session");
+    }
+}
+
 void reuse() {
     Script s;
     Mplex mux(s.transport());
@@ -376,6 +477,8 @@ int main() {
         interleaved();
         inbound_resets();
         inbound_bounds();
+        subscription();
+        subscription_limits();
         reuse();
         maximum_id();
         large_frames();

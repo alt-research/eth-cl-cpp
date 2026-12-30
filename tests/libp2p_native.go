@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Go accepts native C++ TCP/Noise connections on loopback with Yamux or
 // mplex. Each request is served by the C++ archive on a fresh Unix stream.
+// Optional mesh mode adds a pair of unidirectional GossipSub streams.
 package main
 
 import (
@@ -30,8 +31,11 @@ import (
 	"github.com/golang/snappy"
 	libp2p "github.com/libp2p/go-libp2p"
 	mplex "github.com/libp2p/go-libp2p-mplex"
+	pubsub "github.com/libp2p/go-libp2p-pubsub"
+	pspb "github.com/libp2p/go-libp2p-pubsub/pb"
 	"github.com/libp2p/go-libp2p/core/crypto"
 	"github.com/libp2p/go-libp2p/core/crypto/pb"
+	"github.com/libp2p/go-libp2p/core/host"
 	"github.com/libp2p/go-libp2p/core/network"
 	"github.com/libp2p/go-libp2p/core/protocol"
 	"github.com/libp2p/go-libp2p/p2p/muxer/yamux"
@@ -39,6 +43,7 @@ import (
 	"github.com/libp2p/go-libp2p/p2p/security/noise"
 	"github.com/libp2p/go-libp2p/p2p/transport/tcp"
 	ms "github.com/multiformats/go-multistream"
+	"google.golang.org/protobuf/encoding/protowire"
 	"google.golang.org/protobuf/proto"
 )
 
@@ -53,6 +58,7 @@ const (
 	meta2    = req + "metadata/2" + codec
 	meta3    = req + "metadata/3" + codec
 	meta4    = req + "metadata/4" + codec
+	mesh     = "/meshsub/1.1.0"
 )
 
 func bounded(r io.Reader, limit int, label protocol.ID) []byte {
@@ -65,12 +71,11 @@ func bounded(r io.Reader, limit int, label protocol.ID) []byte {
 
 // Use the exact connection that delivered Status. Host.NewStream could
 // wait for the background Identify exchange or choose a different connection.
-func roundTrip(ctx context.Context, conn network.Conn, id protocol.ID, body []byte, limit int) []byte {
+func openStream(ctx context.Context, conn network.Conn, id protocol.ID) network.Stream {
 	stream, err := conn.NewStream(ctx)
 	if err != nil {
 		log.Fatalf("opening reciprocal %s: %v", id, err)
 	}
-	defer stream.Close()
 	deadline, _ := ctx.Deadline()
 	if err := stream.SetDeadline(deadline); err != nil {
 		log.Fatalf("setting %s deadline: %v", id, err)
@@ -84,6 +89,12 @@ func roundTrip(ctx context.Context, conn network.Conn, id protocol.ID, body []by
 	if err != nil || selected != id || stream.SetProtocol(id) != nil {
 		log.Fatalf("negotiating reciprocal %s: %v", id, err)
 	}
+	return stream
+}
+
+func roundTrip(ctx context.Context, conn network.Conn, id protocol.ID, body []byte, limit int) []byte {
+	stream := openStream(ctx, conn, id)
+	defer stream.Close()
 	if _, err := io.Copy(stream, bytes.NewReader(body)); err != nil || stream.CloseWrite() != nil {
 		log.Fatalf("sending reciprocal %s", id)
 	}
@@ -214,8 +225,7 @@ func (r *requests) next(conn network.Conn) (int, int, bool) {
 	return r.count, r.serials[id], first
 }
 
-func (r *requests) forward(stream network.Stream, method protocol.ID, archive string, trace bool) {
-	defer stream.Close()
+func (r *requests) accept(stream network.Stream, method protocol.ID) (int, int, bool) {
 	conn := stream.Conn()
 	state := conn.ConnState()
 	key := conn.RemotePublicKey()
@@ -227,7 +237,13 @@ func (r *requests) forward(stream network.Stream, method protocol.ID, archive st
 		!strings.HasPrefix(conn.RemoteMultiaddr().String(), r.local) || conn.ID() == "" {
 		log.Fatal("unexpected inbound libp2p stream")
 	}
-	n, serial, first := r.next(conn)
+	return r.next(conn)
+}
+
+func (r *requests) forward(stream network.Stream, method protocol.ID, archive string, trace bool) {
+	defer stream.Close()
+	conn := stream.Conn()
+	n, serial, first := r.accept(stream, method)
 	var input io.Reader = stream
 	if r.reciprocal && first {
 		if method != status1 && method != status2 {
@@ -279,20 +295,235 @@ func (r *requests) forward(stream network.Stream, method protocol.ID, archive st
 	}
 }
 
+// Use the pubsub rpc.proto field numbers to construct an independent
+// canonical wire image. A stream frame is a uvarint-sized RPC.
+func field(tag protowire.Number, body []byte) []byte {
+	return protowire.AppendBytes(protowire.AppendTag(nil, tag, protowire.BytesType), body)
+}
+
+func frame(tag protowire.Number, body []byte) []byte {
+	return protowire.AppendBytes(nil, field(tag, body))
+}
+
+func readBlock(file string) []byte {
+	f, err := os.Open(file)
+	if err != nil {
+		log.Fatal(err)
+	}
+	defer f.Close()
+	block := bounded(f, 10<<20, mesh)
+	if len(block) == 0 {
+		log.Fatal("missing signed block")
+	}
+	return block
+}
+
+// Observe the peer's actual RPCs. A local join or heartbeat does not prove
+// that the C++ subscriber requested a mesh link on this topic.
+type meshTracer struct {
+	name       string
+	subscribed chan string
+	grafted    chan string
+}
+
+func (t *meshTracer) Trace(event *pspb.TraceEvent) {
+	rpc := event.GetRecvRPC()
+	if rpc == nil {
+		return
+	}
+	notify := func(ch chan string) {
+		select {
+		case ch <- string(rpc.GetReceivedFrom()):
+		default:
+		}
+	}
+	for _, sub := range rpc.GetMeta().GetSubscription() {
+		if sub.GetTopic() == t.name && sub.GetSubscribe() {
+			notify(t.subscribed)
+		}
+	}
+	for _, request := range rpc.GetMeta().GetControl().GetGraft() {
+		if request.GetTopic() == t.name {
+			notify(t.grafted)
+		}
+	}
+}
+
+// Post-Altair IDs include the topic and the decompressed SSZ. Keep invalid
+// Snappy in a separate domain and bound allocation before decoding.
+func messageID(msg *pspb.Message) string {
+	header := [12]byte{}
+	body := msg.GetData()
+	if size, err := snappy.DecodedLen(body); err == nil && size <= 10<<20 {
+		if data, err := snappy.Decode(nil, body); err == nil {
+			header[0], body = 1, data
+		}
+	}
+	topic := msg.GetTopic()
+	binary.LittleEndian.PutUint64(header[4:], uint64(len(topic)))
+	h := sha256.New()
+	h.Write(header[:])
+	io.WriteString(h, topic)
+	h.Write(body)
+	return string(h.Sum(nil)[:20])
+}
+
+// Use the unmodified go-libp2p-pubsub router from Prysm's module graph
+// for positive cases. Wire mutation cases use the manual handler below.
+func runRouter(ctx context.Context, server host.Host, fork []byte, file string) {
+	name := fmt.Sprintf("/eth2/%x/beacon_block/ssz_snappy", fork[:4])
+	trace := &meshTracer{name, make(chan string, 1), make(chan string, 1)}
+	block := readBlock(file)
+	encoded := snappy.Encode(nil, block)
+	ps, err := pubsub.NewGossipSub(ctx, server, pubsub.WithMessageSignaturePolicy(pubsub.StrictNoSign),
+		pubsub.WithNoAuthor(), pubsub.WithMessageIdFn(messageID),
+		pubsub.WithMaxMessageSize(12<<20), pubsub.WithEventTracer(trace))
+	if err != nil {
+		log.Fatal(err)
+	}
+	topic, err := ps.Join(name)
+	if err != nil {
+		log.Fatal(err)
+	}
+	sub, err := topic.Subscribe()
+	if err != nil {
+		log.Fatal(err)
+	}
+	go func() {
+		defer sub.Cancel()
+		wait := func(ch chan string) string {
+			select {
+			case <-ctx.Done():
+				return ""
+			case id := <-ch:
+				return id
+			}
+		}
+		id := wait(trace.subscribed)
+		graft := wait(trace.grafted)
+		if ctx.Err() != nil {
+			return
+		}
+		peers := topic.ListPeers()
+		conns := server.Network().Conns()
+		if id == "" || id != graft || len(peers) != 1 || string(peers[0]) != id ||
+			len(conns) != 1 || conns[0].RemotePeer() != peers[0] {
+			log.Fatal("router subscription or GRAFT identity mismatch")
+		}
+		directions := make(map[network.Direction]bool)
+		for _, stream := range conns[0].GetStreams() {
+			if stream.Protocol() == mesh {
+				directions[stream.Stat().Direction] = true
+			}
+		}
+		if !directions[network.DirInbound] || !directions[network.DirOutbound] {
+			log.Fatal("expected both mesh streams on the same connection")
+		}
+		fmt.Println("router", mesh, 1, "GRAFT")
+		if err := topic.Publish(ctx, encoded); err != nil {
+			log.Fatal(err)
+		}
+		// Keep the subscription alive through publication and peer shutdown.
+		<-ctx.Done()
+	}()
+}
+
+func (r *requests) meshHandler(fork []byte, file, fault string) network.StreamHandler {
+	block := readBlock(file)
+	topic := []byte(fmt.Sprintf("/eth2/%x/beacon_block/ssz_snappy", fork[:4]))
+	subRecord := field(1, append([]byte{8, 1}, field(2, topic)...))
+	sub := protowire.AppendBytes(nil, subRecord)
+	graft := frame(3, field(3, field(1, topic)))
+	// The SSZ block carries its own proposer signature. The surrounding
+	// StrictNoSign message has only raw Snappy data and the topic.
+	data := field(2, snappy.Encode(nil, block))
+	var prefix []byte
+	switch fault {
+	case "", "premature":
+	case "topic":
+		topic = []byte("/eth2/00000000/beacon_block/ssz_snappy")
+	case "from":
+		data = append(data, field(1, nil)...)
+	case "prune":
+		// A PRUNE with 60 seconds of backoff immediately precedes the publish.
+		prefix = frame(3, field(4, append(field(1, topic), 24, 60)))
+	default:
+		log.Fatal("unsupported mesh fault")
+	}
+	body := field(2, append(data, field(4, topic)...))
+	if fault == "premature" {
+		// Both records share one RPC regardless of mux frame boundaries.
+		body = append(subRecord, body...)
+	}
+	publish := append(prefix, protowire.AppendBytes(nil, body)...)
+	return func(reader network.Stream) {
+		defer reader.Close()
+		n, serial, first := r.accept(reader, mesh)
+		if n != 2 || first || serial != 1 {
+			log.Fatal("mesh stream must reuse the Status connection")
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		deadline, _ := ctx.Deadline()
+		if reader.SetDeadline(deadline) != nil {
+			log.Fatal("cannot set mesh deadline")
+		}
+		expect := func(label string, want []byte) {
+			got := make([]byte, len(want))
+			if _, err := io.ReadFull(reader, got); err != nil || !bytes.Equal(got, want) {
+				log.Fatalf("expected mesh %s, received %x: %v", label, got, err)
+			}
+		}
+		expect("subscription", sub)
+		writer := openStream(ctx, reader.Conn(), mesh)
+		defer writer.Close()
+		send := func(packet []byte) {
+			// Split even a multi-byte frame length across mux writes.
+			for _, part := range [][]byte{packet[:1], packet[1:]} {
+				if n, err := writer.Write(part); err != nil || n != len(part) {
+					log.Fatalf("sending mesh fragment: %v", err)
+				}
+			}
+		}
+		if fault == "premature" {
+			fmt.Println(n, mesh, serial, "PREMATURE")
+		} else {
+			send(sub)
+			expect("GRAFT", graft)
+			fmt.Println(n, mesh, serial, "GRAFT")
+		}
+		send(publish)
+		// Leave both streams open until the requester consumes the block.
+		// A FIN on the subscription stream could otherwise race the publish.
+		var one [1]byte
+		_, _ = reader.Read(one[:])
+	}
+}
+
 func main() {
-	const usage = "libp2p-native ARCHIVE_SOCKET FORK_ID_HEX [--request-hashes] [--mplex | --both] [--ipv6] [--reciprocal]"
+	const usage = "libp2p-native ARCHIVE_SOCKET FORK_ID_HEX [--request-hashes] [--mplex | --both] [--ipv6] [--reciprocal] [--mesh FILE [--router | --mesh-fault topic|from|prune|premature]]"
 	if len(os.Args) < 3 {
 		log.Fatal(usage)
 	}
 	flags := map[string]bool{"--request-hashes": false, "--mplex": false, "--both": false,
-		"--ipv6": false, "--reciprocal": false}
-	for _, arg := range os.Args[3:] {
+		"--ipv6": false, "--reciprocal": false, "--mesh": false, "--mesh-fault": false, "--router": false}
+	values := make(map[string]string)
+	for args := os.Args[3:]; len(args) > 0; args = args[1:] {
+		arg := args[0]
 		if seen, known := flags[arg]; !known || seen {
 			log.Fatal(usage)
 		}
 		flags[arg] = true
+		if arg == "--mesh" || arg == "--mesh-fault" {
+			if len(args) < 2 || args[1] == "" || strings.HasPrefix(args[1], "--") {
+				log.Fatal(usage)
+			}
+			values[arg] = args[1]
+			args = args[1:]
+		}
 	}
-	if flags["--mplex"] && flags["--both"] {
+	if flags["--mplex"] && flags["--both"] || flags["--mesh-fault"] && !flags["--mesh"] ||
+		flags["--router"] && (!flags["--mesh"] || flags["--mesh-fault"]) {
 		log.Fatal(usage)
 	}
 	trace, ipv6 := flags["--request-hashes"], flags["--ipv6"]
@@ -348,6 +579,13 @@ func main() {
 	}
 	r := &requests{serials: make(map[string]int), local: localTCP, muxer: expected,
 		reciprocal: flags["--reciprocal"]}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if flags["--router"] {
+		runRouter(ctx, server, fork, values["--mesh"])
+	} else if flags["--mesh"] {
+		server.SetStreamHandler(mesh, r.meshHandler(fork, values["--mesh"], values["--mesh-fault"]))
+	}
 	for _, name := range []string{"status/1", "status/2", "beacon_blocks_by_range/2", "beacon_blocks_by_root/2",
 		"beacon_blocks_by_head/1", "data_column_sidecars_by_root/1", "data_column_sidecars_by_range/1",
 		"execution_payload_envelopes_by_range/1", "execution_payload_envelopes_by_root/1",
@@ -358,8 +596,6 @@ func main() {
 			r.forward(stream, method, os.Args[1], trace)
 		})
 	}
-	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	defer stop()
 	fmt.Println("ready", server.ID(), signedRecord(key, uint16(port), fork, ipv6),
 		signedRecord(wrong, uint16(port), fork, ipv6))
 	<-ctx.Done()

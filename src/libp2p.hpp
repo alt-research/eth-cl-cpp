@@ -22,7 +22,18 @@ RangeExchange requester(const Enr &peer, bool loopback, u64 timeout_ms,
                         const Spec &network, const Root &genesis, u64 now,
                         std::function<u64()> slot_clock = {});
 // For light bootstraps and backfill, check compatibility before the first
-// data request. Range sync has its own target and ancestry checks.
+// data request. Range sync has its own target and ancestry checks. A live
+// clock is sampled at receipt, with the original fork and digest pinned.
 void handshake(const RangeExchange &, const Spec &, const Root &genesis, u64 now,
-               wire::Status local);
+               wire::Status local, const std::function<u64()> &slot_clock = {});
+
+// GossipSub uses separate unidirectional streams on the same authenticated
+// connection. The callbacks run synchronously, never from a second thread.
+struct MeshStream {
+    std::function<void(View, bool)> receive;
+    std::function<Buffer()> next_write;
+    std::function<bool()> complete;
+};
+void exchange_mesh(const Enr &, bool loopback, u64 timeout_ms, const Spec &, const Root &genesis,
+                   u64 slot, wire::Status, const MeshStream &, std::function<u64()> slot_clock);
 } // namespace cl::p2p

@@ -33,7 +33,7 @@ tools/dev.py --release ethrex -j4
 make -j6 test-changed
 ```
 
-Both build profiles use sccache when available. The [development build](docs/DEVELOPMENT.md) uses a separate directory and splits the transition rules. The default smoke test runs 118 Izar cases. Set `CL_VECTORS` or pass `--vectors` for a different path to the extracted tests. Run the full release checks before shipping.
+Both build profiles use sccache when available. After transferring source with preserved timestamps, use [`make RECOMPILE=1`](docs/DEVELOPMENT.md#rebuild-after-transferring-source) to check the inputs again. The [development build](docs/DEVELOPMENT.md) uses a separate directory and splits the transition rules. The default smoke test runs 118 Izar cases. Set `CL_VECTORS` or pass `--vectors` for a different path to the extracted tests. Run the full release checks before shipping.
 
 Use [`beacon-peers`](docs/PEER-DIRECTORY.md) to verify signed bootnode lists, import Beacon API identities and select candidates for a specific fork. The [C++ discv5 client](docs/DISCOVERY.md) can query one explicit signed seed over UDP and retain authenticated discovery results. Pass selected IDs from that cache or signed ENRs to the [native libp2p requester](docs/LIBP2P.md) for checkpoint-to-checkpoint sync.
 
@@ -114,6 +114,8 @@ The [paired column replay](docs/ORBIT.md#checking-orb-columns-from-slot-8384-thr
 Use `--trace-payloads` with `blocks` or `follow` to print one line per locally checked payload. The fields after `payload` are beacon slot, execution height, block hash, parent hash, execution state root, transaction count and gas used. A complete replay also needs a successful exit status.
 
 Use [`beacon-forks`](docs/BRANCH-REPLAY.md) to replay signed Deneb, Electra, Fulu, Gloas, Heze or Izar events in receipt order within one fork, including saved gossip packets, competing children, missed slots and skipped payloads. It checks the selected branch against trusted terminal block and state roots. It can verify [Deneb and Electra blob sidecars](docs/BRANCH-BLOB-GOSSIP.md) and saved Izar data columns, compute the safe execution hash from fast confirmation and update an isolated loopback Engine. [Batch mode](docs/BRANCH-BATCH.md) shares KZG initialization across independent offline runs.
+
+An optional [`mesh_block` event](docs/BRANCH-REPLAY.md#receiving-one-block-from-a-peer) receives one signed proposal over GossipSub v1.1 from an explicit authenticated peer. The [loopback tests](docs/LIBP2P.md#receive-one-block-over-gossipsub) cover both Yamux and Mplex with the Go router. This experimental receiver closes after one publication. It does not maintain a public mesh. Observations without terminal roots are marked unverified.
 
 ## Test Orb duties without a key
 

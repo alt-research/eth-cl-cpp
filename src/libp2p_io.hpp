@@ -17,6 +17,8 @@ struct InboundReply {
     Buffer data;
     bool finish = false, reset = false;
     std::string disconnect{};
+    // Only a negotiated receive protocol can opt into the larger budget.
+    bool streaming = false;
 
     // A valid disconnect request ends the entire session. Preserve its
     // reason even if the other end has already closed the transport.
@@ -33,4 +35,27 @@ struct InboundReply {
 };
 using InboundStream = std::function<InboundReply(View, bool)>;
 using InboundFactory = std::function<InboundStream()>;
+
+// Allow the handler to negotiate from the prefix of a large DATA frame.
+// Until negotiation succeeds, even an opted-in session may deliver at most
+// the normal control budget. An ordinary session preserves frame boundaries.
+struct InboundQuota {
+    static constexpr usize control_limit = 64 << 10, stream_limit = 16 << 20;
+    usize received{};
+    bool streaming{};
+
+    usize fragment(usize available, bool allow_streaming) const {
+        auto left = (streaming ? stream_limit : control_limit) - received;
+        if (!allow_streaming)
+            return available <= left ? available : 0;
+        return std::min({available, left, usize(8192)});
+    }
+    void accept(usize bytes, const InboundReply &reply, bool allow_streaming, bool &claimed) {
+        if (reply.streaming && !streaming) {
+            ensure(allow_streaming && !claimed, "unexpected inbound streaming protocol");
+            claimed = streaming = true;
+        }
+        received += bytes;
+    }
+};
 } // namespace cl::p2p

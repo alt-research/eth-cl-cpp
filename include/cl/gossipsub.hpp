@@ -56,6 +56,10 @@ class Codec {
     Buffer pending_;
     usize expected_ = 0;
     bool closed_ = false;
+    friend class SubscriptionStream;
+    // Only the single-topic receiver can defer SSZ decoding to Gossip::receive.
+    Rpc decode(View, const wire::Topic *) const;
+    std::optional<Rpc> next(View &, const wire::Topic *);
 
   public:
     // Prysm's pubsub_filter.go caps subscriptions at 500. The publication
@@ -79,5 +83,26 @@ class Codec {
     // frame returns nullopt. Discard the decoder after an error or finish().
     std::optional<Rpc> next(View &input);
     void finish();
+};
+
+// A bounded receive-only subscription on one authenticated connection.
+// A successful exchange supplies untrusted raw Snappy to Gossip::receive.
+// It neither validates consensus nor forwards traffic to another peer.
+class SubscriptionStream {
+    Codec codec_;
+    wire::Topic topic_;
+    bool sent_ = false, remote_ = false, grafted_ = false, partial_ = false;
+    bool failed_ = false;
+    usize frames_ = 0;
+    Buffer publication_;
+
+  public:
+    SubscriptionStream(const Spec &, const Root &genesis, u64 epoch, wire::Topic);
+    // Poll after negotiation and between complete mux frames. An empty
+    // result means there is no control traffic to write yet.
+    Buffer next_write();
+    void receive(View, bool eof);
+    bool complete() const { return !publication_.empty(); }
+    Buffer take() &&;
 };
 } // namespace cl::p2p::gossipsub

@@ -225,6 +225,116 @@ void incoming_limits() {
     s.check(expected);
 }
 
+void subscription() {
+    Script s;
+    Buffer expected;
+    usize opened = 0, streamed = 0, control = 0, ends = 0;
+    Yamux mux(s.io(), [&] {
+        return [&, id = ++opened](View bytes, bool eof) -> InboundReply {
+            ensure(bytes.size() <= 8192, "oversize yamux subscription fragment");
+            if (id == 2) {
+                control += bytes.size();
+                return {};
+            }
+            bool negotiate = !streamed;
+            streamed += bytes.size();
+            ends += eof;
+            return {{}, eof, false, {}, negotiate};
+        };
+    }, true);
+    mux.open();
+    frame(expected, update, syn, 1);
+    frame(s.input, update, ack, 1);
+    // Negotiation and data arrive together. Do not refill until half of
+    // the window has actually been delivered. Pump exactly one frame.
+    payload(s.input, syn, 2, pattern(credit / 2 - 1));
+    mux.pump_inbound();
+    ensure(s.cursor == 12 && !opened, "overread yamux control frame");
+    mux.pump_inbound();
+    frame(expected, update, ack, 2);
+    s.check(expected);
+    payload(s.input, 0, 2, Bytes<1>{42});
+    frame(expected, update, 0, 2, credit / 2);
+    mux.pump_inbound();
+    payload(s.input, 0, 2, pattern(credit));
+    frame(expected, update, 0, 2, credit);
+    mux.pump_inbound();
+    // No additional receive credit for another stream on this connection.
+    payload(s.input, syn, 4, pattern(65537));
+    frame(expected, update, ack, 4);
+    frame(expected, update, rst, 4);
+    mux.pump_inbound();
+    frame(s.input, ping, syn, 0, 3);
+    frame(expected, ping, ack, 0, 3);
+    mux.pump_inbound();
+    payload(s.input, fin, 2, pattern(credit / 2));
+    frame(expected, update, fin, 2);
+    mux.pump_inbound();
+    ensure(streamed == 2 * credit && control == 65536 && ends == 1,
+           "wrong yamux subscription delivery");
+    s.check(expected);
+}
+
+void subscription_limits() {
+    auto receive = [] {
+        return [](View, bool eof) -> InboundReply { return {{}, eof, false, {}, true}; };
+    };
+    Script s;
+    Yamux mux(s.io(), receive, true);
+    mux.open();
+    Buffer expected;
+    frame(expected, update, syn, 1);
+    frame(expected, update, ack, 2);
+    auto chunk = pattern(credit);
+    for (unsigned i = 0; i < 64; ++i) {
+        s.input.clear();
+        s.cursor = 0;
+        payload(s.input, i ? 0 : syn, 2, chunk);
+        if (i < 63)
+            frame(expected, update, 0, 2, credit);
+        mux.pump_inbound();
+        s.check(expected);
+    }
+    frame(s.input, 0, 0, 2, 1);
+    rejects([&] { mux.pump_inbound(); }, "inbound yamux window");
+    for (bool duplicate : {false, true}) {
+        Script p;
+        Yamux receiver(p.io(), receive, duplicate);
+        receiver.open();
+        payload(p.input, syn, 2, Bytes<1>{9});
+        if (duplicate) {
+            receiver.pump_inbound();
+            payload(p.input, syn, 4, Bytes<1>{9});
+        }
+        rejects([&] { receiver.pump_inbound(); }, "unexpected inbound streaming");
+    }
+    for (unsigned fault = 0; fault < 6; ++fault) {
+        Script p;
+        Yamux receiver(p.io(), receive, true);
+        receiver.open();
+        frame(p.input, update, ack | fin, 1);
+        Bytes<1> byte;
+        ensure(!receiver.read(byte), "unexpected yamux reply");
+        receiver.close_write();
+        receiver.open();
+        frame(p.input, update, rst, 1); // harmless late control for status
+        receiver.pump_inbound();
+        payload(p.input, fault == 4 ? ack | fin : ack, 3, pattern(fault == 3 ? 2 : 1));
+        receiver.read_exact(byte);
+        if (fault == 0)
+            payload(p.input, 0, 3, byte);
+        if (fault == 1 || fault == 2)
+            frame(p.input, update, fault == 1 ? fin : rst, 3);
+        if (fault == 5) {
+            payload(p.input, syn, 2, byte);
+            receiver.pump_inbound();
+            frame(p.input, update, rst, 2);
+        }
+        rejects([&] { receiver.pump_inbound(); }, fault == 2 || fault == 5 ? "reset" : "subscription");
+        rejects([&] { receiver.open(); }, "failed yamux session");
+    }
+}
+
 void large_reply() {
     Script s;
     Yamux mux(s.io());
@@ -402,6 +512,8 @@ int main() {
         goodbye();
         incoming();
         incoming_limits();
+        subscription();
+        subscription_limits();
         large_reply();
         blocked_writer();
         failures();

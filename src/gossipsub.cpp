@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // consensus-specs/phase0/p2p-interface.md, "The gossip domain" and
 // "Gossipsub size limits". Mesh control uses the v1.1 fields in
-// go-libp2p-pubsub v0.19.0 pb/rpc.proto.
+// go-libp2p-pubsub v0.20.0 pb/rpc.proto.
 #include "cl/gossipsub.hpp"
 #include "cl/io.hpp"
 
@@ -86,6 +86,7 @@ void check_payload(const Spec &network, wire::Kind kind, View data, usize &remai
 Subscription subscription(View input, const Spec &network, const Root &genesis, u64 epoch) {
     std::optional<bool> subscribe;
     std::optional<wire::Topic> name;
+    bool requests_partial = false, supports_partial = false;
     while (!input.empty()) {
         const auto tag = byte(input);
         if (tag == 0x08 && !subscribe) {
@@ -94,7 +95,13 @@ Subscription subscription(View input, const Spec &network, const Root &genesis, 
             subscribe = value != 0;
         } else if (tag == 0x12 && !name)
             name = topic(input, network, genesis, epoch);
-        else
+        else if (tag == 0x18 || tag == 0x20) {
+            // Go emits these proto2 extension flags even when disabled.
+            // A v1.1 subscriber consumes only complete publications.
+            bool &seen = tag == 0x18 ? requests_partial : supports_partial;
+            ensure(!seen && byte(input) == 0, "unsupported GossipSub partial subscription");
+            seen = true;
+        } else
             throw Invalid("unexpected GossipSub subscription field");
     }
     ensure(subscribe && name, "incomplete GossipSub subscription");
@@ -297,6 +304,9 @@ View Codec::single_publication(View frame, const wire::Topic &expected) const {
     return data;
 }
 Rpc Codec::decode(View input) const {
+    return decode(input, nullptr);
+}
+Rpc Codec::decode(View input, const wire::Topic *expected) const {
     auto body = frame_body(input, max_message_size());
     Rpc rpc;
     usize remaining = network_.max_payload_size;
@@ -308,7 +318,12 @@ Rpc Codec::decode(View input) const {
         } else if (tag == 0x12) {
             ensure(rpc.publish.size() < max_publications, "too many GossipSub publications");
             const auto [name, data] = publication(field(body), network_, genesis_, epoch_);
-            check_payload(network_, name.kind, data, remaining);
+            if (expected) {
+                ensure(name == *expected, "unsolicited GossipSub topic");
+                ensure(rpc.publish.empty(), "multiple GossipSub publications");
+                check_size(network_, data);
+            } else
+                check_payload(network_, name.kind, data, remaining);
             rpc.publish.push_back({name, Buffer(data.begin(), data.end())});
         } else if (tag == 0x1a && !rpc.control)
             rpc.control = read_control(field(body), network_, genesis_, epoch_);
@@ -318,7 +333,10 @@ Rpc Codec::decode(View input) const {
     return rpc;
 }
 
-std::optional<Rpc> Codec::next(View &input) try {
+std::optional<Rpc> Codec::next(View &input) {
+    return next(input, nullptr);
+}
+std::optional<Rpc> Codec::next(View &input, const wire::Topic *expected) try {
     ensure(!closed_, "closed GossipSub stream");
     while (!expected_ && !input.empty()) {
         const auto b = byte(input);
@@ -341,7 +359,7 @@ std::optional<Rpc> Codec::next(View &input) try {
     input = input.subspan(n);
     if (pending_.size() < expected_)
         return {};
-    auto result = decode(pending_);
+    auto result = decode(pending_, expected);
     pending_.clear();
     expected_ = 0;
     return result;
@@ -353,5 +371,69 @@ void Codec::finish() {
     ensure(!closed_, "closed GossipSub stream");
     closed_ = true;
     ensure(pending_.empty(), "truncated GossipSub stream");
+}
+
+SubscriptionStream::SubscriptionStream(const Spec &s, const Root &genesis, u64 epoch, wire::Topic topic)
+    : codec_(s, genesis, epoch), topic_(topic) {
+    topic_.validate(s, epoch, genesis);
+}
+
+Buffer SubscriptionStream::next_write() {
+    ensure(!failed_, "failed mesh subscription");
+    Rpc request;
+    if (!sent_) {
+        request.subscriptions.push_back({true, topic_});
+        sent_ = true;
+    }
+    // A peer can open its stream and advertise topics during Status. Never
+    // GRAFT partway through an RPC that arrived before we joined.
+    if (remote_ && !grafted_ && !partial_) {
+        request.control.emplace().graft.push_back(topic_);
+        grafted_ = true;
+    }
+    if (request.subscriptions.empty() && !request.control)
+        return {};
+    return codec_.encode(request);
+}
+
+void SubscriptionStream::receive(View bytes, bool eof) try {
+    ensure(!failed_, "failed mesh subscription");
+    while (!bytes.empty()) {
+        ensure(!complete(), "unexpected data after mesh publication");
+        auto rpc = codec_.next(bytes, &topic_);
+        partial_ = !rpc;
+        if (!rpc)
+            break;
+        ensure(++frames_ <= 64, "too many mesh RPCs");
+        for (const auto &sub : rpc->subscriptions) {
+            if (sub.topic == topic_) {
+                ensure(sub.subscribe, "peer unsubscribed from mesh topic");
+                remote_ = true;
+            }
+        }
+        if (rpc->control) {
+            for (const auto &prune : rpc->control->prune)
+                ensure(prune.topic != topic_, "peer pruned mesh topic");
+            for (const auto &graft : rpc->control->graft)
+                ensure(sent_ && remote_ && graft == topic_, "unsolicited mesh GRAFT");
+        }
+        if (!rpc->publish.empty()) {
+            ensure(grafted_, "mesh publication before GRAFT");
+            publication_ = std::move(rpc->publish.front().data);
+        }
+    }
+    if (eof) {
+        codec_.finish();
+        ensure(complete(), "peer closed mesh stream before publication");
+    }
+} catch (...) {
+    failed_ = true;
+    publication_.clear();
+    throw;
+}
+
+Buffer SubscriptionStream::take() && {
+    ensure(complete(), "missing mesh publication");
+    return std::move(publication_);
 }
 } // namespace cl::p2p::gossipsub

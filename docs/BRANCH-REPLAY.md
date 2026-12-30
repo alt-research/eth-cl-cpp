@@ -2,7 +2,7 @@
 
 To check multiple independent offline histories with one KZG initialization, use [batch replay](BRANCH-BATCH.md). Each command starts a fresh fork-choice store.
 
-`beacon-forks` reads a local event log in receipt order. It checks signed inputs, runs fork choice with an observation at the end of each recorded slot and [prunes finalized history](PRUNING.md). It starts no signer. The log supplies all event times and filenames. Use a local schedule you trust.
+`beacon-forks` reads a local event log in receipt order. It checks signed inputs, runs fork choice with an observation at the end of each recorded slot and [prunes finalized history](PRUNING.md). It starts no signer. Use a local schedule you trust. The optional [`mesh_block` event](#receiving-one-block-from-a-peer) receives one signed block from a peer during replay.
 
 Build with `make -j6 build/beacon-forks`. The following one-slot example uses the [Orb sibling capture](ORB-SIBLINGS.md) including its signed anchor block.
 
@@ -39,7 +39,7 @@ Start the log at the boundary slot. On Gloas and later forks, supply the earlier
 
 ## Event log
 
-Each line has a decimal receipt slot, milliseconds into the slot, and an operation. Times must be nondecreasing. Each slot ends with exactly one `observe` or `observe_head`, including missed slots. A block can arrive after its own slot. Every operation except these observations ends with one unquoted file path, absolute or relative to the working directory. Paths cannot contain whitespace. The `.ssz_snappy` extension selects raw Snappy compression for direct SSZ inputs. For gossip, the operation selects the file format regardless of extension.
+Each line has a decimal receipt slot, milliseconds into the slot, and an operation. Times must be nondecreasing. Each slot ends with exactly one `observe` or `observe_head`, including missed slots. A saved block can arrive after its own slot. File inputs end with one unquoted path, absolute or relative to the working directory. Paths cannot contain whitespace. The `.ssz_snappy` extension selects raw Snappy compression for direct SSZ inputs. For gossip, the operation selects the file format regardless of extension.
 
 | Operation | Input |
 | --- | --- |
@@ -50,12 +50,46 @@ Each line has a decimal receipt slot, milliseconds into the slot, and an operati
 | `slashing` | Attester slashing |
 | `gossip` | Full topic name followed by a file containing one compressed SSZ message |
 | `gossipsub` | Full topic name followed by a file containing one length-prefixed GossipSub v1.1 RPC with a single publication |
+| `mesh_block` | No file or topic argument. Receive one signed block for this slot from the selected peer |
 | `observe` | No file. Record selected head, unsigned vote and execution labels |
 | `observe_head` | No file. Track the head and execution without preparing an unsigned vote |
 
-An `observe_head` row omits `index`, `source_epoch`, `target_epoch` and `target_root`. Confirmation, pruning and both terminal root checks still run. Use it for slots where the head is older than the state’s historical window and an `observe` would fail. Any voting observation still requires a recent head.
+An `observe_head` row omits `index`, `source_epoch`, `target_epoch` and `target_root`. Confirmation and pruning still run. Both terminal root checks apply unless you select `--observe-mesh`. Use `observe_head` for slots where the head is older than the state’s historical window and an `observe` would fail. Any voting observation still requires a recent head.
 
-The log accepts at most 8 MiB, 65,536 events, 4,096 bytes per line and 8,192 consecutive slots. Decoded event inputs and saved sidecar responses share a 1 GiB budget. Each input state is limited to 128 MiB. For the retained entry limit, divide 2 GiB by the larger input state size, reserve one entry for a missed boundary if applicable, then cap the count at 256. This estimate cannot bound process RSS. An observation that lacks a selected execution payload timestamp fails, including when the only available hash is from EL genesis.
+The log accepts at most 8 MiB, 65,536 events, 4,096 bytes per line and 8,192 consecutive slots. Decoded event inputs and saved sidecar responses share a 1 GiB budget. Each input state is limited to 128 MiB for file replay or 512 MiB with a selected peer. For the retained entry limit, divide 2 GiB by the larger input state size, reserve one entry for a missed boundary if applicable, then cap the count at 256. This estimate cannot bound process RSS. An observation that needs an execution payload timestamp fails if the only available hash is from EL genesis.
+
+## Receiving one block from a peer
+
+Pair exactly one `SLOT OFFSET_MS mesh_block` line with either `--peer-enr ENR` or `--peer-cache DIR --peer-id ID`. The command accepts one peer and disables peer access in batch mode. Supply a trusted start state and load the block's parent into fork choice before the event. The peer's Status establishes compatibility. Its advertised head supplies neither a trusted target nor a proof of finality.
+
+For example, the [Fulu loopback fixture](../tests/libp2p_mesh.py) receives a slot-1 block from an authenticated local peer. Use the test network's genesis state and independently known roots for that block and its post-state.
+
+```sh
+printf '1 0 mesh_block\n1 1000 observe_head\n' >build/mesh.events
+build/beacon-forks --config "$data/config.yaml" --events build/mesh.events \
+  --genesis-state-root "$GENESIS_STATE_ROOT" --peer-enr "$LOOPBACK_ENR" \
+  --allow-loopback --peer-timeout-ms 12000 --consensus-only --assume-available \
+  --target-block-root "$CHILD_ROOT" --target-state-root "$POST_STATE_ROOT" \
+  "$data/states/start.ssz"
+```
+
+### Receipt time
+
+`--allow-loopback` restricts the connection to loopback and uses the logged time for the fixture. Omit it for a public peer. When the public connection starts, the event must be in the current or next slot with the same fork and fork digest. The logged offset sets the earliest acceptable receipt. The runner checks the wall clock again when the exchange completes. That time must fall in the requested slot and cannot precede the start or the logged offset. It becomes the gossip and fork-choice receipt time. All subsequent events, including the observation, must be scheduled at or after it.
+
+### Exchange limits
+
+The [native libp2p connection](LIBP2P.md) negotiates `/meshsub/1.1.0` and subscribes to the slot's `beacon_block` topic. The runner sends GRAFT after the peer advertises the topic. It accepts one anonymous publication after GRAFT and closes the session without relaying it.
+
+* `--peer-timeout-ms` accepts 1 through 300,000 ms and defaults to 15,000 ms for the entire exchange, including Status.
+* The inbound stream allows 16 MiB and at most 64 GossipSub RPCs. The receive loop processes up to 16,384 mux frames. Mplex also limits streaming data to 8,192 frames.
+* The replay budget charges the larger of the raw Snappy payload and the declared SSZ size before decompression. Expansion is limited to 64 times the compressed size and the configured payload limit.
+
+### Checking the selected head
+
+The signed block must pass gossip validation, match the requested slot and enter fork choice under the selected availability and execution policies. The runner fetches no sidecars or envelopes from this subscription. A timeout or rejected block aborts the replay and withholds all rows. The cumulative `mesh_blocks` field counts accepted blocks from the peer. A count of one does not guarantee that fork choice selected that block. The two target roots check the final selected head and its post-state.
+
+For an observation without trusted terminal roots, replace both target arguments with `--observe-mesh`. Keep `--consensus-only` and end the log with `mesh_block` immediately followed by `observe_head`. The trusted starting root, signature checks and selected availability policy still apply. Every row has `verified` set to false. This mode makes no Engine calls and supplies no verified checkpoint.
 
 ## Replaying gossip packets
 
@@ -123,14 +157,14 @@ The [bid test](../tests/branch_bids_gossip.py) reproduces 25 of 25 preference ve
 
 The [column test](../tests/branch_column_gossip.py) reproduces 26 Fulu and Izar verdicts, including three accepted, six ignored and seventeen rejected messages. Five separate controls cover artificial finality, a failed-block cache and a future block preloaded into the upstream store. Add `--orb-fixture build/public-8416 --orb-config build/orb-devnet-1/cl/config.yaml` to check that 64 authenticated packets cannot bypass a missing or invalid subset at the missed Orb boundary.
 
-All fourteen supported topics use saved input packets. The tests do not establish live GossipSub connections.
+These tests cover all fourteen supported topics using saved packets. Only `mesh_block` opens a GossipSub connection.
 
 ## Trust and output
 
 * Choose `--assume-available` to skip availability checks. To verify saved sidecars before submitting each payload, supply `--require-blobs SETUP --blob-dir DIR` for Deneb or Electra, or `--require-columns SETUP --column-dir DIR` from Fulu onward. The runner performs no network sampling.
 * With `--assume-valid`, the runner checks execution block hashes and skips execution. To validate execution, replace that option with `--engine http://127.0.0.1:PORT --jwt FILE` for an isolated Engine with the required parent history. Add `--bogota-time SEC` to activate V6 payload submission at the specified Unix timestamp. The runner can send payloads before the final comparison. A failed replay can leave noncanonical payloads in the execution database. It sends a single fork-choice update only after matching both trusted terminal roots.
 * Use `--consensus-only` for histories that omit the envelopes needed to derive execution timestamps. It checks the hashes of supplied payloads and enforces the selected availability policy. It never contacts an Engine. Rows have `execution_mode` set to `consensus_only` and omit `execution`, `safe` and `finalized`. Do not combine this option with `--assume-valid` or Engine options.
-* Successful output is one JSON object per observation. The final row alone has `verified` set to true, indicating the trusted target matched. Every row names its execution and availability assumptions. The state commitment belongs to the selected block, even if the receipt slot is later. Same-slot votes have index zero. An older full head can receive index one.
+* Successful output is one JSON object per observation. With trusted terminal roots, the final row alone has `verified` set to true, indicating the trusted target matched. Every row names its execution and availability assumptions. The state commitment belongs to the selected block, even if the receipt slot is later. Same-slot votes have index zero. An older full head can receive index one.
 * A full branch selects its payload. An empty branch selects its inherited payload. The `confirmed` field identifies the beacon block selected by [fast confirmation](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/gloas/fast-confirmation.md). From Gloas onward, the [safe execution hash](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/gloas/fork-choice.md) comes from the parent hash in that block's signed bid. The finalized execution hash comes from the bid at the finalized checkpoint. Deneb through Fulu have no split payload branches. Their safe and finalized hashes identify the payloads in the respective blocks. Finalized is zero before post-genesis finality.
 
 `ForkChoice::confirmed_execution_update()` requires a matching observation for the current slot, head and branch. It rejects a confirmed root outside the selected ancestry and unresolved execution dependencies. Callers without per-slot observations can still use `execution_update()` for conservative labels based on finality.

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "libp2p.hpp"
+#include "cl/gossipsub.hpp"
 #include "cl/light.hpp"
 #include "libp2p_control.hpp"
 #include "libp2p_mplex.hpp"
@@ -94,19 +95,21 @@ struct Connection {
         stage = "Noise handshake";
         return channel(tcp);
     }
-    Mux multiplex(const char *&stage, InboundFactory incoming) {
+    Mux multiplex(const char *&stage, InboundFactory incoming, bool streaming) {
         stage = "muxer negotiation";
         if (negotiate(noise, {"/yamux/1.0.0", "/mplex/6.7.0"}) == "/yamux/1.0.0")
-            return Mux(std::in_place_type<Yamux>, channel(noise), std::move(incoming));
-        return Mux(std::in_place_type<Mplex>, channel(noise), std::move(incoming));
+            return Mux(std::in_place_type<Yamux>, channel(noise), std::move(incoming), streaming);
+        return Mux(std::in_place_type<Mplex>, channel(noise), std::move(incoming), streaming);
     }
     Connection(const Endpoint &endpoint, const Bytes<33> &key, Clock::time_point end,
                const char *&stage, const Spec &network, const Root &genesis, u64 now,
-               rpc::Protocol method, View request, const std::function<u64()> &slot_clock)
+               rpc::Protocol method, View request, const std::function<u64()> &slot_clock,
+               const InboundFactory &mesh)
         : socket(::socket(endpoint.ipv4 ? AF_INET : AF_INET6, SOCK_STREAM, 0)),
           tcp(socket.fd, end), noise(upgrade(endpoint, stage), key),
           mux(multiplex(stage, control_streams(network, genesis, now, method, request,
-                                              noise.local_identity(), slot_clock))) {}
+                                              noise.local_identity(), slot_clock, mesh),
+                        bool(mesh))) {}
     Connection(const Connection &) = delete;
 };
 
@@ -118,6 +121,7 @@ struct Session {
     Root genesis;
     u64 now;
     std::function<u64()> slot_clock;
+    InboundFactory mesh;
     std::unique_ptr<Connection> active;
     bool failed = false;
 
@@ -137,7 +141,7 @@ struct Session {
                 ensure(method == rpc::Protocol::StatusV1 || method == rpc::Protocol::StatusV2,
                        "first libp2p request must be Status");
                 active = std::make_unique<Connection>(endpoint, key, end, stage, network, genesis,
-                                                      now, method, request, slot_clock);
+                                                      now, method, request, slot_clock, mesh);
             } else
                 active->tcp.set_deadline(end);
             std::visit([&](auto &mux) {
@@ -216,24 +220,47 @@ RangeExchange requester(const Enr &peer, bool loopback, u64 timeout_ms, const Sp
     };
 }
 
-void handshake(const RangeExchange &peer, const Spec &s, const Root &genesis, u64 now,
-               wire::Status local) {
-    ensure(s.slots_per_epoch && local.head_slot <= now && local.head_root != Root{},
-           "invalid local Status head");
-    const auto epoch = now / s.slots_per_epoch;
-    local.fork_digest = fork_digest(s, epoch, genesis);
-    const bool v2 = s.has(Fork::Fulu);
-    if (!v2)
-        local.earliest_available_slot.reset();
-    const rpc::Request query{v2 ? rpc::Protocol::StatusV2 : rpc::Protocol::StatusV1, local};
-    rpc::Response response(s, genesis, query);
-    auto request = query.write(s);
-    peer(query.method, request, [&](View packet) {
-        auto chunk = response.read(packet);
-        auto remote = std::get_if<wire::Status>(&chunk);
-        ensure(remote && packet.empty(), "expected a single peer Status");
-        check_status_head(s, genesis, now, local, *remote);
-    });
-    response.finish();
+void exchange_mesh(const Enr &peer, bool loopback, u64 timeout_ms, const Spec &s, const Root &genesis,
+                   u64 slot, wire::Status local, const MeshStream &stream,
+                   std::function<u64()> slot_clock) {
+    ensure(stream.receive && stream.next_write && stream.complete, "missing mesh stream handler");
+    Session session(peer, loopback, timeout_ms, s, genesis, slot);
+    session.slot_clock = std::move(slot_clock);
+    const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
+    bool claimed = false;
+    session.mesh = [&]() -> InboundStream {
+        if (claimed)
+            throw std::runtime_error("duplicate inbound mesh stream");
+        claimed = true;
+        return [&](View bytes, bool eof) -> InboundReply {
+            try {
+                stream.receive(bytes, eof);
+            } catch (const Invalid &error) {
+                // The normal control handler resets malformed requests. A bad
+                // publication must instead abort this one-shot subscription.
+                throw std::runtime_error(std::string("mesh receive: ") + error.what());
+            }
+            return {{}, eof};
+        };
+    };
+    handshake([&](rpc::Protocol method, View request, const auto &receive) {
+        session.exchange(method, request, receive);
+    }, s, genesis, slot, local, session.slot_clock);
+    session.active->tcp.set_deadline(deadline);
+    std::visit([&](auto &mux) {
+        mux.open();
+        negotiate(mux, {gossipsub::protocol});
+        // Never write recursively from an inbound handler. The same deadline
+        // covers Status, negotiation, both streams and all control traffic.
+        for (usize frames = 0; !stream.complete(); ++frames) {
+            ensure(frames < 16384 && Clock::now() < deadline, "mesh receive limit exceeded");
+            auto outgoing = stream.next_write();
+            if (!outgoing.empty())
+                mux.write(outgoing);
+            mux.pump_inbound();
+        }
+    }, session.active->mux);
+    ensure(Clock::now() < deadline, "mesh receive timed out");
 }
+
 } // namespace cl::p2p
