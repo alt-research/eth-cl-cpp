@@ -12,6 +12,10 @@ Use the pinned Orb configuration, a public validator index and its 40-byte hex p
 
 The observer checks the current and next epoch assignments. A changed prediction marks the old assignment `superseded`. The latest full schedule and the history indexed by decimal duty slot are saved atomically in `OUT/observer.json`. Keep the directory intact between runs. It also holds temporary public checkpoint states while finality is pending. Saved results include the checked roots and C++ output. To keep the full SSZ evidence independently, use the [standalone inclusion commands](ORB-VALIDATOR.md#verify-inclusion-without-a-key).
 
+If the assigned slot has no public header, the observer tries the two preceding slots. It caches one matching public post-state while the service still retains it. This leaves the duty pending. After finality the observer checks a fresh canonical header, verifies the cache digest and requires a C++ replay of the signed branch through the entire inclusion window. A missing header alone cannot establish that a slot was skipped.
+
+For a pending duty whose state has already been pruned, pass `--slot N --earlier-state FILE` once with a public SSZ post-state from slot N−1 or N−2. The observer checks its slot and header against the public service and copies it into the observer directory. Each final verdict still requires fresh finalized headers and signed replay. Omit `--earlier-state` when resuming after that import.
+
 | Status | Evidence |
 | --- | --- |
 | `pending` | Scheduled or requested. A missing response or an unmatched prefix leaves the result unresolved. |

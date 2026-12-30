@@ -105,6 +105,84 @@ def finalized_tip(slot, record):
     return None
 
 
+def public_state(at):
+    route = f"v2/debug/beacon/states/{at}"
+    try:
+        return proof.get(route, binary=True, missed=True)
+    except ValueError as exc:
+        # This public endpoint also returns 403 for a pruned state. Only
+        # skip this state lookup, never a header, signed block or failed proof.
+        if str(exc) == f"{route} returned b'403'":
+            return None
+        raise
+
+
+def provisional_path(directory, slot):
+    return directory / f"provisional-anchor-{slot}.ssz"
+
+
+def reusable(path, hint, at, digest, state):
+    if not (isinstance(hint, dict) and type(hint.get("slot")) is int and hint["slot"] == at
+            and hint.get("head") == digest and hint.get("state_root") == state):
+        return False
+    try:
+        if path.is_symlink() or not path.is_file() or not 176 <= path.stat().st_size <= 64 << 20:
+            return False
+        raw = path.read_bytes()
+        if sha256(raw).hexdigest() != hint.get("sha256"):
+            return False
+        proof.check_anchor(raw, at, digest, state)
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def stage_earlier(record, cache, at, digest, state, raw, folder):
+    proof.check_anchor(raw, at, digest, state)
+    staged = folder / "earlier.ssz"
+    staged.write_bytes(raw)
+    staged.replace(cache)
+    record["provisional_anchor"] = dict(slot=at, head=digest, state_root=state,
+                                         sha256=sha256(raw).hexdigest())
+
+
+def import_earlier(source, directory, slot, record):
+    # A public capture made before pruning can restore a pending audit. Never
+    # import the capture's verdict or trust a header supplied by the caller.
+    require(record["status"] == "pending" and not record.get("superseded"),
+            "expected a pending duty")
+    require(not source.is_symlink() and source.is_file() and 176 <= source.stat().st_size <= 64 << 20,
+            "invalid saved checkpoint")
+    raw = source.read_bytes()
+    at = int.from_bytes(raw[40:48], "little")
+    require(slot - at in (1, 2), "expected a checkpoint one or two slots earlier")
+    header = json.loads(proof.get(f"v1/beacon/headers/{at}"))
+    digest, state = proof.check_header(header, at, False)
+    with tempfile.TemporaryDirectory(dir=directory) as tmp:
+        stage_earlier(record, provisional_path(directory, slot), at, digest, state, raw, Path(tmp))
+    for key in ("lookback", "retry_anchor", "tried_finality"):
+        record.pop(key, None)
+
+
+def remember_earlier(slot, record, cache, folder):
+    # A numeric 404 might be temporary. Keep one nearby post-state while
+    # available, without inferring that a slot was skipped or a vote was cast.
+    for offset in range(1, min(slot, 2) + 1):
+        at = slot - offset
+        header = proof.get(f"v1/beacon/headers/{at}", missed=True)
+        if header is None:
+            continue
+        digest, state = proof.check_header(json.loads(header), at, False)
+        if not reusable(cache, record.get("provisional_anchor"), at, digest, state):
+            raw = public_state(at)
+            if raw is None:
+                continue
+            stage_earlier(record, cache, at, digest, state, raw, folder)
+        record.update(status="pending", note="earlier checkpoint saved, awaiting finalized window")
+        return
+    raise ValueError("nearby checkpoint unavailable")
+
+
 def anchor(slot, record, audit, cache, folder):
     # Pruned states and genuine missed blocks look alike over HTTP. Try
     # earlier checkpoints only for the auditor, which verifies the gap.
@@ -115,7 +193,17 @@ def anchor(slot, record, audit, cache, folder):
     retry = record.pop("retry_anchor", None)
     offsets = [retry] if retry is not None and 0 <= retry < first else []
     end = min(limit + 1, first + 3 - len(offsets))
-    for offset in offsets + list(range(first, end)):
+    offsets.extend(range(first, end))
+    hint = record.get("provisional_anchor") if audit else None
+    prior = provisional_path(cache.parent, slot)
+    # Prefer the saved state to a new state download, but count its fresh
+    # finalized header check as one of the same three candidates per poll.
+    if isinstance(hint, dict) and type(hint.get("slot")) is int:
+        offset = slot - hint["slot"]
+        if offset in (1, 2) and offset in offsets:
+            offsets.remove(offset)
+            offsets.insert(0, offset)
+    for offset in offsets:
         at = slot - offset
         raw = proof.get(f"v1/beacon/headers/{at}", missed=True)
         if raw is None:
@@ -123,7 +211,9 @@ def anchor(slot, record, audit, cache, folder):
         digest, state = proof.check_header(json.loads(raw), at, True)
         if not offset and cache.is_file() and record.get("cached_root") == state:
             return at, cache
-        raw = proof.get(f"v2/debug/beacon/states/{at}", binary=True, missed=True)
+        if offset in (1, 2) and reusable(prior, hint, at, digest, state):
+            return at, prior
+        raw = public_state(at)
         if raw is None:
             if audit:
                 record.setdefault("retry_anchor", offset)
@@ -146,9 +236,12 @@ def verify(args, slot, record, tip, finalized, expected, folder):
     start, state = slot, None
     if finalized:
         start, state = anchor(slot, record, audit, cache, folder)
-    elif cache.is_file() and record.get("cached_root"):
-        latest = json.loads(proof.get(f"v1/beacon/headers/{slot}"))
-        if proof.check_header(latest, slot, False)[1] == record["cached_root"]:
+    else:
+        latest = proof.get(f"v1/beacon/headers/{slot}", missed=True)
+        if latest is None:
+            return remember_earlier(slot, record, provisional_path(args.out, slot), folder)
+        current = proof.check_header(json.loads(latest), slot, False)[1]
+        if cache.is_file() and current == record.get("cached_root"):
             state = cache
     capture = argparse.Namespace(config=args.config, index=args.index, pubkey=args.pubkey,
                                  binary=args.build / "inclusion", slot=slot, through=tip,
@@ -158,6 +251,14 @@ def verify(args, slot, record, tip, finalized, expected, folder):
     try:
         result = proof.capture(capture, folder)
     except ValueError as exc:
+        if audit and state == provisional_path(args.out, slot):
+            # A structurally intact checkpoint may still have a bad SSZ root
+            # or name a sibling outside the signed branch. Allow recovery on
+            # a later poll without another replay in this one.
+            if str(exc) == "inclusion: trusted parent state root mismatch":
+                record.pop("provisional_anchor", None)
+            elif str(exc) in ("unexpected ancestor slot", "branch does not reach vote"):
+                record["lookback"] = slot - start + 1
         if audit or str(exc) != "inclusion: no matching vote in supplied blocks":
             raise
         # The C++ verifier emits this one outcome only after all transitions
@@ -191,6 +292,7 @@ def verify(args, slot, record, tip, finalized, expected, folder):
                     audit_window=audit, result=result.splitlines())
     if finalized:
         record.pop("cached_root", None)
+        record.pop("provisional_anchor", None)
         record.pop("cursor", None)
         record.update(status="included_finalized" if included else "absent_finalized", finalized=evidence)
     else:
@@ -273,6 +375,7 @@ def poll(args, path, data):
         report.update(slot=slot, observation=record)
         if record["status"] in FINAL:
             (args.out / f"checkpoint-{slot}.ssz").unlink(missing_ok=True)
+            provisional_path(args.out, slot).unlink(missing_ok=True)
     if args.slot is not None:
         report["requested"] = {"slot": args.slot, "status": slots[str(args.slot)]["status"]}
     delay = next_poll(data, time.time())
@@ -290,8 +393,11 @@ def main(argv=None):
     parser.add_argument("--build", type=Path, default=Path("build"))
     parser.add_argument("--out", required=True, type=Path, help="dedicated observer state directory")
     parser.add_argument("--slot", type=int, help="also resume a pending duty from this slot")
+    parser.add_argument("--earlier-state", type=Path,
+                        help="cache an earlier public SSZ for a pending --slot after pruning")
     parser.add_argument("--once", action="store_true", help="poll once, with at most one replay")
     args = parser.parse_args(argv)
+    require(args.earlier_state is None or args.slot is not None, "--earlier-state requires --slot")
     number(args.index)
     require(re.fullmatch("0x[0-9a-fA-F]{80}", args.pubkey), "expected 40-byte public key")
     args.pubkey = args.pubkey.lower()
@@ -311,7 +417,9 @@ def main(argv=None):
             require(not any(args.out.iterdir()), "expected an empty observer directory")
             data = dict(identity, slots={}, poll=0)
         if args.slot is not None:
-            pending(data["slots"], number(args.slot))
+            record = pending(data["slots"], number(args.slot))
+            if args.earlier_state is not None:
+                import_earlier(args.earlier_state, args.out, args.slot, record)
             save(path, data)
         backoff = 30
         while True:

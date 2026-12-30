@@ -42,5 +42,15 @@
       "window_included false validator 45221 vote_slot 12949 last_eligible_slot 12991 through 12993 tip 0x2912092a4fd34d8d075c7e078b8de41b8aa0c886ec5c6ce77f979d4f6f6ac09c blocks 43",
       "committee_summary 1 position 103 assigned 128 included 127 absent 1"
     ]
+  },
+  "finalized_recheck": {
+    "anchor_slot": 12948,
+    "through_slot": 12992,
+    "tip_state_root": "0xa0fe49eb45fcbe41509f05a41684bcc23a0c9c80d9d6269282b3a0b127478ae6",
+    "finalized_headers": true,
+    "output": [
+      "window_included false validator 45221 vote_slot 12949 last_eligible_slot 12991 through 12992 tip 0x04bebb7c2144c8befeb66573ef12e933b76353aac0b3cd48ff0535d6d1ead4d8 blocks 42",
+      "committee_summary 1 position 103 assigned 128 included 127 absent 1"
+    ]
   }
 }

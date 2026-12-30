@@ -50,6 +50,7 @@ class Observer(unittest.TestCase):
         self.head, self.final, self.pubkey = 37, 0, PUBLIC
         self.assign = {1: 35, 2: 90}
         self.headers, self.states, self.blocks, self.missing = {}, {}, {}, set()
+        self.forbidden = set()
         parent = bytes(32)
         for slot in range(193):
             if slot in (65, 127):
@@ -74,6 +75,8 @@ class Observer(unittest.TestCase):
 
     def get(self, route, binary=False, missed=False):
         self.urls.append(route)
+        if route in self.forbidden:
+            raise ValueError(f"{route} returned b'403'")
         kind, name = route.rsplit("/", 1)
         if kind == "v1/beacon/headers":
             self.assertFalse(binary)
@@ -154,6 +157,33 @@ class Observer(unittest.TestCase):
     def data(self):
         return json.loads((self.out / "observer.json").read_bytes())
 
+    def test_pruned_manual_checkpoint(self):
+        self.head, self.final = 135, 128
+        source = self.config.parent / "saved.ssz"
+        source.write_bytes(self.states["64"])
+        self.forbidden.add("v2/debug/beacon/states/64")
+        options = ("--slot", "65", "--earlier-state", str(source))
+        with self.assertRaisesRegex(ValueError, "requires --slot"):
+            self.once(*options[2:])
+        with self.assertRaisesRegex(ValueError, "one or two slots earlier"):
+            self.once("--slot", "70", *options[2:])
+        self.assertFalse(self.calls)
+        self.assertEqual(self.once(*options)["observation"]["status"], "absent_finalized")
+        self.assertEqual(self.calls, [(65, 64, 128, True)])
+        self.assertNotIn("v2/debug/beacon/states/64", self.urls)
+        self.assertEqual(source.read_bytes(), self.states["64"])
+        self.assertFalse(observe.provisional_path(self.out, 65).exists())
+        with self.assertRaisesRegex(ValueError, "expected a pending duty"):
+            self.once(*options)
+
+    def test_earlier_checkpoint_requires_matching_header(self):
+        source = self.config.parent / "wrong.ssz"
+        source.write_bytes(self.states["64"][:-1] + b"X")
+        with self.assertRaisesRegex(ValueError, "anchor header"):
+            self.once("--slot", "65", "--earlier-state", str(source))
+        self.assertFalse(self.calls)
+        self.assertFalse(observe.provisional_path(self.out, 65).exists())
+
     def test_positive_refresh_and_restart(self):
         self.assertEqual(self.once()["observation"]["status"], "included_preliminary")
         before = self.data()
@@ -192,6 +222,146 @@ class Observer(unittest.TestCase):
         self.assertEqual(row["status"], "absent_finalized")
         self.assertEqual(self.calls, [(65, 64, 128, True)])
         self.assertTrue(row["finalized"]["audit_window"])
+
+    def missed(self, at=64):
+        self.head, self.final, self.assign = 67, 0, {2: 65}
+        row = self.once()["observation"]
+        self.assertEqual(row["status"], "pending")
+        self.assertNotIn("preliminary", row)
+        self.assertNotIn("finalized", row)
+        self.assertNotIn("cached_root", row)
+        self.assertEqual(self.calls, [])
+        header, state = self.headers[str(at)]["data"], self.states[str(at)]
+        self.assertEqual(row["provisional_anchor"], dict(
+            slot=at, head=header["root"], state_root=header["header"]["message"]["state_root"],
+            sha256=sha256(state).hexdigest()))
+        cache = self.out / "provisional-anchor-65.ssz"
+        self.assertEqual(cache.read_bytes(), state)
+        self.assertFalse((self.out / "checkpoint-65.ssz").exists())
+        self.assertEqual(self.data()["slots"]["65"], row)
+        return cache
+
+    def test_missed_duty_saved_before_pruning(self):
+        # Reproduce the Orb 12949 timing: same-slot header 404, previous
+        # post-state readable early, then pruned (HTTP 403) at finality.
+        self.headers["64"]["finalized"] = False
+        self.votes[65] = 66
+        cache = self.missed()
+        self.forbidden.add("v2/debug/beacon/states/64")
+        self.head = 71
+        self.assertEqual(self.once()["observation"]["status"], "pending")
+        self.assertNotIn("v2/debug/beacon/states/64", self.urls)
+        self.head, self.final = 105, 96
+        self.assertEqual(self.once()["queued"], 0)
+        self.assertFalse(self.calls)
+        self.head, self.final = 135, 128
+        with self.assertRaisesRegex(ValueError, "not finalized"):
+            self.once()
+        self.assertEqual(self.data()["slots"]["65"]["status"], "pending")
+        self.assertTrue(cache.is_file())
+        self.headers["64"]["finalized"] = True
+        row = self.once()["observation"]
+        self.assertEqual(row["status"], "included_finalized")
+        self.assertEqual(row["finalized"]["anchor_slot"], 64)
+        self.assertTrue(row["finalized"]["audit_window"])
+        self.assertEqual(self.calls, [(65, 64, 128, True)])
+        self.assertIn("v1/beacon/headers/64", self.urls)
+        self.assertNotIn("v2/debug/beacon/states/64", self.urls)
+        self.assertNotIn("provisional_anchor", row)
+        self.assertFalse(cache.exists())
+
+    def test_second_previous_checkpoint_and_full_audit(self):
+        self.forbidden.add("v2/debug/beacon/states/64")
+        cache = self.missed(at=63)
+        self.forbidden.add("v2/debug/beacon/states/63")
+        self.head, self.final = 135, 128
+        blocked = "v2/beacon/blocks/" + self.headers["123"]["data"]["root"]
+        self.forbidden.add(blocked)
+        with self.assertRaisesRegex(ValueError, "403"):
+            self.once()
+        self.assertFalse(self.calls)
+        self.forbidden.remove(blocked)
+        self.bad = True
+        with self.assertRaisesRegex(ValueError, "unexpected complete-window"):
+            self.once()
+        self.assertEqual(self.data()["slots"]["65"]["status"], "pending")
+        self.assertTrue(cache.is_file())
+        self.bad = False
+        row = self.once()["observation"]
+        self.assertEqual(row["status"], "absent_finalized")
+        self.assertEqual(self.calls, [(65, 63, 128, True)] * 2)
+        self.assertFalse(any("debug/beacon/states" in route for route in self.urls))
+        self.assertFalse(cache.exists())
+
+    def test_no_unchecked_provisional_state(self):
+        self.head, self.assign = 67, {2: 65}
+        self.headers["64"]["execution_optimistic"] = True
+        with self.assertRaisesRegex(ValueError, "optimistic"):
+            self.once()
+        self.assertNotIn("v2/debug/beacon/states/64", self.urls)
+        self.headers["64"]["execution_optimistic"] = False
+        self.head = 71
+        self.states["64"] = self.states["63"]
+        with self.assertRaisesRegex(ValueError, "expected post-block state"):
+            self.once()
+        self.head = 75
+        self.forbidden.update({"v2/debug/beacon/states/64", "v2/debug/beacon/states/63"})
+        with self.assertRaisesRegex(ValueError, "nearby checkpoint unavailable"):
+            self.once()
+        self.assertEqual([u.rsplit("/", 1)[1] for u in self.urls if "/headers/" in u],
+                         ["65", "64", "63"])
+        row = self.data()["slots"]["65"]
+        self.assertEqual(row["status"], "pending")
+        self.assertNotIn("provisional_anchor", row)
+        self.assertFalse((self.out / "provisional-anchor-65.ssz").exists())
+        self.assertFalse(self.calls)
+
+    def test_corrupt_provisional_bytes_resume_bounded_search(self):
+        cache = self.missed()
+        # Outside check_anchor's fixed header fields. The saved digest must
+        # detect the corruption before a candidate is given to the verifier.
+        cache.write_bytes(b"x" + cache.read_bytes()[1:])
+        self.head, self.final = 135, 128
+        self.forbidden.update({"v2/debug/beacon/states/64", "v2/debug/beacon/states/63"})
+        with self.assertRaisesRegex(ValueError, "finalized checkpoint unavailable"):
+            self.once()
+        row = self.data()["slots"]["65"]
+        self.assertEqual(row["status"], "pending")
+        self.assertEqual(row["lookback"], 3)
+        self.assertFalse(self.calls)
+        self.assertNotIn("v1/beacon/headers/62", self.urls)
+        self.assertEqual(self.once()["observation"]["status"], "absent_finalized")
+        self.assertEqual(self.calls, [(65, 62, 128, True)])
+        self.assertFalse(cache.exists())
+
+    def test_provisional_header_changed_at_finality(self):
+        canonical, state = self.headers["64"], self.states["64"]
+        parent = bytes.fromhex(self.headers["63"]["data"]["root"][2:])
+        _, other, _, sibling = block(64, parent, True)
+        self.headers["64"], self.states["64"] = other, sibling
+        self.missed()
+        self.headers["64"], self.states["64"] = canonical, state
+        self.head, self.final = 135, 128
+        row = self.once()["observation"]
+        self.assertIn("v2/debug/beacon/states/64", self.urls)
+        self.assertEqual(row["finalized"]["anchor"], canonical["data"]["root"])
+        self.assertEqual(self.calls, [(65, 64, 128, True)])
+
+    def test_provisional_sibling_not_on_finalized_branch(self):
+        parent = bytes.fromhex(self.headers["63"]["data"]["root"][2:])
+        _, other, _, sibling = block(64, parent, True)
+        self.headers["64"], self.states["64"] = other, sibling
+        cache = self.missed()
+        self.head, self.final = 135, 128
+        # The numeric endpoint still claims a canonical sibling. By-root
+        # traversal instead reaches the original slot-64 block.
+        with self.assertRaisesRegex(ValueError, "unexpected ancestor slot"):
+            self.once()
+        self.assertEqual(self.data()["slots"]["65"]["status"], "pending")
+        self.assertFalse(self.calls)
+        self.assertEqual(self.once()["observation"]["status"], "absent_finalized")
+        self.assertEqual(self.calls, [(65, 63, 128, True)])
+        self.assertFalse(cache.exists())
 
     def test_pruned_anchor_or_other_head_vote(self):
         self.head, self.final = 135, 128
