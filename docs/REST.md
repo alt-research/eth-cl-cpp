@@ -52,6 +52,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v2/beacon/blocks/{block_id}` | Full signed block in JSON or SSZ. With no `Accept` header the server retains its SSZ default. |
 | `v2/beacon/blocks/{block_id}/attestations` | All included attestations in block order, as versioned JSON or the SSZ list. |
 | `v1/beacon/blobs/{block_id}` | Blobs recovered from verified archive columns, optionally filtered by `versioned_hashes`. |
+| `v1/debug/beacon/data_column_sidecars/{block_id}` | Verified local data columns in ascending index order, optionally filtered by `indices`. |
 | `v1/beacon/execution_payload_envelopes/{block_id}` | Archived signed envelope in JSON or SSZ from Gloas onward. |
 | `v1/beacon/blinded_blocks/{block_id}` | Deprecated companion route through Fulu. Returns 404 from Gloas. |
 | `v1/beacon/light_client/bootstrap/{block_root}` | JSON or SSZ by verified block root from Altair through Heze. |
@@ -155,6 +156,20 @@ Select a signed block by slot, block root, `head` or `finalized`. The response d
 With no filter all commitments retain their positions, including duplicates. Pass distinct `0x`-prefixed 32-byte versioned hashes as repeated `versioned_hashes` parameters or a comma-separated list. The server returns one blob per match in order of first occurrence in the block. It ignores unknown hashes. Duplicate or malformed filters return 400.
 
 An empty commitment list or a filter with no matches yields an empty response list even without a column directory. A missing signed block or missing data for a matching commitment returns 404. The initial checkpoint and a standalone `--block` do not supply replayed blocks. The endpoint returns 400 before Deneb. It can inspect commitments from Deneb through Fulu but has no local recovery source for those forks.
+
+### Data column sidecars
+
+The [debug sidecar endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/debug/data_column_sidecars.yaml) uses the same [verified archive columns](#blobs-from-archive-columns). It returns only the sidecars supplied for that signed block. For example, a file with indices 64 through 127 can reconstruct all the blobs, but a request for indices 0 through 63 still returns an empty list. The server keeps up to 134.5 MiB of checked sidecar SSZ in addition to the recovered blobs. It streams responses in HTTP chunks and rechecks the signed block's digest on each request.
+
+```sh
+api=http://127.0.0.1:5052/eth/v1/debug/beacon/data_column_sidecars
+curl -fsS "$api/head?indices=127,64&indices=92"
+curl -fsS -H 'Accept: application/octet-stream' "$api/$BLOCK_ROOT" -o columns.ssz
+```
+
+Omit `indices` for all locally held columns, or supply distinct decimal indices from 0 through 127. Results always follow ascending index order. Unknown parameters, duplicate indices and invalid indices return 400. A verified block with no matching local columns returns 200 with an empty list. Missing signed blocks return 404 and changed block files return 503. The endpoint returns 400 before Fulu. The archive reader currently accepts sidecar files from Gloas onward, so a Fulu block has an empty list.
+
+Both formats include `Eth-Consensus-Version` for the requested block. JSON includes `version`, `execution_optimistic`, `finalized` and `data`. On Gloas and later each row has `index`, `column`, `kzg_proofs`, `slot` and `beacon_block_root`. The Izar devnet uses that same layout and the version `izar`. SSZ encodes a list of variable-size sidecars with offsets for the returned subset. An empty SSZ list has zero bytes.
 
 ### Historical light client data
 

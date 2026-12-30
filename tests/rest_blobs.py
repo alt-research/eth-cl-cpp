@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Compare GET /eth/v1/beacon/blobs with public Orb blobs and signed Izar bids."""
+"""Compare the blob and debug column APIs with public Orb responses and signed Izar bids."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
@@ -19,6 +19,7 @@ from orbit_availability import FIRST, FIRST_POST, PARENT, sidecars
 from rest_block_rewards import JSON, SSZ, field, serve
 
 ROUTE = "/eth/v1/beacon/blobs/"
+COLUMNS = "/eth/v1/debug/beacon/data_column_sidecars/"
 FILTER = "versioned_hashes="
 UNKNOWN = "0x01" + "00" * 31
 SIZE = 131072
@@ -95,17 +96,23 @@ def reject(cmd, reason):
                 proc.terminate()
 
 
-def request(port, identifier, status=200, *, accept=None, method="GET"):
+def request(port, identifier, status=200, *, accept=None, method="GET", route=ROUTE):
     conn = HTTPConnection("127.0.0.1", port, timeout=15)
     try:
-        conn.request(method, ROUTE + str(identifier), headers={} if accept is None else {"Accept": accept})
+        conn.request(method, route + str(identifier), headers={} if accept is None else {"Accept": accept})
         response = conn.getresponse()
         body = response.read()
         require(response.status == status,
                 f"{method} {identifier}: expected {status}, got {response.status} {body[:150]}")
         mime = response.headers.get_content_type()
-        size = int(response.getheader("Content-Length"))
-        require(not body if method == "HEAD" else size == len(body), "incorrect response length")
+        if status == 200 and route == COLUMNS:
+            require(response.chunked and response.getheader("Content-Length") is None,
+                    "expected streamed column list")
+            size = None
+        else:
+            size = int(response.getheader("Content-Length"))
+        require(not body if method == "HEAD" else size is None or size == len(body),
+                "incorrect response length")
         if status != 200:
             require(mime == JSON, "expected a JSON error")
             if method != "HEAD":
@@ -114,7 +121,8 @@ def request(port, identifier, status=200, *, accept=None, method="GET"):
             if status == 405:
                 require(response.getheader("Allow") == "GET, HEAD", "wrong allowed methods")
         else:
-            require(response.getheader("Eth-Consensus-Version") is None, "unexpected fork metadata")
+            expected = "izar" if route == COLUMNS else None
+            require(response.getheader("Eth-Consensus-Version") == expected, "wrong fork metadata")
         return mime, size, body
     finally:
         conn.close()
@@ -171,8 +179,53 @@ def queries(port, keys, blobs):
 
 
 def encoded(rows):
+    if not rows:
+        return b""
     offsets = [4 * len(rows) + len(rows[0]) * i for i in range(len(rows))]
     return pack(f"<{len(rows)}I", *offsets) + b"".join(rows)
+
+
+def column_json(row):
+    # Read the five Gloas fields directly from each public SSZ sidecar.
+    index, cells, proofs, slot, root = unpack_from("<QIIQ32s", row)
+    return {"index": str(index), "slot": str(slot), "beacon_block_root": "0x" + root.hex(),
+            "column": ["0x" + row[i:i+2048].hex() for i in range(cells, proofs, 2048)],
+            "kzg_proofs": ["0x" + row[i:i+48].hex() for i in range(proofs, len(row), 48)]}
+
+
+def columns(port, identifier, rows):
+    for accept, expected in ((None, JSON), (SSZ, SSZ)):
+        mime, size, body = request(port, identifier, route=COLUMNS, accept=accept)
+        require(mime == expected, f"wrong column media type at {identifier}")
+        if mime == SSZ:
+            require(body == encoded(rows), f"wrong SSZ column order or offsets at {identifier}")
+        else:
+            require(json.loads(body) == {"version": "izar", "execution_optimistic": True,
+                                         "finalized": False, "data": list(map(column_json, rows))},
+                    f"wrong JSON sidecars at {identifier}")
+        require(request(port, identifier, route=COLUMNS, method="HEAD", accept=accept) == (mime, size, b""),
+                "HEAD and GET column metadata differ")
+
+
+def column_queries(port, rows):
+    # Only the 64 supplied parity columns are held, despite full blob recovery.
+    columns(port, "head", rows[64:])
+    columns(port, BLOCK + "?indices=127,12,68&indices=101,64", [rows[i] for i in (64, 68, 101, 127)])
+    columns(port, "7814?indices=63,0", [])
+    for alias in ("finalized", "genesis", 7813, PARENT, POST, UNKNOWN, 7815):
+        request(port, alias, 404, route=COLUMNS)
+    for alias in ("justified", "-1", str(2**64), "0x12", "head?versioned_hashes=" + UNKNOWN):
+        request(port, alias, 400, route=COLUMNS)
+    for bad in ("", "128", "-1", "0x01", "+2", str(2**64), "0,00", "64&indices=64",
+                "2,", ",1", "3,,4", "5&", "6&index=3"):
+        request(port, "head?indices=" + bad, 400, route=COLUMNS)
+    request(port, "head", 405, route=COLUMNS, method="POST")
+    request(port, "head", 406, route=COLUMNS, accept="text/plain")
+    request(port, "head", 406, route=COLUMNS, accept=f"{JSON};q=0,{SSZ};q=0,*/*")
+    _, _, body = request(port, "head?indices=65", route=COLUMNS, accept=f"{JSON};q=0.1,{SSZ}")
+    require(body == encoded([rows[65]]), "SSZ column preference ignored")
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        list(workers.map(lambda i: columns(port, f"7814?indices={i}", [rows[i]]), range(64, 72)))
 
 
 def run(args, tmp):
@@ -183,6 +236,8 @@ def run(args, tmp):
     with serve([*base, *options, post]) as port:
         for alias in (1, FIRST, "head", "head?" + FILTER + keys[0]):
             both(port, alias, [])
+        columns(port, FIRST, [])
+        columns(port, "head?indices=127", [])
 
     base, options, post, block = archive(args, tmp / "eight")
     directory = tmp / "columns"
@@ -193,11 +248,13 @@ def run(args, tmp):
     for proof in ([], ["--block", block]):
         with serve([*base, *proof, post]) as port:
             request(port, "head", 404)
+            request(port, "head", 404, route=COLUMNS)
     for extra in ([], flags):
         with serve([*base, *options, *extra, post]) as port:
             request(port, 7814, 404)
             request(port, BLOCK + "?" + FILTER + keys[0], 404, accept=SSZ)
             both(port, "head?" + FILTER + UNKNOWN, [])
+            columns(port, BLOCK, [])
 
     reject([*base, *flags, post], "archive requires")
     for bad in (flags[:2], flags[2:]):
@@ -233,18 +290,25 @@ def run(args, tmp):
     path.write_bytes(encoded(parity))
     with serve(command) as port:
         queries(port, keys, blobs)
+        column_queries(port, rows)
         path.write_bytes(b"changed after verification")
         both(port, BLOCK, blobs)
+        columns(port, "head?indices=9,122", [rows[122]])
         original = block.read_bytes()
         block.write_bytes(original[:-1] + bytes([original[-1] ^ 1]))
         request(port, "head", 503)
         request(port, BLOCK + "?" + FILTER + keys[0], 503, accept=SSZ)
+        request(port, "head", 503, route=COLUMNS)
+        request(port, BLOCK + "?indices=70", 503, route=COLUMNS, accept=SSZ)
         block.write_bytes(original)
         both(port, 7814, blobs)
+        columns(port, "7814?indices=67", [rows[67]])
     path.write_bytes(encoded(rows))
     with serve(command) as port:
         both(port, "head", blobs)
-    print("REST matched all eight public Orb blobs from 64 parity and 128 full columns, filters and empty bid")
+        columns(port, 7814, rows)
+        columns(port, BLOCK + "?indices=" + ",".join(map(str, range(64))), rows[:64])
+    print("REST matched eight public Orb blobs and all supplied sidecars with parity and full custody")
 
 
 if __name__ == "__main__":

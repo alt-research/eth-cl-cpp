@@ -2,6 +2,7 @@
 // Immutable, root-pinned checkpoint view. No remote access to the filesystem.
 #include "cl/archive_columns.hpp"
 #include "cl/builder.hpp"
+#include "cl/column_subset.hpp"
 #include "cl/config.hpp"
 #include "cl/light_req.hpp"
 #include "cl/node.hpp"
@@ -66,6 +67,7 @@ string lower(string_view s) {
 constexpr string_view bootstrap_route = "/eth/v1/beacon/light_client/bootstrap/";
 constexpr string_view envelope_route = "/eth/v1/beacon/execution_payload_envelopes/";
 constexpr string_view blobs_route = "/eth/v1/beacon/blobs/";
+constexpr string_view columns_route = "/eth/v1/debug/beacon/data_column_sidecars/";
 constexpr string_view states_route = "/eth/v1/beacon/states/";
 constexpr string_view attester_route = "/eth/v1/validator/duties/attester/";
 constexpr string_view liveness_route = "/eth/v1/validator/liveness/";
@@ -337,8 +339,14 @@ struct ArchiveInput {
     fs::path columns, setup;
 };
 
+struct ArchivedData {
+    std::vector<Buffer> blobs;
+    // Entries are empty unless the local archive supplied that column.
+    std::array<Buffer, 128> columns;
+};
+
 // Keep the directory and trusted setup open only during signed branch replay.
-// The snapshot retains at most 64 MiB of reconstructed, fixed-width blobs.
+// 512 blobs imply at most 512 * 128 cells, proofs and sidecar headers.
 struct BlobRecovery {
     static constexpr usize width = 4096 * 32;
     usize remaining = (64u << 20) / width;
@@ -346,7 +354,8 @@ struct BlobRecovery {
     Kzg setup;
 
     BlobRecovery(const fs::path &columns, const fs::path &path) : files(columns), setup(path) {}
-    std::vector<Buffer> load(const Spec &s, const BeaconState &post, const Root &root, View raw) {
+    std::optional<ArchivedData> load(const Spec &s, const BeaconState &post, const Root &root,
+                                     View raw) {
         auto columns = files.load(s, post, root, std::min<usize>(128, remaining));
         if (columns.empty())
             return {};
@@ -354,12 +363,21 @@ struct BlobRecovery {
         // Check all supplied columns, including extras beyond the recovery threshold.
         auto block = decode<SignedBeaconBlock>(s, raw);
         auto result = recover_columns(s, block.message, root, columns.items(), setup);
-        ensure(result.blobs.size() == post.latest_execution_payload_bid.blob_kzg_commitments.size(),
-               "recovered blob count mismatch");
+        const auto &keys = post.latest_execution_payload_bid.blob_kzg_commitments;
+        ensure(result.blobs.size() == keys.size(), "recovered blob count mismatch");
         for (const auto &blob : result.blobs)
             ensure(blob.size() == width, "wrong recovered blob length");
         remaining -= result.blobs.size();
-        return std::move(result.blobs);
+        ArchivedData retained;
+        retained.blobs = std::move(result.blobs);
+        const auto size = column_sidecar_width(s, root, post.slot, keys.items());
+        for (const auto &column : columns) {
+            auto &bytes = retained.columns.at(column.index);
+            bytes.reserve(size);
+            Codec<DataColumnSidecar>::write(s, bytes, column);
+            ensure(bytes.size() == size, "wrong archived column width");
+        }
+        return retained;
     }
 };
 
@@ -372,7 +390,7 @@ struct Snapshot {
     };
     std::optional<ArchivedState> finalized_state;
     std::optional<ArchiveResponder> archive;
-    std::map<u64, std::vector<Buffer>> archive_blobs;
+    std::map<u64, ArchivedData> archive_data;
     std::optional<LightResponder> light;
     std::optional<u64> finalized_slot;
     Spec spec;
@@ -518,11 +536,9 @@ struct Snapshot {
             // checkpoint can supply a light proof but has no signature.
             if (!raw.empty()) {
                 observe_proposal(post.latest_block_header);
-                if (recovery) {
-                    auto blobs = recovery->load(s, post, root, raw);
-                    if (!blobs.empty())
-                        archive_blobs.emplace(post.slot, std::move(blobs));
-                }
+                if (recovery)
+                    if (auto data = recovery->load(s, post, root, raw))
+                        archive_data.emplace(post.slot, std::move(*data));
             }
             if (!collect_light || root != finalized.root || post.slot == slot ||
                 post.latest_block_header.slot != post.slot)
@@ -1639,17 +1655,72 @@ struct Snapshot {
             response.body += ']';
         return response;
     }
-    Response blobs(const Request &req) const {
-        const auto selected = block_slot(req.path.substr(blobs_route.size()));
+    static Response column_list(const Spec &network, std::vector<View> data, bool binary, bool final) {
+        Response result;
+        result.version = names[usize(network.fork)];
+        result.octet_stream = binary;
+        // Stream one immutable sidecar at a time. A full response can be
+        // much larger than a block, especially as JSON.
+        result.stream = [network, data = std::move(data), binary, final](int fd) {
+            ChunkWriter out(fd);
+            if (binary) {
+                // A filtered SSZ list needs a new offset table.
+                Buffer offsets(data.size() * 4);
+                usize next = offsets.size();
+                for (usize i = 0; i < data.size(); ++i) {
+                    offset_to(offsets, i * 4, next);
+                    next += data[i].size();
+                }
+                if (!offsets.empty())
+                    out.append(offsets);
+            } else {
+                // No local execution client has validated these archived blocks.
+                out.data = R"({"version":")";
+                out.data += names[usize(network.fork)];
+                out.data += R"(","execution_optimistic":true,"finalized":)";
+                out.data += final ? "true" : "false";
+                out.data += R"(,"data":[)";
+            }
+            for (usize i = 0; i < data.size(); ++i) {
+                if (binary)
+                    out.append(data[i]);
+                else {
+                    if (i)
+                        out.data += ',';
+                    auto column = decode<DataColumnSidecar>(network, data[i]);
+                    out.data += BlockJson(network).field(column).dump();
+                }
+                if (out.data.size() >= 65536 && !out.flush())
+                    return;
+            }
+            if (!binary)
+                out.data += "]}";
+            out.finish();
+        };
+        return result;
+    }
+    Response availability(const Request &req, string_view route) const {
+        const auto selected = block_slot(req.path.substr(route.size()));
+        const bool columns = route == columns_route;
         std::set<Root> wanted;
+        std::array<bool, 128> indices{};
+        indices.fill(req.query.empty());
         auto query = req.query;
-        ensure(!query.ends_with('&'), "empty blob filter");
+        ensure(!query.ends_with('&'), "empty availability filter");
         while (!query.empty()) {
             auto list = split(query, "&");
-            ensure(split(list, "=") == "versioned_hashes" && !list.empty() && !list.ends_with(','),
-                   "invalid blob filter");
-            while (!list.empty())
-                ensure(wanted.insert(parse_root(split(list, ","))).second, "duplicate versioned hash");
+            ensure(split(list, "=") == (columns ? "indices" : "versioned_hashes") && !list.empty() &&
+                       !list.ends_with(','),
+                   "invalid availability filter");
+            while (!list.empty()) {
+                auto value = split(list, ",");
+                if (columns) {
+                    const auto i = decimal(value);
+                    ensure(i < indices.size() && !indices[i], "invalid or duplicate column index");
+                    indices[i] = true;
+                } else
+                    ensure(wanted.insert(parse_root(value)).second, "duplicate versioned hash");
+            }
         }
         const auto json = req.quality("application/json");
         const bool binary = req.quality("application/octet-stream") > json;
@@ -1665,6 +1736,20 @@ struct Snapshot {
         if (!raw)
             return Response::error(404, "Block unavailable");
         const auto network = spec.at(spec.fork_at(*selected / spec.slots_per_epoch));
+        const auto stored = archive_data.find(*selected);
+        std::vector<View> data;
+        if (columns) {
+            if (!network.has(Fork::Fulu))
+                return Response::error(400, "Data columns require Fulu or later");
+            if (stored != archive_data.end()) {
+                const auto &held = stored->second.columns;
+                for (usize i = 0; i < held.size(); ++i)
+                    if (indices[i] && !held[i].empty())
+                        data.emplace_back(held[i]);
+            }
+            return column_list(network, std::move(data), binary,
+                               finalized_slot && *selected <= *finalized_slot);
+        }
         if (!network.has(Fork::Deneb))
             return Response::error(400, "Blobs require Deneb or later");
         const auto block = decode<SignedBeaconBlock>(network, *raw);
@@ -1672,17 +1757,15 @@ struct Snapshot {
         const auto &keys = network.has(Fork::Gloas)
                                ? body.signed_execution_payload_bid.message.blob_kzg_commitments
                                : body.blob_kzg_commitments;
-        const auto stored = archive_blobs.find(*selected);
         const bool all = wanted.empty();
-        std::vector<View> data;
         for (usize i = 0; i < keys.size(); ++i) {
             // A filter selects the first matching commitment in block order.
             // With no filter, repeated commitments retain all their positions.
             if (!all && !wanted.erase(versioned_hash(keys[i])))
                 continue;
-            if (stored == archive_blobs.end())
+            if (stored == archive_data.end())
                 return Response::error(404, "Verified blobs unavailable");
-            data.emplace_back(stored->second.at(i));
+            data.emplace_back(stored->second.blobs.at(i));
         }
         Response result;
         if (binary) {
@@ -1919,8 +2002,9 @@ struct Snapshot {
             return attestation_rewards(req, body.value_or(""));
         if (path.starts_with(envelope_route))
             return execution_envelope(req, block_slot(path.substr(envelope_route.size())));
-        if (path.starts_with(blobs_route))
-            return blobs(req);
+        for (auto route : {blobs_route, columns_route})
+            if (path.starts_with(route))
+                return availability(req, route);
         if (path.starts_with("/eth/v2/beacon/blocks/")) {
             path.remove_prefix(string_view("/eth/v2/beacon/blocks/").size());
             constexpr string_view suffix = "/attestations";
