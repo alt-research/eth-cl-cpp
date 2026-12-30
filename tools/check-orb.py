@@ -69,6 +69,8 @@ def suites(args):
         ("branch_gossip", [args.build / "beacon-forks", "--execution", args.execution, "--jobs", jobs, *cache]),
         ("branch_devnet", [args.build / "beacon-forks", beacon, args.devnet]),
         ("rest_rewards", [args.build, args.devnet, "--orb", args.cache]),
+        ("rest_events", [args.build, "--devnet", args.devnet]),
+        ("rest_engine", [args.build, "--devnet", args.devnet, "--cache", args.cache]),
         ("rest_block_rewards", [args.build, args.devnet, "--orb", args.cache]),
         ("izar_pool", [args.build / "izar-pool-test", "--cache", args.cache]),
         ("izar_envelope", [args.build / "izar-envelope-test", args.build / "izar-envelope",
@@ -110,6 +112,10 @@ def suites(args):
             if name == "branch_fork_columns":
                 cmd.extend(["--devnet", args.devnet])
             tasks.insert(index, (name, cmd))
+    if args.vectors or "branch_blob_gossip" in selected:
+        tasks.append(("branch_blob_gossip", [
+            args.build / "beacon-forks", "--vectors", args.vectors, "--setup", args.setup,
+            "--jobs", str(min(2, args.threads))]))
     for name in ("branch_payload_gossip", "branch_aggregate_gossip", "branch_slashing_gossip",
                  "branch_operations_gossip", "branch_bids_gossip"):
         if args.vectors or name in selected:
@@ -217,7 +223,8 @@ def suites(args):
             bins = argv[:2]
         elif name == "build_payload":
             bins = [*argv[:2], args.build / "izar-proposal"]
-        elif name in COLUMN_VECTORS or name in COLUMN_FILES or name in FULU_COLUMNS or name == "branch_column_gossip":
+        elif (name in COLUMN_VECTORS or name in COLUMN_FILES or name in FULU_COLUMNS or
+              name in ("branch_column_gossip", "branch_blob_gossip")):
             if name in FULU_COLUMNS:
                 bins = [args.build / exe for exe in FULU_COLUMNS[name]]
             elif name == "rest_blobs":
@@ -233,7 +240,9 @@ def suites(args):
             for path in (args.blob_fixture, args.setup):
                 if not path.is_file():
                     raise ValueError(f"{name} needs file {path}")
-        elif name in ("rest", "rest_rewards", "rest_block_rewards"):
+        elif name == "rest_events":
+            bins = [args.build / "beacon-rest"]
+        elif name in ("rest", "rest_rewards", "rest_block_rewards", "rest_engine"):
             bins = [beacon, args.build / "beacon-rest"]
             if name == "rest":
                 bins.append(args.build / "light")

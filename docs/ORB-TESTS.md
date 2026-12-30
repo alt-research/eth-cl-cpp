@@ -1,6 +1,6 @@
 # Offline Orb integration checks
 
-Run the 39 core suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Tests that execute transactions use a disposable local `eth-cpp` with its own database and temporary Engine authentication file. Protocol tests also use mock Engines.
+Run the 41 core suites from the repository root with Python 3.9 or newer on macOS or Linux. The driver needs prebuilt clients and saved public inputs. It makes no downloads, opens no validator keystores and signs no messages for the network. The HTTP tests bind to ephemeral loopback ports. Tests that execute transactions use a disposable local `eth-cpp` with its own database and temporary Engine authentication file. Protocol tests also use mock Engines.
 
 ```sh
 make -j6 orb-tests
@@ -32,6 +32,7 @@ The `branch_gossip` suite compares [gossip packet replay](BRANCH-REPLAY.md#repla
 - `orbit_engine`, `orbit_follow` and `orbit_pending` check authenticated imports, persisted execution labels, restarts and missing envelopes.
 - `watch_retry` tests a transient HTTP 404 for a payload selected by its child. In watch mode the client retries the same root after delays of 250, 750 and 2,000 ms. A missing terminal envelope stays pending. A persistent failure, invalid envelope or HTTP 503 stops the range before checkpoint publication or an Engine fork-choice update.
 - `network`, `bogota_engine` and `rest` cover HTTP behavior, malformed inputs, checkpoint preservation, Engine version boundaries and read-only Beacon responses.
+- `rest_events` checks [head and finality streams](REST.md#follow-events) during signed checkpoint updates. `rest_engine` checks [execution verdicts](REST-ENGINE.md#offline-regression) and retention against an authenticated mock, including an Orb skipped bid.
 - `orb_probe_empty` checks [historical data roots](ORB-VALIDATOR.md#offline-historical-vote-checks) through the missed slots at 131 and 132, the Empty parent at 133 and the Full parent at 134.
 - `orb_attester`, `orb_probe`, `orb_schedule`, `orb_next` and `orb_ptc` verify duties, unsigned vote preparation and altered public fixtures.
 - `attestation_data` exercises [unsigned fork-choice votes](ORB-VALIDATOR.md#unsigned-votes-for-skipped-slots) with scripted execution verdicts. `attestation_engine` repeats the signed prefix with a real Engine and checks all 32 execution hashes after restarting it.
@@ -51,7 +52,7 @@ The `branch_gossip` suite compares [gossip packet replay](BRANCH-REPLAY.md#repla
 - `izar_envelope` [assembles execution payload envelopes](IZAR-ENVELOPE.md) from checked blocks and execution requests and verifies the archived signatures.
 - `inclusion` checks signed Izar votes, participant bits and branch anchors. It repeats the audit from an earlier signed checkpoint across missed slots and checks that a signed descendant closes the inclusion window.
 
-The full run has 73 suites. Add the following options to the command above with the extended column capture to enable all 34 optional suites.
+The full run has 76 suites. Add the following options to the command above with the extended column capture to enable all 35 optional suites.
 
 | Option | Additional checks |
 | --- | --- |
@@ -68,6 +69,8 @@ The full run has 73 suites. Add the following options to the command above with 
 With `--vectors`, `branch_bids_gossip` checks 49 upstream [preference and bid verdicts](BRANCH-REPLAY.md#replaying-gossip-packets) and 25 inactive-builder cases without overriding finality. With `--columns`, `rest_blobs` also checks which [data column sidecars](REST.md#data-column-sidecars) are available and compares filtered JSON and SSZ responses.
 
 `--vectors` also runs `rest_fulu_columns` on the signed Fulu PeerDAS history and `branch_column_gossip` on Fulu and Izar messages. The latter uses up to four workers, capped by `--threads`. If `--missed` includes `state-8416.ssz`, it also checks a delivered Orb envelope against missing and malformed saved columns after receiving the complete subset via gossip.
+
+The [blob gossip test](BRANCH-BLOB-GOSSIP.md) checks Deneb and Electra packets, complete sidecar lists and signed blocks with and without commitments.
 
 The [continuous REST test](REST.md#follow-finalized-checkpoints) uses the Fulu fixture to update a running server while readers check SSZ. The `branch_fork_columns` test covers Fulu availability, Gloas and Heze signed envelopes, missed slots and a Gloas devnet bid with missing columns.
 

@@ -49,6 +49,14 @@ def vectors(base, name):
     # checkout includes many GB of unrelated state transition vectors.
     fulu = base / "minimal/fulu"
     heads = fulu / "fork_choice/get_head/pyspec_tests"
+    if name == "branch_blob_gossip":
+        for fork in ("deneb", "electra"):
+            path = base / "minimal" / fork
+            yield path / "networking/gossip_blob_sidecar/pyspec_tests"
+            yield path / "fork_choice/on_block/pyspec_tests/simple_blob_data"
+            for case in ("one_blob_max_txs", "empty_epoch_transition"):
+                yield path / "sanity/blocks/pyspec_tests" / case
+        return
     if name == "branch_column_gossip":
         for fork in ("fulu", "izar"):
             yield base / "minimal" / fork / "networking/gossip_data_column_sidecar/pyspec_tests"
@@ -159,7 +167,8 @@ def inputs(args, name, cmd, binaries):
             # These drivers take a directory argument and invoke the
             # explicit binaries validated by suites(), already included above.
             if name not in FULU_COLUMNS and name not in (
-                    "rest", "rest_rewards", "rest_block_rewards", "range_light", "orb_missed_anchor",
+                    "rest", "rest_rewards", "rest_block_rewards", "rest_events", "rest_engine", "range_light",
+                    "orb_missed_anchor",
                     "backfill_cli", "backfill_peer", "rest_blobs"):
                 raise ValueError("build directory cannot be a fixture")
         elif name == "branch_hegota" and path == args.hegota:

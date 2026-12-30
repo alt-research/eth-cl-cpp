@@ -33,6 +33,12 @@ if name.endswith("_fulu_columns") or name in ("rest_follow", "branch_fork_column
         extra = ["--devnet", str(root / "devnet")]
     assert sys.argv[1:] == [str(root / "bin"), "--vectors", str(root / "vectors"),
                            "--setup", str(root / "setup"), *extra]
+if name in ("rest_events", "rest_engine"):
+    extra = ["--cache", str(root / "capture")] if name == "rest_engine" else []
+    assert sys.argv[1:] == [str(root / "bin"), "--devnet", str(root / "devnet"), *extra]
+if name == "branch_blob_gossip":
+    assert sys.argv[1:] == [str(root / "bin/beacon-forks"), "--vectors", str(root / "vectors"),
+                           "--setup", str(root / "setup"), "--jobs", "1"]
 if name == "branch_column_gossip":
     assert sys.argv[1:8] == [str(root / "bin/beacon-forks"), "--vectors", str(root / "vectors"),
                             "--setup", str(root / "setup"), "--jobs", "1"]
@@ -83,7 +89,7 @@ class OrbCache(unittest.TestCase):
                      "orb_probe_empty", "rest_blobs", "branch_operations_gossip", "branch_bids_gossip",
                      "inclusion", "branch_column_gossip", "rest_fulu_columns",
                      "range_fulu_columns", "serve_fulu_columns", "follow_fulu_columns",
-                     "rest_follow", "branch_fork_columns",
+                     "rest_follow", "branch_fork_columns", "rest_events", "rest_engine", "branch_blob_gossip",
                      "deposit_check", "orbit_availability", "build_columns", "build_blob",
                      "range_light", "range_columns", "range_column_selection", "availability_engine"):
             (self.root / "tests" / (name + ".py")).write_text(DRIVER)
@@ -429,6 +435,41 @@ class OrbCache(unittest.TestCase):
         rules = cache.read_text() + "\nif 0:\n    def selected(*args): raise ValueError('new rules')\n"
         edit(cache, rules, rules.replace("if 0:", "if 1:"))
         self.assertIn("new rules", self.invoke("network", executed=[], code=2))
+
+    def test_follow_events(self):
+        self.invoke("rest_events", executed=["rest_events"])
+        (self.build / "beacon").write_text("unrelated")
+        self.invoke("rest_events", executed=[])
+        for file in (self.build / "beacon-rest", self.root / "devnet/config.yaml"):
+            file.write_text("edited")
+            self.invoke("rest_events", executed=["rest_events"])
+
+    def test_rest_execution(self):
+        self.invoke("rest_engine", executed=["rest_engine"])
+        (self.build / "eth-cpp").write_text("unrelated")
+        self.invoke("rest_engine", executed=[])
+        for file in (self.build / "beacon-rest", self.build / "beacon", self.root / "devnet/config.yaml",
+                     self.root / "capture/blocks/135.ssz", self.root / "capture/envelopes/134.ssz",
+                     self.root / "capture/cl/genesis.ssz", self.root / "capture/cl/config.yaml"):
+            file.write_text("edited")
+            self.invoke("rest_engine", executed=["rest_engine"])
+
+    def test_blob_sidecar_inputs(self):
+        root = self.root / "vectors/minimal"
+        groups = [root / fork / part for fork in ("deneb", "electra") for part in
+                  ("networking/gossip_blob_sidecar/pyspec_tests",
+                   "fork_choice/on_block/pyspec_tests/simple_blob_data",
+                   "sanity/blocks/pyspec_tests/one_blob_max_txs",
+                   "sanity/blocks/pyspec_tests/empty_epoch_transition")]
+        for path in groups:
+            path.mkdir(parents=True)
+        flags = ["--vectors", "vectors"]
+        self.invoke("branch_blob_gossip", options=flags, executed=["branch_blob_gossip"])
+        (root / "unrelated").touch()
+        self.invoke("branch_blob_gossip", options=flags, executed=[])
+        for file in (self.build / "beacon-forks", self.root / "setup", *(p / "new" for p in groups)):
+            file.write_text("edited")
+            self.invoke("branch_blob_gossip", options=flags, executed=["branch_blob_gossip"])
 
     def test_branch_and_rest_checkpoint_updates(self):
         root = self.root / "vectors/minimal"
