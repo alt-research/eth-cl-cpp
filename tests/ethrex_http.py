@@ -13,7 +13,7 @@ from statistics import median
 import subprocess
 from tempfile import TemporaryDirectory
 from threading import Thread
-from time import perf_counter_ns
+from time import perf_counter_ns, sleep
 from typing import Optional
 
 from ethrex_light import DIGESTS, change, status
@@ -28,6 +28,7 @@ class Reply:
     code: int = 200
     mime: Optional[str] = "application/json"
     versions: tuple = ()
+    delay: float = 0
 
 
 def uint64(value):
@@ -107,6 +108,10 @@ class Beacon(BaseHTTPRequestHandler):
 
     def do_GET(self):
         reply = self.server.responses.get(self.path, Reply({}, 404))
+        if isinstance(reply, list):
+            reply = reply.pop(0) if reply else Reply({}, 500)
+        if reply.delay:
+            sleep(reply.delay)
         payload = reply.body if isinstance(reply.body, bytes) else json.dumps(reply.body).encode()
         self.send_response(reply.code)
         if reply.code == 302:
@@ -284,12 +289,117 @@ def run(args, tmp, server):
         invalid_ssz(f"bad signature at {endpoint}", endpoint, "bad sync committee signature",
                     body=binary_reply(bad, context if endpoint == updates else None).body)
     print(f"Ethrex Sepolia HTTP verified {accepted} accepted and {rejected} rejected sequences.")
-    if args.bench_pairs:
-        # Pre-encode both representations outside the timer. Both clients
-        # get identical fork headers and one new connection per process.
+
+    # Shorten the slot duration only for loopback polling. Preserve the pinned
+    # slot numbers, fork schedule, committee, signatures and signing domains.
+    poll_config = tmp / "poll.yaml"
+    poll_config.write_text(json.dumps({"PRESET_BASE": "mainnet", **files["spec"]["data"],
+                                       "SLOT_DURATION_MS": "30"}))
+    poll_args = [poll_config, genesis, trusted, str(now)]
+    for options, actions in ((("0",), ()), (("-1",), ()), (("1x",), ()), (("1000001",), ()),
+                             (("1", "--polls", "1"), ()), (("2",), ("finality",)),
+                             (("1",), ("bootstrap",))):
+        server.trace = []
+        result = invoke("--source", url, "--polls", *options, *poll_args, *actions)
+        require(result.returncode == 1 and not result.stdout and not server.trace,
+                f"bad polling plan contacted peer or succeeded: {options} {actions}")
+
+    # Promote the earlier signed optimistic update into a finality container
+    # with no proof. This lets the genuine newer attestation arrive in round 2.
+    empty = "0x" + "00" * 32
+    absent = dict(beacon=dict(slot="0", proposer_index="0", parent_root=empty,
+                              state_root=empty, body_root=empty),
+                  execution_block_hash=empty, execution_branch=[empty] * 11)
+    early = dict(version="gloas", data=dict(**optimistic["data"], finalized_header=absent,
+                                           finality_branch=[empty] * 9))
+    early_lines = [status("finalized", start), status("optimistic", older)]
+    normal_lines = reference.stdout.splitlines()
+    cycle = (finalized, latest)
+    for binary in (False, True):
+        mode, accept = ("--ssz-source", OCTETS) if binary else ("--source", "application/json")
+        responses = ssz if binary else replies
+        encode = binary_reply if binary else Reply
+
+        def poll(name, rounds, paths, lines, overrides=None, fail=False, slot=now, error=""):
+            server.trace, server.connections = [], set()
+            server.responses = {**responses, **(overrides or {})}
+            target = tmp / f"{name}-{binary}.ssz"
+            output = ["--out", target] if fail else []
+            began = perf_counter_ns()
+            result = invoke(mode, url, "--polls", str(rounds), *output, *poll_args[:-1], str(slot))
+            elapsed = perf_counter_ns() - began
+            problem = f"{mode} {name} {result.returncode} {result.stdout} {result.stderr} {server.trace}"
+            require(result.returncode == int(fail) and result.stdout.splitlines() == lines, problem)
+            require(server.trace == [("GET", path, [accept]) for path in paths] and
+                    len(server.connections) == 1, problem)
+            require(not target.exists() and (not fail or result.stderr.startswith("light: ")) and
+                    error in result.stderr, problem)
+            if not fail:
+                require(elapsed >= (rounds - 1) * 30_000_000, "polling ran ahead of configured slots")
+
+        poll("single", 1, automatic, normal_lines)
+        poll("unchanged", 3, automatic + cycle * 2, normal_lines)
+        poll("advance", 3, automatic + cycle * 2, early_lines + normal_lines,
+             {finalized: [encode(early), responses[finalized], responses[finalized]]})
+        # The valid second finality update would advance the optimistic head.
+        # A corrupted optimistic signature must abort that whole round.
+        bad = change(optimistic, "sync_aggregate", "sync_committee_signature")
+        poll("bad-signature", 3, automatic + cycle, early_lines,
+             {finalized: [encode(early), responses[finalized]],
+              latest: [responses[latest], encode(bad)]}, fail=True, error="bad sync committee signature")
+        # The first range teaches committee 1391. Even on the first slot of
+        # that period, use it without asking for an impossible new proof.
+        poll("rollover", 2, automatic + cycle, normal_lines, slot=1391 * 8192 - 1)
+        poll("boundary", 1, automatic, normal_lines, slot=1391 * 8192)
+        # Catch-up still requires the older committee. Reject a replay of
+        # period 1390 in place of 1391 after a short first page.
+        poll("wrong-period", 2, (bootstrap, first, remaining), [],
+             {first: responses[updates], remaining: responses[updates]}, fail=True,
+             slot=1392 * 8192, error="wrong light client update period")
+        # The signature slot is in the future at startup. The trusted local
+        # clock reaches it while the server is holding the response.
+        poll("slow-finality", 1, automatic, normal_lines,
+             {finalized: replace(responses[finalized], delay=0.08)}, slot=now - 2)
+        stale = dict(version="gloas", data={key: update["data"][key] for key in optimistic["data"]})
+        poll("stale", 2, automatic + cycle, early_lines,
+             {finalized: [encode(early), responses[finalized]],
+              latest: [responses[latest], encode(stale)]}, fail=True, error="stale update")
+        poll("bad-version", 3, automatic + (finalized,), normal_lines,
+             {finalized: [responses[finalized], replace(responses[finalized], versions=("bogus",))]},
+             fail=True)
+        poll("truncated", 3, automatic + (finalized,), normal_lines,
+             {finalized: [responses[finalized], replace(responses[finalized], body=b"{")]}, fail=True)
+    print("Ethrex polling verified JSON and SSZ reuse, head changes and failed rounds.")
+
+    if args.bench_pairs or args.bench_polls:
+        # Pre-encode both representations with identical fork headers.
         compact = {p: Reply(json.dumps(r.body, separators=(",", ":")).encode(),
                             versions=ssz[p].versions) for p, r in replies.items()}
         modes = {"json": ("--source", compact), "ssz": ("--ssz-source", ssz)}
+    if args.bench_polls:
+        # Count HTTP work on a stationary head. Payload bytes exclude headers.
+        rounds = args.bench_polls
+        binary_hash = sha256(args.light.read_bytes()).hexdigest()
+        heads_hash = sha256(reference.stdout.encode()).hexdigest()
+        for kind, (flag, responses) in modes.items():
+            def measure(processes, paths, *options):
+                server.trace, server.connections, server.responses = [], set(), responses
+                for index in range(processes):
+                    result = invoke(flag, url, *options, *poll_args)
+                    require(result.returncode == 0 and result.stdout == reference.stdout,
+                            f"{kind} unexpected heads for invocation {index} {result.stdout} {result.stderr}")
+                expected = [("GET", p, [responses[p].mime]) for p in paths]
+                require(server.trace == expected and len(server.connections) == processes,
+                        f"{kind} unexpected polling traffic {len(server.connections)} {server.trace}")
+                return dict(requests=len(server.trace), connections=len(server.connections),
+                            body_bytes=sum(len(responses[p].body) for _, p, _ in server.trace))
+
+            one_shot = measure(rounds, automatic * rounds)
+            session = measure(1, automatic + cycle * (rounds - 1), "--polls", str(rounds))
+            saved = {key: value - session[key] for key, value in one_shot.items()}
+            print(json.dumps(dict(mode=kind, polls=rounds, binary_sha256=binary_hash,
+                                  output_sha256=heads_hash, one_shot=one_shot, session=session, saved=saved)))
+    if args.bench_pairs:
         samples = {kind: [] for kind in modes}
         for pair in range(args.bench_pairs + 1):
             for kind in (tuple(modes) if pair % 2 else tuple(reversed(modes))):
@@ -320,6 +430,8 @@ if __name__ == "__main__":
     parser.add_argument("refs", type=Path)
     parser.add_argument("--bench-pairs", type=int, default=0, choices=range(101), metavar="N",
                         help="also time N alternating JSON/SSZ pairs after one warm-up pair")
+    parser.add_argument("--bench-polls", type=int, choices=range(2, 33), metavar="N",
+                        help="compare HTTP work for N one-shot calls and one N-round session (2..32)")
     with TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Beacon) as peer:
         worker = Thread(target=peer.serve_forever, args=(0.01,), daemon=True)
         worker.start()

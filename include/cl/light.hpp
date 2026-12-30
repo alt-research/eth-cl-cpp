@@ -56,6 +56,7 @@ class LightStore {
     LightStore(const Spec &, const Root &genesis, const Root &trusted, const LightClientBootstrap &);
     void apply(Fork schema, const LightClientUpdate &, u64 now);
     void timeout(u64 now);
+    bool has_next_committee() const { return next.has_value(); }
     const LightHead &finalized() const { return final_head; }
     const LightHead &optimistic() const { return optimistic_head; }
 };

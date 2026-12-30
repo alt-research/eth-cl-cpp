@@ -143,6 +143,8 @@ Use [`light --beacon-json`](docs/LIGHT-JSON.md) for saved Beacon API responses. 
 
 Use [`light --source URL` or `light --ssz-source URL`](docs/LIGHT-JSON.md#sync-from-a-beacon-api) to check those responses directly from a Beacon API. Supply the same configuration, genesis validators root, trusted block root and current slot. With no extra actions the client fetches the bootstrap, committee updates, finality and optimistic heads.
 
+Add [`--polls 8`](docs/LIGHT-JSON.md#follow-light-heads) to keep the verified store in memory for eight rounds. Both HTTP modes check the finality and optimistic responses each time and print a new pair only when a head changes.
+
 Add [`--out checkpoint.ssz`](docs/LIGHT-JSON.md#save-a-verified-checkpoint) immediately after the URL to save the finalized post-block state. The source must expose that state by root. The client verifies the state against the selected light header before creating the file.
 
 Use [`light --peer-enr ENR --genesis-block-root ROOT`](docs/LIGHT-REQ.md#sync-over-negotiated-streams) with a signed TCP peer or `light --stream-socket PATH` with a local peer or transport bridge. The C++ client negotiates each of the four light client methods and verifies the returned SSZ-snappy chunks against the same trust anchor and clock. State downloads require the HTTP interface.

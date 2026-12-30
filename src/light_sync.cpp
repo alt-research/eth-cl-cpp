@@ -9,7 +9,9 @@
 #include "cl/publish.hpp"
 #include "light_http.hpp"
 #include <charconv>
+#include <chrono>
 #include <set>
+#include <thread>
 
 namespace cl {
 namespace {
@@ -96,6 +98,7 @@ class HttpSource {
     const Root &genesis;
     string base;
     bool binary;
+    std::function<u64()> clock_slot;
     Http http;
     Reply get(const string &path) {
         Http::Headers headers;
@@ -109,8 +112,8 @@ class HttpSource {
     }
 
   public:
-    HttpSource(const Spec &s, const Root &root, string url, bool ssz)
-        : network(s), genesis(root), base(std::move(url)), binary(ssz) {
+    HttpSource(const Spec &s, const Root &root, string url, bool ssz, std::function<u64()> clock = {})
+        : network(s), genesis(root), base(std::move(url)), binary(ssz), clock_slot(std::move(clock)) {
         ensure((base.starts_with("https://") || base.starts_with("http://")) &&
                    base.find_first_of("?#@") == string::npos,
                "expected Beacon API base URL");
@@ -156,10 +159,14 @@ class HttpSource {
     usize fetch(LightSession &session, Query query) {
         if (query.kind == Query::Bootstrap) {
             auto [fork, seed] = bootstrap(session.trusted);
+            if (clock_slot)
+                session.now = clock_slot();
             session.bootstrap(fork, seed);
             return 1;
         }
         auto page = updates(query);
+        if (clock_slot)
+            session.now = clock_slot();
         session.check_count(query, page.size());
         for (usize i = 0; i < page.size(); ++i)
             session.apply(query, i, page[i].first, page[i].second);
@@ -352,6 +359,35 @@ class StreamSource {
 };
 
 template <class Source>
+LightHeads advance_light(Source &source, LightSession &session, bool polling) {
+    auto last = session.period(session.now);
+    auto start = session.period(session.store->finalized().beacon.slot);
+    if (polling) {
+        // A new period's first slot cannot have a signed update for that period.
+        // Its committee is authenticated by the previous period. Wait for
+        // finality to cross the boundary before collecting the following one.
+        if (start < last)
+            --last;
+        else if (session.now)
+            last = session.period(session.now - 1);
+        if (session.store->has_next_committee())
+            start = add(start, 1);
+    }
+    // A short consecutive prefix resumes at the first missing period.
+    while (start <= last) {
+        const auto remaining = last - start;
+        const auto count = 1 + std::min<u64>(127, remaining);
+        const auto fetched = source.fetch(session, {Query::Range, start, count});
+        if (fetched > remaining)
+            break;
+        start += fetched;
+    }
+    source.fetch(session, {Query::Finality});
+    source.fetch(session, {Query::Optimistic});
+    return {session.store->finalized(), session.store->optimistic()};
+}
+
+template <class Source>
 LightHeads verify_light(Source &source, const Spec &s, const Root &genesis, const Root &trusted, u64 now,
                         std::span<const std::string_view> actions) {
     // Parse the whole plan before contacting the source.
@@ -366,26 +402,11 @@ LightHeads verify_light(Source &source, const Spec &s, const Root &genesis, cons
            "invalid light client configuration");
     LightSession session{s, genesis, trusted, now, !actions.empty(), {}};
     source.fetch(session, {Query::Bootstrap});
-    const auto anchor = session.store->finalized().beacon.slot;
-    auto apply = [&](Query query) { return source.fetch(session, query); };
-    if (plan.empty()) {
-        // A peer can return a shorter consecutive prefix. Resume at the first
-        // missing period and never skip an absent committee or force finality.
-        const auto last = session.period(now);
-        u64 start = session.period(anchor);
-        for (;;) {
-            const auto remaining = last - start;
-            const auto fetched = apply({Query::Range, start, 1 + std::min<u64>(127, remaining)});
-            if (fetched > remaining)
-                break;
-            start += fetched;
-        }
-        apply({Query::Finality});
-        apply({Query::Optimistic});
-    } else
-        for (auto query : plan)
-            if (query.kind != Query::Bootstrap)
-                apply(query);
+    if (plan.empty())
+        return advance_light(source, session, false);
+    for (auto query : plan)
+        if (query.kind != Query::Bootstrap)
+            source.fetch(session, query);
     return {session.store->finalized(), session.store->optimistic()};
 }
 } // namespace
@@ -397,6 +418,44 @@ LightHeads sync_light(const Spec &s, const Root &genesis, const Root &trusted, u
     if (!output.empty())
         source.checkpoint(heads.finalized.beacon, output);
     return heads;
+}
+
+void poll_light(const Spec &s, const Root &genesis, const Root &trusted, u64 now, std::string url,
+                bool binary, u64 polls, const fs::path &output,
+                const std::function<void(const LightHeads &)> &report) {
+    using namespace std::chrono;
+    using Clock = steady_clock;
+    ensure(s.checks_signatures && s.slots_per_epoch && s.epochs_per_sync_committee_period &&
+               s.slot_duration_ms &&
+               s.slot_duration_ms <= u64(duration_cast<milliseconds>(Clock::duration::max()).count()) / 2,
+           "invalid light client polling configuration");
+    LightSession session{s, genesis, trusted, now, false, {}};
+    const auto started = Clock::now();
+    const milliseconds slot(s.slot_duration_ms);
+    auto elapsed = [&] { return duration_cast<milliseconds>(Clock::now() - started); };
+    auto clock_slot = [&] { return add(now, u64(elapsed() / slot)); };
+    HttpSource source(s, genesis, std::move(url), binary, clock_slot);
+    source.fetch(session, {Query::Bootstrap});
+    std::optional<LightHeads> previous;
+    auto changed = [](const LightHead &a, const LightHead &b) {
+        return a.beacon != b.beacon || a.execution != b.execution;
+    };
+    for (u64 round = 0; round < polls; ++round) {
+        if (round) {
+            // Keep the original cadence and skip missed ticks after a slow request.
+            std::this_thread::sleep_for(slot - elapsed() % slot);
+            session.now = clock_slot();
+        }
+        // An unchanged head still requires fresh validation of both replies.
+        // A failure terminates this session before either result is published.
+        auto heads = advance_light(source, session, true);
+        if (round + 1 == polls && !output.empty())
+            source.checkpoint(heads.finalized.beacon, output);
+        if (!previous || changed(previous->finalized, heads.finalized) ||
+            changed(previous->optimistic, heads.optimistic))
+            report(heads);
+        previous = heads;
+    }
 }
 
 LightHeads sync_light_stream(const Spec &s, const Root &genesis, const Root &trusted, u64 now,

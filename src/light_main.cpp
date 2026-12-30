@@ -74,8 +74,10 @@ int main(int argc, char *argv[]) {
                "FORK:BOOTSTRAP [FORK:UPDATE ...]\n"
                "light --beacon-json CONFIG GENESIS_VALIDATORS_ROOT TRUSTED_BLOCK_ROOT CURRENT_SLOT "
                "BOOTSTRAP.json [UPDATE.json ...]\n"
-               "light (--source URL | --ssz-source URL) [--out NEW_FILE] CONFIG GENESIS_VALIDATORS_ROOT "
+               "light (--source URL | --ssz-source URL) [--polls N] [--out NEW_FILE]\n"
+               "      CONFIG GENESIS_VALIDATORS_ROOT "
                "TRUSTED_BLOCK_ROOT CURRENT_SLOT [ACTION ...]\n"
+               "  --polls runs 1..1000000 automatic rounds one slot apart and prints changed heads.\n"
                "  --out creates an uncompressed SSZ state at the verified finalized header.\n"
                "light --stream-socket PATH [--light-peer PATH]... [--timeout-ms N] [--max-bytes N]\n"
                "      CONFIG GENESIS_VALIDATORS_ROOT TRUSTED_BLOCK_ROOT CURRENT_SLOT [ACTION ...]\n"
@@ -141,13 +143,25 @@ int main(int argc, char *argv[]) {
                 throw Invalid("unexpected light client option");
             args = args.subspan(2);
         }
-        if (remote && !stream && args.front() == "--out") {
-            ensure(args.size() >= 6 && !args[1].empty(), "expected --out FILE and network arguments");
-            output = args[1];
-            ensure(output.extension() != ".ssz_snappy", "checkpoint is uncompressed SSZ");
-            ensure(!fs::exists(fs::symlink_status(output)), "checkpoint output already exists");
+        u64 polls = 0;
+        while (remote && !stream && args.front().starts_with("--")) {
+            ensure(args.size() >= 6 && !args[1].empty(), "expected option value and network arguments");
+            if (args[0] == "--out") {
+                ensure(output.empty(), "duplicate --out");
+                output = args[1];
+                ensure(output.extension() != ".ssz_snappy", "checkpoint is uncompressed SSZ");
+                ensure(!fs::exists(fs::symlink_status(output)), "checkpoint output already exists");
+            } else if (args[0] == "--polls") {
+                ensure(!polls, "duplicate --polls");
+                auto end = args[1].data() + args[1].size();
+                auto result = std::from_chars(args[1].data(), end, polls);
+                ensure(result.ec == std::errc{} && result.ptr == end && polls && polls <= 1000000,
+                       "expected 1..1000000 polls");
+            } else
+                throw Invalid("unexpected light client option");
             args = args.subspan(2);
         }
+        ensure(!polls || args.size() == 4, "--polls requires automatic sync");
         ensure(!args.front().starts_with("--"), "unexpected light client option");
         Spec s = read_network(text(args[0]));
         auto genesis = root_arg(args[1]), trusted = root_arg(args[2]);
@@ -156,11 +170,6 @@ int main(int argc, char *argv[]) {
         auto result = std::from_chars(slot.data(), slot.data() + slot.size(), now);
         ensure(result.ec == std::errc{} && result.ptr == slot.data() + slot.size(),
                "invalid current slot");
-        LightHeads heads =
-            stream
-                ? sync_light_stream(s, genesis, trusted, now, url, timeout_ms, args.subspan(4), sockets)
-            : remote ? sync_light(s, genesis, trusted, now, url, binary, args.subspan(4), output)
-                     : local(s, genesis, trusted, now, json, args.subspan(4));
         auto fork_at = [&](u64 at) { return s.fork_at(at / s.slots_per_epoch); };
         auto print = [&](const char *type, const LightHead &h) {
             std::cout << type << " slot " << h.beacon.slot << " block_root "
@@ -171,8 +180,19 @@ int main(int argc, char *argv[]) {
                           << hex(h.execution);
             std::cout << "\n";
         };
-        print("finalized", heads.finalized);
-        print("optimistic", heads.optimistic);
+        auto report = [&](const LightHeads &heads) {
+            print("finalized", heads.finalized);
+            print("optimistic", heads.optimistic);
+            std::cout.flush();
+        };
+        if (polls)
+            poll_light(s, genesis, trusted, now, url, binary, polls, output, report);
+        else if (stream)
+            report(sync_light_stream(s, genesis, trusted, now, url, timeout_ms, args.subspan(4), sockets));
+        else if (remote)
+            report(sync_light(s, genesis, trusted, now, url, binary, args.subspan(4), output));
+        else
+            report(local(s, genesis, trusted, now, json, args.subspan(4)));
         return 0;
     } catch (const std::exception &e) {
         std::cerr << "light: " << e.what() << "\n";

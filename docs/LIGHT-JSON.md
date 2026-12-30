@@ -43,6 +43,21 @@ The second command checks just the bootstrap. To select updates manually, replac
 
 The [HTTP reader](../src/light_sync.cpp) reuses its connection where possible and sends GET requests only. It requires HTTP 200, the selected content type and a nonempty response. Each light client body is limited to 16 MiB. Redirects stop the run. Single SSZ responses require `Eth-Consensus-Version`. The [range decoder](../src/light_binary.cpp) checks each eight-byte little-endian length and the four-byte fork digest included in that length. It recomputes the digest at the attested slot, including blob parameter changes. A JSON version and any supplied version header must agree. Neither transport prints a partial result on failure.
 
+## Follow light heads
+
+```sh
+build/light --ssz-source "$BEACON" --polls 8 config.yaml \
+  "$GENESIS_VALIDATORS_ROOT" "$TRUSTED_BLOCK_ROOT" "$CURRENT_SLOT"
+```
+
+Use `--polls N` with either HTTP mode for 1 to 1,000,000 automatic rounds. Omit explicit actions. The first round starts immediately. Later rounds use the configured slot duration measured from startup on a monotonic clock. A slow response can cross a slot boundary. The verifier updates its local slot before checking each reply and skips missed ticks. Supply a fresh, trusted starting slot. The server cannot move this clock.
+
+Each invocation bootstraps once and keeps the verified store in memory. When catching up, the client requests the committee proofs needed to reach the current period. It can use an already authenticated next committee across the boundary. Once finality crosses into the new period, the next round checks whether another committee is needed.
+
+Both head responses must verify before the program prints the first pair or a changed pair. It still checks signatures on repeated responses. A missing page, stale response, transport error or invalid proof stops the invocation. Earlier complete pairs remain visible. With `--out`, the client downloads and verifies just the final round's finalized state before creating the file. The store does not persist across invocations.
+
+The session follows the [Ethrex partial node's light client](https://github.com/lambdaclass/ethrex/blob/bf2962772cfb218d11bd0379dc0b3415a99244d0/tooling/partial/src/light_client/mod.rs) in retaining verified committees. The [measured request counts](RESULTS.md#reusing-the-light-store) cover the pinned Sepolia capture. Izar has no sync committee, so this mode does not track Orb.
+
 ## Save a verified checkpoint
 
 Pass `--out` after the source URL to create an uncompressed beacon state. The destination must be new. Either transport can fetch the light client responses. The state download always uses SSZ.
