@@ -31,6 +31,21 @@ require inclusion list satisfaction. Invalid responses, transport failures
 and timeouts abort the replay. This option cannot bootstrap an empty
 execution database.
 
+## Waiting for a fork-choice update
+
+After a long historical replay the execution client may need extra time to
+commit its database. With `blocks` or `follow` and `--update-forkchoice`,
+`--forkchoice-timeout-ms N` sets the deadline for each final Engine
+fork-choice request. The default is 45,000 ms. The accepted range is
+1 to 300,000 ms. Other Engine calls retain their own deadlines.
+
+The client sends a single update even when `--payload-retries` is set.
+On timeout it reports the method and deadline, leaves the previous
+checkpoint intact and publishes no new archive range. The execution client
+may still commit the update after the connection closes. Check the
+execution head before resuming, or restore an isolated copy of the last
+verified database and replay from its matching consensus checkpoint.
+
 ## Offline tests
 
 ```sh

@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 binary, folder = sys.argv[1:]
@@ -130,7 +131,14 @@ class Server(BaseHTTPRequestHandler):
             status = dict(status="INVALID" if self.fault == "fcu-invalid" else "VALID",
                           latestValidHash=self.heads[-1 if self.fault == "fcu-hash" else 37])
             result = dict(payloadStatus=status, payloadId="0x1234" if self.fault == "fcu-id" else None)
-            self.answer(json.dumps(dict(jsonrpc="2.0", id=req["id"], result=result)).encode())
+            slow = self.fault == "slow-fcu"
+            if slow:
+                time.sleep(0.5)
+            try:
+                self.answer(json.dumps(dict(jsonrpc="2.0", id=req["id"], result=result)).encode())
+            except (BrokenPipeError, ConnectionResetError):
+                if not slow:
+                    raise
             return
         assert len(req["params"]) == 4
         block = req["params"][0]
@@ -213,10 +221,31 @@ with tempfile.TemporaryDirectory() as tmp, ThreadingHTTPServer(("127.0.0.1", 0),
     assert subprocess.run(update, capture_output=True, timeout=30).returncode != 0
     update[2:2] = ["--state-root", trusted]
     for flags in (["--payload-retries", "0"], ["--payload-retries", "7"],
+                  ["--forkchoice-timeout-ms", "0"], ["--forkchoice-timeout-ms", "300001"],
+                  ["--forkchoice-timeout-ms", "1s"],
+                  ["--forkchoice-timeout-ms", "2", "--forkchoice-timeout-ms", "2"],
                   ["--payload-retries", "1", "--payload-retries", "2"]):
         Server.begin("")
         result = subprocess.run([*update, *flags], capture_output=True, timeout=10)
         assert result.returncode == 1 and not Server.methods, (flags, result.stderr)
+    unused = [*cmd, "--state-root", trusted, "--forkchoice-timeout-ms", "500"]
+    result = subprocess.run(unused, capture_output=True, timeout=10)
+    assert result.returncode == 1 and b"requires --update-forkchoice" in result.stderr and not Server.methods
+    for deadline, success in ((100, False), (300000, True)):
+        Server.begin("slow-fcu")
+        out.write_bytes(b"last-good")
+        archive = pathlib.Path(tmp) / f"choice-{deadline}"
+        result = subprocess.run([*update, "--forkchoice-timeout-ms", str(deadline),
+                                 "--payload-retries", "2", "--archive-dir", archive],
+                                capture_output=True, timeout=30)
+        assert result.returncode == int(not success), result.stderr
+        assert len(Server.submitted) == 39 and Server.methods.count("engine_forkchoiceUpdatedV4") == 1
+        assert out.read_bytes() == (expected if success else b"last-good")
+        assert len(list((archive / "ranges").glob("*"))) == int(success)
+        assert (b"execution_head " in result.stdout) == success
+        if not success:
+            assert b"engine_forkchoiceUpdatedV4 failed with a 100 ms deadline" in result.stderr, result.stderr
+    print("Fork choice timeout withheld the checkpoint and archive without resubmitting the update")
     for fault, retries, attempts in (("pending-recover", 0, 1), ("pending-recover", 2, 3),
                                      ("pending-exhaust", 1, 2), ("pending-wrong-hash", 2, 2),
                                      ("pending-hash", 2, 1), ("pending-error", 2, 1),

@@ -51,6 +51,10 @@ struct Options {
     // Zero means fail immediately if an execution client is still syncing.
     static constexpr unsigned max_payload_retries = 6;
     unsigned payload_retries = 0;
+    // Historical import can require a large database commit at fork choice.
+    // Keep this deadline independent of payload retries and block production.
+    static constexpr unsigned max_forkchoice_timeout_ms = 300000;
+    std::optional<unsigned> forkchoice_timeout_ms;
     FinalityReader read_finality;
 };
 using FetchByRoot = std::function<Buffer(u64, const Root &)>;

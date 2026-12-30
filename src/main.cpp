@@ -40,6 +40,7 @@ beacon engine --execution-endpoint URL --execution-jwt-secret FILE [--state-root
   --payload-retries N   retry SYNCING or ACCEPTED imports (1..6, disabled by default)
   --bogota-time SEC     require Engine V6 from this execution timestamp
   --update-forkchoice   set EL head after checked replay, safe follows finality
+  --forkchoice-timeout-ms N  wait 1..300000 ms for that update (default 45000)
   --out FILE            atomically save the verified SSZ state
   --trace-payloads      print slot, EL height, hash, parent, state, tx count and gas
   --quiet               omit per-block output
@@ -195,6 +196,12 @@ int main(int argc, char *argv[]) {
                 auto n = decimal(value());
                 ensure(n && n <= Options::max_payload_retries, "payload-retries must be 1..6");
                 opts.payload_retries = unsigned(n);
+            } else if (flag == "--forkchoice-timeout-ms") {
+                ensure(!opts.forkchoice_timeout_ms, "duplicate --forkchoice-timeout-ms");
+                auto n = decimal(value());
+                ensure(n && n <= Options::max_forkchoice_timeout_ms,
+                       "forkchoice-timeout-ms must be 1..300000");
+                opts.forkchoice_timeout_ms = unsigned(n);
             } else if (flag == "--bogota-time") {
                 ensure(!opts.bogota_time, "duplicate Bogota activation");
                 opts.bogota_time = decimal(value());
@@ -221,6 +228,8 @@ int main(int argc, char *argv[]) {
         ensure(!opts.payload_retries || ((mode == "blocks" || mode == "follow") &&
                                          !opts.engine.empty() && expected.has_value()),
                "payload retries require blocks or follow, an Engine endpoint and --state-root");
+        ensure(!opts.forkchoice_timeout_ms || opts.update_forkchoice,
+               "--forkchoice-timeout-ms requires --update-forkchoice");
 #ifdef CL_NETWORK
         if (verify_finality)
             opts.read_finality = finality_reader(opts.source, proof_source);

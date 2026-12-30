@@ -148,8 +148,14 @@ struct Engine {
         auto body =
             Json{{"id", id}, {"jsonrpc", "2.0"}, {"method", method}, {"params", std::move(params)}}
                 .dump();
-        auto reply =
-            Json::parse(http.request(url, false, body, authorization(secret), false, timeout_ms));
+        Buffer response;
+        try {
+            response = http.request(url, false, body, authorization(secret), false, timeout_ms);
+        } catch (const std::runtime_error &error) {
+            throw std::runtime_error(method + " failed with a " + std::to_string(timeout_ms) +
+                                     " ms deadline (" + error.what() + ")");
+        }
+        auto reply = Json::parse(response);
         ensure(reply.at("jsonrpc") == "2.0" && reply.at("id").is_number_unsigned() &&
                    reply.at("id") == id,
                "unexpected Engine API response");
@@ -328,12 +334,15 @@ void check_engine_checkpoint(const Options &opts, const Spec &s, const Execution
 }
 Execution engine_client(const Options &opts, bool report, NotifyForkchoice *notify) {
     ensure(opts.payload_retries <= Options::max_payload_retries, "invalid Engine retry count");
+    const auto timeout = opts.forkchoice_timeout_ms.value_or(45000);
+    ensure(timeout && timeout <= Options::max_forkchoice_timeout_ms,
+           "invalid Engine fork choice deadline");
     auto client = std::make_shared<Engine>(opts);
     if (report)
         for (const auto &method : client->methods)
             std::cout << method << "\n";
     if (notify)
-        *notify = [client](const Spec &s, const ForkchoiceUpdate &choice) {
+        *notify = [client, timeout](const Spec &s, const ForkchoiceUpdate &choice) {
             int version = client->bogota(s, choice.timestamp) ? 5
                           : s.has(Fork::Gloas)                ? 4
                           : s.has(Fork::Deneb)                ? 3
@@ -349,7 +358,7 @@ Execution engine_client(const Options &opts, bool report, NotifyForkchoice *noti
             auto params = Json::array({std::move(state), nullptr});
             if (version >= 4)
                 params.push_back(nullptr);
-            const auto reply = client->call(method, std::move(params));
+            const auto reply = client->call(method, std::move(params), timeout);
             const auto &status = reply.at("payloadStatus");
             ensure(reply.at("payloadId").is_null() && status.at("status") == "VALID",
                    "execution engine rejected fork choice");
