@@ -12,13 +12,19 @@ from tempfile import TemporaryDirectory
 from orbit import CONFIG_SHA, require
 
 CHECKPOINTS = Path(__file__).resolve().parents[1] / "docs/results/orb-8320-10656.jsonl"
-SKIPPED_BIDS = {9386, 9696, 10247, 10338, 10467}
+CONTINUATION = CHECKPOINTS.with_name("orb-after-10656.jsonl")
+SKIPPED_BIDS = {9386, 9696, 10247, 10338, 10467, 10728, 11034, 11089, 11113, 11371,
+                11390, 11592, 11639, 11809}
 
 
 def checkpoints():
     rows = [json.loads(line) for line in CHECKPOINTS.read_text().splitlines()]
     require(len(rows) == 74 and rows[0]["slot"] == 8320 and rows[-1]["slot"] == 10656,
             "incomplete Orb checkpoint table")
+    tail = [json.loads(line) for line in CONTINUATION.read_text().splitlines()]
+    require([row["slot"] for row in tail] == [*range(10688, 10977, 32), 12064],
+            "incomplete Orb continuation table")
+    rows.extend(tail)
     for row in rows:
         roots = ("block", "state", "execution_hash")
         require(re.fullmatch("[0-9a-f]{64}", row["sha256"]) and row["latest"] > 0 and
@@ -30,14 +36,15 @@ def checkpoints():
         skipped = sum(a["slot"] < n < b["slot"] for n in SKIPPED_BIDS)
         advance = b["blocks"] - skipped - (a["slot"] in SKIPPED_BIDS)
         require(b["latest"] == a["latest"] + advance, "wrong checkpoint execution height")
-        require(0 < b["blocks"] <= b["slot"] - a["slot"] <= 33 and
+        limit = 1088 if (a["slot"], b["slot"]) == (10976, 12064) else 33
+        require(0 < b["blocks"] <= b["slot"] - a["slot"] <= limit and
                 b["envelopes"] == b["blocks"] - skipped, "invalid range dimensions")
     return rows
 
 
 def inputs(archive, a, b):
     slot = b["slot"]
-    matches = list((archive / "ranges").glob(f'*-{slot:020d}-{b["block"]}'))
+    matches = [p for base in archive for p in (base / "ranges").glob(f'*-{slot:020d}-{b["block"]}')]
     require(len(matches) == 1, f"need one published range ending at {slot}")
     folder, = matches
     blocks = sorted((folder / "blocks").glob("*.ssz"))
@@ -138,7 +145,7 @@ def replay(args, tmp):
     sources = dict.fromkeys(clients, args.state.resolve())
     total = envelopes = 0
     previous = None
-    work = batches(args.archive.resolve(), selected, tmp, args.uninterrupted)
+    work = batches([a.resolve() for a in args.archive], selected, tmp, args.uninterrupted)
     for step, (rows, folder, blocks) in enumerate(work):
         a, b = rows[0], rows[-1]
         slot = b["slot"]
@@ -177,7 +184,8 @@ if __name__ == "__main__":
     parser.add_argument("beacon", type=Path)
     parser.add_argument("--config", type=Path, required=True)
     parser.add_argument("--state", type=Path, required=True, help="one starting state from the checkpoint table")
-    parser.add_argument("--archive", type=Path, required=True, help="public Orb archive containing ranges/")
+    parser.add_argument("--archive", type=Path, action="append", required=True,
+                        help="public Orb archive containing ranges/ (repeat for separate captures)")
     parser.add_argument("--rattle", type=Path, help="also replay each range with the reference beacon executable")
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--through", type=int, default=10656)

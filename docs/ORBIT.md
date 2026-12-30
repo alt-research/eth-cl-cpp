@@ -188,6 +188,22 @@ Add `--uninterrupted` for one invocation per client without intermediate restart
 
 The test checks signed consensus transitions offline. It does not send payloads to an Engine, check data availability or measure throughput. The repository includes the public checkpoint digests. The large state and archive files must be supplied separately.
 
+### Orb replay through slot 12064
+
+The [continuation table](results/orb-after-10656.jsonl) adds ten epoch checkpoints through 10,976 and a later public finalized checkpoint at 12,064. For the last range, the C++ follower started with a copy of the verified execution database and the signed chain's post-state at 10,976. It checked the pending anchor envelope, fetched signed ancestry by root with five block readers and three envelope readers, and used eth-cpp with Bogota enabled from time zero. It checked 1,070 blocks and 1,063 envelopes across 1,088 slots. The restored Engine returned the same execution head hash after restart. Latest, safe and finalized execution heights were 11,546, 11,482 and 11,482. The terminal pending bid was at 11,547.
+
+The resulting state matched the public SSZ byte for byte. The 513-second live run includes network waits and execution validation. The follower trusted the public finalized header. It did not check data columns in this run or participate in live fork choice.
+
+```sh
+python3 -B tests/orb_checkpoints.py build/beacon \
+  --config "$config" --state "$states/state-10656.ssz" --through 12064 \
+  --archive "$archive" --archive "$continuation" --rattle "$RATTLE" --threads 2
+```
+
+Supply each archive once. If all the ranges share one archive, use a single `--archive` flag. The C++ and pinned Rattle clients matched all eleven new checkpoints across 1,389 signed blocks and 19 missed slots. Both also matched in one pass with `--uninterrupted`. The offline checks count 1,380 envelopes across those ranges. The last range contributes 1,062 because the offline replay starts after the anchor block. The live follower also checked the pending anchor envelope.
+
+The C++ [validator history check](ORB-VALIDATOR.md#audit-a-validator-across-epochs) independently replayed the two intervals from 8,320 to 10,976 and 10,976 to 12,064 using the same public anchors and tips. It verified four assignments for index 45221 at 8,915, 9,909, 10,510 and 10,850. None appeared in their complete eligible windows. No other duties were assigned to this index in epochs 260 through 377. These historical observations say nothing about later duties.
+
 ## Independent replay
 
 Build this repository and [eth-cpp at 330108f](https://github.com/jiayaoqijia/eth-cpp/tree/330108f8ceb96b09094b6ac0c923bea8e18b43d9). The second argument is the execution repo containing `build/eth-cpp` and `tools/orbit.py`.

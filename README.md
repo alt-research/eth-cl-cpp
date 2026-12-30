@@ -86,7 +86,7 @@ Add [`--column-peer PATH`](docs/RANGE-CLI.md#additional-column-peers) to a socke
 
 ## Replay Orbit with eth-cpp
 
-The [public checkpoint test](docs/ORBIT.md#continuous-checkpoint-replay) starts at Orb slot 8,320 and compares 73 successive checkpoint states through slot 10,656 with public Beacon API digests. It can also replay the same signed blocks with eth-cl-rattle.
+The [public checkpoint test](docs/ORBIT.md#continuous-checkpoint-replay) starts at Orb slot 8,320 and compares 73 successive checkpoint states through slot 10,656 with public Beacon API digests. The [continuation](docs/ORBIT.md#orb-replay-through-slot-12064) adds 11 checkpoints through slot 12,064. Both segments support an independent replay with eth-cl-rattle.
 
 The [orb-devnet-1 test](docs/ORBIT.md) checks a captured finalized prefix through beacon slot 192. A [second replay](docs/ORBIT.md#paired-replay-across-the-validator-deposit) checks slots 7,777–7,936 against a peer-synced eth-cpp snapshot. Build [eth-cpp with Orbit support](https://github.com/jiayaoqijia/eth-cpp/tree/442fe2544b7eeb82bfc03a1a47f07df913a71bf5) and use Python 3.9 or later and curl.
 

@@ -194,6 +194,18 @@ The next M3 Pro comparison starts at `964259b`. The candidate shares unchanged i
 
 The same paired command above alternated execution order and excluded the warm-up pair. Both signed observation traces matched. The 192-slot run reduced median peak memory by 46.4%. Wall time changed by less than 1% in both cases. These figures cover local fork-choice replay with execution validity and availability assumed. They do not measure live synchronization or establish a throughput lead over other clients.
 
+The follow-up build `5d71e02` uses a 64-root page for RANDAO changes as well. It also guards the validator cache against retained writes. Against the same `964259b` baseline, [six new pairs](results/history-wide-blocks-arm64.jsonl) reduced median peak memory from 243,810,304 to 122,798,080 bytes. Elapsed time moved from 1.257 to 1.245 seconds. For [451 singles](results/history-wide-singles-arm64.jsonl) peak memory moved from 44,802,048 to 43,122,688 bytes in six pairs.
+
+### Signed Orb blocks 10977 through 12064
+
+On the M3 Pro, four alternating pairs of `5d71e02` and eth-cl-rattle `32df904` processed [the same 1,070 signed blocks](ORBIT.md#orb-replay-through-slot-12064), with six threads per process. All eight outputs matched the public state's SHA-256. The [raw timing samples](results/orb-10977-12064-arm64.jsonl) show a median of 3.746 seconds in C++ versus 8.680 seconds in Rattle, or 2.32× the throughput. Median peak memory was 49,782,784 versus 59,924,480 bytes. C++ had lower wall time and peak memory in all four pairs. The difference applies to this local replay. It excludes the Engine, HTTP, data availability and live validator work.
+
+```sh
+python3 -B tools/compare.py --metrics --threads 6 --runs 4 \
+  --expected "$states/state-12064.ssz" --payload-dir "$range/envelopes" \
+  build/beacon "$RATTLE" "$config" "$states/state-10976.ssz" "$range"/blocks/*.ssz
+```
+
 ## Replay timing
 
 For signed block replay, each pair starts two new processes in alternating order. Both clients use the same thread count, config, starting state and ordered signed blocks. The timer includes input, initial cache construction, signature and state-root checks, serialization and writing a post-state. It excludes hashing that output for comparison. The harness rejects any post-state digest mismatch. Relative throughput is reference time divided by C++ time for the same number of blocks.
