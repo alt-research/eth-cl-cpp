@@ -239,4 +239,5 @@ include tools/deposit_check.mk
 include tools/availability.mk
 include tools/upstream_extra.mk
 include tools/upstream_duties.mk
+include tools/upstream_network.mk
 include tools/availability_engine.mk
