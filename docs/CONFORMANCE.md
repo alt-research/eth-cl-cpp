@@ -69,6 +69,8 @@ The [validator shuffle adapter](UPSTREAM-EXTRA.md) adds 214 expected permutation
 
 The [duty adapter](UPSTREAM-DUTIES.md) adds 85 checks from Lodestar, Prysm, Grandine and Lighthouse, including proposer and sync committee selection, PTC positions and lookahead.
 
+The [fork adapter](UPSTREAM-FORKS.md) checks 38 source fixtures from Ethrex, Lodestar, Grandine and Rattle. It also exercises seven proof layouts, 52 derived fork digests and five derived domains. A separate sentinel case records a difference from Ethrex at the maximum uint64 epoch.
+
 The [network adapter](UPSTREAM-NETWORK.md) checks 79 upstream cases from Lambda, Nimbus, Teku and Prysm. The C++ decoder rejects one additional oversized Prysm input before computing a message ID. That difference and the local negative controls are counted separately.
 
 Two of the grouped checks use Ream's [Beacon API serialization examples](https://github.com/ReamLabs/ream/blob/56ce00936406169e19ab2da0772e12608a2ed404/testing/beacon-api/tests/serialization.rs). The [C++ adapter](../tests/ream_api.inc) checks the JSON digests, the complete SSZ round trip, hash tree roots and proofs. The Electra signed block encodes to 4,420 bytes and the Fulu state to 2,738,380 bytes. These synthetic examples exercise serialization. The Sepolia test separately checks signed transitions. The two JSON inputs are required companion files and do not change the SSZ inventory count.
@@ -86,6 +88,7 @@ build/reqresp ../refs
 make test-upstream-extra UPSTREAM_EXTRA_REFS=../refs
 make test-upstream-duties UPSTREAM_DUTIES_REFS=../refs
 make test-upstream-network UPSTREAM_NETWORK_REFS=../refs
+make test-upstream-forks UPSTREAM_FORKS_REFS=../refs
 ```
 
 The [Python reference encoder](../tests/ream_vectors.py) regenerates the expected SSZ digests and roots independently of C++ from Ream's `testing/beacon-api/tests/assets/block.json` and `state.json`.
