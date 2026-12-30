@@ -188,6 +188,9 @@ $(BUILD)/orb-deposit-test: $(BUILD)/tests/orb_deposit.o $(BUILD)/src/io.o $(BUIL
 include tools/attestation.mk
 include tools/inclusion.mk
 
+$(BUILD)/orb-watch-test: $(BUILD)/tests/orb_watch.o
+	$(CXX) $(LDFLAGS) -pthread $^ -o $@
+
 # Direct test targets always run. The opt-in incremental target reuses a
 # successful result only while the executable, driver and recipe are unchanged.
 .PHONY: test-changed test-signing
@@ -209,6 +212,7 @@ $(eval $(call register_test,keystore,keystore-test))
 $(eval $(call register_test,xmss,xmss-test))
 $(eval $(call register_test,deposit,orb-deposit-test))
 $(eval $(call register_test,attestation,attestation-test,tests/attestation.py))
+$(eval $(call register_test,orb-watch,orb-watch-test))
 
 include tools/ptc_sign.mk
 include tools/archive_req.mk

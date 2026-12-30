@@ -7,6 +7,7 @@
 #include "cl/keystore.hpp"
 #include "cl/journal.hpp"
 #include "cl/orb_deposit.hpp"
+#include "cl/orb_watch.hpp"
 #include "cl/attester.hpp"
 #include <json.hpp>
 #include <chrono>
@@ -45,9 +46,7 @@ Root root(const J &v) {
     ensure(b.size() == 32, "bad root length");
     return chunk(b);
 }
-struct Unavailable : std::runtime_error {
-    using std::runtime_error::runtime_error;
-};
+using orb::Unavailable;
 void wait_until_ms(u64 deadline) {
     auto now = now_ms();
     if (now < deadline)
@@ -134,10 +133,7 @@ struct Beacon {
         return state;
     }
 };
-struct Duty {
-    u64 slot, index, committee, count, position, length;
-    bool operator==(const Duty &) const = default;
-};
+using orb::Duty;
 using Duties = std::map<u64, Duty>;
 Duties compare_duties(const Beacon &node, Step &step, const std::vector<u64> &ids, u64 e) {
     const auto &cs = step.committees(e);
@@ -489,7 +485,9 @@ SingleAttestation prepare_vote(Beacon node, Spec s, u64 slot, std::optional<Duty
     if (h.slot != slot || h.parent_root != chain.head)
         throw Unavailable("missing same-slot block or changed parent");
     auto child_root = hash_tree_root(s, h);
-    const auto route = "v1/validator/attestation_data?committee_index=0&slot=" + to_string(slot);
+    // Since Gloas the node sets the payload index. The assigned committee
+    // goes on the SingleAttestation, not in this request.
+    const auto route = "v1/validator/attestation_data?slot=" + to_string(slot);
     auto request_vote = [&](const string &file) -> AttestationData {
         try {
             auto response = node.json(file, route);
@@ -643,6 +641,10 @@ void publish(const Beacon &node, Spec s, const Duty &duty, const ValidatorKey &k
         throw Unavailable("insufficient signing time");
     auto vote = sign_izar_attestation(s, genesis, unsigned_vote, key, journal, cache);
     auto wire = encode(s, vote); // SSZ list of one fixed-size SingleAttestation
+    // Preserve a public commitment for independent inclusion checks even
+    // when the HTTP response is lost. Never print the signed message.
+    std::cout << "signed attestation slot " << duty.slot << " index " << duty.index << " single_root "
+              << hex(hash_tree_root(s, vote)) << std::endl;
     // Never retry a signature, even when dispatch timed out.
     if (clock_slot() != duty.slot || now_ms() >= start + 12000) {
         std::cerr << "slot elapsed after signing, reservation spent" << std::endl;
@@ -651,13 +653,14 @@ void publish(const Beacon &node, Spec s, const Duty &duty, const ValidatorKey &k
     try {
         submit_izar_attestation(endpoint + "v2/beacon/pool/attestations", wire,
                                 remaining(start + 12000));
-        std::cout << "submitted attestation slot " << duty.slot << " index " << duty.index << std::endl;
+        std::cout << "submitted attestation slot " << duty.slot << " index " << duty.index
+                  << " slot_elapsed_ms " << saturating_sub(now_ms(), start) << std::endl;
     } catch (const std::runtime_error &e) {
         std::cerr << "submission unconfirmed for slot " << duty.slot
                   << ", reservation spent: " << e.what() << std::endl;
     }
 }
-void validator(Spec s, const fs::path &home, bool run) {
+void validator(Spec s, const fs::path &home, bool run, std::optional<u64> expected_index) {
     auto key = load_validator_key(home / "keys/orb1.json", home / "secrets/orb1");
     auto cache = read_file(home / "keys/orb1.xmss-cache");
     ensure(cache.size() == 20488 && offset_at(cache, 0) == 0 && offset_at(cache, 4) == 1048575,
@@ -671,71 +674,63 @@ void validator(Spec s, const fs::path &home, bool run) {
     LeafJournal journal(home / "data", genesis, key.public_key);
     std::cout << "deposit SSZ, keystore and journals verified for " << hex(key.public_key) << std::endl;
     const Beacon node{};
-    node.network(s);
-    unsigned failures = 0;
-    do {
-        try {
-            auto state = node.head(s);
-            auto epoch = state.slot / 32;
-            // Request the next epoch near its boundary to cover first-slot duties.
-            if (run && state.slot % 32 >= 30)
-                ++epoch;
-            auto count = state.validators.size();
-            u64 index = count;
-            for (usize i = 0; i < count; ++i) {
-                if (state.validators[i].pq().pq_pubkey != key.public_key)
-                    continue;
-                ensure(index == count, "duplicated validator key");
-                index = i;
-            }
-            if (index == count) {
-                auto pending =
-                    std::ranges::any_of(state.pending_deposits.items(), [&](const PendingDeposit &d) {
-                        return d.pubkey == as_pubkey(key.public_key);
-                    });
-                std::cout << "slot " << state.slot
-                          << (pending ? " deposit pending" : " validator not registered") << std::endl;
-            } else {
-                verify_key(state, index, key, withdrawal);
-                auto &v = state.validators.at(index);
-                if (is_active(v, epoch)) {
-                    Shared shared;
-                    Step step(s, state, shared);
-                    auto duties = compare_duties(node, step, {index}, epoch);
-                    if (duties.contains(index)) {
-                        auto d = duties.at(index);
-                        std::cout << "attestation assigned " << d.slot << std::endl;
-                        if (run && clock_slot() < d.slot) {
-                            try {
-                                publish(node, s, d, key, withdrawal, journal, cache);
-                            } catch (const Unavailable &e) {
-                                std::cerr << "missed slot " << d.slot << ": " << e.what() << std::endl;
-                            }
-                        }
-                    }
-                } else {
-                    ensure(epoch < v.exit_epoch, "validator exited");
-                    std::cout << "index " << index << " activation epoch " << v.activation_epoch
-                              << std::endl;
-                }
-            }
-            if (!run)
-                return;
-            failures = 0;
-            const u64 wake = launch * 1000 + (epoch + 1) * 32 * 12000 - 21000;
-            wait_until_ms(std::max<u64>(wake, now_ms() + 1000));
-        } catch (const Unavailable &e) {
-            if (!run || ++failures > 6)
-                throw;
-            std::cerr << "beacon temporarily unavailable: " << e.what() << std::endl;
-            std::this_thread::sleep_for(std::chrono::seconds(1u << failures));
+    auto poll = [&](std::optional<u64> last) {
+        auto state = node.head(s);
+        auto epoch = orb::duty_epoch(state.slot, run, last);
+        orb::Schedule schedule{epoch, {}};
+        auto count = state.validators.size();
+        u64 index = count;
+        for (usize i = 0; i < count; ++i) {
+            if (state.validators[i].pq().pq_pubkey != key.public_key)
+                continue;
+            ensure(index == count, "duplicated validator key");
+            index = i;
         }
-    } while (run);
+        orb::check_index(expected_index, index, count);
+        if (index == count) {
+            auto pending =
+                std::ranges::any_of(state.pending_deposits.items(), [&](const PendingDeposit &d) {
+                    return d.pubkey == as_pubkey(key.public_key);
+                });
+            std::cout << "slot " << state.slot
+                      << (pending ? " deposit pending" : " validator not registered") << std::endl;
+        } else {
+            verify_key(state, index, key, withdrawal);
+            auto &v = state.validators.at(index);
+            if (is_active(v, epoch)) {
+                Shared shared;
+                Step step(s, state, shared);
+                auto duties = compare_duties(node, step, {index}, epoch);
+                if (duties.contains(index)) {
+                    schedule.duty = duties.at(index);
+                    std::cout << "attestation assigned " << schedule.duty->slot << std::endl;
+                }
+            } else {
+                ensure(epoch < v.exit_epoch, "validator exited");
+                std::cout << "index " << index << " activation epoch " << v.activation_epoch
+                          << std::endl;
+            }
+        }
+        return schedule;
+    };
+    auto attempt = [&](const Duty &d) { publish(node, s, d, key, withdrawal, journal, cache); };
+    orb::watch(
+        run, launch * 1000, [&] { node.network(s); }, poll, attempt, now_ms, wait_until_ms, std::cerr);
 }
 } // namespace
 int main(int argc, char **argv) {
     try {
-        ensure(argc >= 3, "expected audit, next, ptc or probe CONFIG [--fixture DIR]");
+        if (argc == 2 && string(argv[1]) == "--help") {
+            std::cout << "Orb devnet 1 only\n"
+                         "  orb-validator audit|next|ptc|probe CONFIG [--fixture DIR]\n"
+                         "  orb-validator schedule CONFIG INDEX [--fixture DIR]\n"
+                         "  orb-validator probe-history CONFIG SLOT POST_ROOT POST.ssz CHILD_ROOT "
+                         "CHILD.ssz [PARENT_ENVELOPE.ssz] [--expect-data-root ROOT]\n"
+                         "  orb-validator check|run CONFIG KEY_DIRECTORY [--expected-index INDEX]\n"
+                         "Only run can sign and publish. Use the original exclusive journal.\n";
+            return 0;
+        }
+        ensure(argc >= 3, "expected command and config, see --help");
         auto s = read_network(text(argv[2]));
         set_threads(4);
         const string mode = argv[1];
@@ -777,9 +772,13 @@ int main(int argc, char **argv) {
             inspect(Beacon{argc == 5 ? argv[4] : ""}, s);
             return 0;
         }
-        ensure(argc == 4 && (string(argv[1]) == "check" || string(argv[1]) == "run"),
-               "expected check or run CONFIG KEY_DIRECTORY");
-        validator(s, argv[3], string(argv[1]) == "run");
+        ensure((argc == 4 || (argc == 6 && string(argv[4]) == "--expected-index")) &&
+                   (mode == "check" || mode == "run"),
+               "expected check or run CONFIG KEY_DIRECTORY [--expected-index INDEX]");
+        std::optional<u64> expected_index;
+        if (argc == 6)
+            expected_index = number(J(string(argv[5])));
+        validator(s, argv[3], mode == "run", expected_index);
         return 0;
     } catch (const std::exception &e) {
         std::cerr << "Orb validator: " << e.what() << std::endl;

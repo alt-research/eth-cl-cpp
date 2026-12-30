@@ -178,7 +178,13 @@ The test setup used the [pinned offline key generator](https://github.com/jiayao
 
 While preparing an unsigned vote the client can fetch attestation data at most three times if the service returns a different slot, target epoch, payload index or block root. Each retry waits 200 ms within the original six-second deadline. It keeps the verified child fixed and rechecks every field. Invalid source or target roots, malformed attestation data and exhausted retries skip the duty before any reservation. Signing and submission never retry. The [probe tests](../tests/orb_probe.py) use an optional second and third JSON reply to check recovery, rejection and the attempt bound.
 
-Routine missed slots skip the duty. Repeated failures fetching epoch data eventually stop the process, as do inconsistent identity, state or journal records. The process needs a synchronized clock and a reachable, responsive public endpoint. It provides no independent peer sync, proposal, builder, payload-timeliness committee or high-availability service. The public endpoint may refuse submissions. The tests below establish local preparation and rejection behavior. Actual inclusion requires an activated validator and an observed on-chain attestation.
+After registration, append `--expected-index INDEX` to `check` or `run` to require the on-chain public key at that index. A missing key, duplicate key or index mismatch stops the process. The identity and withdrawal address checks still apply. Run only one signer and keep the original journals.
+
+The watcher retries a temporary Beacon API outage during startup or schedule reads after 2, 4, 8, 16, 32 and then 64 seconds between attempts. A successful read resets the delay. One-shot checks still fail immediately. A missed slot or unavailable data during a duty skips that attempt. Stale schedules cannot cause a second attempt in the same process. Inconsistent identity, state or journal records remain fatal. `make test-orb-watch` exercises these cases with a synthetic clock, including a restart at the penultimate slot of an epoch.
+
+On Orb the Gloas attestation-data request carries only the slot. The assigned committee goes into the single attestation. The signer logs the signed SSZ `single_root` before submission so an operator can check that exact vote with `--single-root` even if the HTTP response is lost. A successful submission log includes elapsed milliseconds from slot start. Only a verified on-chain attestation establishes inclusion.
+
+The process needs a synchronized clock and a reachable, responsive public endpoint. It provides no independent peer sync, proposal, builder, payload-timeliness committee or high-availability service. The public endpoint may refuse submissions.
 
 ## Results on December 29, 2026
 
