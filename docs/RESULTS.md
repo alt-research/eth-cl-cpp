@@ -172,6 +172,17 @@ do
 done
 ```
 
+### RANDAO history across branches
+
+In a later M3 Pro run the baseline already shared unchanged Izar attesting sets. The candidate also shares the 65,536-entry RANDAO history and records one changed mix per snapshot. A write to another index or a request for mutable access can require a private copy. A caller that requests the entire contiguous array can also cause materialization.
+
+| Input and paired samples | Median peak bytes before | Median peak bytes after | Pairs using less memory | Wall time before → after |
+| --- | ---: | ---: | ---: | ---: |
+| [192 slots](results/randao-blocks-arm64.jsonl) | 486,023,168 | 245,841,920 | 6 of 6 | 3.996 s → 3.773 s |
+| [451 singles](results/randao-singles-arm64.jsonl) | 50,053,120 | 45,481,984 | 4 of 4 | 108.72 ms → 99.04 ms |
+
+Both observation traces matched their pinned hashes. The 192-slot run cut median peak memory by 49.4%. Wall time improved in three of six block pairs and four of four vote pairs on a busy machine. The experiment used the command above with six block pairs and four vote pairs. Execution validity and availability were assumed. The tests also compared intermediate state values, encoded SSZ and roots at Orb slots 31, 96 and 192.
+
 ## Replay timing
 
 For signed block replay, each pair starts two new processes in alternating order. Both clients use the same thread count, config, starting state and ordered signed blocks. The timer includes input, initial cache construction, signature and state-root checks, serialization and writing a post-state. It excludes hashing that output for comparison. The harness rejects any post-state digest mismatch. Relative throughput is reference time divided by C++ time for the same number of blocks.
@@ -257,6 +268,18 @@ On a shared M3 Pro, [four alternating pairs](results/attesting-sets-arm64.jsonl)
 
 The host was running other builds. The fourth wall-time pair favored the previous version. Peak resident memory improved in two pairs and worsened in two. To repeat, use the same comparison inputs as above with `--threads 2 --runs 4` and the previous C++ binary.
 
+### Four-thread signed Orb replay against Rattle
+
+We repeated the slot-192 test on the shared M3 Pro after the Izar attesting-set change, before any RANDAO storage changes. We excluded [one warm-up pair](results/izar-cpu-warm-arm64.jsonl) and ran [eight alternating pairs](results/izar-cpu-arm64.jsonl). Both clients used four threads. All 18 processes matched the same saved SSZ post-state. Background builds affected elapsed times.
+
+| Measurement | C++ median | eth-cl-rattle 32df904 median | Pairs lower for C++ |
+| --- | ---: | ---: | ---: |
+| Wall time | 1.225 s | 2.768 s | 8 of 8 |
+| Process CPU time | 2.115 s | 3.829 s | 8 of 8 |
+| Peak resident bytes | 63,881,216 | 61,480,960 | 1 of 8 |
+
+The ratio of wall-time medians was 2.26× on this signed prefix with execution disabled. Rattle usually used less peak memory. This comparison covers only those two binaries on the saved Orb history. Repeat with the [same signed inputs](#signed-orb-replay-with-batched-ssz-hashing) and `--threads 4 --runs 8 --metrics`.
+
 ### Signed mainnet replay after the cache change
 
 On an M3 Pro with six threads, the C++ client processed 33 mainnet blocks in a median **6.073 seconds**. Rattle took **5.317 seconds** in the same three pairs. Relative throughput was **0.88×**. All post-states matched the saved reference. The third pair took 9.020 seconds and 7.508 seconds respectively while the machine was busy. All three samples are included in the [C++ and Rattle log](results/mainnet-cache-rattle.jsonl).
@@ -330,6 +353,8 @@ The shared Linux machine reported 32 vCPUs, Intel Xeon at 2.20 GHz and GCC 13.3.
 The timing logs record the machine platform, binary digests, input anchor digest, block range, timing of every process and output digest. No other client has been timed under this protocol.
 
 ### Repeat a comparison
+
+On Linux and macOS, `--metrics` records each child process's user and system CPU seconds, their sum, elapsed seconds and peak resident bytes. CPU time sums work across threads and can exceed wall time. The summary counts paired observations where each client used less time or memory, with ties listed separately. It reports internal loading and processing times only when both programs supply them. Every run requires identical post-state bytes by SHA-256 comparison. Use `--expected` with an independent SSZ checkpoint to check the first output as well.
 
 ```sh
 python3 tools/compare.py --runs 3 --threads 24 build/beacon "$RATTLE" \

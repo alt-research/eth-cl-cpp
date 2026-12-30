@@ -61,12 +61,25 @@ def run(tmp):
     assert [r["client"] for r in rows] == ["cpp", "previous_cpp", "previous_cpp", "cpp"]
     assert summary["median_load_s"] == {"cpp": 0.125, "previous_cpp": 0.25}
     assert summary["median_process_s"] == {"cpp": 0.5, "previous_cpp": 1}
+    assert summary["lower_in_pairs"]["load_s"] == {"cpp": 2, "previous_cpp": 0, "tied": 0}
+    assert all(r["cpu_s"] == r["user_s"] + r["system_s"] and min(r["user_s"], r["system_s"]) >= 0
+               for r in rows)
+    for field in ("user_s", "system_s", "cpu_s", "seconds", "peak_bytes"):
+        a, b, d, c = (r[field] for r in rows)
+        assert summary["median_" + field] == {"cpp": (a + c) / 2, "previous_cpp": (b + d) / 2}
+        assert summary["lower_in_pairs"][field] == {
+            "cpp": int(a < b) + int(c < d), "previous_cpp": int(a > b) + int(c > d),
+            "tied": int(a == b) + int(c == d)}
     for name, peak in summary["median_peak_bytes"].items():
         values = [r["peak_bytes"] for r in rows if r["client"] == name]
         assert all(v > 0 and v % 1024 == 0 for v in values) and peak == statistics.median(values)
     rows, summary = compare(binary("silent", ""), "--metrics")
     assert all("peak_bytes" in r and "load_s" not in r and "process_s" not in r for r in rows)
-    assert set(summary) == {"median_seconds", "median_peak_bytes", "speedup"}
+    assert set(summary) == {"median_seconds", "median_peak_bytes", "median_cpu_s", "median_user_s",
+                            "median_system_s", "lower_in_pairs", "speedup"}
+    assert "load_s" not in summary["lower_in_pairs"]
+    _, summary = compare(binary("same", "print('load_s 0.125 process_s 0.5')"), "--metrics")
+    assert summary["lower_in_pairs"]["process_s"] == {"cpp": 0, "rattle": 0, "tied": 2}
     compare(binary("bad", "print('load_s nan process_s 1')"), "--metrics", error="invalid or duplicate")
     compare(binary("failed", "sys.exit(7)"), "--metrics", error="exit status 7")
     compare(binary("wrong", "out.write_bytes(b'wrong')"), "--metrics", error="post-states differ")

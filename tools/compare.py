@@ -36,7 +36,9 @@ def measure(cmd, metrics):
                 raise subprocess.CalledProcessError(child.returncode, cmd)
         elapsed = time.monotonic() - start
         scale = 1 if platform.system() == "Darwin" else 1024
-        values = {"seconds": elapsed, "peak_bytes": usage.ru_maxrss * scale}
+        values = {"seconds": elapsed, "peak_bytes": usage.ru_maxrss * scale,
+                  "user_s": usage.ru_utime, "system_s": usage.ru_stime,
+                  "cpu_s": usage.ru_utime + usage.ru_stime}
         output.seek(0)
         for line in output:
             if not line.startswith(b"load_s "):
@@ -65,7 +67,8 @@ def run():
                    help="Use the C++ legacy schema and a matching patched Rattle binary.")
     p.add_argument("--expected", help="Saved reference SSZ post-state")
     p.add_argument("--metrics", action="store_true",
-                   help="Record peak RSS bytes on Linux/macOS and load_s/process_s if both clients report them.")
+                   help="Record child CPU time, peak RSS and paired results on Linux/macOS, "
+                        "plus load_s/process_s if both clients report them.")
     args = p.parse_args()
     if args.runs < 1:
         p.error("need a positive number of runs")
@@ -115,10 +118,18 @@ def run():
                         row.pop("process_s", None)
                     print(json.dumps(row), flush=True)
     summary = {}
-    for field in ("seconds", "peak_bytes", "load_s", "process_s"):
+    for field in ("seconds", "peak_bytes", "user_s", "system_s", "cpu_s", "load_s", "process_s"):
         if all(field in row for rows in samples.values() for row in rows):
             summary["median_" + field] = {n: statistics.median(row[field] for row in rows)
                                           for n, rows in samples.items()}
+            if args.metrics:
+                # samples is in run order per client, even when the reference
+                # ran first. A tie contributes to neither client's win count.
+                pairs = [(a[field], b[field]) for a, b in zip(samples["cpp"], samples[args.reference_label])]
+                summary.setdefault("lower_in_pairs", {})[field] = {
+                    "cpp": sum(a < b for a, b in pairs),
+                    args.reference_label: sum(a > b for a, b in pairs),
+                    "tied": sum(a == b for a, b in pairs)}
     result = summary["median_seconds"]
     summary["speedup"] = result[args.reference_label] / result["cpp"]
     print(json.dumps(summary))
