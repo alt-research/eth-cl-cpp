@@ -7,10 +7,9 @@
 namespace cl {
 // The fetch callback can change at every checkpoint as prefetch queues
 // start and drain. Its containing Chain must outlive this verifier.
-inline CheckColumns require_columns(const FetchByRoot &fetch, std::shared_ptr<Kzg> kzg) {
-    std::array<u64, follow_column_count> indices{};
-    for (usize i = 0; i < indices.size(); ++i)
-        indices[i] = i;
+inline CheckColumns require_columns(const FetchByRoot &fetch, std::shared_ptr<Kzg> kzg,
+                                    const ColumnSelection &indices) {
+    check_column_indices(indices);
     return [&fetch, indices, kzg = std::move(kzg)](
                const Spec &s, const Root &root, u64 slot, std::span<const Pubkey> commitments,
                const SignedBeaconBlockHeader *fulu, const ColumnSink &save) {

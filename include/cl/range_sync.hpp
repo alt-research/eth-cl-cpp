@@ -47,6 +47,9 @@ struct RangeSyncOptions {
     // at a given starting slot. The primary remains the sole Status peer.
     static constexpr usize max_range_peers = 7;
     std::vector<RangeExchange> range_peers;
+    // When set, require_columns must be supplied. The C++ API accepts
+    // strictly increasing indices. The CLI parser normalizes its input.
+    std::optional<ColumnSelection> column_indices;
 };
 struct RangeSyncResult {
     BeaconState state;

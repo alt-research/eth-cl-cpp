@@ -323,6 +323,9 @@ void exercise(const fs::path &data, bool orb) {
     };
     // Invalid fallback configuration must fail before contacting either peer.
     const auto status_before = peer.status_calls;
+    config.column_indices = default_column_indices;
+    reject("", "column indices require a KZG setup", target, resume_root);
+    config.column_indices.reset();
     config.column_peers.emplace_back();
     reject("", "missing column exchange", target, resume_root);
     config.column_peers[0] = std::ref(peer);

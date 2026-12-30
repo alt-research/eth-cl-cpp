@@ -25,6 +25,7 @@ beacon engine --execution-endpoint URL --execution-jwt-secret FILE
   --prefetch-envelopes N  concurrent bid envelope reads with --by-root (1..4)
   --prefetch N          concurrent block downloads in follow (1..8, default 1)
   --require-columns FILE  check 64 columns for Fulu blocks and delivered Gloas+ bids with blobs
+  --column-indices LIST  comma-separated selection of 64 distinct indices (default 0..63)
   --prefetch-columns N  concurrent column reads with --by-root and --require-columns (1..4)
   --archive-dir DIR     store checked block and envelope SSZ ranges (blocks, follow)
   --payload-dir DIR     verify signed Gloas envelopes DIR/SLOT.ssz
@@ -60,6 +61,7 @@ int main(int argc, char *argv[]) {
         }
         Options opts;
         bool hegota = false;
+        bool selected_columns = false;
         fs::path config, post_block, column_setup;
         std::vector<std::string> files;
         std::optional<Root> expected, target_root;
@@ -109,6 +111,10 @@ int main(int argc, char *argv[]) {
                 auto n = decimal(value());
                 ensure(n && n <= Options::max_envelope_prefetch, "prefetch-envelopes must be 1..4");
                 opts.envelope_prefetch = n;
+            } else if (flag == "--column-indices") {
+                ensure(mode == "follow" && !selected_columns, "expected one --column-indices in follow");
+                opts.column_indices = parse_column_indices(value());
+                selected_columns = true;
             } else if (flag == "--prefetch-columns") {
                 ensure(mode == "follow" && !opts.column_prefetch,
                        "expected one --prefetch-columns in follow");
@@ -179,6 +185,8 @@ int main(int argc, char *argv[]) {
                    (mode == "blocks" && files.size() > 1) || (mode == "follow" && files.size() == 1),
                "see beacon --help for usage");
         ensure(!opts.ancestry_prefetch || opts.by_root, "--prefetch-ancestry requires --by-root");
+        ensure(!selected_columns || !column_setup.empty(),
+               "--column-indices requires --require-columns");
         ensure(!opts.envelope_prefetch || opts.by_root, "--prefetch-envelopes requires --by-root");
         ensure(!opts.column_prefetch || (opts.by_root && !column_setup.empty()),
                "--prefetch-columns requires --by-root and --require-columns");
@@ -209,8 +217,8 @@ int main(int argc, char *argv[]) {
         if (!column_setup.empty()) {
             ensure(s.has(Fork::Fulu) && s.number_of_columns == 128,
                    "--require-columns needs a Fulu or later checkpoint with 128 columns");
-            chain.check_columns =
-                require_columns(chain.fetch_columns, std::make_shared<Kzg>(column_setup));
+            chain.check_columns = require_columns(
+                chain.fetch_columns, std::make_shared<Kzg>(column_setup), opts.column_indices);
         }
         if (!opts.engine.empty())
             chain.execute = engine_client(opts, false, opts.update_forkchoice ? &chain.notify : nullptr);

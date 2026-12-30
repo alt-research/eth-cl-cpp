@@ -97,14 +97,20 @@ def reply(columns, slot, fault):
     return data
 
 
-def trial(args, data, mode, bad_slot=None, fault=None):
+def trial(args, data, mode, bad_slot=None, fault=None, selection=None):
     """Require out-of-order downloads but in-order authentication and Engine calls."""
     by_root = mode in ("root", "parallel", "disabled")
     concurrent = mode == "parallel"
     enabled = mode != "disabled"
     archive_enabled = mode != "no-archive"
     paths = {BLOCKS + (key if by_root else str(s)): s for s, key in ROOTS.items()}
-    routes = {COLUMNS + key + INDICES: s for s, key in ROOTS.items()} if enabled else {}
+    query, columns = INDICES, data.columns
+    if selection is not None:
+        query = "?indices=" + ",".join(map(str, sorted(selection)))
+        # Keep the other 64 valid rows as controls outside the selection.
+        order = sorted(selection) + sorted(set(range(128)) - set(selection))
+        columns = {s: [rows[i] for i in order] for s, rows in data.columns.items()}
+    routes = {COLUMNS + key + query: s for s, key in ROOTS.items()} if enabled else {}
     header = dict(root=HEAD, canonical=True, header=dict(message=dict(slot="2", state_root=POST)))
     target = json.dumps(dict(data=header, execution_optimistic=False, finalized=True)).encode()
     gets, delivered, calls = [], [], []
@@ -143,7 +149,7 @@ def trial(args, data, mode, bad_slot=None, fault=None):
             if slot == bad_slot and fault == "404":
                 self.send_error(404)
             else:
-                body = reply(data.columns, slot, fault if slot == bad_slot else None)
+                body = reply(columns, slot, fault if slot == bad_slot else None)
                 delivered.append(slot)
                 self.send(body)
             if slot == 2:
@@ -184,6 +190,8 @@ def trial(args, data, mode, bad_slot=None, fault=None):
             command.extend(["--archive-dir", history])
         if enabled:
             command.extend(["--require-columns", args.setup])
+        if selection is not None:
+            command.extend(["--column-indices", ",".join(map(str, selection))])
         if by_root:
             command.append("--by-root")
         if concurrent:
@@ -248,7 +256,7 @@ def trial(args, data, mode, bad_slot=None, fault=None):
                 and f"state_root {POST}" in lines, f"{label} wrong terminal state")
         if archive_enabled:
             branch, = ranges
-            check_archived_columns(branch, data.columns if enabled else {})
+            check_archived_columns(branch, columns if enabled else {})
             require(not list((branch / "envelopes").iterdir()), "unexpected Fulu envelope")
             manifest = (branch / "manifest.tsv").read_text().splitlines()
             for s in ROOTS:
@@ -256,6 +264,24 @@ def trial(args, data, mode, bad_slot=None, fault=None):
                         and manifest[s + 1].endswith("\tnone"), "wrong Fulu archive")
         else:
             require(not history.exists(), "unexpected archive")
+
+
+def bad_selections(args, data):
+    valid = [str(i) for i in range(64)]
+    flag = "--column-indices"
+    good = [flag, ",".join(valid)]
+    required = ["--require-columns", args.setup]
+    options = [good, [*required, *good, *good]]
+    for values in (valid[:-1], valid + ["65"], valid + [""], *(
+            valid[:-1] + [last] for last in ("0", "063", "-1", " 63", "128", "63x", "", "+63"))):
+        options.append([*required, flag, ",".join(values)])
+    for extra in options:
+        cmd = [args.build / "beacon", "follow", "--source", "http://127.0.0.1:1",
+               "--config", data.config, *extra, data.state]
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        require(result.returncode == 1 and "column" in result.stderr and not result.stdout
+                and "Sanitizer" not in result.stderr and "runtime error:" not in result.stderr,
+                f"unexpected selection validation: {result}")
 
 
 def main():
@@ -266,10 +292,15 @@ def main():
     parser.add_argument("--jobs", type=int, choices=range(1, 5), default=2)
     args = parser.parse_args()
     data = fixture(args)
+    bad_selections(args, data)
     tests = [(mode,) for mode in ("numeric", "root", "parallel", "disabled", "no-archive")]
     tests.extend(("parallel" if fault in ("proof", "signature") else "root", 2, fault)
                  for fault in FAULTS)
     tests.extend([("parallel", 1, "proof"), ("direct", 1, "404")])
+    parity = list(range(127, 63, -1))
+    mixed = list(range(1, 128, 2))
+    tests.extend([("parallel", None, None, parity), ("numeric", None, None, mixed),
+                  ("parallel", 2, "unrequested", parity), ("root", 1, "proof", mixed)])
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         list(pool.map(lambda case: trial(args, data, *case), tests))
     print(f"Fulu HTTP follow passed {len(tests)} cases with 64 columns per signed block, "

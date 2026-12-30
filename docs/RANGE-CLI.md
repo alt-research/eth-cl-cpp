@@ -81,7 +81,7 @@ With this option, `envelope_requests` counts all by-range and by-root attempts, 
 
 ## Require data columns
 
-For a Fulu or later starting checkpoint on a 128-column network, use `--require-columns SETUP` with the KZG trusted setup file. The requester retrieves indices 0 through 63 for each new Fulu block with blob commitments. From Gloas onward, the same requirement applies to each selected signed envelope whose bid commits to blobs. This includes a pending anchor envelope selected by the first child and the terminal envelope. Skipped bids and blob-free payloads need no column requests. The check works with forward sync and `--by-head`, independently of Engine validation.
+For a Fulu or later starting checkpoint on a 128-column network, use `--require-columns SETUP` with the KZG trusted setup file. The requester retrieves 64 columns for each new Fulu block with blob commitments. The default indices are 0 through 63. From Gloas onward, the same requirement applies to each selected signed envelope whose bid commits to blobs. This includes a pending anchor envelope selected by the first child and the terminal envelope. Skipped bids and blob-free payloads need no column requests. The check works with forward sync and `--by-head`, independently of Engine validation.
 
 | Mode | Flags to enable columns | Inputs |
 | --- | --- | --- |
@@ -97,9 +97,27 @@ The [requester](RANGE-SYNC.md#column-verification) checks the exact index set, s
 
 On success the CLI reports `verified_columns` and `column_requests`. A smaller `--max-buffered-bytes` can split a 64-index request into several requests. Leave space for at least one sidecar in addition to the queued blocks and envelopes. With `--archive-dir DEST`, verified batches are staged in index order and published as canonical 64-column lists at `DEST/ranges/<range>/columns/SLOT.ssz`, including the anchor slot when its blob-bearing envelope was required. To serve a saved range, pass its `columns` directory explicitly as the source.
 
+### Select column indices
+
+Use `--column-indices LIST` with `--require-columns SETUP` to choose any 64 distinct indices from 0 through 127. This works with local ranges and `--stream-socket`. The option is unavailable on a `--serve-fd` listener. Supply comma-separated unsigned decimal integers without whitespace, signs or leading zeros. The command accepts any order and sorts the selection before requesting or saving sidecars.
+
+For example, to fetch the 64 parity columns, use
+
+```sh
+indices=$(python3 -c 'print(",".join(map(str, range(64, 128))))')
+build/range-sync --config "$config" --stream-socket "$primary" \
+  --require-columns .deps/c-kzg/src/trusted_setup.txt --column-indices "$indices" \
+  --state-root "$anchor" --target-slot "$slot" --target-root "$head" \
+  --target-state-root "$post" "$state"
+```
+
+Each [DataColumnSidecarsByRoot request](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/p2p-interface.md#datacolumnsidecarsbyroot-v1) names the authenticated block and the exact indices in the current batch. The requester can combine systematic and parity columns. It verifies every proof and rejects an unrequested index even if its proof is valid. Additional peers receive only the missing indices. An archive stores just the selected 64 sidecars in ascending index order. To reuse that archive as the only source, request the same selection. This verifies the supplied columns and makes no network-wide availability claim.
+
+For C++ callers, `parse_column_indices` in [column_selection.hpp](../include/cl/column_selection.hpp) returns a sorted `ColumnSelection`. Set `RangeSyncOptions::column_indices` to that value or pass a strictly increasing array directly. Leaving it unset preserves the default.
+
 ### Fulu range check
 
-The [signed range test](../tests/range_fulu_columns.py) starts from the minimal PeerDAS anchor. It verifies two signed blocks and 128 columns in both sync directions, compares the post-state, manifest and saved sidecars byte for byte and forces eight requests with room for 17 sidecars per batch. The fallback tests split custody across peers and verify full retries after a wrong proposer signature and a changed cell proof. With no valid replacement the previous checkpoint stays intact.
+The [signed range test](../tests/range_fulu_columns.py) starts from the minimal PeerDAS anchor. It verifies two signed blocks and 128 columns in both sync directions, compares the post-state, manifest and saved sidecars byte for byte and forces eight batches with room for 17 sidecars per batch. It covers the default, parity and mixed selections. The fallback tests split the replies across peers and verify full retries after a wrong proposer signature or a changed cell proof. With no valid replacement the previous checkpoint stays intact.
 
 ```sh
 make -j6 build/beacon build/range-sync
@@ -192,7 +210,7 @@ python3 -B tests/range_columns.py build/beacon build/range-sync \
   --setup .deps/c-kzg/src/trusted_setup.txt
 ```
 
-Add `--libp2p build/libp2p-peer` to the Python command to exercise the [Go bridge](#independent-libp2p-transport-check). The [Orb runner](ORB-TESTS.md) exposes the same test as `--only range_columns`. Both paths passed on macOS. At slots 7813 and 7814 the client verified 64 columns for each of the seven-blob parent and eight-blob child. With the default budget each sync reported `verified_columns 128 column_requests 2`. The constrained run used eight column requests and produced the same checkpoint.
+Add `--libp2p build/libp2p-peer` to the Python command to exercise the [Go bridge](#independent-libp2p-transport-check). The [Orb runner](ORB-TESTS.md) exposes the same test as `--only range_columns`. At slots 7813 and 7814 the client verifies 64 columns for each of the seven-blob parent and eight-blob child. With the default selection, one provider and the default budget, each sync reports `verified_columns 128 column_requests 2`. The constrained run uses eight column requests and produces the same checkpoint. The socket test also requests parity columns from an additional provider for both the pending parent and the terminal bid.
 
 The bridge test checks four 64-index request hashes across forward and by-head runs through loopback TCP, Noise and Yamux. The peer advertises slot 7814 as its earliest block. Both paths request the pending envelope at 7813 and the terminal envelope at 7814 together by root. The test checks the ordered envelope request hash and exactly five streams in each direction with the default budget. The Go hosts provide the transport. The test uses a fixed historical branch without public peer discovery, gossip or live fork choice.
 

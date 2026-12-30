@@ -561,10 +561,14 @@ void follow(Chain &chain, const Options &opts, const PublishTip &publish) {
     while (!url.empty() && url.back() == '/')
         url.pop_back();
     const RootEndpoint envelopes{url + "/eth/v1/beacon/execution_payload_envelopes/", {}};
-    RootEndpoint columns{url + "/eth/v1/debug/beacon/data_column_sidecars/", "?indices=0"};
-    if (chain.check_columns)
-        for (usize i = 1; i < follow_column_count; ++i)
-            columns.query += "," + std::to_string(i);
+    RootEndpoint columns{url + "/eth/v1/debug/beacon/data_column_sidecars/", {}};
+    if (chain.check_columns) {
+        check_column_indices(opts.column_indices);
+        for (auto index : opts.column_indices) {
+            columns.query += columns.query.empty() ? "?indices=" : ",";
+            columns.query += std::to_string(index);
+        }
+    }
     auto direct = [http, envelopes](u64, const Root &root) {
         return http->request(envelopes(root), true);
     };

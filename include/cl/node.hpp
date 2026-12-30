@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
+#include "column_selection.hpp"
 #include "transition.hpp"
 #include "io.hpp"
 #include <functional>
@@ -30,13 +31,13 @@ struct Options {
     // After authenticating an earlier post-block state, the new branch must
     // still exclude all slots known to be empty in the trusted checkpoint.
     u64 resume_after = 0;
+    ColumnSelection column_indices = default_column_indices;
 };
 using FetchByRoot = std::function<Buffer(u64, const Root &)>;
 using FetchEnvelope = FetchByRoot;
-// The systematic half of a 128-column matrix, independent of peer custody.
-inline constexpr usize follow_column_count = 64;
 // A verifier passes fully checked batches to the optional synchronous archive
-// sink. Batches cover consecutive indices, in any order within each batch.
+// sink. Batches cover consecutive slices of the configured column selection,
+// in any order within each batch.
 // The signed header is borrowed for this call only and present only for Fulu.
 using ColumnSink = std::function<void(std::span<const DataColumnSidecar>)>;
 using CheckColumns = std::function<void(const Spec &, const Root &, u64, std::span<const Pubkey>,

@@ -206,8 +206,10 @@ class ArchiveStore {
     // sidecars when the range requester uses a small buffer. A failed
     // stream leaves only private staging files for discard().
     void capture_columns(const Spec &s, const Root &root, u64 slot, std::span<const Pubkey> keys,
-                         const SignedBeaconBlockHeader *fulu, const CheckColumns &check) {
+                         const SignedBeaconBlockHeader *fulu, const ColumnSelection &selection,
+                         const CheckColumns &check) {
         constexpr usize count = follow_column_count;
+        check_column_indices(selection);
         const auto &record = first ? last : anchor;
         ensure(record.slot == slot && record.block == root &&
                    (fulu ? s.fork == Fork::Fulu && fulu->message.slot == slot &&
@@ -224,18 +226,22 @@ class ArchiveStore {
             usize next = 0, width = 0;
             check(s, root, slot, keys, fulu, [&](std::span<const DataColumnSidecar> batch) {
                 ensure(!batch.empty() && batch.size() <= count - next, "wrong archive column count");
-                std::array<const DataColumnSidecar *, count> ordered{};
+                std::array<const DataColumnSidecar *, follow_column_limit> ordered{};
                 for (const auto &column : batch) {
                     const bool matches = fulu ? column.signed_block_header == *fulu
                                               : column.slot == slot && column.beacon_block_root == root;
-                    ensure(matches && column.index >= next && column.index < next + batch.size() &&
-                               !ordered[column.index],
+                    ensure(matches && column.index < ordered.size() && !ordered[column.index],
                            "wrong archive column batch");
                     ordered[column.index] = &column;
                 }
                 auto end = next + batch.size();
                 for (; next < end; ++next) {
-                    auto bytes = encode(s, *ordered[next]);
+                    // Require the exact configured slice, including across
+                    // batch boundaries. A missing index cannot be replaced
+                    // by a duplicate or any other valid sidecar.
+                    auto *column = ordered[selection[next]];
+                    ensure(column, "wrong archive column batch");
+                    auto bytes = encode(s, *column);
                     if (!next) {
                         width = bytes.size();
                         ensure(width <= (UINT32_MAX - 4 * count) / count,

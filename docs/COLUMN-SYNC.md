@@ -14,7 +14,13 @@ build/beacon follow --config config.yaml --state-root "$TRUSTED_STATE_ROOT" \
   --require-columns .deps/c-kzg/src/trusted_setup.txt --out checked.ssz start.ssz
 ```
 
-When the flag is present, the follower requests indices 0 through 63 by beacon block root for each new blob-bearing Fulu block or authenticated Gloas or later envelope. Fulu sidecars include the signed header, the ordered commitments and their inclusion proof. The follower binds each of them to the signed block. These indices contain the original blob data on a 128-column network. Responses can arrive in any column order. The client requires exactly one sidecar for every requested index, checks the slot and block root, then verifies every cell proof against the ordered commitments from the block or signed bid. Each worker passes multiple columns to c-kzg. The [benchmark](RESULTS.md#checking-column-proofs) measures the effect on proof verification.
+With `--require-columns`, the default set is indices 0 through 63. Choose a different set with `--column-indices LIST` on `beacon follow`, [`beacon-rest --follow-source`](REST.md#follow-finalized-checkpoints) or the [range requester](RANGE-CLI.md). Supply exactly 64 distinct decimal indices from 0 through 127, separated by commas. The client sorts the list before making requests. For example, to request the odd indices, add this option to the command above.
+
+```sh
+--column-indices "$(python3 -c 'print(",".join(map(str, range(1, 128, 2))))')"
+```
+
+The follower requests the selected indices by beacon block root for each new blob-bearing Fulu block or authenticated Gloas or later envelope. Fulu sidecars include the signed header, the ordered commitments and their inclusion proof. The follower binds each of them to the signed block. On a 128-column network, indices 0 through 63 contain the original blob data. The other 64 carry parity cells. Responses can arrive in any column order. The client requires exactly one sidecar for every requested index, checks the slot and block root, then verifies every cell proof against the ordered commitments from the block or signed bid. Each worker passes multiple columns to c-kzg. The [benchmark](RESULTS.md#checking-column-proofs) measures the effect on proof verification.
 
 This check runs before `engine_newPayload` for the corresponding payload. From Gloas onward it also applies to a pending parent selected after restart. A skipped bid or empty commitment list needs no column request. A missing terminal envelope follows the [pending envelope rules](ORBIT.md#follow-and-restart). With an envelope present, missing or invalid columns stop the advance. No checkpoint, archive range or fork-choice update is published for the failed advance. Earlier verified payloads may already have reached the Engine.
 
@@ -26,7 +32,7 @@ The flag implements a local retrieval policy for the [Gloas payload availability
 
 Add [`--archive-dir DIR`](ARCHIVE.md#published-layout) to retain the verified sidecars. The follower orders them by index before publishing each `columns/SLOT.ssz` list. Without an archive it discards them after verification. The [range requester](RANGE-CLI.md) supports the same two flags over negotiated peer streams and can reuse a follower's published column files as responder input.
 
-With [`--column-peer PATH`](RANGE-CLI.md#additional-column-peers), the range requester can fill gaps from additional providers of indices 0–63. The HTTP follower continues to use its configured Beacon API. The independent recovery command below can use parity columns as well.
+With [`--column-peer PATH`](RANGE-CLI.md#additional-column-peers), the range requester can fill gaps from additional providers of the selected indices. The HTTP follower continues to use its configured Beacon API. The independent recovery command below can use parity columns as well.
 
 ## Offline command
 

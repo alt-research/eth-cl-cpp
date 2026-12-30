@@ -69,6 +69,11 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
            "empty protocol request limit");
 
     Options opts;
+    if (settings.column_indices) {
+        ensure(settings.require_columns, "column indices require a KZG setup");
+        check_column_indices(*settings.column_indices);
+        opts.column_indices = *settings.column_indices;
+    }
     opts.source = "reqresp"; // Recheck a resumed bid and delay fork choice until a verified child.
     opts.quiet = true;
     opts.max_gap = settings.max_gap;
@@ -87,7 +92,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     chain.execute = settings.execute;
     chain.notify = settings.notify;
     ensure(!settings.require_columns ||
-               (anchor_spec.has(Fork::Fulu) && anchor_spec.number_of_columns == 128),
+               (anchor_spec.has(Fork::Fulu) && anchor_spec.number_of_columns == follow_column_limit),
            "column retrieval needs a Fulu or later checkpoint with 128 columns");
 
     usize calls = 0, peak = 0, buffered = 0, verified_columns = 0, column_requests = 0;
@@ -140,16 +145,19 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             constexpr usize needed = follow_column_count;
             for (usize start = 0; start < needed;) {
                 auto count = std::min(needed - start, capacity);
-                std::array<bool, needed> have{};
+                const auto requested = std::span(opts.column_indices).subspan(start, count);
+                std::array<bool, follow_column_limit> missing{};
+                for (auto index : requested)
+                    missing[index] = true;
                 std::vector<DataColumnSidecar> columns;
                 columns.reserve(count);
                 for (usize peer = 0; columns.size() < count && peer <= settings.column_peers.size();
                      ++peer) {
                     DataColumnsByRootIdentifier id;
                     id.block_root = root;
-                    for (usize i = start; i < start + count; ++i)
-                        if (!have[i])
-                            id.columns.push_back(i);
+                    for (auto index : requested)
+                        if (missing[index])
+                            id.columns.push_back(index);
                     const auto before = columns.size();
                     ++column_requests;
                     if (peer)
@@ -166,9 +174,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                             // Req/Resp already bound the root to the request.
                             // Fulu carries the slot inside its signed header.
                             auto actual = fulu ? c.signed_block_header.message.slot : c.slot;
-                            ensure(actual == slot && c.index >= start && c.index < start + count &&
-                                       !have[c.index] && columns.size() < count &&
-                                       column_dimensions(s, c, keys.size()),
+                            ensure(actual == slot && c.index < missing.size() && missing[c.index] &&
+                                       columns.size() < count && column_dimensions(s, c, keys.size()),
                                    "invalid range column response");
                             indices[columns.size() - before] = c.index;
                             columns.push_back(std::move(c));
@@ -183,7 +190,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                         verify_column_subset(s, root, slot, keys, std::span(indices).first(fresh.size()),
                                              fresh, *settings.require_columns, fulu);
                         for (const auto &column : fresh)
-                            have[column.index] = true;
+                            missing[column.index] = false;
                     } catch (const Invalid &) {
                         if (settings.column_peers.empty())
                             throw;
@@ -191,7 +198,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                         ++rejected;
                     }
                 }
-                ensure(columns.size() == count, "incomplete column response");
+                ensure(columns.size() == count && std::ranges::find(missing, true) == missing.end(),
+                       "incomplete column response");
                 // Publication and storage failures are local, never peer failures.
                 if (save)
                     save(columns);

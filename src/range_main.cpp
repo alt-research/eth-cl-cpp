@@ -190,6 +190,8 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --archive-light          also serve verified light client updates and bootstraps (server only)
   --archive-columns DIR    serve checked data column lists from DIR/SLOT.ssz
   --require-columns FILE   verify 64 columns per blob-bearing block or selected bid
+  --column-indices LIST    64 distinct comma-separated indices in 0..127,
+                           default 0..63 (requester with --require-columns)
   --state-root HASH        trusted starting state root
   --target-slot N          required final block slot
   --current-slot N         trusted negotiation clock at or after the selected tip
@@ -269,6 +271,8 @@ int main(int argc, char *argv[]) {
                 column_dir = value();
             else if (flag == "--require-columns")
                 setup = value();
+            else if (flag == "--column-indices")
+                opts.column_indices = parse_column_indices(value());
             else if (flag == "--serve-fd") {
                 auto fd = number(value());
                 ensure(fd >= 3 && fd <= INT_MAX, "invalid Unix listener");
@@ -314,6 +318,8 @@ int main(int argc, char *argv[]) {
             else
                 throw Invalid("unknown option");
         }
+        ensure(!opts.column_indices || (!listener && !setup.empty()),
+               "--column-indices requires --require-columns in requester mode");
         if (opts.current_slot) {
             ensure(listener || !endpoint.empty(),
                    "--current-slot requires --stream-socket or --serve-fd");

@@ -89,6 +89,12 @@ def peer_cases(columns, base):
     # A fully serving primary must leave even the maximum seven extras idle.
     yield "complete primary", 7, [(0, request(s), None) for s in ROOTS], {}
 
+    # The same parity selection must bind the pending checkpoint and tip,
+    # regardless of the CLI order or which peer supplies the proof set.
+    parity = range(64, 128)
+    steps = [(peer, request(slot, parity), None if peer else b"") for slot in ROOTS for peer in (0, 1)]
+    yield "parity selection", 1, steps, {"head": True, "indices": parity[::-1]}
+
     chunks = {s: [PREFIX + frame(row) for row in columns[s][:64]] for s in ROOTS}
 
     def rows(slot, indices):
@@ -212,7 +218,7 @@ def run(args, tmp):
     server = [*common, *verification, "--archive-columns", directory]
 
     def sync(name, *, peer=None, head=False, budget=None, requests=2, error=None, local=directory,
-             extras=(), fallbacks=0, rejected=0):
+             extras=(), fallbacks=0, rejected=0, indices=None):
         with TemporaryDirectory(dir=tmp) as work:
             out, dest = Path(work) / "checkpoint.ssz", Path(work) / "received"
             shutil.copyfile(state, out)
@@ -220,6 +226,8 @@ def run(args, tmp):
                    "--archive-dir", dest]
             if requests:
                 cmd += verification
+            if indices is not None:
+                cmd += ["--column-indices", ",".join(map(str, indices))]
             if budget:
                 cmd += ["--max-buffered-bytes", str(budget)]
             if head:
@@ -252,7 +260,10 @@ def run(args, tmp):
             require(exchanges == requests + 3 and
                     (not budget or peak <= budget), problem)
             received, = (dest / "ranges").iterdir()
-            check_archived_columns(received, columns if requests else {})
+            expected = columns if indices is None else {
+                slot: [rows[i] for i in sorted(indices)] for slot, rows in columns.items()
+            }
+            check_archived_columns(received, expected if requests else {})
             require(sha256(out.read_bytes()).digest() == digest and received.name == source.name
                     and all((source / f).read_bytes() == (received / f).read_bytes()
                             for f in [*signed, "manifest.tsv"]), f"{name} changed checked data")

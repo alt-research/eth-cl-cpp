@@ -212,7 +212,8 @@ void Chain::verify_columns(std::span<const Pubkey> keys, const SignedBeaconBlock
     if (!check_columns || keys.empty())
         return;
     if (archive)
-        archive->capture_columns(step.s, head, step.state.slot, keys, fulu, check_columns);
+        archive->capture_columns(step.s, head, step.state.slot, keys, fulu, opts.column_indices,
+                                 check_columns);
     else
         check_columns(step.s, head, step.state.slot, keys, fulu, {});
 }

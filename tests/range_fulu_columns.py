@@ -11,7 +11,7 @@ from branch_gossip import fork_digest
 from branch_slashing_gossip import uncompressed
 from orbit import require
 from range_columns import BY_ROOT
-from range_light import frame, scripted_peers, serve
+from range_light import RANGE, frame, interval, scripted_peers, serve
 from rest_blobs import encoded
 from rest_fulu_columns import ANCHOR, FIRST, HEAD, POST, archive
 
@@ -27,7 +27,29 @@ def changed(raw, offset):
     return bytes(value)
 
 
+def index_list(indices):
+    return ",".join(map(str, indices))
+
+
+def check_arguments(binary):
+    def reject(*flags, reason="column indices"):
+        result = subprocess.run([binary, *flags], text=True, capture_output=True, timeout=10)
+        require(result.returncode == 1 and not result.stdout and reason in result.stderr, result)
+
+    values = list(range(64))
+    good = ["--column-indices", index_list(values)]
+    reject(*good, reason="--column-indices requires --require-columns")
+    reject(*good, "--require-columns", "unused", "--serve-fd", "3", reason="in requester mode")
+    reject(*good, *good, reason="duplicate option")
+    reject("--column-indices", reason="missing option value")
+    for invalid in (values[:-1], [*values, 64], [*values, ""], ["", *values], [*values[:20], "", *values[21:]]):
+        reject("--column-indices", index_list(invalid))
+    for value in (0, 128, -1, "+63", " 63", "63 ", "063", "0x3f", 2**64):
+        reject("--column-indices", index_list([*values[:-1], value]))
+
+
 def run(args, root):
+    check_arguments(args.build / "range-sync")
     cmd, directory, last, columns = archive(args, root)
     source = last.parents[1]
     cfg = cmd[cmd.index("--config") + 1]
@@ -44,7 +66,8 @@ def run(args, root):
               "--target-root", HEAD, "--require-columns", args.setup]
     local = ["--archive-columns", directory]
 
-    def sync(*, peer=None, extras=(), by_head=False, count=2, rejected=0, budget=None, error=None):
+    def sync(*, peer=None, extras=(), by_head=False, count=2, rejected=0, budget=None, error=None,
+             indices=None, fallbacks=2, range_peer=None):
         with TemporaryDirectory(dir=root) as folder:
             dest, out = Path(folder) / "archive", Path(folder) / "received.ssz"
             out.write_bytes(anchor)
@@ -54,6 +77,10 @@ def run(args, root):
                 argv += ["--max-buffered-bytes", str(budget)]
             if by_head:
                 argv.append("--by-head")
+            if indices is not None:
+                argv += ["--column-indices", index_list(indices)]
+            if range_peer:
+                argv += ["--range-peer", range_peer]
             for path in extras:
                 argv += ["--column-peer", path]
             argv += ["--stream-socket", peer, initial] if peer else [*local, initial, source]
@@ -71,7 +98,9 @@ def run(args, root):
                     and "blocks 2 envelopes 0 engine unchecked" in lines
                     and f"verified_columns 128 column_requests {count}" in lines, problem)
             if extras:
-                require(f"column_fallbacks 2 rejected_column_responses {rejected}" in lines, problem)
+                require(f"column_fallbacks {fallbacks} rejected_column_responses {rejected}" in lines, problem)
+            if range_peer:
+                require("range_requests 2 range_fallbacks 1 rejected_range_responses 0" in lines, problem)
             peak = int(result.stdout.split("peak_buffered_bytes ")[1].split()[0])
             require(peak == (budget or base + width * 64), f"unexpected peak {peak}")
             require(out.read_bytes() == (root / "post.ssz").read_bytes(), "different Fulu post-state")
@@ -81,11 +110,14 @@ def run(args, root):
                         "changed signed Fulu history")
             for slot in (1, 2):
                 raw = (received / "columns" / f"{slot}.ssz").read_bytes()
-                require(raw == encoded(columns[slot][:64]), "wrong archived Fulu columns")
+                selected = range(64) if indices is None else sorted(indices)
+                require(raw == encoded([columns[slot][i] for i in selected]), "wrong archived Fulu columns")
 
     sync()
     sync(budget=base + 17 * width, count=8)
     sync(budget=base + width - 1, error="column exceeds range sync buffer limit")
+    parity = list(range(64, 128))
+    sync(indices=parity[::-1], by_head=True)
     with serve([*server, *local], initial, source, light=False) as peer:
         sync(peer=peer, by_head=True)
 
@@ -98,6 +130,36 @@ def run(args, root):
             steps.append((1, request(block, range(1, 64, 2)), rows(slot, range(1, 64, 2))))
         with scripted_peers(peer, BY_ROOT, 1, steps) as (primary, others):
             sync(peer=primary, extras=others, count=4)
+
+        # Eight bounded batches cross the systematic/parity boundary. A
+        # provider supplying every other requested index leaves an exact
+        # noncontiguous remainder. The last corrupt batch must be discarded.
+        mixed = [*range(0, 64, 2), *range(65, 128, 2)]
+        steps = []
+        for slot, block in enumerate((FIRST, HEAD), 1):
+            for start in range(0, 64, 17):
+                batch = mixed[start:start + 17]
+                partial = rows(slot, batch[::2])
+                missing = batch[1::2]
+                if slot == 2 and start == 51:
+                    partial = rows(slot, batch[:-1]) + context + frame(changed(columns[slot][127], -1))
+                    missing = batch
+                steps.append((0, request(block, batch), partial))
+                steps.append((1, request(block, missing), None))
+        with scripted_peers(peer, BY_ROOT, 1, steps) as (primary, others):
+            window = interval(1, 2)
+            with scripted_peers(primary, RANGE, 1, [(0, window, b""), (1, window, None)]) as (relay, history):
+                sync(peer=relay, extras=others, range_peer=history[0], indices=mixed[1::2] + mixed[::2],
+                     budget=base + 17 * width, count=16, fallbacks=8, rejected=1)
+
+        # A valid proof for another index cannot fill the requested set.
+        wrong = rows(1, parity[:-1]) + rows(1, [0])
+        with scripted_peers(peer, BY_ROOT, 0, [(0, request(FIRST, parity), wrong)]) as (primary, _):
+            sync(peer=primary, indices=parity, error="unrequested or repeated response")
+        corrupt = rows(2, parity[:-1]) + context + frame(changed(columns[2][127], -1))
+        failed = [(0, request(FIRST, parity), None), (0, request(HEAD, parity), corrupt)]
+        with scripted_peers(peer, BY_ROOT, 0, failed) as (primary, _):
+            sync(peer=primary, indices=parity, error="invalid column subset KZG proof")
 
         # Change just the proposer signature. The unsigned header still has
         # the requested root and the cell proofs and commitment path are intact.
@@ -126,4 +188,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with TemporaryDirectory() as folder:
         run(args, Path(folder))
-    print("Fulu signed range and head sync passed with verified columns, bounded batches, peer fallback and rollback")
+    print("Fulu signed range and head sync passed with systematic, parity and mixed columns, bounded retries and rollback")
