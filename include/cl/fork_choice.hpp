@@ -27,6 +27,7 @@ struct Tip {
 // then as one of its Empty/Full children in the ePBS tree.
 class ForkChoice {
     friend class Gossip;
+    friend struct ForkChoiceDebug;
     friend struct FixtureStore;
     friend struct PruneFixture;
     static constexpr usize none = SIZE_MAX;

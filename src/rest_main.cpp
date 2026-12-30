@@ -9,6 +9,7 @@
 #include "cl/recover_columns.hpp"
 #include "api_rewards.hpp"
 #include "follow_columns.hpp"
+#include "rest_fork.hpp"
 #include <json.hpp>
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -364,6 +365,7 @@ struct ArchiveInput {
     Root trusted, terminal;
     std::span<const fs::path> ranges;
     bool collect_light;
+    ArchiveForkOptions forks;
     fs::path columns, setup;
 };
 
@@ -484,6 +486,7 @@ struct Snapshot {
     };
     std::optional<ArchivedState> finalized_state;
     std::optional<ArchiveResponder> archive;
+    std::optional<ForkChoiceDebug> debug;
     std::map<u64, ArchivedData> archive_data;
     Buffer head_envelope;
     bool followed = false, head_columns = false;
@@ -637,7 +640,7 @@ struct Snapshot {
         head_columns = true;
     }
     void open_archive(const ArchiveInput &input) {
-        const auto &[path, trusted, terminal, ranges, collect_light, columns, setup] = input;
+        const auto &[path, trusted, terminal, ranges, collect_light, forks, columns, setup] = input;
         ensure(terminal == block_root, "archive head differs from checkpoint");
         auto network = spec;
         auto initial = load_state(network, read_file(path));
@@ -645,6 +648,25 @@ struct Snapshot {
                    initial.genesis_validators_root == genesis_validators_root,
                "archive genesis differs from checkpoint");
         const auto anchor = initial.slot, anchor_block = initial.latest_block_header.slot;
+        std::optional<BeaconState> debug_anchor;
+        if (forks.enabled) {
+            ensure(network.fork == spec.fork && network.checks_signatures && network.has(Fork::Deneb) &&
+                       slot == header.slot && slot > anchor,
+                   "archive fork choice needs one fixed fork from Deneb onward");
+            ensure(anchor == anchor_block && initial.latest_block_header.state_root == Root{} &&
+                       anchor % network.slots_per_epoch == 0 &&
+                       (anchor || !network.has(Fork::Gloas) || network.has(Fork::Izar)),
+                   "fork choice requires genesis or a trusted epoch boundary post-state");
+            ensure((anchor == 0) == forks.block.empty() &&
+                       (forks.envelope.empty() || (anchor && network.has(Fork::Gloas))),
+                   "expected anchor block only at nonzero checkpoint and envelope only from Gloas");
+            // Bound retained branch states. The serialized post-state size
+            // estimates the working set, not the heap cost of decoded states.
+            ensure(slot - anchor < 256 && state_bytes.size() <= (128u << 20) &&
+                       state_bytes.size() <= (2ull << 30) / (slot - anchor + 1),
+                   "archive fork choice exceeds replay limits");
+            debug_anchor.emplace(initial);
+        }
         std::optional<BlobRecovery> recovery;
         if (!columns.empty()) {
             ensure(fs::is_regular_file(fs::symlink_status(setup)) &&
@@ -681,6 +703,9 @@ struct Snapshot {
         } else
             archive.emplace(network, std::move(initial), trusted, terminal, ranges, remember);
         ensure(archive->block_slot(terminal) == header.slot, "archive terminal slot mismatch");
+        if (debug_anchor)
+            debug.emplace(*archive, forks, network, std::move(*debug_anchor), trusted, slot, terminal,
+                          state_root);
         // A recovered anchor envelope can belong to a finalized block. Do not
         // treat an anchor advanced through missed slots as the block's slot.
         if (auto resolved = archive->block_slot(finalized.root);
@@ -2229,6 +2254,22 @@ struct Snapshot {
         for (auto route : {proposer_route, proposer_v2_route})
             if (path.starts_with(route))
                 return proposer_duties(req, route);
+        if (path == "/eth/v2/debug/beacon/heads" || path == "/eth/v2/debug/fork_choice" ||
+            path == "/eth/v1/debug/fork_choice") {
+            ensure(query.empty(), "unexpected fork-choice query");
+            if (!debug)
+                return Response::error(503, "Archive fork choice unavailable");
+            Response result;
+            if (path == "/eth/v2/debug/beacon/heads")
+                result.cached_json = debug->heads;
+            else if (path == "/eth/v2/debug/fork_choice")
+                result.cached_json = debug->tree;
+            else if (debug->legacy.empty())
+                return Response::error(400, "Use fork choice v2 from Gloas");
+            else
+                result.cached_json = debug->legacy;
+            return result;
+        }
         if (path == "/eth/v1/node/version")
             return Response::json({{"data", {{"version", "eth-cl-cpp/0.1.0 (checkpoint)"}}}});
         if (path == "/eth/v1/node/syncing") {
@@ -2742,6 +2783,7 @@ int main(int argc, char *argv[]) {
         std::optional<Root> expected, archive_root, terminal;
         std::vector<fs::path> ranges;
         bool collect_light = false;
+        ArchiveForkOptions forks;
         Options opts;
         std::optional<u64> poll;
         bool selected_columns = false;
@@ -2756,6 +2798,8 @@ int main(int argc, char *argv[]) {
                 std::cout << "beacon-rest --state-root 0x... [--block SIGNED_BLOCK] [--config FILE] "
                              "[--port N] [--archive-state FILE --archive-state-root HASH "
                              "--archive-head-root HASH --archive-range DIR ... [--archive-light] "
+                             "[--archive-fork-choice [--archive-anchor-block BLOCK.ssz "
+                             "[--archive-anchor-envelope ENVELOPE.ssz]]] "
                              "[--archive-columns DIR --require-columns KZG_SETUP]] STATE\n"
                              "Or replace the archive flags with --follow-source URL "
                              "[--fallback-source URL]... "
@@ -2801,7 +2845,15 @@ int main(int argc, char *argv[]) {
                 terminal = parse_root(value());
             else if (arg == "--archive-light" && !collect_light)
                 collect_light = true;
-            else if (arg == "--archive-range")
+            else if (arg == "--archive-fork-choice" && !forks.enabled)
+                forks.enabled = true;
+            else if (arg == "--archive-anchor-block" && forks.block.empty()) {
+                forks.block = value();
+                ensure(!forks.block.empty(), "empty archive anchor block path");
+            } else if (arg == "--archive-anchor-envelope" && forks.envelope.empty()) {
+                forks.envelope = value();
+                ensure(!forks.envelope.empty(), "empty archive anchor envelope path");
+            } else if (arg == "--archive-range")
                 ranges.emplace_back(value());
             else if (arg == "--archive-columns" && columns.empty()) {
                 columns = value();
@@ -2824,8 +2876,10 @@ int main(int argc, char *argv[]) {
         }
         ensure(!path.empty() && expected && port <= 65535, "see beacon-rest --help");
         std::signal(SIGPIPE, SIG_IGN);
-        const bool history = collect_light || !archive_state.empty() || archive_root || terminal ||
-                             !ranges.empty() || !columns.empty();
+        ensure(forks.enabled || (forks.block.empty() && forks.envelope.empty()),
+               "archive anchor flags require --archive-fork-choice");
+        const bool history = collect_light || forks.enabled || !archive_state.empty() || archive_root ||
+                             terminal || !ranges.empty() || !columns.empty();
         ensure(!history || !opts.watch, "archive flags conflict with --follow-source");
         if (!opts.fallback_sources.empty())
             checked_follow_sources(opts);
@@ -2850,7 +2904,7 @@ int main(int argc, char *argv[]) {
         std::optional<ArchiveInput> source;
         if (history)
             source.emplace(ArchiveInput{archive_state, *archive_root, *terminal, ranges, collect_light,
-                                        columns, setup});
+                                        forks, columns, setup});
         NetworkIdentity identity;
         const auto spec = config.empty() ? Spec{} : read_network(text(config), identity);
         std::optional<Buffer> signed_block;

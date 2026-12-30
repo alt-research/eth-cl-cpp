@@ -156,6 +156,18 @@ def dispatch(text):
 
     if 'if (req.path == events_route) return event_request(req);' in read:
         add(constants["events_route"])
+    # A single gate selects one of three cached archive responses. A route
+    # needs both its gate and the corresponding response assignment.
+    debug_routes = ("/eth/v2/debug/beacon/heads", "/eth/v2/debug/fork_choice",
+                    "/eth/v1/debug/fork_choice")
+    gate = "if (" + " || ".join(f'path == "{path}"' for path in debug_routes) + ") {"
+    _, matched, rest = compact(get[0]).partition(gate)
+    if matched:
+        body, end, _ = rest.partition("return result; }")
+        if end and "if (!debug)" in body:
+            for path, attr in zip(debug_routes, ("heads", "tree", "legacy")):
+                if f"result.cached_json = debug->{attr};" in body:
+                    add(path)
     for flag, name, handler in (("attesters", "attester", "attesters"), ("liveness", "liveness", "liveness"),
                                 ("ptc", "ptc", "ptc_duties"), ("sync", "sync", "sync_duties")):
         route = name + "_route"

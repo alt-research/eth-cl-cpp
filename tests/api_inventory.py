@@ -117,6 +117,16 @@ class Inventory(unittest.TestCase):
             with self.assertRaises(ValueError):
                 TOOL["dispatch"](new)
 
+    def test_debug_gate_and_individual_responses(self):
+        source = (ROOT / "src/rest_main.cpp").read_text()
+        debug = {("GET", "/eth/" + route) for route in
+                 ("v2/debug/beacon/heads", "v2/debug/fork_choice", "v1/debug/fork_choice")}
+        self.assertTrue(debug.issubset(TOOL["dispatch"](source)))
+        self.assertTrue(debug.isdisjoint(TOOL["dispatch"](source.replace(
+            "/eth/v1/debug/fork_choice", "/eth/v9/debug/fork_choice"))))
+        missing = source.replace("result.cached_json = debug->tree;", "return Response::error(503);")
+        self.assertEqual(debug - TOOL["dispatch"](missing), {("GET", "/eth/v2/debug/fork_choice")})
+
 
 if __name__ == "__main__":
     unittest.main()

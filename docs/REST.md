@@ -98,6 +98,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v2/beacon/blocks/{block_id}/attestations` | All included attestations in block order, as versioned JSON or the SSZ list. |
 | `v1/beacon/blobs/{block_id}` | Blobs recovered from verified archive columns, optionally filtered by `versioned_hashes`. |
 | `v1/debug/beacon/data_column_sidecars/{block_id}` | Verified local data columns in ascending index order, optionally filtered by `indices`. |
+| `v2/debug/beacon/heads`, `v2/debug/fork_choice`, `v1/debug/fork_choice` | JSON leaves and node data from [archive fork choice](#archive-fork-choice). V1 supports pre-Gloas forks only. |
 | `v1/beacon/execution_payload_envelopes/{block_id}` | Archived signed envelope in JSON or SSZ from Gloas onward. |
 | `v1/beacon/blinded_blocks/{block_id}` | Deprecated companion route through Fulu. Returns 404 from Gloas. |
 | `v1/beacon/light_client/bootstrap/{block_root}` | JSON or SSZ by verified block root from Altair through Heze. |
@@ -177,6 +178,27 @@ curl -fsS -H 'Accept: application/octet-stream' \
 ```
 
 Keep the archive under trusted local control. The server retains a path and digest for each verified file and checks each archived block read against its digest. A removed or changed file returns 503. With `--block`, the independently verified head is served from memory. The head root always comes from the checkpoint.
+
+### Archive fork choice
+
+Add `--archive-fork-choice` to the verified archive options to inspect a local fork-choice replay. The [heads route](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/debug/heads.v2.yaml) lists viable leaves. The [V2 tree](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/debug/fork_choice.v2.yaml) also includes earlier retained nodes, raw weights in Gwei, per-node checkpoints and payload committee counts. From Gloas, empty and full nodes link to the same block's pending node. A full node requires a verified envelope. PTC counts include each voting seat, even when a validator has more than one. Izar blocks carry no PTC aggregates, so these counts stay zero in Izar archive replay.
+
+```sh
+build/beacon-rest --config config.yaml --state-root "$CHECKPOINT_STATE_ROOT" \
+    --archive-state initial.ssz --archive-state-root "$INITIAL_STATE_ROOT" \
+    --archive-head-root "$TERMINAL_BLOCK_ROOT" --archive-range "$FIRST_RANGE" \
+    --archive-fork-choice --archive-anchor-block initial-block.ssz \
+    --archive-anchor-envelope initial-envelope.ssz checkpoint.ssz
+
+curl -fsS http://127.0.0.1:5052/eth/v2/debug/beacon/heads
+curl -fsS http://127.0.0.1:5052/eth/v2/debug/fork_choice
+```
+
+The archive must stay within one fork from Deneb onward. Supply the post-state of a block at an epoch boundary and its signed `--archive-anchor-block`. The replay treats the trusted anchor as initially justified and finalized. From Gloas, use `--archive-anchor-envelope` to provide a signed anchor envelope absent from the archive. A child that builds on the anchor payload requires this evidence. Supplying the same envelope twice fails startup. For Deneb, Electra, Fulu or Izar genesis omit both anchor file flags. The terminal state must be at the terminal block's slot. The interval spans at most 255 slots. The terminal state is capped at 128 MiB and its size times the number of slots including the anchor must fit 2 GiB. These limits estimate replay memory.
+
+The archive captures only one branch and the votes included in its blocks. It has no gossip history or arrival times. The server replays blocks at slot end to avoid assigning proposer boost. It assumes availability for fork choice and marks execution optimistic when ancestry depends on a non-genesis checkpoint or a payload without a local Engine verdict. The replay is separate from canonical archive selection. Its selected head and assumptions are in `extra_data`. The server retains immutable JSON after verification and releases the fork-choice store, so later file mutations cannot alter this view.
+
+The [deprecated V1 route](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/debug/fork_choice.yaml) returns a top-level object through Fulu. From Gloas it returns 400 directing readers to V2. All three routes require JSON, accept no query parameters and return 503 without archive fork choice.
 
 ### Blobs from archive columns
 
@@ -410,6 +432,8 @@ curl -fsS -H 'Content-Type: application/json' --data '["10","27"]' \
 ```
 
 ## Tests
+
+Run `make test-rest-fork` for the pinned Beacon API methods and node schemas, signed Fulu slots 1–15 and Gloas slots 16–39. Add `REST_FORK_ORB=../eth-cl-refs/orb-devnet-1` for the public Izar archive through slot 135. The [tests](../tests/rest_fork.py) check parent links, signed execution commitments, missed slots, the skipped bid at 133, payload committee seats, weight samples, checkpoint roots and rejected anchor proofs.
 
 Run `python3 -B tests/rest_fulu_columns.py build --vectors ../eth-cl-refs/vectors/tests` to replay the two signed blocks from the minimal Fulu `on_block_peerdas__ok` fixture. The test supplies only parity columns 64–127 at slot 2, compares both reconstructed blobs to the original systematic cells and checks the exact JSON and SSZ sidecars. It also checks missing custody at slot 1 and rejects altered headers, signatures, commitments, branches, cells and proofs before serving.
 
