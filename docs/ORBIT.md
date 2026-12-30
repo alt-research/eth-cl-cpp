@@ -246,6 +246,26 @@ The [checkpoint record](results/orb-12064-paired.jsonl) covers 976 signed blocks
 
 An independent eth-cl-rattle v0.5.1 replay used the same archived blocks and envelopes, starting each range from its own preceding output. Its SSZ matched the C++ pair byte for byte at all 15 checkpoints. The public service returned HTTP 403 for the historical state at 12,160. The final state at [13,056](https://beacon.orb-devnet-1.ethpandaops.io/eth/v1/beacon/headers/13056) also matched the separately downloaded public state byte for byte, with SHA-256 `f792b5c51c6a412e120e9e61065f8aa8d7f03c5195c0c771e42da94db1e46312`. Finality still depends on the public source.
 
+### Continuing from 13,056 to the validator duty
+
+For the next run we copied the closed SQLite database and its write-ahead log into an isolated directory on the same Linux VM. On startup the execution client had to return all three saved heights and hashes before the next consensus client could follow. Rattle started from the separately downloaded public state at 13,056. Both clients used the same archived signed blocks and envelopes. Each new process loaded the prior checked output of its own client.
+
+| End slot | Blocks | Envelopes | Verified columns | Cell proofs | EL latest | EL safe and finalized |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 13,120 | 64 | 65 | 3,840 | 28,480 | 12,586 | 12,522 |
+| 13,184 | 62 | 63 | 3,904 | 28,736 | 12,648 | 12,586 |
+| 13,248 | 64 | 64 | 3,904 | 28,608 | 12,711 | 12,648 |
+| 13,312 | 61 | 62 | 3,904 | 28,928 | 12,772 | 12,711 |
+| 13,376 | 61 | 61 | 3,840 | 28,288 | 12,832 | 12,772 |
+| 13,440 | 64 | 65 | 3,776 | 28,544 | 12,896 | 12,832 |
+| 13,472 | 32 | 33 | 1,856 | 14,272 | 12,928 | 12,864 |
+
+At slot 13,106 an envelope request succeeded on retry. At 13,440 the consensus state matched the SHA-256 of the snapshot taken by a separate GCP machine just before [validator 45221's duty](ORB-VALIDATOR.md#verify-validator-45221-at-slot-13441). That snapshot preceded the vote and did not depend on the subsequent signed blocks.
+
+The last segment waited for the Beacon API to mark [13,472](https://beacon.orb-devnet-1.ethpandaops.io/eth/v1/beacon/headers/13472) finalized. The C++ pair verified all 32 signed blocks in the segment. The execution payload for slot 13,441 was block 12,898. After restarting eth-cpp, latest was block 12,928 and safe and finalized were 12,864. The consensus state matched Rattle and the separate public SSZ download byte for byte. Its SHA-256 was `09e744df339789096d986a5b2304261159a6f6635c29c6f5244f82ff6d74adcf`.
+
+Across [all 22 restarts since 12,064](results/orb-12064-paired.jsonl), the C++ pair checked 1,384 signed blocks, 1,404 envelopes, 84,352 column sidecars and 625,600 cell proofs. The observer and replay use the public Beacon API for chain selection. These runs do not demonstrate autonomous head selection.
+
 ## Independent replay
 
 Build this repository and [eth-cpp at 330108f](https://github.com/jiayaoqijia/eth-cpp/tree/330108f8ceb96b09094b6ac0c923bea8e18b43d9). The second argument is the execution repo containing `build/eth-cpp` and `tools/orbit.py`.

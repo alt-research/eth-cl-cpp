@@ -65,6 +65,25 @@ python3 -B tests/orb_missed_vote.py build/orb-validator --config "$config" --fix
 
 The regular `orb_probe_empty` and `orb_probe_history` suites also compare unsigned duties against signed votes for two consecutive missed slots (131 and 132) and a missed epoch boundary (8416).
 
+### Verify validator 45221 at slot 13441
+
+The [public duty record](results/orb-included-13441.json) connects three observations on Orb devnet 1 on December 30, 2026.
+
+1. At head 13418, the C++ next-epoch audit matched all 8,192 assignments across 64 committees. The assignment for index 45221 was committee 1, position 50, at slot 13441.
+2. At 10:49:12 UTC the duty began. A separate keyless probe used the post-state of 13440, the signed block at 13441 and public attestation data. It computed an index-zero vote for the same slot.
+3. [Block 13442](https://beacon.orb-devnet-1.ethpandaops.io/eth/v1/beacon/headers/13442) contained three views for that slot. The matching aggregate included 231 validators. The C++ verifier found 45221 at zero-based signature index 230 after sorting by validator index. The vote data matched the probe. The [observer](ORB-OBSERVE.md) first verified inclusion through 13443.
+
+At 11:08:22 UTC, fresh finalized headers and downloads through 13443 confirmed the signed single. The observer independently replayed through the finalized block at 13472. A third machine started from the [paired C++ checkpoint](ORBIT.md#continuing-from-13056-to-the-validator-duty) at 13440. It verified the same vote with 32 signed blocks and 32 signed envelopes from the paired archive. The pair separately checked the anchor envelope when resuming. The Beacon API supplied finality in all three checks.
+
+The [offline test](../tests/orb_included_vote.py) needs the post-block state at 13440 and an [archive range](ARCHIVE.md) containing the signed blocks at 13441–13443 and the signed envelope at 13441. It reconstructs the public replies from the record, checks the unsigned duty without exposing future blocks to the probe, and regenerates the post-state at 13441. A separate committee calculation locates the signature in the signed child and recomputes the complete SSZ root of the signed single. A competing vote, a neighboring signature and the unsigned data root must each fail their respective checks.
+
+```sh
+python3 -B tests/orb_included_vote.py build --config "$config" \
+  --anchor "$states/state-13440.ssz" --range "$range"
+```
+
+The public evidence identifies the vote and its inclusion delay of one slot. It cannot identify the process that transmitted it or establish rewards. The offline test uses no signing material and makes no network requests.
+
 ## Next-epoch attester duties
 
 The `next` command checks planning one epoch ahead, using the attester duty comparison shared with the signer. It requests all eligible attesters for the next epoch and compares the validator index, public key, slot, committee, committee size, committees per slot and position. It checks every ordered committee independently and requires the [dependent root](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/validator/duties/attester.yaml) to match the last block root before the **current** epoch. This is a point-in-time audit. A reorganization can change future assignments.

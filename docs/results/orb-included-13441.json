@@ -1,0 +1,135 @@
+{
+  "network": "orb-devnet-1",
+  "chain_id": 708091751,
+  "duty_time_utc": "2026-12-30T10:49:12Z",
+  "beacon_api": "https://beacon.orb-devnet-1.ethpandaops.io/eth/",
+  "config_sha256": "a96e822be5a771d7141a6998a7c622cfdfeb6574c208f5d94a343c99f2c10641",
+  "validator_public_key": "0xc1a085532f4dc2f6af76fcd3f56ae2bcfd65855ea946af505b788ea32258e91fad81d1447a214bf9",
+  "expected_assignment": {
+    "validator_index": 45221,
+    "committee_index": 1,
+    "committee_length": 128,
+    "committees_at_slot": 2,
+    "validator_committee_index": 50,
+    "slot": 13441,
+    "duty_root": "0x91b336da2cef16c883a33b26d9a3a7f23675d1743e588f98f362ac3790d0b045",
+    "committee_file": "df7fbc8eb1b79612b27b8ac5f8b03346eb62349e57a3e85c13f0258a7cb7f6c0",
+    "duties_file": "b3ff118b7f52640fca8fed3e8816994022b3a3244675f683b364a503777299e3",
+    "snapshot_slot": 13418
+  },
+  "duty_response": {
+    "slot": "13441",
+    "index": "0",
+    "beacon_block_root": "0xcfb2d39777db87eb0e017ad293ae88df45e275c64eb531490a645e0068c099d1",
+    "source": {
+      "epoch": "419",
+      "root": "0xcb33774fab200b1287449aaf0d70e331af055710f7659d2425f920c2431bc6b1"
+    },
+    "target": {
+      "epoch": "420",
+      "root": "0xbfafe32e743a0cd64d31da074120565355cfae06a596bb5b572c30c3b247446b"
+    }
+  },
+  "unsigned_probe": {
+    "committee_index": 1,
+    "data_root": "0x0801c89f961fa6c21bb14dfa1cf1f9a3d52571aebc272ff8821907e92dfec40c",
+    "head_slot": 13441,
+    "index": 0,
+    "slot": 13441,
+    "validator_index": 45221
+  },
+  "probe_binary_sha256": "86d74de216126323f41b1efe27a3eb39ab74be98ba6918ebd53686ba55ae36d4",
+  "inclusion_binary_sha256": "7c3469542b684008e5742d6f270afaa39f294a79b1a57863ea8e77339c41fe71",
+  "parent": {
+    "root": "0xbfafe32e743a0cd64d31da074120565355cfae06a596bb5b572c30c3b247446b",
+    "message": {
+      "slot": "13440",
+      "proposer_index": "7542",
+      "parent_root": "0x009a273da52bfed4cb3b3f8d0c376f6466fc1f0b6f63e4ea17895ce8ff4896b3",
+      "state_root": "0xfa43c8b9f125f2fe8726f9eb028621c704f065806383d877b50590474adc5871",
+      "body_root": "0xe68f1b269cfadfba395805713b74d398a80ad6ab13f0496dafbb60587860ca90"
+    }
+  },
+  "voted": {
+    "root": "0xcfb2d39777db87eb0e017ad293ae88df45e275c64eb531490a645e0068c099d1",
+    "message": {
+      "slot": "13441",
+      "proposer_index": "30814",
+      "parent_root": "0xbfafe32e743a0cd64d31da074120565355cfae06a596bb5b572c30c3b247446b",
+      "state_root": "0xf0590d84a7270e5f9d226ddadea6c442542f900665674e09d23b046148fee605",
+      "body_root": "0x8c0a5ce01f8aaeebe61231afb879267ab1a5ecafb85f26920e9c3ef35f952e76"
+    }
+  },
+  "tip": {
+    "root": "0x91869e021aafab7f584991adf2bd6370b55b235ad6247928bd2c8e3631b1e1ec",
+    "message": {
+      "slot": "13443",
+      "proposer_index": "18139",
+      "parent_root": "0x5aa3e517f2d6f63c4581b8c8eb8d41c7c763c174657af5f5f85c55d83d8d9109",
+      "state_root": "0x2aba84a0e59ab2d91f6c9dd8479e0721938451d3d0702525c1e688d1ba18bf4c",
+      "body_root": "0x0145d821aded61c3b96ca42c15ff27c8c974b36513845a13ee586ecb0f3469cc"
+    }
+  },
+  "post_states_sha256": {
+    "13440": "e7530d4f3b7a9888e73fffc7cddc259840ea853bdae8db9e542454615a1340f3",
+    "13441": "7a997840e62044002d83f1d42a700e314933ae8a39ef9aa7129d9a490c44e6c3"
+  },
+  "blocks_sha256": {
+    "13441": "b0bbf0f7002f620efb45e251d19ee0c27febb054b025adb143ab6ace46b754c7",
+    "13442": "ab6e4966ecf937833dd8875a5f8dd0af8a943c544cf236e56adeb2ad6320da3e",
+    "13443": "19be241256c25ae22c0945379baa4d03ad120c77986457eefc61a6d848dcf4fd"
+  },
+  "envelope_sha256": "36a13c1a36f0cf8cae65bbb9947eb203198834f94d9b06803e23c3db41533c3a",
+  "vote_from_signed_child": {
+    "beacon_block_root": "0xcfb2d39777db87eb0e017ad293ae88df45e275c64eb531490a645e0068c099d1",
+    "branch": "full",
+    "child_root": "0x5aa3e517f2d6f63c4581b8c8eb8d41c7c763c174657af5f5f85c55d83d8d9109",
+    "data_root": "0x0801c89f961fa6c21bb14dfa1cf1f9a3d52571aebc272ff8821907e92dfec40c",
+    "dependent_root": "0x91b336da2cef16c883a33b26d9a3a7f23675d1743e588f98f362ac3790d0b045",
+    "head_slot": 13441,
+    "index": 0,
+    "slot": 13441,
+    "source": {
+      "epoch": 419,
+      "root": "0xcb33774fab200b1287449aaf0d70e331af055710f7659d2425f920c2431bc6b1"
+    },
+    "target": {
+      "epoch": 420,
+      "root": "0xbfafe32e743a0cd64d31da074120565355cfae06a596bb5b572c30c3b247446b"
+    }
+  },
+  "matching_seats": 231,
+  "inclusion_output": [
+    "validator 45221 vote_slot 13441 voted_head 0xcfb2d39777db87eb0e017ad293ae88df45e275c64eb531490a645e0068c099d1 data_root 0x0801c89f961fa6c21bb14dfa1cf1f9a3d52571aebc272ff8821907e92dfec40c committee 1 position 50 signature_index 230",
+    "inclusion_slot 13442 block_root 0x5aa3e517f2d6f63c4581b8c8eb8d41c7c763c174657af5f5f85c55d83d8d9109 tip 0x91869e021aafab7f584991adf2bd6370b55b235ad6247928bd2c8e3631b1e1ec blocks 2 envelopes 0"
+  ],
+  "single_attestation_root": "0xde6fc888545c87102eaf2315f32a22a3c9d3907329b006ad7b342897d80dc959",
+  "finalized_recheck": {
+    "checked_utc": "2026-12-30T11:08:22+00:00",
+    "anchor_slot": 13441,
+    "through_slot": 13443,
+    "finalized_headers": true,
+    "signed_blocks_byte_identical": true,
+    "output": [
+      "validator 45221 vote_slot 13441 voted_head 0xcfb2d39777db87eb0e017ad293ae88df45e275c64eb531490a645e0068c099d1 data_root 0x0801c89f961fa6c21bb14dfa1cf1f9a3d52571aebc272ff8821907e92dfec40c committee 1 position 50 signature_index 230 single_root 0xde6fc888545c87102eaf2315f32a22a3c9d3907329b006ad7b342897d80dc959",
+      "inclusion_slot 13442 block_root 0x5aa3e517f2d6f63c4581b8c8eb8d41c7c763c174657af5f5f85c55d83d8d9109 tip 0x91869e021aafab7f584991adf2bd6370b55b235ad6247928bd2c8e3631b1e1ec blocks 2 envelopes 0"
+    ]
+  },
+  "paired_restart": {
+    "start": 13440,
+    "end": 13472,
+    "tip": "0x33268df16f6dac4f0165600bdf3fe4864df4c617aa7291c11ed5f6284b892a16",
+    "signed_replay": [
+      "validator 45221 vote_slot 13441 voted_head 0xcfb2d39777db87eb0e017ad293ae88df45e275c64eb531490a645e0068c099d1 data_root 0x0801c89f961fa6c21bb14dfa1cf1f9a3d52571aebc272ff8821907e92dfec40c committee 1 position 50 signature_index 230 single_root 0xde6fc888545c87102eaf2315f32a22a3c9d3907329b006ad7b342897d80dc959",
+      "inclusion_slot 13442 block_root 0x5aa3e517f2d6f63c4581b8c8eb8d41c7c763c174657af5f5f85c55d83d8d9109 tip 0x33268df16f6dac4f0165600bdf3fe4864df4c617aa7291c11ed5f6284b892a16 blocks 32 envelopes 32"
+    ],
+    "history": [
+      "history validator 45221 from 13440 through 13472 tip 0x33268df16f6dac4f0165600bdf3fe4864df4c617aa7291c11ed5f6284b892a16 blocks 32 envelopes 32",
+      "epoch 420 vote_slot 13441 last_eligible_slot 13503 included 13442 block_root 0x5aa3e517f2d6f63c4581b8c8eb8d41c7c763c174657af5f5f85c55d83d8d9109 data_root 0x0801c89f961fa6c21bb14dfa1cf1f9a3d52571aebc272ff8821907e92dfec40c",
+      "epoch 421 unassigned"
+    ],
+    "vote_slot_execution_height": 12898,
+    "vote_slot_execution_hash": "0x814f5db19622437e7e5f35f70ee867b8f776be182da5463fc25f9dbb48cd788f",
+    "post_state_sha256": "09e744df339789096d986a5b2304261159a6f6635c29c6f5244f82ff6d74adcf"
+  }
+}
