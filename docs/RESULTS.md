@@ -135,6 +135,22 @@ changed. C++ created no output file. Rattle wrote a state at slot
 empty-slot transition to 15,982,369. Neither client accepted the
 altered block. Check the process exit code before using a saved state.
 
+A [repeat with C++ revision `a6800cb`](results/mainnet-15982400-a6800cb-x86_64.jsonl)
+used the same range, reference executable, input and expected digests,
+six threads and four alternating pairs. All eight states matched. The two
+executables again rejected the altered signature in an untimed control.
+The shared guest had a different load during the repeat.
+
+| Median | C++ a6800cb | Rattle 0.5.1 |
+| --- | ---: | ---: |
+| Full process | 13.354 s | 12.008 s |
+| CPU time | 59.074 s | 31.149 s |
+| Peak resident memory | 758.90 MB | 1,121.38 MB |
+
+In every pair C++ used less peak memory and Rattle used less wall and CPU
+time. The C++ medians were 32.3% lower for memory and 11.2% higher for wall
+time. These timings do not isolate a change between C++ revisions.
+
 ## Encoding fixed-width SSZ containers
 
 The writer now uses the existing layout calculation to reserve the full

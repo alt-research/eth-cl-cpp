@@ -33,6 +33,14 @@ fork choice, payload construction and blob handling. All duties and
 inclusions here used historical inputs. Live validator participation
 requires separate evidence.
 
+With the same execution binary, a second GCP run passed five suites over
+the [loopback libp2p bridge](RANGE-CLI.md#independent-libp2p-transport-check).
+These were `range_engine`, `head_engine`, `resume_engine`, `range_light`
+and `backfill_peer`. The bridge used the pinned Prysm dependency graph
+and Go 1.26.10. Both endpoints ran on one guest. This exercised TCP,
+Noise and Yamux through Go while the C++ processes handled protocol
+negotiation and consensus data.
+
 ## Required inputs
 
 | Input | Required contents |
