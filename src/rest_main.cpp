@@ -678,6 +678,12 @@ struct Snapshot {
     // Indexed by distance from the checkpoint epoch, then validator index.
     std::array<std::vector<u8>, 2> activity;
     u64 sync_reward = 0;
+    struct SyncPeriod {
+        std::vector<usize> seats;
+        std::map<Pubkey, usize> by_key;
+    };
+    std::map<u64, SyncPeriod> archive_committees;
+    std::map<u64, u64> archive_sync_rewards;
     mutable std::once_flag reward_once;
     mutable AttestationRewards rewards;
     Buffer lookahead_bytes, builder_payment_bytes, builder_withdrawal_bytes;
@@ -908,11 +914,34 @@ struct Snapshot {
                    "invalid KZG trusted setup file");
             recovery.emplace(columns, setup);
         }
+        Shared sync_keys;
         auto remember = [&](const Spec &s, const BeaconState &post, const Root &root, View raw) {
             // Only replayed signed blocks are observations. The initial
             // checkpoint can supply a light proof but has no signature.
             if (!raw.empty()) {
                 observe_proposal(post.latest_block_header);
+                const auto epoch = post.slot / s.slots_per_epoch;
+                if (s.has(Fork::Altair) && !s.has(Fork::Izar) && epoch != slot / s.slots_per_epoch &&
+                    !archive_sync_rewards.contains(epoch)) {
+                    // Before Izar, sync_rewards needs only the epoch and the
+                    // active effective balances. Share the registry while
+                    // evaluating the first signed post-state in each epoch.
+                    BeaconState basis;
+                    basis.slot = post.slot;
+                    basis.validators = post.validators;
+                    archive_sync_rewards.emplace(epoch, Step(s, basis, sync_keys).sync_rewards().first);
+                    const auto period = epoch / s.epochs_per_sync_committee_period;
+                    auto [it, fresh] = archive_committees.try_emplace(period);
+                    if (fresh) {
+                        // Keep the original BLS identities even if replay
+                        // eventually crosses the Izar registry replacement.
+                        const auto &keys = post.current_sync_committee.pubkeys.items();
+                        auto &committee = it->second;
+                        committee.seats = sync_keys.places(post.validators, keys);
+                        for (usize i = 0; i < keys.size(); ++i)
+                            committee.by_key.emplace(keys[i], committee.seats[i]);
+                    }
+                }
                 if (recovery)
                     if (auto data = recovery->load(s, post, root, raw))
                         archive_data.emplace(post.slot, std::move(*data));
@@ -2122,22 +2151,36 @@ struct Snapshot {
         if (!req.accepts("application/json"))
             return Response::error(406, "Request application/json");
         const auto selected = block_slot(req.path.substr(sync_rewards_route.size()));
-        if (!selected)
+        if (!selected || *selected > header.slot)
             return Response::error(404, "Block unavailable");
-        // The active effective balance and current sync committee used to pay a
-        // seat stay fixed throughout an epoch. Earlier epochs need another state.
-        const auto epoch = slot / spec.slots_per_epoch;
-        if (*selected / spec.slots_per_epoch != epoch)
-            return Response::error(404, "Reward state unavailable");
-        ensure(spec.has(Fork::Altair) && !spec.has(Fork::Izar), "No sync committee on this fork");
+        const auto epoch = *selected / spec.slots_per_epoch;
+        const auto network = spec.at(spec.fork_at(epoch));
+        ensure(network.has(Fork::Altair) && !network.has(Fork::Izar), "No sync committee on this fork");
+        const SyncPeriod *past = nullptr;
+        u64 seat_reward = sync_reward;
+        if (epoch != slot / spec.slots_per_epoch) {
+            const auto it = archive_sync_rewards.find(epoch);
+            if (it == archive_sync_rewards.end())
+                return Response::error(404, "Reward state unavailable");
+            seat_reward = it->second;
+            past = &archive_committees.at(epoch / network.epochs_per_sync_committee_period);
+        }
         RegistryFilters filters;
         filters.post(body, true);
         if (filters.ids.size() > 2048)
             return Response::error(413, "At most 2048 validator IDs");
         std::set<usize> wanted;
-        for (const auto &id : filters.ids)
-            if (auto index = validator_index(id))
-                wanted.insert(*index);
+        for (const auto &id : filters.ids) {
+            if (!past) {
+                if (auto index = validator_index(id))
+                    wanted.insert(*index);
+            } else if (id.starts_with("0x")) {
+                const auto it = past->by_key.find(parse_key(id, false));
+                if (it != past->by_key.end())
+                    wanted.insert(it->second);
+            } else if (const auto index = decimal(id); index < UINT32_MAX)
+                wanted.insert(usize(index));
+        }
 
         SyncAggregate aggregate;
         bool execution_optimistic = optimistic;
@@ -2153,21 +2196,22 @@ struct Snapshot {
             }
             if (!raw)
                 return Response::error(404, "Signed block unavailable");
-            auto block = decode<SignedBeaconBlock>(spec, *raw);
-            execution_optimistic = block_optimistic(spec, block.message);
+            auto block = decode<SignedBeaconBlock>(network, *raw);
+            execution_optimistic = block_optimistic(network, block.message);
             aggregate = std::move(block.message.body.sync_aggregate);
         }
 
         // A validator may have several seats, each with an independent vote.
         // Count only the committee reward. Proposing this block pays separately.
-        auto members = sync_members(epoch);
+        const auto live = past ? std::vector<usize>{} : sync_members(epoch);
+        const auto &members = past ? past->seats : live;
         std::map<usize, std::int64_t> net;
         for (usize i = 0; i < members.size(); ++i)
             if (filters.ids.empty() || wanted.contains(members[i]))
                 net[members[i]] += aggregate.sync_committee_bits.get(i) ? 1 : -1;
         auto rows = Json::array();
         for (const auto &[index, count] : net) {
-            const auto amount = multiply(sync_reward, u64(count < 0 ? -count : count));
+            const auto amount = multiply(seat_reward, u64(count < 0 ? -count : count));
             ensure(amount <= INT64_MAX, "sync committee reward overflow");
             const auto reward = count < 0 ? -std::int64_t(amount) : std::int64_t(amount);
             rows.push_back({{"validator_index", to_string(index)}, {"reward", to_string(reward)}});
@@ -2251,8 +2295,8 @@ struct Snapshot {
         body += "]}";
         return response;
     }
-    Pubkey parse_key(string_view id) const {
-        const bool izar = spec.has(Fork::Izar);
+    Pubkey parse_key(string_view id, bool allow_pq = true) const {
+        const bool izar = allow_pq && spec.has(Fork::Izar);
         ensure(id.size() == 98 || (izar && id.size() == 82), "invalid public key length");
         auto bytes = unhex(id);
         Pubkey key{};

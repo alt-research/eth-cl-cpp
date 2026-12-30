@@ -97,7 +97,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/validator/duties/attester/{epoch}` | POST decimal validator index strings for current or next epoch duties in slot, committee and position order. |
 | `v1/validator/duties/sync/{epoch}` | POST decimal validator index strings for all positions assigned to each participating validator in the current or following sync period. |
 | `v1/validator/duties/ptc/{epoch}` | POST unique validator index strings for payload timeliness duties in the previous, current or next epoch. |
-| `v1/beacon/rewards/sync_committee/{block_id}` | POST for signed rewards and penalties by validator for a block in the checkpoint epoch. |
+| `v1/beacon/rewards/sync_committee/{block_id}` | POST for signed rewards and penalties by validator for a supplied block or a block in verified history. |
 | `v1/beacon/rewards/attestations/{epoch}` | POST for ideal and individual attestation rewards using the checkpoint at the end of the following epoch. |
 | `v1/beacon/rewards/blocks/{block_id}` | JSON breakdown of consensus proposer rewards on an archived branch from Altair onward. |
 | `v1/beacon/blocks/{block_id}/root` | Latest block root or a historical root from the [recent history](#recent-roots) or verified archive. The latest block can precede the state slot after skipped slots. |
@@ -598,7 +598,7 @@ The first valid query decodes a private copy of the checkpoint and runs justific
 
 ### Sync committee rewards
 
-[Sync committee rewards](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/rewards/sync_committee.yaml) are available from Altair through Heze. Supply a signed block with `--block` or use a verified archive. The standalone loader checks both the proposer signature and the sync aggregate against the previous slot's block root. The archive path uses replay verification. An unavailable block or a block outside the checkpoint epoch returns 404 because the reward calculation requires that epoch's active effective balance and sync committee. Phase 0 and Izar lack sync committees and return 400.
+[Sync committee rewards](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/rewards/sync_committee.yaml) are available from Altair through Heze. Supply a signed block with `--block` or use a verified archive. The standalone loader checks both the proposer signature and the sync aggregate against the previous slot's block root. During verified archive replay, the server keeps the reward per seat for each epoch and the ordered validator indices and public keys for each sync committee period. A historical query uses the committee and rate at the requested block, including repeated seats. Missed slots and unavailable blocks return 404. Phase 0 and Izar lack sync committees and return 400.
 
 ```sh
 curl -fsS -X POST http://127.0.0.1:5052/eth/v1/beacon/rewards/sync_committee/head

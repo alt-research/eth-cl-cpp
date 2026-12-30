@@ -116,6 +116,36 @@ remaining 128 columns. Across 28 blob-bearing blocks the client
 verified 14,208 cell proofs. No data came from HTTP during this native
 request. The client still needs live head tracking and execution sync.
 
+### Automatic selection on mainnet
+
+The [restart from 15,986,048](results/mainnet-15986080-automatic.json)
+used a signed discovery cache without a list of peer IDs. The
+[TCP attempt log](RANGE-CLI.md#exclude-previously-selected-tcp-peers)
+started with 650 exclusions from earlier network activity and the
+latest discovery round. The client reserved eight more identities.
+Two proof candidates failed during Noise negotiation. The third
+returned a signed finality update for slot 15,986,080 with 508
+participants at signature slot 15,986,172.
+
+The first data peer supplied 32 blocks and 1,216 columns. It sent
+Goodbye before the first response chunk for the window starting at
+15,986,073. A second data peer supplied the last 512 columns. The
+client verified 15,232 cell proofs across 27 blob-bearing blocks.
+The state matched the HTTP follower and Sigma Prime byte for byte.
+The HTTP follower verified the same root at signature slot 15,986,145.
+Execution was unchecked.
+
+The [next checkpoint](results/mainnet-15986112-rotation.json) tested
+restart after all three proof candidates failed. The first process
+reserved eight identities and wrote no checkpoint. A second process
+reused the same signed cache and attempt log. It selected eight other
+identities and verified finality at 15,986,112 with 508 participants
+at signature slot 15,986,192. One peer supplied 31 blocks and 192
+columns before sending Goodbye. Another supplied 1,664 columns. Slot
+15,986,092 was missed. The client verified 15,488 cell proofs and
+matched both independent states. These were separate process launches.
+Continuous head tracking and execution sync remain open.
+
 ## Connection behavior
 
 The [TCP implementation](../src/libp2p.cpp) follows the [consensus networking specification](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#encryption-and-identification).

@@ -117,6 +117,41 @@ def main():
         check([round(statistics.median(x), precision) for x in (a, b)] == expected,
               f"incorrect pooled median for {field}")
     print(f"{len(pairs)} signed replay comparisons and {outputs} outputs verified")
+    verify_native_replay()
+
+
+def verify_native_replay():
+    """Bind timing inputs to consecutive verified mainnet range reports."""
+    builds = None
+    for count, names, digest in (
+        (32, ("15985952-split",), "ae8437896a5a9439176690ec3b564767cd0f6b0d70d8b1aa462fb9f86a14e718"),
+        (64, ("15986048-native", "15986080-automatic"),
+         "ee4a17f8f3b35df10adba9f96e8817474269299cfe8997b046ab3b71905dec6c"),
+    ):
+        path = LOG.with_name(f"mainnet-native-rattle-{count}-x86_64.jsonl")
+        cfg, _ = verify_pairs(path, digest, count, "BLS", 4)
+        if builds is None:
+            builds = cfg["binaries"]
+        check(cfg["binaries"] == builds and list(builds) == ["cpp", "rattle"], "changed replay builds")
+        prior = None
+        for name in names:
+            report = json.loads(LOG.with_name(f"mainnet-{name}.json").read_text())
+            start, end, result = report["anchor"], report["end"], report["result"]
+            if prior is None:
+                check(start["ssz_sha256"] == cfg["start"] and start["slot"] + 1 == int(Path(cfg["first"]).stem),
+                      "wrong native replay anchor")
+            else:
+                check(start == prior, "disconnected native replay ranges")
+            check(report["config_sha256"] == cfg["config"] and report["sigma_prime_ssz_match"]
+                  and report["independent_http_follower_match"], "missing independent state checks")
+            check(result["verified_finality"][:2] == [str(end["slot"]), end["block_root"]]
+                  and result["state_root"] == [end["state_root"]], "wrong native finality target")
+            check(int(result["blocks"][0]) == end["slot"] - start["slot"]
+                  and int(result["verified_columns"][0]) == report["lists"] * 64, "wrong range coverage")
+            prior = end
+        check(prior["ssz_sha256"] == cfg["expected"] and prior["slot"] == int(Path(cfg["last"]).stem)
+              and prior["slot"] + 1 - int(Path(cfg["first"]).stem) == count, "wrong terminal checkpoint")
+    print("Native 32- and 64-block signed replay records and 16 timed outputs verified")
 
 
 def verify_save(name, state, digest):

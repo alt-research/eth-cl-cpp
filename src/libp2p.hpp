@@ -4,6 +4,7 @@
 #include "cl/range_sync.hpp"
 #include "libp2p_io.hpp"
 #include <memory>
+#include <set>
 
 namespace cl::p2p {
 // Only requesters that opt into directory selection may dial cached
@@ -18,8 +19,11 @@ struct Targets {
     bool enabled() const { return !records.empty() || !ids.empty() || automatic(); }
     void validate() const;
     enum class Selection { Consensus, Custody, ProofThenCustody };
+    // Automatic selection skips reserved node IDs before filling either
+    // pool. Explicit lists are all-or-nothing and checked on reservation.
     std::vector<Enr> resolve(const Spec &, u64 epoch, const Root &genesis,
-                             Selection = Selection::Consensus, usize proof_peers = 1) const;
+                             Selection = Selection::Consensus, usize proof_peers = 1,
+                             const std::set<Root> &excluded = {}) const;
 };
 
 // A lazy, single-connection requester. sync_range validates the trusted

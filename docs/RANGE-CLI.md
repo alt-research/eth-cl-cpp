@@ -34,6 +34,33 @@ run. Keep `--peer-enr` separate from both cache options. The requester never
 refreshes the directory during replay. The selected peer ID appears as
 `libp2p_peer` on success.
 
+### Exclude previously selected TCP peers
+
+Add `--peer-attempt-log "$WORK/tcp-attempts.log"` to a `--peer-cache`
+request and reuse that file on later runs. Automatic selection skips
+logged discovery IDs before applying the eight-peer limit, including
+when selecting proof and custody peers. If you pin peers with `--peer-id`,
+one previously logged ID rejects the entire list before dialing.
+Omitting the option preserves ordinary peer selection.
+
+The requester reserves **every selected identity** in order before
+starting sync. This includes unused fallback peers and deferred reserves.
+A failed sync, an early validation failure during sync or a crash can
+therefore leave entries for peers that received no TCP connection.
+The records describe reservations. Use `status_requests` and the peer
+diagnostics to inspect actual negotiation.
+
+Use a dedicated file outside the peer cache and output archive, separate
+from checkpoints, configuration and other inputs. Its parent directory
+must exist. The client takes an exclusive lock, appends the discovery
+node IDs and syncs the file and directory before any dial. Each line
+contains `0x`, 64 lowercase hex digits and LF. The file holds up to
+65,536 unique IDs. Multiple links, malformed entries or a busy lock
+fail the run. The log shares the
+[discovery log format](DISCOVERY.md#remember-discovery-attempts-across-restarts).
+Use separate files to keep UDP discovery attempts independent of TCP
+selection. This option is unavailable with raw ENRs or Unix sockets.
+
 ## Run a capture
 
 Build the CLI and create the example archive from the [archive guide](ARCHIVE.md). With the single Gloas range from slots 1 through 39, run

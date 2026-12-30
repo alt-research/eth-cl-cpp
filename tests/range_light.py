@@ -454,6 +454,32 @@ def native_directory(executable, peer, client, state, tmp, fulu, gloas):
         require(len(ordered) == 10 and len(valid) == 5, "wrong cached ENR set")
         run(local, identity=valid[0][1], index=valid[0][0])
         run(local, "--peer-id", valid[-1][1], identity=valid[-1][1])
+        log = tmp / "tcp-attempts.log"
+        track = [local, "--peer-attempt-log", log]
+        before = state.read_bytes()
+        for collision in (state, out, client.config):
+            run(local, "--peer-attempt-log", collision, error="peer attempt log aliases")
+        run(local, "--peer-attempt-log", saved, error="peer attempt log inside peer cache")
+        require(state.read_bytes() == before, "modified the trusted checkpoint")
+
+        # The first pinned peer succeeds. Even the unused reserve is
+        # excluded across restarts. A collision later in the next list
+        # rejects the whole list before reserving the fresh first ID.
+        run(*track, "--peer-id", valid[1][1], "--peer-id", valid[0][1], identity=valid[1][1])
+        pinned = log.read_text().splitlines()
+        require(len(pinned) == 2 and pinned[0] > pinned[1], "wrong pinned reservation order")
+        run(*track, "--peer-id", valid[2][1], "--peer-id", valid[0][1],
+            error="discovery ID already logged")
+        require(log.read_text().splitlines() == pinned, "partially logged a rejected list")
+        # Exactly eight identities remain, including the five Noise
+        # mismatches. Exclude the two pinned IDs before applying the cap.
+        run(*track, identity=valid[2][1], index=valid[2][0] - 2)
+        rows = log.read_text().splitlines()
+        require(len(rows) == len(set(rows)) == 10 and rows[:2] == pinned and rows[2:] == sorted(rows[2:])
+                and all(len(row) == 66 and row.startswith("0x") for row in rows),
+                "wrong automatic reservations")
+        run(*track, error="no eligible cached TCP peers")
+        require(log.read_text().splitlines() == rows, "changed exhausted TCP log")
         saved.write_bytes(saved.read_bytes()[:-1])
         run(local, error="incomplete peer cache")
     print("Native directory selected clock-compatible TCP peers and verified the Fulu prefix")

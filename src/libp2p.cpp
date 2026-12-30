@@ -201,7 +201,8 @@ void Targets::validate() const {
 }
 
 std::vector<Enr> Targets::resolve(const Spec &s, u64 epoch, const Root &genesis,
-                                  Selection policy, usize proof_peers) const {
+                                  Selection policy, usize proof_peers,
+                                  const std::set<Root> &excluded) const {
     validate();
     ensure(proof_peers && proof_peers <= RangeSyncOptions::max_sync_peers,
            "invalid proof peer count");
@@ -221,6 +222,10 @@ std::vector<Enr> Targets::resolve(const Spec &s, u64 epoch, const Root &genesis,
         snapshot.open_directory(cache, dir, true);
         auto candidates = dir.select(PeerRole::Consensus, s, epoch, genesis);
         if (automatic()) {
+            auto available = [&](const Enr &enr) {
+                return !excluded.contains(enr.node_id) && !used.contains(enr.node_id) &&
+                       !Endpoint::problem(enr, loopback);
+            };
             if (policy != Selection::Consensus) {
                 if (policy == Selection::ProofThenCustody) {
                     // Preserve the single-service policy. With an explicit
@@ -230,7 +235,7 @@ std::vector<Enr> Targets::resolve(const Spec &s, u64 epoch, const Root &genesis,
                             return a->enr.custody_group_count < b->enr.custody_group_count;
                         });
                     for (const auto *entry : candidates)
-                        if (!Endpoint::problem(entry->enr, loopback)) {
+                        if (available(entry->enr)) {
                             add(entry->enr);
                             if (result.size() == proof_peers)
                                 break;
@@ -247,7 +252,7 @@ std::vector<Enr> Targets::resolve(const Spec &s, u64 epoch, const Root &genesis,
             // The directory also admits QUIC-only records. Apply the TCP
             // policy before counting peers against the requester's limit.
             for (const auto *entry : candidates) {
-                if (used.contains(entry->enr.node_id) || Endpoint::problem(entry->enr, loopback))
+                if (!available(entry->enr))
                     continue;
                 add(entry->enr);
                 if (result.size() == 1 + RangeSyncOptions::max_sync_peers)

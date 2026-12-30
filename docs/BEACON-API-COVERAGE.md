@@ -28,6 +28,8 @@ Inventory SHA-256 `08a422b0a875c200346f18f131d38d3f7e09488eab66b15790a41c7db9c7a
 
 The three debug routes for heads and fork choice require [a verified archive](REST.md#archive-fork-choice). They describe the replayed branch and cannot reconstruct a live peer view.
 
+The [sync committee rewards route](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/rewards/sync_committee.yaml) can read signed blocks in a verified archive across epoch, committee and fork changes from Altair through Heze. Replay records the seat reward for each observed epoch and the ordered validator indices and BLS identities for each period. Each request checks the archived block file again before counting votes. Missed slots and unsigned anchors have no reward record.
+
 ## Reproduce offline
 
 ```sh

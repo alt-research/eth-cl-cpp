@@ -4,6 +4,7 @@
 #include "cl/beacon_http.hpp"
 #include "cl/gossipsub.hpp"
 #include "cl/range_sync.hpp"
+#include "attempt_log.hpp"
 #include "libp2p.hpp"
 #include "local_stream.hpp"
 #include <sys/un.h>
@@ -186,6 +187,7 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --peer-enr ENR           signed TCP peer for Noise with Yamux or Mplex
   --peer-cache DIR         select up to 8 compatible TCP peers from beacon-peers
   --peer-id ID             cached libp2p ID (up to 8 peers, in Status order)
+  --peer-attempt-log FILE  reserve all selected cache IDs before dialing
   --allow-loopback         restrict native libp2p to 127.0.0.1 or ::1
   --stream-socket PATH     primary Unix socket for negotiated streams
   --sync-peer PATH         alternative primary if Status fails (repeat up to
@@ -253,7 +255,7 @@ int main(int argc, char *argv[]) {
         Options engine;
         p2p::Targets targets;
         targets.allow_cache_selection = true;
-        fs::path config, endpoint, column_dir, setup;
+        fs::path config, endpoint, column_dir, setup, attempt_path;
         std::string column_source, proof_source;
         std::optional<int> listener;
         bool collect_light = false, wall_clock = false, custody = false;
@@ -291,6 +293,8 @@ int main(int argc, char *argv[]) {
                 targets.cache = value();
             else if (flag == "--peer-id")
                 targets.ids.emplace_back(value());
+            else if (flag == "--peer-attempt-log")
+                attempt_path = value();
             else if (flag == "--allow-loopback")
                 targets.loopback = true;
             else if (flag == "--wall-clock")
@@ -390,6 +394,7 @@ int main(int argc, char *argv[]) {
                 throw Invalid("unknown option");
         }
         targets.validate();
+        ensure(attempt_path.empty() || !targets.cache.empty(), "--peer-attempt-log requires --peer-cache");
         ensure(!targets.enabled() || (!listener && endpoint.empty()), "conflicting stream modes");
         const bool remote = targets.enabled() || !endpoint.empty();
         ensure(!opts.defer_reserves || opts.retry_ranges, "--defer-reserves requires --retry-ranges");
@@ -522,6 +527,20 @@ int main(int argc, char *argv[]) {
             protect(fs::canonical(column_dir));
         if (!targets.cache.empty())
             protect(fs::canonical(targets.cache));
+        if (!attempt_path.empty()) {
+            const auto log = fs::weakly_canonical(fs::absolute(attempt_path));
+            for (const auto &file : {files.front(), config, setup, engine.secret,
+                                     opts.post_block_state, opts.output})
+                ensure(file.empty() || log != fs::weakly_canonical(fs::absolute(file)),
+                       "peer attempt log aliases input or output");
+            for (const auto &dir : {targets.cache, opts.archive_dir}) {
+                if (dir.empty())
+                    continue;
+                auto relative = log.lexically_relative(fs::weakly_canonical(fs::absolute(dir)));
+                ensure(!relative.empty() && *relative.begin() == "..",
+                       "peer attempt log inside peer cache or archive");
+            }
+        }
         const auto genesis = state.genesis_validators_root;
         std::optional<Kzg> kzg;
         if (!setup.empty())
@@ -574,6 +593,7 @@ int main(int argc, char *argv[]) {
                 stream_exchange(endpoint, timeout, spec, genesis, method, request, receive);
         };
         std::vector<Enr> peers;
+        peer_cache::AttemptLog attempt_log;
         std::vector<std::shared_ptr<p2p::gossipsub::RemoteSubscriptions>> subscriptions;
         if (targets.enabled()) {
             ensure(spec.slots_per_epoch, "invalid epoch length");
@@ -584,7 +604,8 @@ int main(int argc, char *argv[]) {
             auto policy = !custody ? Selection::Consensus
                           : opts.split_finality ? Selection::ProofThenCustody
                                                 : Selection::Custody;
-            peers = targets.resolve(network, epoch, genesis, policy, opts.proof_peers);
+            attempt_log.load(attempt_path);
+            peers = targets.resolve(network, epoch, genesis, policy, opts.proof_peers, attempt_log.ids);
             if (custody) {
                 const auto usable = targets.automatic() ? enr_custody_eligible : enr_explicit_custody_hint;
                 for (usize i = 0; i < peers.size(); ++i) {
@@ -654,6 +675,9 @@ int main(int argc, char *argv[]) {
         if (!engine.engine.empty())
             opts.execute =
                 engine_client(engine, false, engine.update_forkchoice ? &opts.notify : nullptr);
+        // Native requesters are lazy. Reserve the entire selection before
+        // sync_range can start Status, including deferred fallback peers.
+        attempt_log.reserve(peers);
         auto result = sync_range(spec, std::move(state), *trusted, target, exchange, opts);
         if (prove) {
             ensure(result.finality.has_value(), "missing verified range finality");

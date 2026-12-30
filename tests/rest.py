@@ -2136,9 +2136,11 @@ if args.replay_fork:
         # against the signed blocks, including the first one at the fork.
         last_fulu = blocks[14].read_bytes()
         at = int.from_bytes(last_fulu[:4], "little")
-        with serve("--state-root", hexstr(last_fulu[at+48:at+80]), middle) as port:
+        with serve("--state-root", hexstr(last_fulu[at+48:at+80]), "--block", blocks[14], middle) as port:
             transition = lookahead("fulu", 1, middle.read_bytes())
             signed_proposers(transition, blocks[15:23])
+            sync_rewards()
+            rewards15 = post(sync_rewards_path + "head", [])
         # Pin a deliberately malformed checkpoint so rejection must come
         # from the second epoch's out-of-bounds index, not the root check.
         bad = root / "invalid-lookahead.ssz"
@@ -2167,7 +2169,9 @@ if args.replay_fork:
         # checkpoint. The later replay supplies only the new finality evidence.
         independent = root / "independent.ssz"
         independent.write_bytes(fork_state)
-        with serve("--state-root", fork_root, independent) as port:
+        with serve("--state-root", fork_root, "--block", blocks[15], independent) as port:
+            sync_rewards()
+            rewards16 = post(sync_rewards_path + "head", [])
             expected = state_resources("head")
             assert expected["root"]["data"]["root"] == fork_root and not expected["root"]["finalized"]
             expected = {key: {**value, "finalized": True} for key, value in expected.items()}
@@ -2213,7 +2217,21 @@ if args.replay_fork:
             block_checks("gloas", signed.read_bytes())
             request(bootstrap_path + finalized, 404)
             sync_rewards("38")
-            post(sync_rewards_path + "31", [], 404)
+            # Both sides of the fork must agree with the independently
+            # checked single-block views except for later finality.
+            for n, reference in ((15, rewards15), (16, rewards16)):
+                root_id = data(f"beacon/blocks/{n}/root")["root"]
+                for alias in (str(n), root_id):
+                    assert post(sync_rewards_path + alias, []) == {**reference, "finalized": True}
+                row = reference["data"][0]
+                index = row["validator_index"]
+                key = data("beacon/states/head/validators/" + index)["validator"]["pubkey"]
+                assert post(sync_rewards_path + str(n), [key])["data"] == [row]
+                assert post(sync_rewards_path + str(n), [index, key])["data"] == [row]
+            assert post(sync_rewards_path + "finalized", []) == {**rewards16, "finalized": True}
+            assert not post(sync_rewards_path + "31", [])["finalized"]
+            post(sync_rewards_path + "40", [], 404)
+            post(sync_rewards_path + "15", ["0x14"], 400)
             damaged = second / "blocks" / f"{38:020}.ssz"
             raw = damaged.read_bytes()
             damaged.write_bytes(b"changed")
@@ -2263,6 +2281,7 @@ if args.replay_fork:
             request("v2/beacon/blocks/15", 503)
             request("v1/beacon/headers/15", 503)
             request("v1/beacon/blocks/15/root", 503)
+            post(sync_rewards_path + "15", [], 503)
             cached.write_bytes(raw)
             assert request("v2/beacon/blocks/15")[0] == raw
         for file in (cached, second / "envelopes/16.ssz", first / "manifest.tsv"):
@@ -2743,10 +2762,25 @@ if args.refs:
                 with serve("--state-root", terminal_state, "--archive-state", initial, "--archive-state-root", commitments[fork],
                            "--archive-head-root", selected, "--archive-range", directory, "--archive-light", output) as port:
                     update_checks(fork, 88, 89, 2, digest)
+                    post(sync_rewards_path + "64", [], 404)
+                    if fork == "altair":
+                        rewards63 = post(sync_rewards_path + "63", [])
+                        assert rewards63["finalized"] and not rewards63["execution_optimistic"]
                 if fork == "altair":
                     # At slot 89 the 64-slot ring covers 25..88. Slots 40..49
                     # and the epoch boundary at 64 are empty on this branch.
                     raw = output.read_bytes()
+                    # Verify the previous sync period against its actual
+                    # signed block and post-state, before committee rotation.
+                    prior = root / "slot63.ssz"
+                    at = 176 + 32 * (64 + 63)
+                    index = slots.index(63)
+                    subprocess.run([build / "beacon", "blocks", "--quiet", "--config", cfg,
+                                    "--out", prior, initial, *blocks[:index+1]],
+                                   check=True, timeout=30, stdout=subprocess.PIPE)
+                    with serve("--state-root", hexstr(raw[at:at+32]), "--block", blocks[index], prior) as port:
+                        sync_rewards()
+                        assert rewards63["data"] == post(sync_rewards_path + "head", [])["data"]
                     with serve("--state-root", terminal_state, output) as port:
                         for n in (25, 26, 39, 40, 49, 50, 64, 72, 88):
                             at = 176 + 32 * (64 + n % 64)

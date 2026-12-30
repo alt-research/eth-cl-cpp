@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Verify PeerDAS columns while importing signed Fulu blocks from one or more archives."""
 import argparse
+import json
 from contextlib import ExitStack
 from pathlib import Path
 from struct import pack
@@ -314,6 +315,33 @@ def run(args, root):
                     [hello, (BY_RANGE, column_range(1, 2, indices))]]):
                 check_native_trace(trace, expected, "Fulu standby")
             print("Native split custody replaced a partial range using one full Status-checked standby")
+
+            # Reuse only the signed records. Two IDs reserved on a prior run
+            # must be excluded from both pools, even if one has full custody.
+            cache = root / "rotation"
+            listing = root / "rotation.enr"
+            listing.write_text("".join(record + "\n" for _, record, _ in records))
+            report = json.loads(subprocess.check_output([
+                args.build / "beacon-peers", "--cache", cache, "--config", cfg, "--epoch", "0",
+                "--genesis-root", "0x" + anchor[8:40].hex(), "--role", "custody", listing
+            ], timeout=15))
+            nodes = {row["peer_id"]: row["node_id"] for row in report["peers"]}
+            require(len(nodes) == 4, "missing signed Fulu custody records")
+            log = root / "reserved.log"
+            reserved = "".join(nodes[records[i][0]] + "\n" for i in (2, 3))
+            log.write_text(reserved)
+            for proofs, reason in ((3, "insufficient cached proof peers"),
+                                   (2, "requires a separate block peer")):
+                out = root / "no-rotation.ssz"
+                result = subprocess.run([
+                    args.build / "range-sync", "--config", cfg, "--current-slot", "2",
+                    "--peer-cache", cache, "--peer-attempt-log", log, "--allow-loopback",
+                    "--split-finality", "--proof-peers", str(proofs), "--column-indices", "custody",
+                    "--require-columns", args.setup, "--out", out, "--state-root", ANCHOR, initial
+                ], text=True, capture_output=True, timeout=30)
+                require(result.returncode == 1 and reason in result.stderr and not result.stdout
+                        and not out.exists() and log.read_text() == reserved, result)
+            print("Split selection excluded reserved proof and custody identities before dialing")
 
         def rows(slot, indices):
             return b"".join(context + frame(columns[slot][i]) for i in reversed(indices))
