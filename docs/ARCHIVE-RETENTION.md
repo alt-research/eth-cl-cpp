@@ -38,6 +38,34 @@ space a storage manager could recover may differ.
 An empty candidate set is valid. A verification failure exits with status 1
 without publishing a plan.
 
+## Verify archived columns
+
+Add `--require-columns .deps/c-kzg/src/trusted_setup.txt` to plan or export an
+archive with `columns/` stores. The default selection is indices 0 through 63.
+For a different selection, also pass `--column-indices "$indices"` with 64
+distinct comma-separated indices in 0 through 127. Use the same selection for
+the entire snapshot. The tool rejects column stores without explicit opt-in.
+
+Each Fulu block with blob commitments requires a list bound to its replayed
+signed header, commitments and inclusion proof. From Gloas onward, each
+verified blob-bearing envelope requires a list matching its slot, beacon root
+and bid commitments. This includes an envelope checked again at a range
+boundary. Each list must contain exactly the selected indices in ascending
+order and pass KZG verification for every cell. Empty stores, extra files,
+missing lists and lists larger than 64 MiB fail verification.
+
+The report adds `verified_columns` and `cell_proofs` for the entire input,
+including repeated checks at range boundaries. File lengths include the SSZ
+lists. Export rechecks the digest of each retained list against the bytes
+verified during replay, then copies it unchanged.
+
+The [paired Orb test](../tests/archive_retention.py) replayed four ranges
+from 12,064 through 12,352 on GCP. It verified 17,472 sidecars and 128,896
+cell proofs. With the restart state at 12,288 the export kept three ranges
+including the one containing block 12,224. The test compared every retained
+file with its source, checked independent storage and verified that the
+source archive was unchanged.
+
 ## Export the retained archive
 
 Repeat the same command with `--export-dir "$new_archive"` to copy exactly
@@ -80,14 +108,15 @@ On success the report starts with `mode export`.
 
 The archive directory must contain only `ranges/` and a single continuous
 branch. The planner rejects staging directories, overlapping branches, unlisted
-objects, symlinks inside the tree, shared files and ranges with optional
-`columns/` stores. The limits are 4,096 ranges, 131,072 slots after the
-initial state, 1 GiB per uncompressed checkpoint and 1 MiB for configuration.
+objects, symlinks inside the tree and shared files. The limits are 4,096
+ranges, 131,072 slots after the initial state, 1 GiB per uncompressed
+checkpoint and 1 MiB for configuration.
 Normal replay gap and network payload limits still apply.
 
 This check establishes consensus replay under the supplied trust pins. It
 does not contact an Engine, infer execution validity from a manifest marker,
-verify data availability, or evaluate a peer's history-serving obligations.
+check network-wide data availability or evaluate a peer's history-serving
+obligations. Column verification covers the selected cells only.
 An archive range may also support other consumers and recovery points.
 [In-memory fork-choice pruning](../src/fork_choice.cpp) is separate. This tool
 does not persist votes, fork-choice state or a database recovery log.
@@ -98,6 +127,11 @@ does not persist votes, fork-choice state or a database recovery log.
 make test-archive-retention ARCHIVE_RETENTION_REFS=../eth-cl-refs
 make test-archive-retention ARCHIVE_RETENTION_REFS=../eth-cl-refs \
   ARCHIVE_RETENTION_ORB=../eth-cl-refs/orb-devnet-1
+python3 -B tests/archive_retention.py build --vectors "$vectors" \
+  --setup .deps/c-kzg/src/trusted_setup.txt
+python3 -B tests/archive_retention.py build --paired-states "$orb120" \
+  --paired-archive "$orb120/paired138/archive" --config "$orb_config" \
+  --setup .deps/c-kzg/src/trusted_setup.txt
 ```
 
 The tests build disposable ranges from the signed 39-block Fulu/Gloas capture,
@@ -108,3 +142,11 @@ envelope, a pending tip, invalid pins, altered signatures, competing ranges,
 path conflicts and interrupted writes. The optional Orb capture checks the
 restart at slot 128, its slot-64 execution witness, missed slots and the
 skipped bid at slot 133.
+
+`--vectors` uses the pinned two-block minimal Fulu PeerDAS case. Valid lists
+reach the finality check and publication remains blocked because that short
+case has no signed finalized checkpoint. The paired Orb case uses
+`seed/end.ssz` and `paired138/12288/end.ssz` under `--paired-states`. It copies
+the first four [recorded ranges](results/orb-12064-paired.jsonl) to temporary
+storage, checks proof counts through slot 12,352 and compares every exported
+file with the source.

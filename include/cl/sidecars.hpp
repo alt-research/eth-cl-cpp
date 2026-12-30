@@ -11,5 +11,7 @@ bool blob_included(const Spec &, const BlobSidecar &);
 bool column_included(const Spec &, const DataColumnSidecar &);
 bool column_dimensions(const Spec &, const DataColumnSidecar &, usize commitments);
 // SSZ size including the signed Fulu header and the commitments branch.
+// The sizing overload is also used to budget unverified range replies.
+usize fulu_column_sidecar_width(const Spec &, u64 slot, usize commitments);
 usize fulu_column_sidecar_width(const Spec &, const Root &, u64 slot, usize commitments);
 } // namespace cl

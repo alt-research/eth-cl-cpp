@@ -368,6 +368,43 @@ void large_reply() {
     s.check(expected);
 }
 
+void bulk_reply() {
+    constexpr u32 limit = 4 * 1024 * 1024;
+    Script s;
+    Yamux mux(s.io());
+    Buffer expected;
+    mux.open(Yamux::Reply::Bulk);
+    frame(expected, update, syn, 1, limit - credit);
+    mux.close_write();
+    frame(expected, update, fin, 1);
+    auto bytes = pattern(limit);
+    payload(s.input, ack, 1, bytes);
+    Buffer received(limit);
+    mux.read_exact(std::span(received).first(limit / 2 - 1));
+    ensure(s.output == expected, "premature bulk credit");
+    mux.read_exact(std::span(received).subspan(limit / 2 - 1, 1));
+    frame(expected, update, 0, 1, limit / 2);
+    s.check(expected);
+    mux.read_exact(std::span(received).last(limit / 2));
+    frame(expected, update, 0, 1, limit / 2);
+    frame(s.input, update, fin, 1);
+    ensure(received == bytes && !mux.read(received), "wrong bulk reply");
+    mux.open();
+    frame(expected, update, syn, 3);
+    s.check(expected);
+    frame(s.input, 0, ack, 3, credit + 1);
+    rejects([&] { mux.read(received); }, "receive window");
+
+    // A wider receive window must not increase outbound send credit,
+    // or allow a peer to exceed it while our writer is blocked.
+    Script other;
+    Yamux blocked(other.io());
+    blocked.open(Yamux::Reply::Bulk);
+    payload(other.input, ack, 1, bytes);
+    frame(other.input, 0, 0, 1, 1);
+    rejects([&] { blocked.write(pattern(credit + 1)); }, "receive window");
+}
+
 void blocked_writer() {
     Script s;
     Yamux mux(s.io(), [] {
@@ -515,6 +552,7 @@ int main() {
         subscription();
         subscription_limits();
         large_reply();
+        bulk_reply();
         blocked_writer();
         failures();
         std::cout << "Yamux stream reuse, flow control, inbound refusal and malformed frames checked\n";

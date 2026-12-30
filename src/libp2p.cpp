@@ -154,7 +154,14 @@ struct Session {
                 active->tcp.set_deadline(end);
             std::visit([&](auto &mux) {
                 stage = "RPC negotiation";
-                mux.open();
+                if constexpr (std::is_same_v<std::remove_reference_t<decltype(mux)>, Yamux>) {
+                    using enum rpc::Protocol;
+                    const bool bulk = method == BlocksByRange || method == BlocksByHead ||
+                                      method == PayloadsByRange || method == ColumnsByRange ||
+                                      method == ColumnsByRoot;
+                    mux.open(bulk ? Yamux::Reply::Bulk : Yamux::Reply::Control);
+                } else
+                    mux.open();
                 rpc::multistream::select(mux, std::span(&method, 1));
                 stage = "request write";
                 mux.write(request);

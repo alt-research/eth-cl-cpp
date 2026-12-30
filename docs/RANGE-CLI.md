@@ -250,6 +250,23 @@ The [requester](RANGE-SYNC.md#column-verification) checks the exact index set, s
 
 On success the CLI reports `verified_columns` and `column_requests`. A smaller `--max-buffered-bytes` can split a 64-index request into several requests. Leave space for at least one sidecar in addition to the queued blocks and envelopes. With `--archive-dir DEST`, verified batches are staged in index order and published as canonical 64-column lists at `DEST/ranges/<range>/columns/SLOT.ssz`, including the anchor slot when its blob-bearing envelope was required. To serve a saved range, pass its `columns` directory explicitly as the source.
 
+### Fetch Fulu columns by range
+
+Use `--column-range-slots N` with `--require-columns SETUP` on a forward
+Req/Resp requester. The value is a maximum slot span from 1 through 128.
+Both checkpoints must be Fulu. Each window starts at the first remaining
+blob-bearing block and ends within the current block response. Skipped
+slots and blocks without blobs count toward the span. A smaller buffer
+shortens the window. There must be room for all 64 columns of one block
+alongside the buffered blocks.
+
+This option works with fixed indices and signed ENR custody selection.
+Each participating custodian receives its own disjoint index list for
+the window. The client waits for clean EOF and checks each set against
+the corresponding signed block during replay. Any missing set fails the
+range. There is no automatic by-root retry. This mode excludes
+`--by-head`, `--column-peer` and `--column-source`.
+
 ### Select column indices
 
 Use `--require-columns SETUP --column-indices custody` with native libp2p

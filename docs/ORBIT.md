@@ -387,6 +387,13 @@ proofs. After restart, eth-cpp reported latest 14,244 and kept safe and
 finalized at 14,122. The public RPC agreed on all three hashes. The
 consensus checkpoint matched the public header and both offline replays.
 
+The [next 32 slots](results/orb-14880-native.json) included 25 signed
+blocks and 26 envelopes counting the repeated anchor. The pair verified
+1,600 sidecars and 13,312 cell proofs. After restart at slot 14,880,
+eth-cpp reported latest 14,269 with safe and finalized still at 14,122.
+All three hashes matched public execution RPC. The state matched the
+public finalized header and both the C++ and Rattle replays.
+
 ### Offline replay from 12,064 to 14,784
 
 The [checkpoint test](../tests/orb_checkpoints.py) can repeat these 39
@@ -412,17 +419,17 @@ children skipped bids at 13,187, 13,373, 13,555, 13,962, 14,130, 14,342,
 The 39 extra envelopes in the paired run are the anchor bids checked when
 resuming.
 
-### Offline replay through 14,848
+### Offline replay through 14,880
 
-To include the native ranges, change `--through` to `14848` and add
-`--archive "$native1" --archive "$native2" --archive "$native3"` to the
-command above. These archives end at 14,816, 14,822 and 14,848. To check
-only the native ranges, start at the saved 14,784 state. Across all 42
-ranges from 12,064, both replay modes checked 2,706 blocks and 2,698 child
-envelopes on GCP. C++ and Rattle matched byte for byte at all 42 stops
+To include the native ranges, change `--through` to `14880` and add
+`--archive "$native1" --archive "$native2" --archive "$native3" --archive "$native4"`
+to the command above. These archives end at 14,816, 14,822, 14,848 and
+14,880. To check only the native ranges, start at the saved 14,784 state.
+Across all 43 ranges from 12,064, both replay modes checked 2,731 blocks
+and 2,723 child envelopes on GCP. C++ and Rattle matched byte for byte at all 43 stops
 and after one uninterrupted run.
 
-For the three native archives the test also checks the anchor envelopes,
+For the four native archives the test also checks the anchor envelopes,
 payload ancestry, exact 64-index selection, SSZ offsets, sidecar block
 roots and counts of cells and proofs. The structural checks do not repeat
 the online KZG verification or start an execution client.

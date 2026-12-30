@@ -91,6 +91,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v2/validator/aggregate_attestation` | Retrieve a [verified aggregate](#committee-attestations) by data root, slot and committee. An optimistic match returns 503. |
 | `v1/validator/sync_committee_contribution` | Retrieve a [sync committee contribution](#sync-committee-contributions) by slot, subcommittee and block root. An optimistic match returns 503. |
 | `v1/validator/liveness/{epoch}` | POST validator indices for observed activity in the checkpoint epoch or its predecessor. |
+| `v1/validator/prepare_beacon_proposer` | POST fee recipients to the opt-in [pre-Gloas preparation cache](#preparing-pre-gloas-proposers). |
 | `v1/validator/duties/proposer/{epoch}`, `v2/validator/duties/proposer/{epoch}` | Both versions serve this epoch. V2 also serves the next epoch from Fulu when the lookahead covers it. |
 | `v1/validator/duties/attester/{epoch}` | POST decimal validator index strings for current or next epoch duties in slot, committee and position order. |
 | `v1/validator/duties/sync/{epoch}` | POST decimal validator index strings for all positions assigned to each participating validator in the current or following sync period. |
@@ -274,6 +275,26 @@ The terminal fork must lie between Altair and Heze. A verified genesis body can 
 [Range requests](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/light_client/updates.yaml) require unsigned decimal `start_period` and `count`. The response begins with the earliest available update in that window and stops at the first gap or 128 results. Zero count and empty windows return an empty array or zero bytes. Each JSON array item carries its own `version` and `data`. Each binary item starts with an eight-byte little-endian length covering its four-byte fork digest and SSZ payload. The digest and version use the attested block's fork, even when a later fork supplied the signature. Strip the length and digest before passing an individual update to `build/light`.
 
 The latest [optimistic](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/light_client/optimistic_update.yaml) and [finality](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/light_client/finality_update.yaml) responses each contain a single versioned JSON object or raw SSZ with `Eth-Consensus-Version`. Both require a sync aggregate with participation. Finality also requires a proven branch. Missing objects return 404. An update may have too few participants to advance a light client's trusted committee.
+
+### Preparing pre-Gloas proposers
+
+Enable `--prepare-proposers LIMIT` on a trusted loopback listener to
+accept the [pre-Gloas proposer preparation request](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/validator/prepare_beacon_proposer.yaml).
+The limit is 1 to 65,536 distinct active entries. The route is disabled
+by default and returns 404 from Gloas onward. A local client must send
+a loopback Host header and omit Origin.
+
+POST a JSON array of objects with decimal string `validator_index` and
+20-byte hex `fee_recipient`. The listener accepts unknown and inactive
+indices. It validates the entire batch before applying updates, with the
+last occurrence of an index winning. Success returns 200 with an empty
+body. Invalid entries and capacity failures return 400. The request
+limits are 2,048 entries and 256 KiB.
+
+Entries last for the wall-clock epoch of submission and the next two
+epochs, including across checkpoint refreshes. Restarting clears them.
+The listener provides a local lookup for a future block producer. It
+does not produce a block, sign anything or change the served state.
 
 ### Local validator envelope
 

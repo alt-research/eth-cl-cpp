@@ -18,6 +18,7 @@ WINDOW = 16
 HEAD = "beacon_blocks_by_head/1"
 RANGE = "beacon_blocks_by_range/2"
 COLUMNS = "data_column_sidecars_by_root/1"
+COLUMN_RANGE = "data_column_sidecars_by_range/1"
 PAYLOAD = "execution_payload_envelopes_by_root/1"
 PAYLOAD_RANGE = "execution_payload_envelopes_by_range/1"
 
@@ -74,26 +75,36 @@ def archive(args):
     require(slots and slots[-1] == args.slot, "wrong archive tip")
     # Fulu columns belong to the block. A Gloas bid can have sidecars in
     # storage even when the child skipped that bid.
-    count = sum((args.columns / f"{slot}.ssz").is_file() for slot in selected) if args.columns else 0
-    return anchor, slots, count
+    covered = {s for s in selected if (args.columns / f"{s}.ssz").is_file()} if args.columns else set()
+    return anchor, slots, covered
 
 
-def block_requests(anchor, slots, status, by_head):
+def request_plan(anchor, slots, status, by_head, covered, column_range_slots):
     if by_head:
-        return (len(slots) + WINDOW - 1) // WINDOW
+        return [HEAD] * ((len(slots) + WINDOW - 1) // WINDOW)
     # Status v2 advertises the earliest available block. Forward sync resumes
     # after the last returned block and advances empty windows by slot count.
     cursor = slots[0] - 1 if status == "status/2" else anchor
-    count = 0
+    plan = []
+    first = 0
     while cursor < slots[-1]:
-        end = cursor + WINDOW
-        index = bisect_right(slots, end)
-        cursor = slots[index - 1] if index and slots[index - 1] > cursor else end
-        count += 1
-    return count
+        plan.append(RANGE)
+        end = min(cursor + WINDOW, slots[-1])
+        stop = bisect_right(slots, end, lo=first)
+        if column_range_slots:
+            # A new block result starts a fresh column window. Missing and
+            # blob-free slots consume distance without starting a request.
+            next_slot = cursor + 1
+            for slot in slots[first:stop]:
+                if slot >= next_slot and slot in covered:
+                    plan.append(COLUMN_RANGE)
+                    next_slot = slot + column_range_slots
+        cursor = slots[stop - 1] if stop > first else end
+        first = stop
+    return plan
 
 
-def check(args, report, trace, anchor, slots, column_sets):
+def check(args, report, trace, anchor, slots, covered):
     lines = report.splitlines()
     require(lines[:3] == [f"slot {args.slot}", f"block_root {args.target_root.lower()}",
                           f"state_root {args.state_root.lower()}"], report)
@@ -109,11 +120,15 @@ def check(args, report, trace, anchor, slots, column_sets):
     require(methods and methods[0] in ("status/1", "status/2"), "missing initial Status")
     status = methods[0]
     method = HEAD if args.by_head else RANGE
-    batches = block_requests(anchor, slots, status, args.by_head)
-    expected = Counter({status: 1, method: batches})
+    plan = request_plan(anchor, slots, status, args.by_head, covered, args.column_range_slots)
+    batches = plan.count(method)
+    expected = Counter([status, *plan])
     require(methods[1:2] == [method], "expected block request immediately after Status")
     if args.by_head:
         require(methods[1:1 + batches] == [HEAD] * batches, "interleaved ancestry download")
+    if args.column_range_slots:
+        require(not envelopes and covered.issubset(slots), "expected a Fulu block archive")
+        require(methods[1:] == plan, f"expected forward requests {plan}, observed {methods[1:]}")
     actual = Counter(methods)
     if envelopes:
         require(status == "status/2" and 0 < actual[PAYLOAD] <= envelopes, actual)
@@ -123,9 +138,10 @@ def check(args, report, trace, anchor, slots, column_sets):
             expected[PAYLOAD_RANGE] = actual[PAYLOAD_RANGE]
     if args.setup:
         require(status == "status/2", "column retrieval requires Status v2")
-        if column_sets:
-            expected[COLUMNS] = column_sets
-        require(f"verified_columns {64 * column_sets} column_requests {column_sets}" in lines, report)
+        if not args.column_range_slots and covered:
+            expected[COLUMNS] = len(covered)
+        count = expected[COLUMNS] + expected[COLUMN_RANGE]
+        require(f"verified_columns {64 * len(covered)} column_requests {count}" in lines, report)
     require(actual == expected, f"expected {expected}, observed {actual}")
     print(report, end="")
     mux = "Mplex" if args.mplex else "Yamux"
@@ -167,6 +183,8 @@ def replay(args, tmp):
                          "--out", out]
                 if args.by_head:
                     fetch.append("--by-head")
+                if args.column_range_slots:
+                    fetch.extend(["--column-range-slots", str(args.column_range_slots)])
                 report = subprocess.check_output([*fetch, args.state], text=True, timeout=TIMEOUT)
                 require(f"libp2p_peer {peer_id}" in report.splitlines() and
                         "status_requests 1 selected_peer 0" in report.splitlines(),
@@ -186,6 +204,8 @@ def main():
     parser.add_argument("--threads", type=int, default=2)
     parser.add_argument("--checkpoint", type=Path, help="retain the received state at a new path")
     parser.add_argument("--by-head", action="store_true")
+    parser.add_argument("--column-range-slots", type=int, metavar="N",
+                        help="group Fulu columns into forward requests spanning at most N slots")
     parser.add_argument("--mplex", action="store_true", help="only offer Mplex on the Go host")
     parser.add_argument("--ipv6", action="store_true", help="use the IPv6 loopback interface")
     parser.add_argument("--reciprocal", action="store_true",
@@ -195,6 +215,9 @@ def main():
     args = parser.parse_args()
     if bool(args.setup) != bool(args.columns):
         parser.error("--setup and --columns must be supplied together")
+    if args.column_range_slots is not None:
+        if not 1 <= args.column_range_slots <= 128 or args.by_head or not args.setup:
+            parser.error("--column-range-slots requires 1..128, --setup and --columns without --by-head")
     with tempfile.TemporaryDirectory(dir="/tmp") as directory:
         replay(args, Path(directory))
 

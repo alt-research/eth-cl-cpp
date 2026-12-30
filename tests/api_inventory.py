@@ -110,6 +110,16 @@ class Inventory(unittest.TestCase):
                                 'return Response::error(404, "Unavailable");')
         self.assertNotIn(("POST", "/eth/v1/validator/liveness/{}"), TOOL["dispatch"](source))
 
+    def test_prepare_proposer_requires_exact_path_and_handler(self):
+        source = (ROOT / "src/rest_main.cpp").read_text()
+        path = "/eth/v1/validator/prepare_beacon_proposer"
+        routes = TOOL["dispatch"](source)
+        self.assertIn(("POST", path), routes)
+        self.assertNotIn(("GET", path), routes)
+        for changed in [source.replace("req.path == prepare_route", "req.path.starts_with(prepare_route)"),
+                        source.replace("return preparations.submit(", "return unavailable(")]:
+            self.assertNotIn(("POST", path), TOOL["dispatch"](changed))
+
     def test_local_envelope_requires_two_parameters(self):
         source = (ROOT / "src/rest_main.cpp").read_text()
         path = "/eth/v1/validator/execution_payload_envelopes/{}"

@@ -41,6 +41,13 @@ The [TCP implementation](../src/libp2p.cpp) follows the [consensus networking sp
 3. Offer [Yamux](../src/libp2p_yamux.cpp) first and [Mplex](../src/libp2p_mplex.cpp) second. Negotiate the Ethereum protocol on each stream, write the request and close the write half. The deadline covers setup, negotiation and reply processing for that request. The receiver bounds framing and reads through clean EOF.
 4. Start with Status v1 before Fulu or v2 from Fulu. A light-only client supplies its network's genesis block root and advertises slot zero before bootstrap. Backfill derives its head and finality from the trusted registry. The archive responder and Unix socket modes remain available separately.
 
+For block ranges and ancestry, payload ranges and column requests, the
+outbound Yamux stream advertises a 4 MiB receive window. The SYN grants
+the extra credit over the initial 256 KiB. The client replenishes it only
+after delivering at least half a window to the reader. A new control
+stream starts at 256 KiB. The stream's send credit, peer-initiated
+streams and SSZ limits remain independent.
+
 ### Peer-initiated control streams
 
 While processing an outbound request, both multiplexers can serve [control streams](../src/libp2p_control.cpp) that the peer opens on the same authenticated connection. This also works while the first outbound Status is waiting for its reply.
@@ -174,6 +181,16 @@ archive files. The HTTP follower reached 15,985,504 with 505 participants,
 and its output matched a separate Sigma Prime state download. Sustained
 native sync, execution and live unfinalized fork choice remain open.
 
+In longer public tests with column windows of 8 or 16 slots, two peers ended
+the stream with Goodbye reason 3 after 75 and 358 chunks respectively.
+Two others sent Goodbye reason 129 before the first column chunk.
+Three further connections failed at TCP or Noise negotiation. The
+requester left no state or archive files in any of the seven runs.
+Another peer sent Goodbye reason 129 during Status before a four-slot
+attempt could retrieve data. The separate signed HTTP follower reached
+15,985,632 with 506 participants. Its output matched the independent
+Sigma Prime state byte for byte.
+
 ## Checked replays
 
 Run the unit tests and build the [Go responder](../tests/libp2p_native.go) using the pinned Prysm dependency graph. The December 30 GCP runs used Go 1.26.10 and go-libp2p v0.55.0. The Go host terminates transport on loopback, records method IDs and connection numbers and forwards requests to a separate C++ archive responder.
@@ -197,6 +214,24 @@ With `--reciprocal` the Go host holds the first Status request while it opens st
 | 15982656 → 15982688, `--ipv6` | IPv6, Yamux | 32 | 1,792 | 14,656 | 31 |
 
 The second process loaded the first checkpoint and connected to a new identity. Both checkpoints matched the independent SigP states byte for byte. The [original transport record](results/mainnet-15982688-libp2p.json) predates the reciprocal checks and links to the [earlier proof and capture](results/mainnet-15982688-finality.json). The earlier follower checked sync committee finality. The transport replay used those trusted roots, archived mainnet data and no execution client.
+
+In a [separate comparison](results/mainnet-15982688-column-range.json),
+both modes fetched blocks by range in 16-slot requests. Each used the same
+binaries, archives, reciprocal checks and three replay threads. The second
+process resumed the first output in each mode. Both reproduced the two
+Sigma Prime states and checked 5,312 sidecars and 40,064 cell proofs.
+
+| Transport | Column window | Column requests by root → by range | All outbound streams | Peak buffered SSZ bytes |
+| --- | ---: | ---: | ---: | ---: |
+| IPv4 Mplex | 16 | 55 → 4 | 60 → 9 | 5,008,346 → 16,859,654 |
+| IPv6 Yamux | 8 | 28 → 4 | 31 → 7 | 5,738,481 → 12,164,337 |
+
+To repeat, use the command above with `--threads 3` and either `--mplex`
+or `--ipv6`. Run once with the defaults and again with
+`--column-range-slots 16` or `--column-range-slots 8` respectively.
+Batching saved 75 of 83 column requests on loopback at the cost of
+more buffered data. These counts measure RPC traffic and SSZ buffering.
+They do not measure process RSS, elapsed time or public network throughput.
 
 The GCP loopback runs with reciprocal checks passed all three groups.
 

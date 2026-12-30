@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from branch_gossip import fork_digest
 from branch_slashing_gossip import uncompressed
 from orbit import require
-from range_columns import BY_ROOT
+from range_columns import BY_RANGE, BY_ROOT
 from range_light import RANGE, frame, interval, scripted_peers, serve
 from rest_blobs import encoded
 from rest_fulu_columns import ANCHOR, FIRST, HEAD, POST, archive
@@ -19,6 +19,11 @@ from rest_fulu_columns import ANCHOR, FIRST, HEAD, POST, archive
 def request(root, indices=range(64)):
     raw = pack(f"<I32sI{len(indices)}Q", 4, bytes.fromhex(root[2:]), 36, *indices)
     return frame(raw)
+
+
+def column_range(start, count, indices=range(64)):
+    # SSZ start_slot, count and the offset to the list of uint64 indices.
+    return frame(pack(f"<QQI{len(indices)}Q", start, count, 20, *indices))
 
 
 def changed(raw, offset):
@@ -46,6 +51,14 @@ def check_arguments(binary):
         reject("--column-indices", index_list(invalid))
     for value in (0, 128, -1, "+63", " 63", "63 ", "063", "0x3f", 2**64):
         reject("--column-indices", index_list([*values[:-1], value]))
+    option = "--column-range-slots"
+    forward = ["--stream-socket", "primary", "--require-columns", "unused"]
+    for size in ("0", "129"):
+        reject(*forward, option, size, reason=option)
+    for incompatible in (["--by-head"], ["--column-peer", "other"],
+                         ["--column-source", "http://127.0.0.1:1"]):
+        reject(*forward, option, "2", *incompatible, reason=option)
+    reject("--stream-socket", "primary", option, "2", reason=option)
 
 
 def run(args, root):
@@ -67,7 +80,7 @@ def run(args, root):
     local = ["--archive-columns", directory]
 
     def sync(*, peer=None, extras=(), by_head=False, count=2, rejected=0, budget=None, error=None,
-             indices=None, fallbacks=2, range_peer=None):
+             indices=None, fallbacks=2, range_peer=None, column_slots=None):
         with TemporaryDirectory(dir=root) as folder:
             dest, out = Path(folder) / "archive", Path(folder) / "received.ssz"
             out.write_bytes(anchor)
@@ -79,6 +92,8 @@ def run(args, root):
                 argv.append("--by-head")
             if indices is not None:
                 argv += ["--column-indices", index_list(indices)]
+            if column_slots is not None:
+                argv += ["--column-range-slots", str(column_slots)]
             if range_peer:
                 argv += ["--range-peer", range_peer]
             for path in extras:
@@ -101,8 +116,12 @@ def run(args, root):
                 require(f"column_fallbacks {fallbacks} rejected_column_responses {rejected}" in lines, problem)
             if range_peer:
                 require("range_requests 2 range_fallbacks 1 rejected_range_responses 0" in lines, problem)
+            if column_slots is not None:
+                # One Status, one block range and only the expected column ranges.
+                require(f"exchanges {count + 2} peak_buffered_bytes " in result.stdout, problem)
             peak = int(result.stdout.split("peak_buffered_bytes ")[1].split()[0])
-            require(peak == (budget or base + width * 64), f"unexpected peak {peak}")
+            expected = budget or base + width * 64 * (column_slots or 1)
+            require(peak == expected, f"unexpected peak {peak}, expected {expected}")
             require(out.read_bytes() == (root / "post.ssz").read_bytes(), "different Fulu post-state")
             received, = (dest / "ranges").iterdir()
             for file in (first, last, source / "manifest.tsv"):
@@ -120,6 +139,34 @@ def run(args, root):
     sync(indices=parity[::-1], by_head=True)
     with serve([*server, *local], initial, source, light=False) as peer:
         sync(peer=peer, by_head=True)
+
+        # Forbid a by-root fallback even on failure. The archive returns
+        # range chunks ordered by (slot, index) despite reversed input files.
+        with scripted_peers(peer, BY_ROOT, 0, []) as (forward, _):
+            both = column_range(1, 2)
+            with scripted_peers(forward, BY_RANGE, 0, [(0, both, None)]) as (primary, _):
+                sync(peer=primary, column_slots=2, count=1)
+            separate = [(0, column_range(slot, 1, parity), None) for slot in (1, 2)]
+            with scripted_peers(forward, BY_RANGE, 0, separate) as (primary, _):
+                sync(peer=primary, column_slots=1, indices=parity[::-1])
+            # Exactly one row fits alongside the buffered blocks. Split
+            # the window before issuing the request, never during decoding.
+            with scripted_peers(forward, BY_RANGE, 0, separate) as (primary, _):
+                sync(peer=primary, column_slots=2, indices=parity, budget=base + 64 * width)
+            with scripted_peers(forward, BY_RANGE, 0, []) as (primary, _):
+                sync(peer=primary, column_slots=2, budget=base + 64 * width - 1,
+                     error="column range requires room for one complete selection")
+
+            # A clean EOF after 127 columns cannot commit the complete first
+            # slot. Change only the final signature or proof and reframe the
+            # chunk so the Snappy checksum is valid in both corruption cases.
+            prefix = b"".join(context + frame(row) for row in columns[1][:64] + columns[2][:63])
+            for offset, error in ((None, "incomplete column response"),
+                                  (132, "wrong signed Fulu column header"),
+                                  (-1, "invalid column subset KZG proof")):
+                tail = b"" if offset is None else context + frame(changed(columns[2][63], offset))
+                with scripted_peers(forward, BY_RANGE, 0, [(0, both, prefix + tail)]) as (primary, _):
+                    sync(peer=primary, column_slots=2, error=error)
 
         def rows(slot, indices):
             return b"".join(context + frame(columns[slot][i]) for i in reversed(indices))
@@ -188,4 +235,4 @@ if __name__ == "__main__":
     args = parser.parse_args()
     with TemporaryDirectory() as folder:
         run(args, Path(folder))
-    print("Fulu signed range and head sync passed with systematic, parity and mixed columns, bounded retries and rollback")
+    print("Fulu sync passed with by-root and by-range columns, bounded requests and rollback")

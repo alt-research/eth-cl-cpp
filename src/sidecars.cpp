@@ -74,7 +74,11 @@ bool column_included(const Spec &s, const DataColumnSidecar &c) {
                            c.signed_block_header.message.body_root);
 }
 usize fulu_column_sidecar_width(const Spec &s, const Root &root, u64 slot, usize commitments) {
-    ensure(s.checks_signatures && s.fork == Fork::Fulu && s.slots_per_epoch && slot && root != Root{} &&
+    ensure(root != Root{}, "expected an authenticated Fulu column block");
+    return fulu_column_sidecar_width(s, slot, commitments);
+}
+usize fulu_column_sidecar_width(const Spec &s, u64 slot, usize commitments) {
+    ensure(s.checks_signatures && s.fork == Fork::Fulu && s.slots_per_epoch && slot &&
                s.fork_at(slot / s.slots_per_epoch) == Fork::Fulu,
            "expected an authenticated Fulu column block");
     ensure(s.number_of_columns == 128 && s.cells_per_ext_blob == 128 &&

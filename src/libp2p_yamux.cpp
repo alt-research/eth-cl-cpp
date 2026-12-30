@@ -8,6 +8,7 @@ namespace {
 constexpr u8 data = 0, window = 1, ping = 2, go_away = 3;
 constexpr u16 syn = 1, ack = 2, fin = 4, rst = 8;
 constexpr u32 initial_window = 256 * 1024, max_window = 16 * 1024 * 1024;
+constexpr u32 bulk_window = 4 * 1024 * 1024;
 constexpr usize header_size = 12, chunk = 16 * 1024;
 // Each stream starts with 256 KiB of credit, including refused streams.
 // Only one negotiated stream can receive more. Replies never need a refill.
@@ -48,16 +49,19 @@ void Yamux::send(u8 type, u16 flags, u32 id, u32 value, View payload) const {
     }
 }
 
-void Yamux::open() {
+void Yamux::open(Reply reply) {
     ensure(!failed_, "failed yamux session");
     ensure(!stream_ || (sent_fin_ && received_fin_ && pending_.empty()), "unfinished yamux stream");
     ensure(stream_ != UINT32_MAX, "exhausted yamux stream IDs");
     stream_ = stream_ ? stream_ + 2 : 1;
     acknowledged_ = sent_fin_ = received_fin_ = false;
-    send_credit_ = receive_credit_ = initial_window;
+    send_credit_ = initial_window;
+    receive_limit_ = reply == Reply::Bulk ? bulk_window : initial_window;
+    receive_credit_ = receive_limit_;
     consumed_ = 0;
-    // Request bytes may follow immediately, without waiting a round trip for ACK.
-    send(window, syn, stream_, 0);
+    // SYN carries a delta over the implicit 256 KiB. Only the one active
+    // outbound stream receives this credit. The peer sets our send limit.
+    send(window, syn, stream_, receive_limit_ - initial_window);
 }
 
 void Yamux::write(View input) const {
@@ -228,7 +232,7 @@ void Yamux::pump(Wait mode) const try {
             receive_credit_ -= value;
             // While blocked on send credit we can receive a reply. Bound the
             // queue by unconsumed receive credit, independent of request size.
-            if (pending_.size() + value > initial_window) {
+            if (pending_.size() + value > receive_limit_) {
                 pending_.erase(pending_.begin(), pending_.begin() + offset_);
                 offset_ = 0;
             }
@@ -265,7 +269,7 @@ usize Yamux::read(std::span<u8> output) const {
     }
     // Return credit for bytes actually delivered, never just for enqueuing.
     consumed_ += u32(n);
-    if (!received_fin_ && consumed_ >= initial_window / 2) {
+    if (!received_fin_ && consumed_ >= receive_limit_ / 2) {
         send(window, 0, stream_, consumed_);
         receive_credit_ += consumed_;
         consumed_ = 0;

@@ -202,6 +202,8 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --archive-light          also serve verified light client updates and bootstraps (server only)
   --archive-columns DIR    serve checked data column lists from DIR/SLOT.ssz
   --require-columns FILE   verify 64 columns per blob-bearing block or selected bid
+  --column-range-slots N   group Fulu columns by slot (1..128 slots per request)
+                           (forward Req/Resp with --require-columns)
   --column-source URL      retrieve SSZ columns from one Beacon API by block root
                            (remote requester with --require-columns, no --column-peer)
   --recover-columns        repair a partial HTTP set with verified spare columns
@@ -316,7 +318,11 @@ int main(int argc, char *argv[]) {
                 column_dir = value();
             else if (flag == "--require-columns")
                 setup = value();
-            else if (flag == "--column-source")
+            else if (flag == "--column-range-slots") {
+                opts.column_range_slots = number(value());
+                ensure(opts.column_range_slots && opts.column_range_slots <= 128,
+                       "--column-range-slots must be 1..128");
+            } else if (flag == "--column-source")
                 column_source = checked_beacon_base(value(), "invalid --column-source URL");
             else if (flag == "--recover-columns")
                 opts.recover_columns = true;
@@ -373,6 +379,10 @@ int main(int argc, char *argv[]) {
         targets.validate();
         ensure(!targets.enabled() || (!listener && endpoint.empty()), "conflicting stream modes");
         const bool remote = targets.enabled() || !endpoint.empty();
+        ensure(!opts.column_range_slots || (remote && !listener && !setup.empty() && !opts.by_head &&
+                                            column_source.empty() && column_peers.empty()),
+               "--column-range-slots requires a forward requester with --require-columns and "
+               "no --column-peer or --column-source");
         const bool prove = opts.peer_finality || opts.split_finality || !proof_source.empty();
         if (opts.split_finality)
             ensure(!opts.peer_finality && proof_source.empty() &&

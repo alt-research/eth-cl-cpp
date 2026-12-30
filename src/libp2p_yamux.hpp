@@ -12,7 +12,7 @@ class Yamux {
     InboundFactory incoming_;
     bool allow_streaming_;
     mutable bool claimed_{};
-    u32 stream_{};
+    u32 stream_{}, receive_limit_{};
     mutable bool failed_{}, acknowledged_{}, sent_fin_{}, received_fin_{};
     mutable u32 send_credit_{}, receive_credit_{}, consumed_{};
     mutable Buffer pending_;
@@ -38,7 +38,8 @@ class Yamux {
     Yamux(const Yamux &) = delete;
     Yamux &operator=(const Yamux &) = delete;
     // Call only after both FINs and after consuming the previous reply.
-    void open();
+    enum class Reply { Control, Bulk };
+    void open(Reply = Reply::Control);
     void write(View) const;
     void close_write() const;
     usize read(std::span<u8>) const;

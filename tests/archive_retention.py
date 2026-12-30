@@ -3,9 +3,11 @@
 """Plan and export retained ranges from signed, offline captures."""
 import argparse
 from hashlib import sha256
+import json
 import os
 from pathlib import Path
 import resource
+import shutil
 import signal
 import subprocess
 from tempfile import TemporaryDirectory
@@ -20,8 +22,8 @@ def restrict_output():
     resource.setrlimit(resource.RLIMIT_FSIZE, (64, 64))
 
 
-def run(cmd, error=None, *, short_write=False):
-    result = subprocess.run(cmd, capture_output=True, text=True, timeout=180,
+def run(cmd, error=None, *, short_write=False, timeout=180):
+    result = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout,
                             preexec_fn=restrict_output if short_write else None)
     require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, result)
     if error:
@@ -37,6 +39,14 @@ def snapshot(folder):
         digest = sha256(path.read_bytes()).digest() if not path.is_symlink() and path.is_file() else None
         return info.st_ino, info.st_mode, info.st_mtime_ns, digest
     return {p.relative_to(folder): record(p) for p in folder.rglob("*")}
+
+
+def independent(src, dst):
+    before, after = snapshot(src), snapshot(dst)
+    require(before.keys() == after.keys(), "wrong export inventory")
+    for rel, (inode, _, _, digest) in before.items():
+        require(not (dst / rel).is_symlink() and inode != after[rel][0] and
+                digest == after[rel][3], f"shared or changed export object {rel}")
 
 
 def exercise(build, data, tmp, *, orb=False):
@@ -92,11 +102,7 @@ def exercise(build, data, tmp, *, orb=False):
         require([p.name for p in copied] == [p.name for p in expected], "wrong retained ranges")
         resumed, start = states[cut], cut
         for src, dst in zip(expected, copied):
-            before, after = snapshot(src), snapshot(dst)
-            require(before.keys() == after.keys(), "wrong export inventory")
-            for rel, (inode, _, _, digest) in before.items():
-                require(not (dst / rel).is_symlink() and inode != after[rel][0] and
-                        digest == after[rel][3], f"shared or changed export object {rel}")
+            independent(src, dst)
             end = int(dst.name[21:41])
             if end <= cut:
                 continue
@@ -239,14 +245,146 @@ def exercise(build, data, tmp, *, orb=False):
     print("Fulu/Gloas retention verified 39 blocks, exact exports, restart, recovery and rejections")
 
 
+def fulu(args, tmp):
+    from branch_slashing_gossip import uncompressed
+    from rest_blobs import encoded
+    from rest_fulu_columns import ANCHOR, FIRST, HEAD, archive
+
+    # Pin the complete upstream PeerDAS case and split it at its first post-state.
+    _, _, second, rows = archive(args, tmp)
+    case = args.vectors / "minimal/fulu/fork_choice/on_block/pyspec_tests/on_block_peerdas__ok"
+    cfg = case / "config.yaml"
+    first = second.with_name(f"{1:020d}.ssz")
+    cut = "0x" + first.read_bytes()[148:180].hex()
+    store, dest = tmp / "split", tmp / "retained"
+    initial, retained = tmp / "initial.ssz", tmp / "retained.ssz"
+    initial.write_bytes(uncompressed((case / "anchor_state.ssz_snappy").read_bytes()))
+    for source, block, root, target, out in ((initial, first, ANCHOR, FIRST, retained),
+                                             (retained, second, cut, HEAD, tmp / "tip.ssz")):
+        run([args.build / "beacon", "blocks", "--quiet", "--config", cfg, "--threads", "2",
+             "--archive-dir", store, "--state-root", root, "--target-root", target,
+             "--out", out, source, block])
+    cmd = [args.build / "archive-retention", "--config", cfg, "--archive-dir", store,
+           "--state-root", ANCHOR, "--target-root", HEAD, "--retain-state-root", cut,
+           "--export-dir", dest, initial, retained]
+    setup = ["--require-columns", args.setup]
+    selected = list(range(0, 128, 2))
+    custom = ["--column-indices", ",".join(map(str, reversed(selected)))]
+
+    def reject(reason, flags):
+        before = snapshot(tmp)
+        run([*cmd, *flags], reason)
+        require(snapshot(tmp) == before, "failed retention changed the Fulu snapshot")
+
+    reject("missing required archive columns", setup)
+    paths = {}
+    for slot, part in enumerate(sorted((store / "ranges").iterdir()), 1):
+        (part / "columns").mkdir()
+        paths[slot] = part / f"columns/{slot}.ssz"
+        paths[slot].write_bytes(encoded(rows[slot][:64]))
+    # Both valid selections reach the finality guard. The two-block vector
+    # has no signed finalized checkpoint and must never publish an export.
+    finality = "missing signed finalized checkpoint witness"
+    reject("unsupported archive entry", [])
+    reject("--column-indices requires --require-columns", custom)
+    reject("wrong KZG trusted setup", ["--require-columns", cfg])
+    reject(finality, setup)
+    for slot, path in paths.items():
+        path.write_bytes(encoded([rows[slot][i] for i in selected]))
+    flags = [*setup, *custom]
+    reject("unrequested or repeated column response", setup)
+    reject(finality, flags)
+    path = paths[1]
+    original = path.read_bytes()
+    path.write_bytes(original[:-1])
+    reject("wrong archive column list size", flags)
+    path.write_bytes(encoded([rows[1][i] for i in reversed(selected)]))
+    reject("archive columns out of order", flags)
+    path.write_bytes(paths[2].read_bytes())
+    reject("wrong signed Fulu column header", flags)
+    for offset, error in ((228, "invalid Fulu commitments branch"),
+                          (4548, "invalid column subset KZG proof")):
+        changed = bytearray(original)
+        changed[256 + 63 * len(rows[1][0]) + offset] ^= 1
+        path.write_bytes(changed)
+        reject(error, flags)
+    path.unlink()
+    path.symlink_to(paths[2])
+    reject("regular file", flags)
+    path.unlink()
+    os.link(paths[2], path)
+    reject("shared archive file", flags)
+    path.unlink()
+    reject("empty archive column store", flags)
+    path.with_name("01.ssz").write_bytes(original)
+    reject("unlisted archive column object", flags)
+    print("Fulu retention checked signed headers, KZG, selections and finality refusal")
+
+
+def paired(args, tmp):
+    # Copy only four published ranges. Never stage files in the live archive.
+    reports = Path(__file__).resolve().parents[1] / "docs/results"
+    start = json.loads((reports / "orb-after-10656.jsonl").read_text().splitlines()[-1])
+    rows = [json.loads(s) for s in (reports / "orb-12064-paired.jsonl").read_text().splitlines()[:4]]
+    require(start["slot"] == 12064 and [r["end"] for r in rows] == [12160, 12224, 12288, 12352],
+            "wrong paired Orb ranges")
+    initial = args.paired_states / "seed/end.ssz"
+    retained = args.paired_states / "paired138/12288/end.ssz"
+    require(sha256(args.config.read_bytes()).hexdigest() == CONFIG_SHA and
+            sha256(initial.read_bytes()).hexdigest() == start["sha256"] and
+            sha256(retained.read_bytes()).hexdigest() == rows[2]["sha256"], "wrong paired Orb pins")
+    store, dest = tmp / "archive", tmp / "retained"
+    (store / "ranges").mkdir(parents=True)
+    parts = []
+    for row in rows:
+        part, = (args.paired_archive / "ranges").glob(f'*-{row["end"]:020d}-{row["block"]}')
+        parts.append(shutil.copytree(part, store / "ranges" / part.name, symlinks=True))
+    before = snapshot(store)
+    out = run([args.build / "archive-retention", "--config", args.config, "--archive-dir", store,
+               "--state-root", start["state"], "--target-root", rows[-1]["block"],
+               "--retain-state-root", rows[2]["state"], "--require-columns", args.setup,
+               "--export-dir", dest, initial, retained], timeout=900).splitlines()
+    count = sum(row["verified_columns"] for row in rows)
+    proofs = sum(row["cell_proofs"] for row in rows)
+    require(snapshot(store) == before and f"verified_columns {count} cell_proofs {proofs}" in out and
+            any(s.endswith(" keep_from_block 12224") for s in out), "wrong Orb export or proof counts")
+    require(sorted(p.name for p in (dest / "ranges").iterdir()) == [p.name for p in parts[1:]],
+            "wrong Orb retained ranges")
+    for i, part in enumerate(parts):
+        size = sum(p.stat().st_size for p in part.rglob("*") if p.is_file())
+        action = "retain" if i else "candidate"
+        require(f'{action}\t{part.name}\t{rows[i]["blocks"]}\t{rows[i]["envelopes"]}\t{size}' in out,
+                "wrong Orb archive byte accounting")
+        if i:
+            independent(part, dest / "ranges" / part.name)
+    print(f"Orb retention verified {count} columns and {proofs} cell proofs through 12352")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("build", type=Path)
-    parser.add_argument("devnet", type=Path)
+    parser.add_argument("devnet", type=Path, nargs="?")
     parser.add_argument("--orb", type=Path)
+    parser.add_argument("--setup", type=Path)
+    parser.add_argument("--vectors", type=Path)
+    parser.add_argument("--paired-archive", type=Path)
+    parser.add_argument("--paired-states", type=Path)
+    parser.add_argument("--config", type=Path)
     args = parser.parse_args()
-    with TemporaryDirectory() as tmp:
-        exercise(args.build, args.devnet, Path(tmp))
+    if not any((args.devnet, args.orb, args.vectors, args.paired_archive)):
+        parser.error("supply at least one archive fixture")
+    if (args.vectors or args.paired_archive) and not args.setup:
+        parser.error("column fixtures require --setup")
+    if any((args.paired_archive, args.paired_states, args.config)) and not all(
+            (args.paired_archive, args.paired_states, args.config)):
+        parser.error("supply --paired-archive, --paired-states and --config together")
+    if args.devnet:
+        with TemporaryDirectory() as tmp:
+            exercise(args.build, args.devnet, Path(tmp))
     if args.orb:
         with TemporaryDirectory() as tmp:
             exercise(args.build, args.orb, Path(tmp), orb=True)
+    for enabled, fixture in ((args.vectors, fulu), (args.paired_archive, paired)):
+        if enabled:
+            with TemporaryDirectory() as tmp:
+                fixture(args, Path(tmp))

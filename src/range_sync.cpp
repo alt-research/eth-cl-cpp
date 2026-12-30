@@ -12,20 +12,75 @@ namespace {
 struct Block {
     u64 slot;
     Buffer bytes;
+    usize blobs;
 };
-// Used only to group envelope downloads. Chain checks each signed block and
+// Used only to plan downloads. Chain checks each signed block and
 // envelope independently, including all bid fields and the parent state.
 struct Hint {
     Root parent, parent_hash, bid;
+    usize blobs;
     explicit Hint(const BeaconBlock &b)
         : parent(b.parent_root),
           parent_hash(b.body.signed_execution_payload_bid.message.parent_block_hash),
-          bid(b.body.signed_execution_payload_bid.message.block_hash) {}
+          bid(b.body.signed_execution_payload_bid.message.block_hash),
+          blobs(b.body.blob_kzg_commitments.size()) {}
 };
 struct Envelope {
     u64 slot;
     Root root;
     Buffer bytes{};
+};
+
+// Restrict a request to the prefix of a clean block response that fits
+// alongside the buffered SSZ. The proposer signature and exact commitments
+// for each row will be checked during replay, never inferred from these hints.
+struct ColumnWindow {
+    struct Row {
+        u64 slot;
+        usize blobs;
+        std::vector<DataColumnSidecar> columns;
+    };
+    std::vector<Row> rows;
+    usize next = 0;
+
+    void plan(const Spec &s, std::span<const Block> blocks, u64 limit, usize room) {
+        ensure(!blocks.empty() && blocks.front().blobs, "missing Fulu column range block");
+        for (const auto &b : blocks) {
+            if (b.slot - blocks.front().slot >= limit)
+                break;
+            if (!b.blobs)
+                continue;
+            auto width = fulu_column_sidecar_width(s, b.slot, b.blobs);
+            if (width > room / follow_column_count)
+                break;
+            room -= width * follow_column_count;
+            rows.push_back({b.slot, b.blobs, {}});
+            rows.back().columns.reserve(follow_column_count);
+        }
+        ensure(!rows.empty(), "column range requires room for one complete selection");
+    }
+    void add(const Spec &s, DataColumnSidecar &c) {
+        auto slot = c.signed_block_header.message.slot;
+        auto row = std::ranges::lower_bound(rows, slot, {}, &Row::slot);
+        ensure(row != rows.end() && row->slot == slot && row->columns.size() < follow_column_count &&
+                   column_dimensions(s, c, row->blobs),
+               "unexpected Fulu column range response");
+        row->columns.push_back(std::move(c));
+    }
+    void consume(const Spec &s, const Root &root, u64 slot, std::span<const Pubkey> keys,
+                 const SignedBeaconBlockHeader *header, const ColumnSelection &indices, const Kzg &kzg,
+                 const ColumnSink &save) {
+        ensure(header && next < rows.size() && rows[next].slot == slot,
+               "wrong Fulu column range slot");
+        const auto &columns = rows[next].columns;
+        verify_column_subset(s, root, slot, keys, indices, columns, kzg, header);
+        if (save)
+            save(columns);
+        if (++next == rows.size()) {
+            rows.clear();
+            next = 0;
+        }
+    }
 };
 } // namespace
 
@@ -75,6 +130,10 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                spec.max_payload_size && spec.max_payload_size <= (64u << 20),
            "invalid range sync bounds");
     ensure(!settings.notify || settings.execute, "range fork choice requires execution validation");
+    ensure(!settings.column_range_slots ||
+               (settings.column_range_slots <= 128 && settings.require_columns && !settings.by_head &&
+                !settings.column_source && settings.column_peers.empty()),
+           "invalid --column-range-slots configuration");
     ensure(settings.sync_peers.size() <= RangeSyncOptions::max_sync_peers, "too many sync peers");
     for (const auto &peer : settings.sync_peers)
         ensure(bool(peer), "missing sync exchange");
@@ -207,6 +266,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         ensure(complete, "range exchange suppressed a response failure");
         response.finish();
     };
+    ColumnWindow window;
+    std::span<const Block> unapplied;
     if (settings.require_columns) {
         // Chain invokes this after checking the signed Fulu block or Gloas+
         // envelope, outside any active exchange. A clean stream can provide a
@@ -214,6 +275,41 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         chain.check_columns = [&](const Spec &s, const Root &root, u64 slot,
                                   std::span<const Pubkey> keys, const SignedBeaconBlockHeader *fulu,
                                   const ColumnSink &save) {
+            if (settings.column_range_slots) {
+                if (window.rows.empty()) {
+                    auto room = settings.max_buffered_bytes - buffered;
+                    window.plan(s, unapplied, settings.column_range_slots, room);
+                    const auto count = window.rows.back().slot - slot + 1;
+                    CustodyMask assigned;
+                    // Partition the selection once for this window. Every
+                    // provider owes the same indices at every blob slot.
+                    for (usize i = 0; i < std::max<usize>(1, custodians.size()); ++i) {
+                        rpc::ColumnRange batch{{slot, count}, {}};
+                        for (auto index : opts.column_indices)
+                            if (!assigned[index] &&
+                                (custodians.empty() || advertised[custodians[i]][index])) {
+                                assigned.set(index);
+                                batch.columns.push_back(index);
+                            }
+                        if (batch.columns.empty())
+                            continue;
+                        const auto *source = custodians.empty() ? primary : &candidate_peer(custodians[i]);
+                        auto needed = batch.columns.size() * window.rows.size();
+                        auto collect = [&](rpc::Chunk &reply) {
+                            ensure(needed, "excess column range response");
+                            window.add(s, std::get<DataColumnSidecar>(reply));
+                            --needed;
+                        };
+                        ++column_requests;
+                        request({ColumnsByRange, std::move(batch)}, collect, source, &room);
+                        ensure(!needed, "incomplete column response");
+                    }
+                }
+                window.consume(s, root, slot, keys, fulu, opts.column_indices,
+                               *settings.require_columns, save);
+                verified_columns += follow_column_count;
+                return;
+            }
             const auto width = fulu ? fulu_column_sidecar_width(s, root, slot, keys.size())
                                     : column_sidecar_width(s, root, slot, keys);
             auto room = settings.max_buffered_bytes - buffered;
@@ -515,6 +611,9 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         !settings.sync_peers.empty() || !advertised.empty())
         select_peer(0);
     const auto target_spec = spec.at(spec.fork_at(target.slot / spec.slots_per_epoch));
+    ensure(!settings.column_range_slots ||
+               (anchor_spec.fork == Fork::Fulu && target_spec.fork == Fork::Fulu),
+           "--column-range-slots requires a Fulu range");
     BlockSpool history;
     std::vector<Hint> hints;
     if (settings.by_head) {
@@ -631,7 +730,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             parent_slot = slot;
             parent_bid = hint.bid;
             outstanding = network.fork_at(slot / network.slots_per_epoch) >= Fork::Gloas;
-            blocks.push_back({slot, std::move(bytes)});
+            blocks.push_back({slot, std::move(bytes), hint.blobs});
         };
         if (settings.by_head) {
             ensure(!history.empty(), "missing head response");
@@ -814,6 +913,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                    "missing checked range dependency");
             return std::move(needs[next++].bytes);
         };
+        unapplied = blocks;
         for (auto &block : blocks) {
             // The last checked head at or before an epoch boundary is the
             // checkpoint root, even if the boundary slot was missed.
@@ -824,7 +924,10 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                     boundary.reset();
                 }
             chain.apply(block.bytes, block.slot);
+            unapplied = unapplied.subspan(1);
         }
+        unapplied = {};
+        ensure(window.rows.empty(), "unconsumed Fulu column range");
         if (cursor == target.slot)
             chain.finish();
         ensure(next == needs.size(), "unconsumed range envelope");

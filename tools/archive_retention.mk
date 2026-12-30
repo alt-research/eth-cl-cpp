@@ -1,6 +1,6 @@
 # Include after tools/archive_req.mk. The planner has no network dependency.
 all: $(BUILD)/archive-retention
-$(BUILD)/archive-retention: $(ARCHIVE_REQ_OBJS) $(BUILD)/src/archive_retention.o $(LIBS)
+$(BUILD)/archive-retention: $(ARCHIVE_REQ_OBJS) $(COLUMN_VERIFICATION) $(BUILD)/src/archive_retention.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 
 .PHONY: test-archive-retention

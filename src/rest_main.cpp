@@ -101,6 +101,7 @@ constexpr string_view columns_route = "/eth/v1/debug/beacon/data_column_sidecars
 constexpr string_view states_route = "/eth/v1/beacon/states/";
 constexpr string_view attester_route = "/eth/v1/validator/duties/attester/";
 constexpr string_view liveness_route = "/eth/v1/validator/liveness/";
+constexpr string_view prepare_route = "/eth/v1/validator/prepare_beacon_proposer";
 constexpr string_view block_rewards_route = "/eth/v1/beacon/rewards/blocks/";
 constexpr string_view sync_rewards_route = "/eth/v1/beacon/rewards/sync_committee/";
 constexpr string_view attestation_rewards_route = "/eth/v1/beacon/rewards/attestations/";
@@ -3190,7 +3191,112 @@ void reply(int fd, const Response &r, bool head) {
     } else
         send_all(fd, body);
 }
-Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bool el_offline) {
+// Fee recipients belong to this listener, independently of the immutable
+// checkpoint being served. A follow refresh must not lose a preparation.
+class ProposerPreparations {
+    struct Entry {
+        Address recipient{};
+        u64 submitted = 0;
+    };
+    const usize limit;
+    std::mutex mutex;
+    std::map<u64, Entry> entries;
+    u64 epoch = 0;
+
+    // Sample the wall clock under the same lock as publication or lookup.
+    // A historical checkpoint can lag the epoch in which a request arrived.
+    bool refresh(const Snapshot &snapshot) {
+        const auto current = snapshot.wall_time().first / snapshot.spec.slots_per_epoch;
+        if (current != epoch) {
+            std::erase_if(entries, [current](const auto &item) {
+                const auto submitted = item.second.submitted;
+                return current < submitted || current - submitted >= 3;
+            });
+            epoch = current;
+        }
+        return limit && !snapshot.spec.has(Fork::Gloas) &&
+               current < snapshot.spec.start_of(Fork::Gloas) && current < snapshot.spec.unsupported_epoch;
+    }
+
+  public:
+    explicit ProposerPreparations(usize capacity) : limit(capacity) {}
+
+    // A producer may prepare the next slot across an epoch or fork boundary.
+    // Never expose a recipient beyond its last eligible proposal epoch.
+    std::optional<Address> lookup(const Snapshot &snapshot, u64 index, u64 proposal_slot) {
+        std::lock_guard guard(mutex);
+        const auto proposal = proposal_slot / snapshot.spec.slots_per_epoch;
+        if (!refresh(snapshot) || proposal < epoch || proposal >= snapshot.spec.start_of(Fork::Gloas) ||
+            proposal >= snapshot.spec.unsupported_epoch)
+            return {};
+        const auto it = entries.find(index);
+        if (it == entries.end() || proposal - it->second.submitted >= 3)
+            return {};
+        return it->second.recipient;
+    }
+
+    Response submit(const Snapshot &snapshot, const Request &req, string_view body) {
+        if (!limit || snapshot.spec.has(Fork::Gloas))
+            return Response::error(404, "Proposer preparation unavailable");
+        ensure(req.query.empty() && body.find('\0') == body.npos, "invalid preparation request");
+        // Reject duplicate JSON members before the parser overwrites them.
+        bool index = false, recipient = false;
+        using Event = Json::parse_event_t;
+        auto check = [&](int depth, Event event, Json &item) {
+            if (event == Event::array_start)
+                ensure(depth == 0, "nested preparation array");
+            else if (event == Event::object_start) {
+                ensure(depth == 1, "expected a preparation object");
+                index = recipient = false;
+            } else if (event == Event::key) {
+                if (item == "validator_index" && !index)
+                    index = true;
+                else if (item == "fee_recipient" && !recipient)
+                    recipient = true;
+                else
+                    throw Invalid("unknown or duplicate preparation field");
+            } else if (event == Event::value)
+                ensure(depth == 2 && item.is_string(), "expected a preparation string");
+            else if (event == Event::object_end)
+                ensure(index && recipient, "missing preparation field");
+            return true;
+        };
+        const auto list = Json::parse(body, check, false);
+        ensure(list.is_array(), "expected a preparation array");
+        if (list.size() > 2048)
+            return Response::error(413, "At most 2048 proposer preparations");
+        std::map<u64, Entry> updates;
+        for (const auto &row : list) {
+            const auto &id = row.at("validator_index").get_ref<const string &>();
+            const auto &fee = row.at("fee_recipient").get_ref<const string &>();
+            const auto validator = decimal(id);
+            ensure(id == to_string(validator) && fee.size() == 42 && fee.starts_with("0x"),
+                   "invalid proposer index or fee recipient");
+            const auto bytes = unhex(fee);
+            // Unknown and inactive indices are explicitly allowed. The last
+            // entry for a repeated validator wins, including within a batch.
+            std::copy(bytes.begin(), bytes.end(), updates[validator].recipient.begin());
+        }
+        std::lock_guard guard(mutex);
+        if (!refresh(snapshot))
+            return Response::error(404, "Proposer preparation unavailable");
+        auto count = entries.size();
+        for (auto &[id, entry] : updates) {
+            if (!entries.contains(id) && ++count > limit)
+                return Response::error(400, "Proposer preparation capacity exceeded");
+            entry.submitted = epoch;
+        }
+        // Allocate and validate the whole batch before changing any live
+        // entry. merge transfers new nodes and leaves replacements behind.
+        entries.merge(updates);
+        for (const auto &[id, entry] : updates)
+            entries.at(id) = entry;
+        return {};
+    }
+};
+
+Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bool el_offline,
+                      ProposerPreparations &preparations) {
     // Read one bounded request. There is no keepalive or pipelining.
     std::array<char, 16384> input{};
     string_view raw;
@@ -3228,6 +3334,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
     }
     const bool attesters = req.path.starts_with(attester_route);
     const bool liveness = req.path.starts_with(liveness_route);
+    const bool prepare = req.path == prepare_route;
     const bool ptc = req.path.starts_with(ptc_route);
     const bool sync = req.path.starts_with(sync_route);
     const bool rewards =
@@ -3239,7 +3346,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
     }
     const bool ids_only = route == "validator_balances" || route == "validator_identities";
     const bool collection = route == "validators" || ids_only || route == "builders";
-    const bool post_only = attesters || liveness || ptc || sync || rewards ||
+    const bool post_only = attesters || liveness || ptc || sync || rewards || prepare ||
                            route == "validator_identities" || route == "builders";
     const bool post = method == "POST";
     if (post_only ? !post : method != "GET" && !head && !(collection && post)) {
@@ -3249,7 +3356,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
     }
     std::optional<u64> length;
     string_view content_type;
-    bool host = false;
+    bool host = false, origin = false;
     while (raw != "\r\n") {
         auto line = split(raw, "\r\n");
         auto field = split(line, ":");
@@ -3264,6 +3371,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
             if ((addr != "127.0.0.1" && addr != "localhost") ||
                 (!value.empty() && decimal(value) != port))
                 return Response::error(403, "Loopback only");
+        } else if (name == "origin") {
+            origin = true;
         } else if (name == "accept") {
             if (!req.accept.empty())
                 req.accept += ",";
@@ -3278,6 +3387,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
             throw Invalid("unexpected body framing");
     }
     ensure(host || first == "HTTP/1.0", "missing host");
+    if (prepare && (!host || origin))
+        return Response::error(403, "Proposer preparation requires a local non-browser client");
     if (!post) {
         ensure(!length.value_or(0) && initial.empty(), "unexpected body");
         if (req.path == events_route)
@@ -3289,7 +3400,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
         return snapshot.get(req, string_view{});
     }
     ensure(length && *length && initial.size() <= *length, "invalid body length");
-    if (*length > (collection || ptc || sync || rewards ? 262144 : 65536))
+    if (*length > (collection || ptc || sync || rewards || prepare ? 262144 : 65536))
         return Response::error(413, "Request body too large");
     string body(initial);
     body.resize(*length);
@@ -3306,6 +3417,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
     }
     if (lower(trim(split(content_type, ";"))) != "application/json")
         return Response::error(415, "Expected application/json");
+    if (prepare)
+        return preparations.submit(snapshot, req, body);
     if (ptc)
         return snapshot.ptc_duties(req, body);
     if (sync)
@@ -3324,7 +3437,9 @@ class Views {
 
   public:
     std::optional<EventStreams> events;
-    Views(std::shared_ptr<const Snapshot> start, bool follow) : current(std::move(start)) {
+    ProposerPreparations preparations;
+    Views(std::shared_ptr<const Snapshot> start, bool follow, usize capacity)
+        : current(std::move(start)), preparations(capacity) {
         if (follow)
             events.emplace();
     }
@@ -3482,7 +3597,7 @@ void worker(int server, Views &views, u16 port) {
         bool head = false;
         try {
             auto [snapshot, el_offline] = views.request_view();
-            auto response = read_request(peer.fd, *snapshot, head, port, el_offline);
+            auto response = read_request(peer.fd, *snapshot, head, port, el_offline, views.preparations);
             if (response.event_topics) {
                 snapshot.reset();
                 if (views.events && views.events->subscribe(peer, response.event_topics))
@@ -3544,6 +3659,7 @@ int main(int argc, char *argv[]) {
         std::optional<u64> poll;
         bool selected_columns = false;
         bool verify_finality = false;
+        u64 preparation_capacity = 0;
         string proof_source;
         u64 port = 5052;
         for (int i = 1; i < argc; ++i) {
@@ -3555,6 +3671,7 @@ int main(int argc, char *argv[]) {
             if (arg == "--help") {
                 std::cout << "beacon-rest --state-root 0x... [--block SIGNED_BLOCK] [--config FILE] "
                              "[--port N] [--proposer-preferences FILE] "
+                             "[--prepare-proposers LIMIT] "
                              "[--pool-proposer-slashings FILE] [--pool-bls-changes FILE] "
                              "[--pool-voluntary-exits FILE] [--pool-attester-slashings FILE] "
                              "[--pool-payload-attestations FILE] [--pool-attestations FILE] "
@@ -3633,6 +3750,10 @@ int main(int argc, char *argv[]) {
             } else if (arg == "--require-columns" && setup.empty()) {
                 setup = value();
                 ensure(!setup.empty(), "empty KZG setup path");
+            } else if (arg == "--prepare-proposers" && !preparation_capacity) {
+                preparation_capacity = decimal(value());
+                ensure(preparation_capacity && preparation_capacity <= 65536,
+                       "expected a proposer preparation limit of 1..65536");
             } else if (arg == "--proposer-preferences" && inputs.preferences.empty()) {
                 inputs.preferences = value();
                 ensure(!inputs.preferences.empty(), "empty proposer preferences path");
@@ -3743,7 +3864,7 @@ int main(int argc, char *argv[]) {
         Views views(std::make_shared<const Snapshot>(spec, identity, read_file(path), *expected,
                                                      std::move(signed_block), source, std::nullopt,
                                                      inputs),
-                    opts.watch);
+                    opts.watch, preparation_capacity);
         std::shared_ptr<Kzg> kzg;
         if (opts.watch && !setup.empty()) {
             const auto &s = views.get()->spec;

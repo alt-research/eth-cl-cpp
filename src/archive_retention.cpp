@@ -1,20 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Verify an offline archive and optionally export its retained ranges.
 #include "cl/archive_req.hpp"
+#include "cl/column_subset.hpp"
 #include "cl/hash.hpp"
 #include "cl/node.hpp"
 #include "cl/publish.hpp"
 #include <charconv>
 #include <cstdio>
 #include <fcntl.h>
+#include <fstream>
 #include <iostream>
 
 using namespace cl;
 namespace {
 constexpr usize max_ranges = 4096, max_slots = 131072;
+constexpr u64 max_column_bytes = 64u << 20;
 constexpr char usage[] =
     "archive-retention --config FILE --archive-dir DIR --state-root HASH "
-    "--retain-state-root HASH --target-root HASH [--export-dir NEW_DIR] INITIAL.ssz RETAINED.ssz";
+    "--retain-state-root HASH --target-root HASH [--require-columns SETUP [--column-indices LIST]] "
+    "[--export-dir NEW_DIR] INITIAL.ssz RETAINED.ssz";
 
 Root parse_root(std::string_view value) {
     auto bytes = unhex(value);
@@ -46,7 +50,7 @@ struct Segment {
     u64 first{}, last{}, bytes{};
     Stamp manifest{};
     Root manifest_digest{};
-    std::map<u64, Stamp> blocks, envelopes;
+    std::map<u64, Stamp> blocks, envelopes, columns;
     bool operator==(const Segment &) const = default;
 };
 void directory(const fs::path &path) {
@@ -54,7 +58,7 @@ void directory(const fs::path &path) {
 }
 // ArchiveResponder verifies the referenced objects. Also reject unlisted
 // files, alternate branches, staging trees and unsupported sidecar stores.
-std::vector<Segment> inventory(const fs::path &dir, u64 start, u64 limit) {
+std::vector<Segment> inventory(const fs::path &dir, u64 start, u64 limit, bool columns) {
     directory(dir);
     for (const auto &entry : fs::directory_iterator(dir))
         ensure(entry.path().filename() == "ranges", "expected only ranges in offline archive");
@@ -80,7 +84,8 @@ std::vector<Segment> inventory(const fs::path &dir, u64 start, u64 limit) {
                "overlapping or oversized archive history");
         for (const auto &entry : fs::directory_iterator(path)) {
             auto file = entry.path().filename();
-            ensure(file == "manifest.tsv" || file == "blocks" || file == "envelopes",
+            ensure(file == "manifest.tsv" || file == "blocks" || file == "envelopes" ||
+                       (columns && file == "columns"),
                    "unsupported archive entry");
         }
         auto account = [&](const fs::path &file, u64 cap) {
@@ -105,12 +110,67 @@ std::vector<Segment> inventory(const fs::path &dir, u64 start, u64 limit) {
                 ensure(index.emplace(slot, account(file, limit)).second, "duplicate archive object");
             }
         }
+        const auto store = path / "columns";
+        if (columns && fs::exists(fs::symlink_status(store))) {
+            directory(store);
+            for (const auto &entry : fs::directory_iterator(store)) {
+                auto file = entry.path();
+                auto slot = number(file.stem().string());
+                ensure(file.filename() == std::to_string(slot) + ".ssz" &&
+                           (part.blocks.contains(slot) || part.envelopes.contains(slot)),
+                       "unlisted archive column object");
+                ensure(part.columns.emplace(slot, account(file, max_column_bytes)).second,
+                       "duplicate archive column object");
+            }
+            ensure(!part.columns.empty(), "empty archive column store");
+        }
         part.manifest = account(path / "manifest.tsv", 512 * (part.blocks.size() + 2));
         part.manifest_digest = sha256(read_file(path / "manifest.tsv"));
         anchor = part.last;
     }
     return parts;
 }
+
+Buffer read_columns(const fs::path &file, const Stamp &stamp) {
+    ensure(inspect(file, max_column_bytes) == stamp && fs::hard_link_count(file) == 1,
+           "archive column file changed");
+    // Never allocate more than the inventory size, even if the snapshot changes.
+    Buffer raw(stamp.bytes);
+    std::ifstream in(file, std::ios::binary);
+    ensure(in.read(reinterpret_cast<char *>(raw.data()), raw.size()) &&
+               in.peek() == std::ifstream::traits_type::eof() && !in.bad(),
+           "cannot read exact archive column list");
+    return raw;
+}
+
+struct ColumnChecks {
+    Kzg kzg;
+    ColumnSelection indices;
+    std::map<fs::path, Root> verified;
+    u64 proofs{};
+
+    ColumnChecks(const fs::path &setup, ColumnSelection selection) : kzg(setup), indices(selection) {}
+
+    void check(const Segment &part, const Spec &s, u64 slot, const Root &root,
+               std::span<const Pubkey> keys, const SignedBeaconBlockHeader *fulu = nullptr) {
+        // Fulu attaches columns to the block. Gloas stores them alongside
+        // each checked envelope, including an anchor resolved in a later range.
+        if (keys.empty() || (!fulu && !part.envelopes.contains(slot)))
+            return;
+        const auto it = part.columns.find(slot);
+        ensure(it != part.columns.end(), "missing required archive columns");
+        auto width = fulu ? fulu_column_sidecar_width(s, root, slot, keys.size())
+                          : column_sidecar_width(s, root, slot, keys);
+        ensure(it->second.bytes == indices.size() * (4 + width), "wrong archive column list size");
+        auto file = part.path / "columns" / (std::to_string(slot) + ".ssz");
+        auto raw = read_columns(file, it->second);
+        auto rows = verify_column_subset(s, root, slot, keys, indices, raw, kzg, fulu);
+        for (usize i = 0; i < indices.size(); ++i)
+            ensure(rows[i].index == indices[i], "archive columns out of order");
+        ensure(verified.emplace(file, sha256(raw)).second, "repeated archive column verification");
+        proofs = add(proofs, multiply(indices.size(), keys.size()));
+    }
+};
 
 void sync_directory(const fs::path &dir) {
     int fd = open(dir.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
@@ -157,7 +217,8 @@ class Export {
         staging = pattern;
         ensure(fs::create_directory(staging / "ranges"), "cannot create export ranges");
     }
-    fs::path copy(const ArchiveResponder &archive, const Segment &part) const {
+    fs::path copy(const ArchiveResponder &archive, const Segment &part,
+                  const std::optional<ColumnChecks> &columns) const {
         auto dst = staging / "ranges" / part.path.filename();
         ensure(fs::create_directory(dst), "cannot create export range");
         for (bool block : {true, false}) {
@@ -172,6 +233,17 @@ class Export {
                 if (block)
                     stem.insert(0, 20 - stem.size(), '0');
                 write_checked(dir / (stem + ".ssz"), *bytes);
+            }
+            sync_directory(dir);
+        }
+        if (!part.columns.empty()) {
+            auto dir = dst / "columns";
+            ensure(columns && fs::create_directory(dir), "cannot create export column directory");
+            for (const auto &[slot, stamp] : part.columns) {
+                auto file = part.path / "columns" / (std::to_string(slot) + ".ssz");
+                auto raw = read_columns(file, stamp);
+                ensure(sha256(raw) == columns->verified.at(file), "archive columns changed after replay");
+                write_checked(dir / file.filename(), raw);
             }
             sync_directory(dir);
         }
@@ -213,7 +285,8 @@ u64 witness(const ArchiveResponder &archive, const Checkpoint &cp, u64 width, u6
 struct Inputs {
     fs::path config, dir, initial, retained;
     Root start_root, retained_root, target;
-    fs::path output;
+    fs::path output, setup;
+    ColumnSelection indices;
 };
 void plan(const Inputs &in) {
     std::optional<Export> output;
@@ -236,22 +309,32 @@ void plan(const Inputs &in) {
            "expected a later post-block checkpoint");
     ensure(hash_tree_root(restart, state) == in.retained_root, "retained state root mismatch");
     const auto head = latest_root(restart, state, in.retained_root);
-    auto parts = inventory(in.dir, anchor, network.max_payload_size);
+    auto parts = inventory(in.dir, anchor, network.max_payload_size, !in.setup.empty());
     std::vector<fs::path> paths;
-    usize cut_index = parts.size(), blocks = 0;
+    usize cut_index = parts.size(), blocks = 0, lists = 0;
     for (const auto &part : parts) {
         if (part.last == cut)
             cut_index = paths.size();
         paths.push_back(part.path);
         blocks += part.blocks.size();
+        lists += part.columns.size();
     }
     ensure(cut_index + 1 < parts.size(), "retained checkpoint must end a nonterminal range");
     const auto tip = parts.back().last;
     Checkpoint final{}, first_final{};
     u64 first_observed = 0;
-    usize seen = 0;
+    usize seen = 0, range = 0;
+    std::optional<ColumnChecks> columns;
+    if (!in.setup.empty()) {
+        inspect(in.setup, 4u << 20);
+        columns.emplace(in.setup, in.indices);
+    }
+    // The initial checkpoint has no signed block in these ranges. Its
+    // trusted Gloas bid can still be the first verified anchor envelope.
+    auto anchor_keys = start.latest_execution_payload_bid.blob_kzg_commitments;
+    auto anchor_head = latest_root(network, start, in.start_root);
     ArchiveResponder archive(network, std::move(start), in.start_root, in.target, paths,
-                             [&](const Spec &, const BeaconState &post, const Root &, View) {
+                             [&](const Spec &s, const BeaconState &post, const Root &root, View raw) {
                                  ++seen;
                                  ensure(final.epoch <= post.finalized_checkpoint.epoch,
                                         "archive finality moved backwards");
@@ -261,7 +344,31 @@ void plan(const Inputs &in) {
                                      first_final = final;
                                      first_observed = post.slot;
                                  }
+                                 if (!columns)
+                                     return;
+                                 if (post.slot > parts.at(range).last)
+                                     ++range;
+                                 const auto &part = parts.at(range);
+                                 if (s.fork == Fork::Fulu) {
+                                     auto block = decode<SignedBeaconBlock>(s, raw);
+                                     SignedBeaconBlockHeader header{post.latest_block_header,
+                                                                     block.signature};
+                                     header.message.state_root = block.message.state_root;
+                                     columns->check(part, s, post.slot, root,
+                                                    block.message.body.blob_kzg_commitments.items(),
+                                                    &header);
+                                 } else if (s.has(Fork::Gloas)) {
+                                     auto keys = post.latest_execution_payload_bid.blob_kzg_commitments.items();
+                                     columns->check(part, s, post.slot, root, keys);
+                                     if (part.last == post.slot && range + 1 < parts.size())
+                                         columns->check(parts[range + 1], s, post.slot, root, keys);
+                                 }
                              });
+    if (columns) {
+        if (anchor && network.has(Fork::Gloas))
+            columns->check(parts.front(), network, anchor, anchor_head, anchor_keys.items());
+        ensure(columns->verified.size() == lists, "unverified archive column object");
+    }
     ensure(seen == blocks, "unlisted archive blocks");
     ensure(archive.block_slot(head) == cut, "retained checkpoint is off the selected branch");
     auto finalized = witness(archive, final, network.slots_per_epoch, anchor, tip);
@@ -295,7 +402,7 @@ void plan(const Inputs &in) {
         output->begin();
         for (usize i = 0; i < parts.size(); ++i)
             if (parts[i].last >= keep)
-                paths[i] = output->copy(archive, parts[i]);
+                paths[i] = output->copy(archive, parts[i], columns);
     }
     // In export mode, replay the staged suffix rather than the source again.
     ArchiveResponder suffix(restart, std::move(state), in.retained_root, in.target,
@@ -303,7 +410,7 @@ void plan(const Inputs &in) {
     ensure(suffix.block_slot(in.target) == tip, "restart did not reproduce archive tip");
     ensure(config == inspect(in.config, 1 << 20) && initial == inspect(in.initial, 1ull << 30) &&
                retained == inspect(in.retained, 1ull << 30) &&
-               parts == inventory(in.dir, anchor, network.max_payload_size),
+               parts == inventory(in.dir, anchor, network.max_payload_size, bool(columns)),
            "archive inputs changed during replay");
 
     usize candidates = 0;
@@ -324,7 +431,11 @@ void plan(const Inputs &in) {
               << " restart_root " << hex(head) << " keep_from_block " << keep
               << "\ncandidate_ranges " << candidates << " candidate_bytes " << candidate_bytes
               << " retained_ranges " << parts.size() - candidates << " retained_bytes "
-              << retained_bytes << "\naction\trange\tblocks\tenvelopes\tbytes\n";
+              << retained_bytes << '\n';
+    if (columns)
+        std::cout << "verified_columns " << multiply(lists, follow_column_count) << " cell_proofs "
+                  << columns->proofs << '\n';
+    std::cout << "action\trange\tblocks\tenvelopes\tbytes\n";
     for (const auto &part : parts)
         std::cout << (part.last < keep ? "candidate" : "retain") << '\t'
                   << part.path.filename().string() << '\t' << part.blocks.size() << '\t'
@@ -346,12 +457,20 @@ int main(int argc, char **argv) try {
             files.emplace_back(arg);
         else {
             ensure((arg == "--config" || arg == "--archive-dir" || arg == "--state-root" ||
-                    arg == "--retain-state-root" || arg == "--target-root" || arg == "--export-dir") &&
+                    arg == "--retain-state-root" || arg == "--target-root" || arg == "--export-dir" ||
+                    arg == "--require-columns" || arg == "--column-indices") &&
                        ++i < argc && *argv[i] && flags.emplace(arg, argv[i]).second,
                    "unknown, missing or duplicate retention option");
         }
     }
-    ensure(flags.size() == 5u + flags.contains("--export-dir") && files.size() == 2, usage);
+    ensure(flags.size() == 5u + flags.contains("--export-dir") + flags.contains("--require-columns") +
+                               flags.contains("--column-indices") &&
+               files.size() == 2, usage);
+    auto indices = default_column_indices;
+    if (flags.contains("--column-indices")) {
+        ensure(flags.contains("--require-columns"), "--column-indices requires --require-columns");
+        indices = parse_column_indices(flags.at("--column-indices"));
+    }
     auto dir = fs::path(flags.at("--archive-dir"));
     if (dir.filename().empty())
         dir = dir.parent_path();
@@ -360,7 +479,8 @@ int main(int argc, char **argv) try {
     set_threads(2);
     plan({fs::path(flags.at("--config")), dir, files[0], files[1],
           parse_root(flags.at("--state-root")), parse_root(flags.at("--retain-state-root")),
-          parse_root(flags.at("--target-root")), fs::path(flags["--export-dir"])});
+          parse_root(flags.at("--target-root")), fs::path(flags["--export-dir"]),
+          fs::path(flags["--require-columns"]), indices});
 } catch (const std::exception &error) {
     std::cerr << "archive-retention: " << error.what() << '\n';
     return 1;

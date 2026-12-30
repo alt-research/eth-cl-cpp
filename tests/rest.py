@@ -12,6 +12,7 @@ import selectors
 import socket
 import subprocess
 import tempfile
+import time
 import urllib.parse
 
 parser = argparse.ArgumentParser(description=__doc__)
@@ -329,6 +330,122 @@ binary_type = "application/octet-stream"
 def post(path, obj, code=200, **headers):
     return request(path, code, "POST", payload=json.dumps(obj),
                    **{"Content-Type": "application/json", **headers})[0]
+
+
+def proposer_preparations(directory):
+    global base, port
+    route = "v1/validator/prepare_beacon_proposer"
+    flag = "--prepare-proposers"
+    one = [flag, "1", "--state-root", genesis_root, start]
+    address = "0x" + "aB" * 20
+    other = "0x" + "00" * 20
+    headers = {"Content-Type": "application/json"}
+
+    def row(index, recipient=address):
+        return {"validator_index": str(index), "fee_recipient": recipient}
+
+    def try_index(index):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("POST", "/eth/" + route, body=json.dumps([row(index)]), headers=headers)
+            response = conn.getresponse()
+            body = response.read()
+            if response.status == 200:
+                assert not body and response.getheader("Content-Length") == "0"
+            else:
+                assert response.status == 400 and "capacity" in json.loads(body)["message"]
+            return response.status
+        finally:
+            conn.close()
+
+    for limit in ("0", "-1", "65537"):
+        reject(flag, limit, "--state-root", genesis_root, start)
+    reject(flag, "2", *one)
+    with serve(flag, "1", "--state-root", state_root, before) as port:
+        post(route, [row(0)], 404)  # Gloas uses signed preferences.
+
+    # Keep the devnet's Fulu genesis, moving subsequent forks out of this
+    # fixture's wall-clock window. Only the expiry test shortens the slots.
+    custom = directory / "preparations.yaml"
+    lines = []
+    for line in config.read_text().splitlines():
+        key = line.partition(":")[0]
+        if key in ("GLOAS_FORK_EPOCH", "HEZE_FORK_EPOCH", "IZAR_FORK_EPOCH"):
+            line = f"{key}: {2**64 - 1}"
+        lines.append(line)
+    custom.write_text("\n".join(lines) + "\n")
+    previous = base
+    base = [server, "--port", "0", "--config", custom]
+    try:
+        with serve("--state-root", genesis_root, start) as port:
+            post(route, [row(0)], 404)
+        with serve(*one) as port:
+            for method in ("GET", "HEAD"):
+                assert request(route, 405, method)[1]["Allow"] == "POST"
+            post(route + "?slot=0", [row(0)], 400)
+            post(route, [row(0)], 403, Origin="null")
+            post(route, [row(0)], 403, Host="other.invalid")
+            post(route, [row(0)], 415, **{"Content-Type": "text/plain"})
+            request(route, 413, "POST", payload=b"", **headers, **{"Content-Length": "262145"})
+            post(route, [row(0)] * 2049, 413)
+            for invalid in (None, {}, [None], [row("")], [row(-1)], [row("01")], [row(2**64)],
+                            [dict(row(0), validator_index=0)], [dict(row(0), extra=1)],
+                            [{"fee_recipient": address}], [{"validator_index": "0"}],
+                            [row(0, "0x" + "aa" * 19)], [row(0, "0x" + "aa" * 21)],
+                            [row(0, "0x" + "XX" * 20)], [row(0, address[2:])],
+                            [row(0, None)], [row(0), row(1, "bad")]):
+                post(route, invalid, 400)
+            duplicate = json.dumps([row(0)]).replace('{"validator_index"', '{"validator_index":"1","validator_index"')
+            for raw in ("", "[", duplicate, "[]\0[]", "[" * 500 + "]" * 500):
+                request(route, 400, "POST", payload=raw, **headers)
+            # No malformed or oversized request may have occupied the sole
+            # entry. Accept and refresh even a currently unknown index.
+            assert post(route, []) == b""
+            unknown = 2**64 - 1
+            assert post(route, [row(unknown), row(unknown, other)]) == b""
+            assert post(route, [row(unknown)], **{"Content-Type": "application/json; charset=utf-8"}) == b""
+            assert try_index(0) == 400
+        with serve(*one) as port:
+            # Restart drops all mappings. A rejected batch inserts nothing,
+            # even when only its final entry exceeded capacity.
+            post(route, [row(0), row(1)], 400)
+            with concurrent.futures.ThreadPoolExecutor(4) as clients:
+                results = list(clients.map(try_index, range(2, 6)))
+            assert sorted(results) == [200, 400, 400, 400]
+            assert try_index(2 + results.index(200)) == 200
+        with serve(flag, "2048", "--state-root", genesis_root, start) as port:
+            assert post(route, [row(i) for i in range(2048)]) == b""
+            assert try_index(2048) == 400
+            assert try_index(0) == 200
+
+        custom.write_text("\n".join("SLOT_DURATION_MS: 80" if line.startswith("SLOT_DURATION_MS:") else line
+                                    for line in lines) + "\n")
+        with serve(*one) as port:
+            per_epoch = int(data("config/spec")["SLOTS_PER_EPOCH"])
+
+            def epoch():
+                # The checkpoint is at slot zero, so sync_distance is the
+                # server's own wall slot. Bracket calls crossing a boundary.
+                return int(data("node/syncing")["sync_distance"]) // per_epoch
+
+            deadline = time.monotonic() + 15
+            post(route, [row(0)])
+            first = epoch()
+            while epoch() == first:
+                assert time.monotonic() < deadline
+                time.sleep(0.05)
+            lower = epoch()
+            post(route, [row(0, other)])
+            upper = epoch()
+            while True:
+                observed = epoch()
+                if try_index(1) == 200:
+                    assert epoch() >= lower + 3
+                    break
+                assert observed < upper + 3 and time.monotonic() < deadline
+                time.sleep(0.05)
+    finally:
+        base = previous
 
 
 liveness_path = "v1/validator/liveness/"
@@ -1256,6 +1373,8 @@ def duty_rejections():
 
 
 assert b"trusted state root" in reject("--state-root", zero, before)
+with tempfile.TemporaryDirectory() as tmp:
+    proposer_preparations(pathlib.Path(tmp))
 assert b"does not match" in reject("--state-root", state_root, "--block",
                                   capture / "blocks/00000038.ssz", before)
 with tempfile.TemporaryDirectory() as tmp:

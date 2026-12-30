@@ -40,6 +40,14 @@ Each exchange handles one request synchronously. There are no nested requests. A
 
 ## Column verification
 
+The default fetches columns by root. On forward Fulu sync,
+`RangeSyncOptions::column_range_slots` enables [batched retrieval](RANGE-CLI.md#fetch-fulu-columns-by-range).
+The client uses only the slot and blob count of future blocks to budget
+the response. It decodes within the remaining byte limit, then checks the
+exact index set, header including the proposer signature, commitments,
+inclusion branch and KZG proofs against each replayed block. It cannot
+publish a prefix if a later block or sidecar fails.
+
 Set `RangeSyncOptions::require_columns` to a pointer to a [cl::Kzg](../include/cl/kzg.hpp) instance loaded with the trusted setup. Keep it alive for the entire synchronous call. The default null pointer disables column retrieval. The effective starting checkpoint must be Fulu or later on a 128-column network. For an in-process exchange, route `cl::rpc::Protocol::ColumnsByRoot` to a [ColumnResponder or ArchiveColumns](COLUMN-RESPONDER.md) on the same verified branch. The block responder alone cannot answer this method.
 
 On Fulu, the client requests the selected indices using `DataColumnSidecarsByRoot` v1 after verifying each new signed block with blob commitments and before submitting its payload to the Engine. The sidecars must carry that exact proposer signature, header and ordered commitments. The client verifies each commitment inclusion branch.
