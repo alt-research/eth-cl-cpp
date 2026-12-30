@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Verify PeerDAS columns while importing signed Fulu blocks from one or more archives."""
 import argparse
+from contextlib import ExitStack
 from pathlib import Path
 from struct import pack
 import subprocess
@@ -10,8 +11,8 @@ from tempfile import TemporaryDirectory
 from branch_gossip import fork_digest
 from branch_slashing_gossip import uncompressed
 from orbit import require
-from range_columns import BY_RANGE, BY_ROOT
-from range_light import RANGE, frame, interval, scripted_peers, serve
+from range_columns import BY_RANGE, BY_ROOT, check_native_trace, custody_peer
+from range_light import RANGE, frame, interval, method, scripted_peers, serve
 from rest_blobs import encoded
 from rest_fulu_columns import ANCHOR, FIRST, HEAD, POST, archive
 
@@ -59,6 +60,8 @@ def check_arguments(binary):
                          ["--column-source", "http://127.0.0.1:1"]):
         reject(*forward, option, "2", *incompatible, reason=option)
     reject("--stream-socket", "primary", option, "2", reason=option)
+    for flags in ([], [option, "2"], [option, "2", "--sync-peer", "other", "--range-peer", "third"]):
+        reject(*forward, *flags, "--retry-ranges", reason="--retry-ranges")
 
 
 def run(args, root):
@@ -80,7 +83,8 @@ def run(args, root):
     local = ["--archive-columns", directory]
 
     def sync(*, peer=None, extras=(), by_head=False, count=2, rejected=0, budget=None, error=None,
-             indices=None, fallbacks=2, range_peer=None, column_slots=None):
+             indices=None, fallbacks=2, range_peer=None, column_slots=None, reserves=(),
+             selected=1, block_retries=0, split=False, native=()):
         with TemporaryDirectory(dir=root) as folder:
             dest, out = Path(folder) / "archive", Path(folder) / "received.ssz"
             out.write_bytes(anchor)
@@ -90,15 +94,28 @@ def run(args, root):
                 argv += ["--max-buffered-bytes", str(budget)]
             if by_head:
                 argv.append("--by-head")
-            if indices is not None:
+            if native:
+                argv += ["--allow-loopback", "--column-indices", "custody"]
+                for _, record, _ in native:
+                    argv += ["--peer-enr", record]
+            elif indices is not None:
                 argv += ["--column-indices", index_list(indices)]
+            if reserves or native:
+                argv += ["--retry-ranges"]
+                for path in reserves:
+                    argv += ["--sync-peer", path]
+            if split:
+                argv += ["--slots-per-request", "1"]
             if column_slots is not None:
                 argv += ["--column-range-slots", str(column_slots)]
             if range_peer:
                 argv += ["--range-peer", range_peer]
             for path in extras:
                 argv += ["--column-peer", path]
-            argv += ["--stream-socket", peer, initial] if peer else [*local, initial, source]
+            if native:
+                argv += [initial]
+            else:
+                argv += ["--stream-socket", peer, initial] if peer else [*local, initial, source]
             result = subprocess.run(argv, text=True, capture_output=True, timeout=120)
             problem = f"range requester exited {result.returncode} {result.stdout} {result.stderr}"
             require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, problem)
@@ -112,15 +129,27 @@ def run(args, root):
             require(result.returncode == 0 and f"block_root {HEAD}" in lines and f"state_root {POST}" in lines
                     and "blocks 2 envelopes 0 engine unchecked" in lines
                     and f"verified_columns 128 column_requests {count}" in lines, problem)
-            if extras:
+            if extras or reserves or native:
                 require(f"column_fallbacks {fallbacks} rejected_column_responses {rejected}" in lines, problem)
             if range_peer:
                 require("range_requests 2 range_fallbacks 1 rejected_range_responses 0" in lines, problem)
-            if column_slots is not None:
+            if reserves or native:
+                statuses = 3 if native else len(reserves) + 1
+                intervals = (2 if split else 1) + block_retries
+                require(f"status_requests {statuses} selected_peer {selected}" in lines and
+                        f"range_requests {intervals} range_fallbacks {block_retries} "
+                        f"rejected_range_responses {block_retries}" in lines and
+                        f"exchanges {statuses + count + intervals} peak_buffered_bytes " in result.stdout, problem)
+                if native:
+                    require(f"libp2p_peer {native[selected][0]}" in lines and "custody_providers 1" in lines
+                            and f"custody_indices {index_list(indices)}" in lines, problem)
+            elif column_slots is not None:
                 # One Status, one block range and only the expected column ranges.
                 require(f"exchanges {count + 2} peak_buffered_bytes " in result.stdout, problem)
             peak = int(result.stdout.split("peak_buffered_bytes ")[1].split()[0])
             expected = budget or base + width * 64 * (column_slots or 1)
+            if split:
+                expected = max(first.stat().st_size, last.stat().st_size) + width * 64
             require(peak == expected, f"unexpected peak {peak}, expected {expected}")
             require(out.read_bytes() == (root / "post.ssz").read_bytes(), "different Fulu post-state")
             received, = (dest / "ranges").iterdir()
@@ -167,6 +196,81 @@ def run(args, root):
                 tail = b"" if offset is None else context + frame(changed(columns[2][63], offset))
                 with scripted_peers(forward, BY_RANGE, 0, [(0, both, prefix + tail)]) as (primary, _):
                     sync(peer=primary, column_slots=2, error=error)
+
+        # Pin every request, including the original pre-replay Status of each
+        # standby. A transport failure must never re-issue an applied block.
+        status = method("status", 2)
+        local_status = frame(context[1:] + bytes(40) + first.read_bytes()[116:148] + pack("<QQ", 0, 1))
+        blocks = (RANGE, interval(1, 2))
+        batch = (BY_RANGE, both)
+
+        def retry(data, replies=(None, None), **kwargs):
+            trace = [(i, status, local_status, r) for i, r in enumerate(replies)] + data
+            with scripted_peers(peer, None, len(replies) - 1, trace) as (primary, others):
+                sync(peer=primary, reserves=others, column_slots=2, **kwargs)
+
+        # One missing column invalidates both rows. A peer with a broken
+        # Status cannot be used, even if the first candidate disconnects.
+        retry([(0, *blocks, None), (0, *batch, prefix), (2, *batch, None)],
+              replies=(None, b"\0\x54", None), selected=2, fallbacks=1, rejected=1,
+              budget=base + width * 128)
+        retry([(0, *blocks, None), (0, *batch, prefix), (1, *batch, b"")],
+              error="incomplete column response")
+        # A reserve that only retains slot 2 cannot restart at slot 1.
+        # The target itself cannot be absent from a clean terminal interval.
+        pruned = b"\0" + frame(context[1:] + bytes(40) + bytes.fromhex(HEAD[2:]) + pack("<QQ", 2, 2))
+        retry([(0, *blocks, b""), (2, *blocks, None), (2, *batch, None)],
+              replies=(None, pruned, None), selected=2, count=1, block_retries=1, fallbacks=0)
+        # A valid primary can finish without a usable standby.
+        retry([(0, *blocks, None), (0, *batch, None)], replies=(None, b""),
+              selected=0, count=1, fallbacks=0)
+        retry([(0, *blocks, None), (0, *batch, prefix + context + frame(changed(columns[2][63], -1)))],
+              error="invalid column subset KZG proof")
+        # A full row followed by a broken frame cannot leak into the retry.
+        whole = prefix + context + frame(columns[2][63])
+        retry([(0, *blocks, None), (0, *batch, whole + b"\0"), (1, *batch, None)],
+              fallbacks=1, rejected=1)
+        # The cursor and current peer both survive the first switch. Retire
+        # a second source when its next block response has a malformed tail.
+        retry([(0, RANGE, interval(1, 1), None), (0, BY_RANGE, column_range(1, 1), b""),
+               (1, BY_RANGE, column_range(1, 1), None),
+               (1, RANGE, interval(2, 1), context + frame(last.read_bytes()) + b"\0"),
+               (2, RANGE, interval(2, 1), None), (2, BY_RANGE, column_range(2, 1), None)],
+              replies=(None, None, None), count=3, selected=2, block_retries=1, split=True,
+              fallbacks=1, rejected=1)
+
+        if args.native_libp2p:
+            from libp2p_replay import service
+
+            # Two signed custody sets, one insufficient reserve and one full
+            # reserve. Fail halfway through the second custodian's response.
+            # Even the first custodian's complete rows must be replaced.
+            fork_id = context[1:].hex() + anchor[52:56].hex() + "ff" * 8
+            records, traces, script = [], [], []
+            with scripted_peers(peer, BY_RANGE, 0, script) as (broken, _), ExitStack() as stack:
+                for i, groups in enumerate((55, 56, 4, 128)):
+                    host = [args.native_libp2p, broken if i == 1 else peer, fork_id,
+                            "--request-hashes", "--custody-groups", str(groups),
+                            "--mplex" if i % 2 else "--both"]
+                    ready, trace = stack.enter_context(service(host))
+                    records.append(custody_peer(ready, groups))
+                    traces.append(trace)
+                left, right = records[0][2], records[1][2]
+                indices = sorted(left | right)[:64]
+                first_set = [i for i in indices if i in left]
+                second_set = [i for i in indices if i not in left]
+                require(len(indices) == 64 and first_set and second_set, "need joint custody")
+                partial = b"".join(context + frame(columns[1][i]) for i in second_set)
+                script.append((0, column_range(1, 2, second_set), partial))
+                sync(native=records, indices=indices, column_slots=2, count=3,
+                     fallbacks=1, rejected=1, selected=3, budget=base + width * 128)
+            hello = (status, local_status)
+            for trace, expected in zip(traces, [
+                    [hello, blocks, (BY_RANGE, column_range(1, 2, first_set))],
+                    [hello, (BY_RANGE, column_range(1, 2, second_set))], [],
+                    [hello, (BY_RANGE, column_range(1, 2, indices))]]):
+                check_native_trace(trace, expected, "Fulu standby")
+            print("Native split custody replaced a partial range using one full Status-checked standby")
 
         def rows(slot, indices):
             return b"".join(context + frame(columns[slot][i]) for i in reversed(indices))
@@ -232,6 +336,7 @@ if __name__ == "__main__":
     parser.add_argument("build", type=Path)
     parser.add_argument("--vectors", type=Path, required=True)
     parser.add_argument("--setup", type=Path, default=Path(".deps/c-kzg/src/trusted_setup.txt"))
+    parser.add_argument("--native-libp2p", type=Path)
     args = parser.parse_args()
     with TemporaryDirectory() as folder:
         run(args, Path(folder))

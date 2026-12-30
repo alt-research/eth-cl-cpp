@@ -132,6 +132,8 @@ With those flags and the extended `--columns` capture, `rest_follow_data` checks
 The [continuous REST test](REST.md#follow-finalized-checkpoints) uses the Fulu fixture to update a running server while readers check SSZ. The `branch_fork_columns` test covers Fulu availability, Gloas and Heze signed envelopes, missed slots and a Gloas devnet bid with missing columns.
 
 The same signed Fulu fixture drives `serve_fulu_columns`, `follow_fulu_columns` and `range_fulu_columns`. They check [sparse custody](COLUMN-RESPONDER.md#offline-checks), [HTTP verification before Engine submission](COLUMN-SYNC.md#check-columns-during-follow) and [peer retries with an exact byte budget](RANGE-CLI.md#fulu-range-check).
+With `--native-libp2p`, the range suite also checks a partial response
+from two custodians and replacement by a peer advertising all 128 groups.
 
 Use the extracted consensus-spec-tests v1.7.3 tree. Blob and column tests default to the KZG setup at `.deps/c-kzg/src/trusted_setup.txt`. Override this with `--setup FILE`. The Beacon API suite verifies returned SSZ using the local `light` executable.
 

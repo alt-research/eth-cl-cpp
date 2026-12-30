@@ -93,6 +93,10 @@ struct RangeSyncOptions {
     // Forward Fulu only. Request at most this many consecutive slots of
     // columns per stream. Zero keeps per-block requests by root.
     u64 column_range_slots = 0;
+    // Preflight additional Status peers that can each replace the whole
+    // data source. Retry a failed forward RPC on the next peer, retaining
+    // the original proof, target, selection and completed replay.
+    bool retry_ranges = false;
 };
 struct RangeSyncResult {
     BeaconState state;

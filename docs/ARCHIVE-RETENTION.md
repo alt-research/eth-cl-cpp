@@ -43,8 +43,34 @@ without publishing a plan.
 Add `--require-columns .deps/c-kzg/src/trusted_setup.txt` to plan or export an
 archive with `columns/` stores. The default selection is indices 0 through 63.
 For a different selection, also pass `--column-indices "$indices"` with 64
-distinct comma-separated indices in 0 through 127. Use the same selection for
-the entire snapshot. The tool rejects column stores without explicit opt-in.
+distinct comma-separated indices in 0 through 127. The tool rejects column
+stores without explicit opt-in.
+
+When custody changes, repeat `--column-indices-from START_SLOT LIST` for each
+change. The start slot must be the anchor of a later published range, which
+is the previous range's last block slot. Supply canonical decimal slots in
+strictly increasing order. Each selection applies to the entire range and
+continues until the next change. Set the first range's selection with
+`--column-indices`. The verifier takes these choices from the command line
+and checks each list against the replayed branch.
+
+For example, the Orb captures through slot 14,784 used indices 0 through 63.
+The five native ranges starting at that checkpoint used the same
+[mixed selection](results/orb-14912-native.json). Given that independently
+recorded list in `$native_indices`, run
+
+```sh
+build/archive-retention --config "$config" --archive-dir "$archive" \
+  --state-root "$initial_state_root" --retain-state-root "$retained_state_root" \
+  --target-root "$terminal_block_root" --require-columns "$setup" \
+  --column-indices-from 14784 "$native_indices" "$initial_state" "$retained_state"
+```
+
+If both ranges stored a list for slot 14,784, the terminal copy must use
+the old indices and the new anchor copy must use the new ones. Keep the
+selection schedule separately when exporting. For a later replay of the
+export alone, set the base selection for its first retained range and supply
+only changes at subsequent anchors.
 
 Each Fulu block with blob commitments requires a list bound to its replayed
 signed header, commitments and inclusion proof. From Gloas onward, each
@@ -132,6 +158,16 @@ python3 -B tests/archive_retention.py build --vectors "$vectors" \
 python3 -B tests/archive_retention.py build --paired-states "$orb120" \
   --paired-archive "$orb120/paired138/archive" --config "$orb_config" \
   --setup .deps/c-kzg/src/trusted_setup.txt
+
+# In Bash, supply the twelve archive roots for the 44-range replay.
+archives=()
+for dir in "$orb120"/paired{138,148,182,210,258,267,293}/archive \
+           "$native_root"/orbnative{338,345,367,395,427}/archive
+do
+  archives+=(--paired-archive "$dir")
+done
+python3 -B tests/archive_retention.py build --paired-states "$orb120" \
+  --paired-through 14912 "${archives[@]}" --config "$orb_config" --setup "$setup"
 ```
 
 The tests build disposable ranges from the signed 39-block Fulu/Gloas capture,
@@ -150,3 +186,16 @@ case has no signed finalized checkpoint. The paired Orb case uses
 the first four [recorded ranges](results/orb-12064-paired.jsonl) to temporary
 storage, checks proof counts through slot 12,352 and compares every exported
 file with the source.
+
+The longer case stages only the named ranges. It uses the two
+`paired293/{14752,14784}/end.ssz` states to reject an unchanged selection,
+a switch inside a range and a corrupted cell proof. It then replays from
+12,064 with the recorded change at 14,784, verifies the expected totals
+and checks every exported file. `--paired-retained FILE` can specify an
+alternate location for the pinned restart state.
+
+On GCP the 44 ranges through 14,912 required 167,104 sidecar checks
+and 1,252,608 cell proofs. The slot 14,784 restart state required a
+signed witness at 14,718. The export retained seven ranges spanning
+both column selections. The test verified the exported bytes and
+confirmed that the input was unchanged.

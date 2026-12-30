@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Exercise multipart discovery against geth's v5wire codec on IPv4 loopback."""
 import argparse
+from contextlib import contextmanager
 import json
 from pathlib import Path
 import select
@@ -35,14 +36,27 @@ def records(report):
     return found
 
 
+@contextmanager
+def fixture(oracle, mode):
+    peer = subprocess.Popen([oracle, mode], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+    try:
+        require(select.select([peer.stdout], [], [], 10)[0], f"{mode} oracle start timed out")
+        yield json.loads(peer.stdout.readline(16384))
+        peer.communicate(timeout=4)
+        require(peer.returncode == 0, f"{mode} did not complete the geth exchange")
+    finally:
+        if peer.poll() is None:
+            peer.kill()
+        peer.wait(timeout=5)
+        peer.stdin.close()
+        peer.stdout.close()
+
+
 def check(binary, oracle, work, mode, expected):
     cache = work / "cache"
     saved = cache / "peers.enr"
     base = [binary, "--cache", cache]
-    peer = subprocess.Popen([oracle, mode], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
-    try:
-        require(select.select([peer.stdout], [], [], 10)[0], f"{mode} oracle start timed out")
-        meta = json.loads(peer.stdout.readline(16384))
+    with fixture(oracle, mode) as meta:
         seed, nodes = meta["seed"], meta["records"]
         count = {"full": 17, "six": 17, "singletons": 17, "overflow": 18}.get(mode, 3)
         require(seed["ID"] == nodes[0]["ID"] and len(nodes) == count
@@ -68,19 +82,19 @@ def check(binary, oracle, work, mode, expected):
             require(records(initial) == {seed["ID"]: (seed["ENR"], str(seed["Sequence"]))} and
                     nodes[0]["Sequence"] > seed["Sequence"], "missing seed upgrade")
         snapshot = saved.read_bytes()
+        if mode == "conflict":
+            for other, reason in ((nodes[0], "identity"), (meta["alias"], "endpoint")):
+                refused = subprocess.run([*base, "--discover", seed["ENR"], "--discover",
+                                          other["ENR"], "--allow-loopback"], text=True,
+                                         capture_output=True, timeout=5)
+                require(refused.returncode == 1 and not refused.stdout and
+                        f"duplicate discovery seed {reason}" in refused.stderr and
+                        saved.read_bytes() == snapshot, f"accepted duplicate discovery seed {reason}")
         start = time.monotonic()
         result = subprocess.run([*base, "--discover", seed["ENR"], "--allow-loopback",
                                  "--distances", ",".join(map(str, requested)), "--timeout-ms", "1000"],
                                 text=True, capture_output=True, timeout=6)
         elapsed = time.monotonic() - start
-        peer.communicate(timeout=4)
-        require(peer.returncode == 0, f"{mode} did not complete the geth exchange")
-    finally:
-        if peer.poll() is None:
-            peer.kill()
-        peer.wait(timeout=5)
-        peer.stdin.close()
-        peer.stdout.close()
 
     if mode in ERRORS:
         require(result.returncode == 1 and not result.stdout and
@@ -120,6 +134,33 @@ def check(binary, oracle, work, mode, expected):
     require(records(loaded) == expected, f"{mode} failed cache reload")
 
 
+def multiple(binary, oracle, work):
+    # The overflowing peer sends several valid packets before failing.
+    # None of its prefix may survive, even between two valid replies.
+    base = [binary, "--cache", work / "batch"]
+    with fixture(oracle, "full") as first, fixture(oracle, "overflow") as bad, \
+            fixture(oracle, "six") as last:
+        known = work / "known.enr"
+        known.write_text(first["records"][1]["ENR"] + "\n")
+        args = [*base, known, "--capacity", "34", "--distances", "0,255,256",
+                "--allow-loopback", "--timeout-ms", "3000"]
+        for peer in (first, bad, last):
+            args += ["--discover", peer["seed"]["ENR"]]
+        report = json.loads(subprocess.check_output(args, timeout=6))
+    expected = {row["ID"]: (row["ENR"], str(row["Sequence"]))
+                for peer in (first, last) for row in peer["records"]}
+    require(len(expected) == 34 and report["duplicates"] == 1 and report["replaced"] == 2
+            and records(report) == expected, "published partial, stale or duplicate records")
+    require(records(json.loads(subprocess.check_output(base, timeout=5))) == expected,
+            "batch cache differs on reload")
+    attempts = report["discovery"]
+    require(attempts["succeeded"] == 2 and attempts["failed"] == 1 and
+            [row["node_id"] for row in attempts["attempts"]] ==
+            [peer["seed"]["ID"] for peer in (first, bad, last)] and
+            attempts["attempts"][1]["error"] == ERRORS["overflow"],
+            "wrong multipart batch diagnostics")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -129,5 +170,6 @@ if __name__ == "__main__":
         expected = {}
         for mode in ("complete", "relays", "full", "six", "singletons", *ERRORS, "conflict"):
             check(args.binary, args.oracle, Path(tmp), mode, expected)
+        multiple(args.binary, args.oracle, Path(tmp))
     print(f"Verified geth multipart NODES, {len(expected)} signed identities, self plus 16 neighbors, "
           f"seed updates, conflict quarantine and {len(ERRORS)} rejections")

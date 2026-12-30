@@ -20,7 +20,7 @@ build/range-sync --config "$CONFIG" --peer-enr "$ENR" \
 Choose a new output path. The peer cannot supply the trust anchors. The requester verifies the starting state before dialing. It checks the signed transitions and both target roots before publishing the checkpoint. `--require-columns` adds KZG verification for 64 selected columns per blob-bearing block. Execution requires a separately configured Engine. See the [range verification rules](RANGE-SYNC.md#verification-and-persistence) for the checks and persistence order.
 
 * To use the [signed directory](PEER-DIRECTORY.md), replace `--peer-enr "$ENR"` with `--peer-cache "$DIR"`. Use the directory written by `beacon-peers --cache "$DIR"`. The range requester takes a read-only snapshot and rechecks the signatures, quarantine, consensus role and fork. It [selects up to eight eligible TCP peers](RANGE-CLI.md#select-peers-from-a-signed-directory). Add `--peer-id "$ID"` to restrict dialing to a specific identity.
-* Repeat either `--peer-id` or `--peer-enr` to select up to eight distinct candidates in the order given. Use one source type per run. An invalid pinned record or endpoint fails input validation. A failed connection or Status exchange can advance to the next candidate. With `--peer-finality` or `--finality-source`, an explicit reset before the first block response starts or a clean empty first range spanning the proven target can also move block retrieval to a new Status peer. The verified proof stays fixed. A later transport error ends the run.
+* Repeat either `--peer-id` or `--peer-enr` to select up to eight distinct candidates in the order given. Use one source type per run. An invalid pinned record or endpoint fails input validation. A failed connection or Status exchange can advance to the next candidate. With `--peer-finality` or `--finality-source`, an explicit reset before the first block response starts or a clean empty first range spanning the proven target can also move block retrieval to a new Status peer. The verified proof stays fixed. For Fulu block and column ranges, [`--retry-ranges`](RANGE-CLI.md#retry-a-fulu-range-on-another-peer) preflights additional candidates and lets them take over later failed exchanges.
 * The clock defaults to the target slot. Supply `--current-slot N` to set a fixed ceiling for the peer's head. For a moving head, replace that option with `--wall-clock`. This option works with a native peer or `--stream-socket` in requester mode. It requires an accurate local system clock.
 * To derive the target from a signed sync committee update, use [`--peer-finality`, `--split-finality` or `--finality-source URL`](RANGE-CLI.md#select-a-target-using-signed-finality) with an independent clock in place of the three target arguments. In split mode reserve the first identity for the proof and select the block connection from the remaining identities. Both peers must pass Status.
 * Add `--by-head` for descending ancestry requests. The peer must support that method. The default uses forward ranges.
@@ -190,6 +190,26 @@ Another peer sent Goodbye reason 129 during Status before a four-slot
 attempt could retrieve data. The separate signed HTTP follower reached
 15,985,632 with 506 participants. Its output matched the independent
 Sigma Prime state byte for byte.
+
+In a [four-block public run](results/mainnet-15985696-custody.json),
+the requester used two candidates from a [three-seed lookup](results/mainnet-15985696-discovery.json)
+with `--peer-finality --wall-clock --column-indices custody --column-range-slots 4 --retry-ranges`.
+The first peer supplied a finality update signed by 504 participants
+at 15,985,784. It served all four blocks and 256 sidecars. The client
+checked 2,112 cell proofs. The five exchanges were two Status requests,
+one proof, one block range and one column range. No retry was needed.
+
+The anchor at 15,985,692 came from 27 signed blocks after 15,985,664
+via PublicNode. Both anchor roots matched the history of the independently
+verified 15,985,696 state. The native output matched the signed HTTP
+follower and a Sigma Prime state download byte for byte. This short
+transfer did not check execution or establish sustained peer sync.
+
+A separate process resumed from that exact file with two fresh candidates
+and an eight-slot column window. The attempt ended with Goodbye reason
+129 during column retrieval. It published no checkpoint or archive files
+and the original digest was unchanged. The signed HTTP follower advanced
+to 15,985,728 with 505 participants and matched the independent state.
 
 ## Checked replays
 

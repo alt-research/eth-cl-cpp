@@ -19,6 +19,10 @@ namespace {
 using Clock = std::chrono::steady_clock;
 using namespace std::chrono;
 
+void check_timeout(u64 ms) {
+    ensure(ms && ms <= 10000, "discovery timeout must be 1..10000 ms");
+}
+
 void check_endpoint(const Enr &e, bool loopback) {
     ensure((e.ip && e.udp) || (e.ip6 && (e.udp6 || e.udp)), "missing discovery endpoint");
     ensure((!e.ip || p2p::allowed(*e.ip, loopback)) && (!e.ip6 || p2p::allowed(*e.ip6, loopback)),
@@ -100,8 +104,28 @@ struct Datagram {
 };
 } // namespace
 
+std::vector<Enr> checked_seeds(std::span<const std::string> seeds, const Query &query) {
+    ensure(!seeds.empty() && seeds.size() <= max_seeds, "invalid discovery seed count");
+    check_timeout(query.timeout_ms);
+    std::vector<Enr> records;
+    std::set<Root> identities;
+    std::set<std::pair<Bytes<4>, u16>> ipv4;
+    std::set<std::pair<Bytes<16>, u16>> ipv6;
+    for (const auto &text : seeds) {
+        const auto &e = records.emplace_back(Enr::parse(text));
+        check_endpoint(e, query.loopback_only);
+        ensure(identities.insert(e.node_id).second, "duplicate discovery seed identity");
+        // Match the endpoint selected by Datagram::bind_peer. Multiple
+        // signing keys must not direct repeated queries to the same socket.
+        const bool unique = e.ip && e.udp ? ipv4.emplace(*e.ip, e.udp).second
+                                         : ipv6.emplace(*e.ip6, e.udp6 ? e.udp6 : e.udp).second;
+        ensure(unique, "duplicate discovery seed endpoint");
+    }
+    return records;
+}
+
 Result lookup(std::string_view seed, const Query &query) {
-    ensure(query.timeout_ms && query.timeout_ms <= 10000, "discovery timeout must be 1..10000 ms");
+    check_timeout(query.timeout_ms);
     const auto end = Clock::now() + milliseconds(query.timeout_ms);
     const auto remote = Enr::parse(seed);
     check_endpoint(remote, query.loopback_only);

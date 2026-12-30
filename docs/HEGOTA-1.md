@@ -1,11 +1,11 @@
 # Hegotá devnet 1
 
 The C++ consensus client and eth-cpp processed public Hegotá devnet 1
-from genesis through slot **1,600**, including the switch from Gloas to
-Heze and from Amsterdam to Bogotá at slot 640. Across [16 execution
-restarts](results/hegota-1-paired.jsonl), the pair checked 1,600 blocks,
-1,615 envelopes, 102,208 columns and 770,368 cell proofs. Native libp2p
-supplied all three types of data for the last 800 slots. A separate
+from genesis through slot **1,856**, including the switch from Gloas to
+Heze and from Amsterdam to Bogotá at slot 640. Across [17 execution
+restarts](results/hegota-1-paired.jsonl), the pair checked 1,856 blocks,
+1,872 envelopes, 118,400 columns and 901,120 cell proofs. Native libp2p
+supplied all three types of data for the last 1,056 slots. A separate
 consensus test at 7,456–7,488 had no execution client attached.
 
 | Slots | Block and envelope source | Finality source | Blocks | Envelopes | Verified columns | EL latest after restart |
@@ -17,6 +17,7 @@ consensus test at 7,456–7,488 had no execution client attached.
 | [832 → 1,088](results/hegota-1-1088-native.json) | Native libp2p | Pinned public finalized header | 256 | 257 | 16,256 | 1,087 |
 | [1,088 → 1,344](results/hegota-1-1344-native.json) | Native libp2p | Pinned public finalized header | 256 | 257 | 16,384 | 1,343 |
 | [1,344 → 1,600](results/hegota-1-1600-native.json) | Native libp2p | Pinned public finalized header | 256 | 257 | 16,384 | 1,599 |
+| [1,600 → 1,856](results/hegota-1-1856-native.json) | Native libp2p | Pinned public finalized header | 256 | 257 | 16,192 | 1,855 |
 | [7,456 → 7,488](results/hegota-1-7488-native.json) | Native libp2p | Signed finality update via HTTP | 32 | 33 | 2,048 | Unchecked |
 
 The tests used chain 702633016 and the [public network configuration](https://github.com/ethpandaops/ethereum-devnets/tree/4d5921e0eba8378b0de957a87b760f318d22498c/networks/hegota/devnet-1/config/network-config).
@@ -66,6 +67,11 @@ The next 256 blocks required another 133,568 cell proofs. The database
 reopened with latest 1,599 and safe and finalized 1,535. The three hashes
 matched public execution RPC. The state at 1,600 matched the finalized
 public header and both independent replays.
+
+From 1,600 through 1,856 the pair verified 16,192 columns and 130,752
+cell proofs. The restarted Engine reported latest 1,855 with safe and
+finalized at 1,791, all matching public execution RPC. Both clients
+reproduced the checkpoint that matched the public finalized header.
 
 For the separate 7,488 result, all 512 sync committee members participated
 at signature slot 7,553. The saved state matched the downloaded finalized

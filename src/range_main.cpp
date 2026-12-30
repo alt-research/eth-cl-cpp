@@ -204,6 +204,8 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --require-columns FILE   verify 64 columns per blob-bearing block or selected bid
   --column-range-slots N   group Fulu columns by slot (1..128 slots per request)
                            (forward Req/Resp with --require-columns)
+  --retry-ranges           preflight spare Status peers for Fulu block and
+                           column ranges (requires --column-range-slots)
   --column-source URL      retrieve SSZ columns from one Beacon API by block root
                            (remote requester with --require-columns, no --column-peer)
   --recover-columns        repair a partial HTTP set with verified spare columns
@@ -318,6 +320,8 @@ int main(int argc, char *argv[]) {
                 column_dir = value();
             else if (flag == "--require-columns")
                 setup = value();
+            else if (flag == "--retry-ranges")
+                opts.retry_ranges = true;
             else if (flag == "--column-range-slots") {
                 opts.column_range_slots = number(value());
                 ensure(opts.column_range_slots && opts.column_range_slots <= 128,
@@ -379,6 +383,10 @@ int main(int argc, char *argv[]) {
         targets.validate();
         ensure(!targets.enabled() || (!listener && endpoint.empty()), "conflicting stream modes");
         const bool remote = targets.enabled() || !endpoint.empty();
+        ensure(!opts.retry_ranges || (opts.column_range_slots && range_peers.empty() &&
+                                       (targets.enabled() || !sync_peers.empty())),
+               "--retry-ranges requires --column-range-slots and alternative Status peers without "
+               "--range-peer");
         ensure(!opts.column_range_slots || (remote && !listener && !setup.empty() && !opts.by_head &&
                                             column_source.empty() && column_peers.empty()),
                "--column-range-slots requires a forward requester with --require-columns and "
@@ -664,14 +672,14 @@ int main(int argc, char *argv[]) {
         if (opts.require_columns)
             std::cout << "verified_columns " << result.verified_columns << " column_requests "
                       << result.column_requests << "\n";
-        if (!opts.column_peers.empty())
+        if (!opts.column_peers.empty() || opts.retry_ranges)
             std::cout << "column_fallbacks " << result.column_fallbacks << " rejected_column_responses "
                       << result.rejected_column_responses << "\n";
         if (!opts.head_peers.empty())
             std::cout << "head_requests " << result.head_requests << " head_fallbacks "
                       << result.head_fallbacks << " rejected_head_responses "
                       << result.rejected_head_responses << "\n";
-        if (!opts.range_peers.empty())
+        if (!opts.range_peers.empty() || opts.retry_ranges)
             std::cout << "range_requests " << result.range_requests << " range_fallbacks "
                       << result.range_fallbacks << " rejected_range_responses "
                       << result.rejected_range_responses << "\n";

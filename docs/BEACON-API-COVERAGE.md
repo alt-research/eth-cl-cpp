@@ -2,7 +2,7 @@
 
 The [inventory](../tools/api-inventory.py) compares the [pinned OpenAPI definition](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/beacon-node-oapi.yaml) with [beacon-rest dispatch](../src/rest_main.cpp). Each HTTP method and versioned path counts once. A match means the source contains a recognized dispatch branch. It says nothing about response correctness, supported forks, historical data, or live operation. For example, the event route serves only the [documented topics](REST.md#follow-events).
 
-Dispatch found for at least one operation on **65 of 86 paths**.
+Dispatch found for at least one operation on **66 of 86 paths**.
 
 | Group | Operations | Routed | Unmatched |
 | --- | ---: | ---: | ---: |
@@ -15,14 +15,14 @@ Dispatch found for at least one operation on **65 of 86 paths**.
 | Operation pool | 13 | 6 | 7 |
 | Rewards | 3 | 3 | 0 |
 | States | 20 | 20 | 0 |
-| Validator | 23 | 12 | 11 |
-| **Total** | **94** | **67** | **27** |
+| Validator | 23 | 13 | 10 |
+| **Total** | **94** | **68** | **26** |
 
-Inventory SHA-256 `6b87188f705dd6ab613aef1c0a4b0b3d78981fda7646a2a8a6f3148d81bdd956`
+Inventory SHA-256 `08a422b0a875c200346f18f131d38d3f7e09488eab66b15790a41c7db9c7a0c1`
 
 ## Main gaps
 
-- **Validator and pool** operations account for 18 unmatched entries. These include block production, aggregate submission, committee subscriptions, contribution submission, registrations and all pool submissions. [Read-only pools](REST.md#operation-pools) support six GET operations for imported records. Aggregate and sync contribution lookups use signed votes for the loaded checkpoint and return 503 for a matching optimistic head. Payload attestation data requires a local observation for the requested slot. The [unsigned envelope](REST.md#local-validator-envelope) requires a static self-build request. [Proposer preparation](REST.md#preparing-pre-gloas-proposers) keeps fee recipients in memory on an explicitly enabled local listener.
+- **Validator and pool** operations account for 17 unmatched entries. These include block production, aggregate submission, committee subscriptions, contribution submission and all pool submissions. [Read-only pools](REST.md#operation-pools) support six GET operations for imported records. Aggregate and sync contribution lookups use signed votes for the loaded checkpoint and return 503 for a matching optimistic head. Payload attestation data requires a local observation for the requested slot. The [unsigned envelope](REST.md#local-validator-envelope) requires a static self-build request. [Proposer preparation](REST.md#preparing-pre-gloas-proposers) keeps fee recipients in memory on an explicitly enabled local listener. [Validator registration](REST.md#pre-gloas-builder-registrations) checks signed messages and forwards eligible registrations to a configured loopback builder before Gloas.
 - **Blocks and payloads** lack publication of full or blinded blocks, execution bids and envelopes. The [proposer preferences query](REST.md#signed-proposer-preferences) requires an imported snapshot.
 - **Node** lacks peer and identity queries and the V2 version response. The pinned [client code list](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/types/primitive.yaml) has no entry for this client.
 

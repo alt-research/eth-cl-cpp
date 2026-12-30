@@ -1,7 +1,7 @@
 # Outbound discovery v5.1
 
-`beacon-peers` can contact one explicitly supplied [signed Ethereum node
-record](ENR.md) over UDP. It uses a fresh, in-memory discovery identity.
+`beacon-peers` can contact up to eight explicitly supplied [signed Ethereum
+node records](ENR.md) over UDP. Each query uses a fresh, in-memory discovery identity.
 It neither reads validator material nor writes identity keys. A normal
 file import or cache reload still runs offline.
 
@@ -34,6 +34,38 @@ UDP ports above 1024. For local tests `--allow-loopback` restricts the
 exchange and returned ENRs to 127.0.0.1 or ::1. The option cannot be
 combined with public seeds. Run HTTP identity imports separately.
 
+## Query independent seeds
+
+Repeat `--discover` once per seed. For example, to refresh a directory
+before a [native range request](RANGE-CLI.md#select-peers-from-a-signed-directory), run
+
+```sh
+build/beacon-peers --cache "$DIR" --discover "$SEED_A" --discover "$SEED_B" \
+  --distances 0,255,256 --timeout-ms 3000 --role consensus \
+  --config "$CONFIG" --epoch "$EPOCH" --genesis-root "$GENESIS_VALIDATORS_ROOT"
+```
+
+The client checks every seed against the cache and file imports before
+sending any datagram. Invalid records, stale or quarantined sequences,
+duplicate discovery IDs and duplicate selected UDP endpoints reject the
+whole command. Each valid seed gets one concurrent lookup, an independent
+deadline and the same distance list. Returned addresses never start
+another query.
+
+When at least one lookup completes, the client merges complete replies in
+argument order and saves the directory once. A timeout or malformed reply
+contributes no records, including any valid prefix. Eight seeds can return
+at most 136 records in total. Repeated identities across complete replies
+follow the [directory's sequence and conflict rules](PEER-DIRECTORY.md#signed-updates).
+The input and directory capacity limits still apply. An import that exceeds
+either limit leaves the previous cache intact.
+
+For two or more seeds, the JSON `discovery` object has `succeeded` and
+`failed` counts and an `attempts` array in argument order. Each success
+uses the single-seed fields below. Each failure gives the signed seed's
+`node_id` and an `error`. If every lookup fails, the command exits with
+status 1, prints the attempts to stderr and leaves the cache unchanged.
+
 ## Verification and persistence
 
 1. The CLI authenticates the seed before opening a connected UDP socket.
@@ -57,14 +89,14 @@ combined with public seeds. Run HTTP identity imports separately.
    Larger signed records may require more than five packets. When
    requested, the responder's own record has one separate slot, matching
    [SigP's response construction](https://github.com/sigp/discv5/blob/8dc0696ff58b6af9d160067b0764ab871b9fae82/src/service.rs#L1056-L1091).
-   A timeout or incomplete set preserves the previous cache. The client
-   does not resend datagrams or request a second handshake.
+   A timeout or incomplete set discards that lookup. The client does not
+   resend datagrams or request a second handshake.
 5. A completed exchange feeds the [peer directory](PEER-DIRECTORY.md).
    When the supplied and returned records for one identity differ at the
    same sequence, the cache retains both and excludes that identity from
    selection. Independently verified neighbors remain eligible.
 
-The JSON `discovery` object reports the authenticated responder's node ID,
+For one seed the JSON `discovery` object reports the authenticated responder's node ID,
 PONG sequence, NODES packet count and returned record count before
 quarantine and role selection. The query provides no evidence of a relayed
 peer's reachability, chain head, custody performance or libp2p session.
@@ -85,8 +117,10 @@ loopback tests use geth's [UDP service](../tests/discovery_geth.go)
 and [wire codec](../tests/discovery_multipart.go). They check the decoded
 message sequence, signed self updates, conflict retention, multipart
 completion, the 16-neighbor boundary, stale records, invalid totals,
-wrong IDs, unrequested distances and silent failures. Both passed on
-Linux x86-64 with release and ASan/UBSan C++ builds.
+wrong IDs, unrequested distances and silent failures. The batch cases
+check a silent seed alongside two responders, rejected duplicate identities
+and endpoints, rollback on capacity exhaustion, and exclusion of an
+oversized multipart reply between two full, valid sets.
 
 ## Live bootstrap results
 
@@ -116,3 +150,14 @@ entry at sequence 1. Both pairs were quarantined and remained excluded on
 reload. A second GCP guest used geth to validate all 35 signed records
 in the two snapshots, including both versions of each seed, and confirmed
 the logarithmic distances. No relayed addresses were dialed.
+
+### Mainnet discovery with three seeds
+
+On December 30 the [concurrent lookup](results/mainnet-15985696-discovery.json)
+used distances 0, 255 and 256 with a six-second deadline per seed. Two
+authenticated replies returned 16 and 17 signed records across nine
+packets. The third seed timed out. The saved directory had 32 identities
+including one quarantined conflict. Reloading the cache with the custody
+filter at epoch 499,553 yielded 15 IPv4 TCP candidates. A subsequent
+[range check](LIBP2P.md#peer-supplied-mainnet-columns) used explicit
+peer IDs from that snapshot.

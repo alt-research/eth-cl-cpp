@@ -75,7 +75,7 @@ signature against the trusted state. It rechecks the peer's advertised head
 and finality against the resulting target. An invalid proof ends the run.
 Status alone cannot select a target.
 
-For forward sync with `--peer-finality` or `--finality-source`, the first
+By default, for forward sync with `--peer-finality` or `--finality-source`, the first
 block peer may send a reset, GOAWAY or Goodbye before the first block
 response byte, or return an empty first
 interval that spans the proven target. If another candidate remains and
@@ -166,7 +166,8 @@ wrong target or unavailable history can disqualify a candidate. No SSZ data
 requests go to unsuccessful candidates.
 
 The chosen socket serves the transfer unless a [proof service hands off
-the first range](#select-a-target-using-signed-finality). Method-specific
+the first range](#select-a-target-using-signed-finality) or
+[`--retry-ranges`](#retry-a-fulu-range-on-another-peer) activates a reserve. Method-specific
 fallbacks below remain available. Each primary candidate must have a distinct
 normalized path and must be separate from every method-specific fallback.
 After selection, a failed signature, conflicting deferred finality claim,
@@ -267,6 +268,34 @@ the corresponding signed block during replay. Any missing set fails the
 range. There is no automatic by-root retry. This mode excludes
 `--by-head`, `--column-peer` and `--column-source`.
 
+### Retry a Fulu range on another peer
+
+Use `--retry-ranges` with `--column-range-slots N` and at least two
+candidate data peers. Select them using native ENRs, a peer cache or the
+primary Unix socket and `--sync-peer`. This replaces the default one-time
+first-block handoff. A dedicated proof peer does not count as a data peer.
+Do not combine this option with `--range-peer`.
+
+Before replay, the client negotiates Status with additional candidates in
+order. A reserve must have history back to the first requested slot.
+With `--column-indices custody`, its signed record must cover **all 64
+selected indices** even if the initial group split them among several
+peers. This extra negotiation can increase startup latency. If no reserve
+qualifies, the original peers can still complete the run.
+
+On a failed block stream or an incomplete column window, the client
+discards the entire affected response, including any rows from other
+custodians in that window. It retries the same request interval and fixed
+selection on the next reserve. That peer becomes the source for all
+subsequent blocks and columns. No failed provider is retried. The signed
+target, accepted Status claims and already applied blocks remain fixed.
+An empty block response before the target can still represent missed slots.
+Proof, replay, KZG, storage and Engine failures remain fatal.
+
+`selected_peer` and `libp2p_peer` identify the last selected data source.
+`custody_providers` counts the current assignment. `range_fallbacks` and
+`column_fallbacks` count switches on block and column requests respectively.
+
 ### Select column indices
 
 Use `--require-columns SETUP --column-indices custody` with native libp2p
@@ -318,6 +347,14 @@ The [signed range test](../tests/range_fulu_columns.py) starts from the minimal 
 make -j6 build/beacon build/range-sync
 python3 -B tests/range_fulu_columns.py build --vectors ../eth-cl-refs/vectors/tests
 ```
+
+Add `--native-libp2p build/libp2p-native` for the [Go transport](LIBP2P.md#checked-replays)
+test. Two loopback nodes advertise complementary custody sets. The second
+returns only the first row. The requester skips a third node advertising
+four groups and retries the entire selection on a fourth with full custody.
+The test checks the request bytes, order, connections and saved sidecars.
+It passed over Yamux and Mplex on GCP. Unix stream tests also cover a
+second switch after replay has begun, malformed tails and exhaustion.
 
 ### Additional column peers
 

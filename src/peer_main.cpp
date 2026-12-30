@@ -4,6 +4,7 @@
 #include "peer_cache.hpp"
 #include <json.hpp>
 #include <charconv>
+#include <future>
 #include <iostream>
 #include <set>
 
@@ -116,6 +117,56 @@ struct Imports {
         add(text);
     }
 };
+
+Json import_lookup(Imports &inputs, const string &seed, const discovery::Result &result) {
+    // Keep both signed witnesses if the responder returned different
+    // content at the seed's sequence. The directory quarantines that ID.
+    if (std::ranges::find(result.records, seed) == result.records.end())
+        inputs.add(seed);
+    for (const auto &record : result.records)
+        inputs.add(record);
+    return {{"node_id", hex(result.node_id)}, {"sequence", std::to_string(result.sequence)},
+            {"packets", result.packets}, {"records", result.records.size()}};
+}
+
+Json discover(Imports &inputs, const std::vector<string> &seeds, const discovery::Query &query) {
+    const auto targets = discovery::checked_seeds(seeds, query);
+    const auto &entries = inputs.dir.entries();
+    for (usize i = 0; i < targets.size(); ++i) {
+        const auto &remote = targets[i];
+        if (auto it = entries.find(remote.node_id); it != entries.end()) {
+            const auto &known = it->second;
+            ensure(remote.sequence > known.enr.sequence || (!known.conflicted && known.text == seeds[i]),
+                   "stale or conflicting discovery seed");
+        }
+    }
+    if (seeds.size() == 1)
+        return import_lookup(inputs, seeds.front(), discovery::lookup(seeds.front(), query));
+
+    // Workers own independent sessions and deadlines. Only the caller
+    // merges complete results, in argument order regardless of arrival.
+    std::vector<std::future<discovery::Result>> jobs;
+    for (const auto &seed : seeds)
+        jobs.push_back(std::async(std::launch::async, discovery::lookup, seed, query));
+    Json attempts = Json::array();
+    usize succeeded = 0;
+    for (usize i = 0; i < jobs.size(); ++i) {
+        discovery::Result result;
+        try {
+            result = jobs[i].get();
+        } catch (const Invalid &error) {
+            attempts.push_back({{"node_id", hex(targets[i].node_id)}, {"error", error.what()}});
+            continue;
+        }
+        // Import errors such as capacity exhaustion abort the entire batch.
+        attempts.push_back(import_lookup(inputs, seeds[i], result));
+        ++succeeded;
+    }
+    if (!succeeded)
+        throw Invalid("all discovery seeds failed " + attempts.dump());
+    return {{"succeeded", succeeded}, {"failed", jobs.size() - succeeded},
+            {"attempts", std::move(attempts)}};
+}
 } // namespace
 
 int main(int argc, char **argv) {
@@ -123,12 +174,12 @@ int main(int argc, char **argv) {
         if (argc == 2 && string_view(argv[1]) == "--help") {
             std::cout << "beacon-peers [--cache DIR] [--beacon URL ...] [FILE ...]\n"
                          "  [--capacity N] [--limit N] [--role bootnode|consensus|custody]\n"
-                         "  [--discover ENR [--distances 0,255,256] [--timeout-ms N] [--allow-loopback]]\n"
+                         "  [--discover ENR ... (up to 8) [--distances 0,255,256] [--timeout-ms N] [--allow-loopback]]\n"
                          "  [--config YAML] [--epoch N --genesis-root ROOT]\n";
             return 0;
         }
-        std::vector<string> files, sources;
-        string cache_path, config, seed, role = "bootnode";
+        std::vector<string> files, sources, seeds;
+        string cache_path, config, role = "bootnode";
         discovery::Query query;
         std::optional<Root> genesis;
         std::optional<u64> epoch;
@@ -141,7 +192,8 @@ int main(int argc, char **argv) {
                 files.push_back(key);
                 continue;
             }
-            ensure(key == "--beacon" || seen.insert(key).second, "duplicate peer option");
+            ensure(key == "--beacon" || key == "--discover" || seen.insert(key).second,
+                   "duplicate peer option");
             if (key == "--allow-loopback") {
                 query.loopback_only = true;
                 continue;
@@ -151,9 +203,10 @@ int main(int argc, char **argv) {
             if (key == "--beacon") {
                 ensure(sources.size() < 8, "too many Beacon API sources");
                 sources.push_back(value);
-            } else if (key == "--discover")
-                seed = value;
-            else if (key == "--distances")
+            } else if (key == "--discover") {
+                ensure(seeds.size() < discovery::max_seeds, "too many discovery seeds");
+                seeds.push_back(value);
+            } else if (key == "--distances")
                 query.distances = distances(value);
             else if (key == "--timeout-ms")
                 query.timeout_ms = decimal(value);
@@ -179,10 +232,10 @@ int main(int argc, char **argv) {
                 throw Invalid("unknown peer option");
         }
         ensure(limit && limit <= PeerDirectory::max_capacity, "invalid result limit");
-        ensure(!seed.empty() || (!query.loopback_only && !seen.contains("--distances") &&
-                                 !seen.contains("--timeout-ms")),
+        ensure(!seeds.empty() || (!query.loopback_only && !seen.contains("--distances") &&
+                                  !seen.contains("--timeout-ms")),
                "discovery options require --discover ENR");
-        ensure(seed.empty() || sources.empty(), "use --discover and --beacon separately");
+        ensure(seeds.empty() || sources.empty(), "use --discover and --beacon separately");
         ensure(role == "consensus" || role == "custody" || role == "bootnode", "invalid role");
         const auto kind = role == "consensus" ? PeerRole::Consensus
                           : role == "custody" ? PeerRole::Custody
@@ -203,25 +256,9 @@ int main(int argc, char **argv) {
             inputs.file(file);
         for (const auto &source : sources)
             inputs.beacon(source);
-        std::optional<discovery::Result> discovery_result;
-        if (!seed.empty()) {
-            // Never dial a superseded or quarantined endpoint from a cache.
-            // Only the explicit signed seed is contacted, never a relay.
-            auto remote = Enr::parse(seed);
-            if (auto it = directory.entries().find(remote.node_id); it != directory.entries().end()) {
-                const auto &known = it->second;
-                ensure(remote.sequence > known.enr.sequence || (!known.conflicted && known.text == seed),
-                       "stale or conflicting discovery seed");
-            }
-            discovery_result = discovery::lookup(seed, query);
-            // Preserve both signed witnesses if a live self record differs
-            // from the seed at the same sequence. PeerDirectory quarantines
-            // that identity and can still admit other verified records.
-            if (std::ranges::find(discovery_result->records, seed) == discovery_result->records.end())
-                inputs.add(seed);
-            for (const auto &record : discovery_result->records)
-                inputs.add(record);
-        }
+        Json discovery_result;
+        if (!seeds.empty())
+            discovery_result = discover(inputs, seeds, query);
         ensure(directory.size(), "no signed records");
         usize quarantined = 0;
         for (const auto &[id, entry] : directory.entries())
@@ -238,13 +275,8 @@ int main(int argc, char **argv) {
                     {"duplicates", inputs.duplicates}, {"stale", inputs.stale},
                     {"replaced", inputs.replaced}, {"conflicts", inputs.conflicts},
                     {"peers", std::move(peers)}};
-        if (discovery_result) {
-            const auto &result = *discovery_result;
-            report["discovery"] = {{"node_id", hex(result.node_id)},
-                                   {"sequence", std::to_string(result.sequence)},
-                                   {"packets", result.packets},
-                                   {"records", result.records.size()}};
-        }
+        if (!seeds.empty())
+            report["discovery"] = std::move(discovery_result);
         auto output = report.dump();
         if (!cache_path.empty() && inputs.total)
             cache.save(directory);

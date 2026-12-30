@@ -12,6 +12,7 @@
 #include "api_rewards.hpp"
 #include "follow_columns.hpp"
 #include "rest_fork.hpp"
+#include <curl/curl.h>
 #include <json.hpp>
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -102,6 +103,7 @@ constexpr string_view states_route = "/eth/v1/beacon/states/";
 constexpr string_view attester_route = "/eth/v1/validator/duties/attester/";
 constexpr string_view liveness_route = "/eth/v1/validator/liveness/";
 constexpr string_view prepare_route = "/eth/v1/validator/prepare_beacon_proposer";
+constexpr string_view register_route = "/eth/v1/validator/register_validator";
 constexpr string_view block_rewards_route = "/eth/v1/beacon/rewards/blocks/";
 constexpr string_view sync_rewards_route = "/eth/v1/beacon/rewards/sync_committee/";
 constexpr string_view attestation_rewards_route = "/eth/v1/beacon/rewards/attestations/";
@@ -3295,8 +3297,153 @@ class ProposerPreparations {
     }
 };
 
+// Registrations travel only to the operator's loopback Builder API. No
+// incoming header, URL, credential or redirect can select another destination.
+Response send_registrations(u16 port, const string &body) {
+    const auto url = "http://127.0.0.1:" + to_string(port) + "/eth/v1/builder/validators";
+    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> handle(curl_easy_init(), curl_easy_cleanup);
+    std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(
+        curl_slist_append(nullptr, "Content-Type: application/json"), curl_slist_free_all);
+    if (!handle || !headers)
+        return Response::error(500, "Cannot initialize builder connection");
+    auto set = [&](CURLoption option, auto value) {
+        if (curl_easy_setopt(handle.get(), option, value) != CURLE_OK)
+            throw std::runtime_error("cannot configure builder connection");
+    };
+    usize remaining = 65536;
+    auto discard = +[](char *, size_t size, size_t count, void *context) -> size_t {
+        auto &budget = *static_cast<usize *>(context);
+        if (size != 1 || count > budget)
+            return 0;
+        budget -= count;
+        return count;
+    };
+    set(CURLOPT_URL, url.c_str());
+    set(CURLOPT_PROXY, "");
+    set(CURLOPT_FOLLOWLOCATION, 0L);
+    set(CURLOPT_NOSIGNAL, 1L);
+    set(CURLOPT_CONNECTTIMEOUT_MS, 1000L);
+    set(CURLOPT_TIMEOUT_MS, 4000L);
+    set(CURLOPT_WRITEFUNCTION, discard);
+    set(CURLOPT_WRITEDATA, &remaining);
+    set(CURLOPT_HTTPHEADER, headers.get());
+    set(CURLOPT_POSTFIELDS, body.c_str());
+    set(CURLOPT_POSTFIELDSIZE, long(body.size()));
+    long code = 0;
+    if (curl_easy_perform(handle.get()) != CURLE_OK ||
+        curl_easy_getinfo(handle.get(), CURLINFO_RESPONSE_CODE, &code) != CURLE_OK)
+        return Response::error(500, "Builder registration request failed");
+    if (code == 400)
+        return Response::error(400, "Builder rejected validator registration");
+    if (code != 200)
+        return Response::error(500, "Builder did not acknowledge validator registration");
+    return {};
+}
+
+using Registration = builder::SignedValidatorRegistration;
+std::vector<Registration> registration_json(string_view body) {
+    ensure(body.find('\0') == body.npos, "invalid registration body");
+    // Reject duplicate keys before DOM construction can collapse them.
+    using Event = Json::parse_event_t;
+    std::array<std::set<string>, 2> keys;
+    auto check = [&](int depth, Event event, Json &item) {
+        if (event == Event::array_start)
+            ensure(depth == 0, "nested registration array");
+        else if (event == Event::object_start) {
+            ensure(depth == 1 || depth == 2, "invalid registration object");
+            keys[depth - 1].clear();
+        } else if (event == Event::key)
+            ensure((depth == 2 || depth == 3) &&
+                       keys[depth - 2].insert(item.get_ref<const string &>()).second,
+                   "duplicate registration field");
+        else if (event == Event::value)
+            ensure(item.is_string(), "expected registration string");
+        return true;
+    };
+    auto fixed = [](const Json &item, auto &dest) {
+        const auto &s = item.get_ref<const string &>();
+        ensure(s.size() == 2 + 2 * dest.size() && s.starts_with("0x"), "invalid registration hex");
+        const auto bytes = unhex(s);
+        std::copy(bytes.begin(), bytes.end(), dest.begin());
+    };
+    auto number = [](const Json &item) {
+        const auto &s = item.get_ref<const string &>();
+        const auto n = decimal(s);
+        ensure(s == to_string(n), "noncanonical registration integer");
+        return n;
+    };
+    std::vector<Registration> entries;
+    try {
+        const auto list = Json::parse(body, check, false);
+        ensure(list.is_array() && list.size() <= 512, "expected at most 512 registrations");
+        entries.reserve(list.size());
+        for (const auto &item : list) {
+            const auto &message = item.at("message");
+            ensure(item.size() == 2 && message.size() == 4, "wrong registration fields");
+            auto &entry = entries.emplace_back();
+            fixed(item.at("signature"), entry.signature);
+            fixed(message.at("pubkey"), entry.message.pubkey);
+            fixed(message.at("fee_recipient"), entry.message.fee_recipient);
+            entry.message.gas_limit = number(message.at("gas_limit"));
+            entry.message.timestamp = number(message.at("timestamp"));
+        }
+    } catch (const Json::exception &) {
+        throw Invalid("invalid registration JSON");
+    }
+    return entries;
+}
+
+Response register_validators(const Snapshot &snapshot, const Request &req, string_view body,
+                             string_view type, u16 port) {
+    ensure(req.query.empty(), "unexpected registration query");
+    const auto &spec = snapshot.spec;
+    const auto epoch = std::max(snapshot.slot, snapshot.wall_time().first) / spec.slots_per_epoch;
+    if (epoch >= spec.start_of(Fork::Gloas) || epoch >= spec.unsupported_epoch)
+        return Response::error(404, "Validator registration unavailable after Fulu");
+    if (!port)
+        return Response::error(500, "No local builder configured");
+    std::vector<Registration> entries;
+    if (type == "application/json")
+        entries = registration_json(body);
+    else if (type == "application/octet-stream") {
+        const auto width = Codec<Registration>::fixed(spec);
+        ensure(width && body.size() % width == 0 && body.size() / width <= 512,
+               "invalid registration SSZ length");
+        entries.reserve(body.size() / width);
+        for (auto raw = bytes_of(body); !raw.empty(); raw = raw.subspan(width))
+            entries.push_back(decode<Registration>(spec, raw.first(width)));
+    } else
+        return Response::error(415, "Expected application/json or application/octet-stream");
+
+    // Builder registrations use the genesis fork version and a zero root.
+    // Validate every eligible signature before sending anything to the relay.
+    const auto domain = compute_domain(spec, Bytes<4>{0, 0, 0, 1}, spec.version(Fork::Phase0), {});
+    using namespace std::chrono;
+    const auto now = duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
+    ensure(now >= 0 && spec.checks_signatures, "cannot verify registration");
+    auto rows = Json::array();
+    Shared check;
+    for (const auto &entry : entries) {
+        const auto &message = entry.message;
+        std::optional<usize> index;
+        {
+            std::lock_guard guard(snapshot.key_mutex);
+            index = snapshot.key_index.place(snapshot.validators, message.pubkey);
+        }
+        if (!index || snapshot.validators[*index].exit_epoch <= epoch)
+            continue;
+        ensure(message.timestamp <= u64(now) + 10 &&
+                   check.is_signed(message.pubkey, signing_root(spec, message, domain), entry.signature),
+               "invalid builder registration");
+        rows.push_back(BlockJson(spec).field(entry));
+    }
+    if (rows.empty())
+        return {};
+    return send_registrations(port, rows.dump());
+}
+
 Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bool el_offline,
-                      ProposerPreparations &preparations) {
+                      ProposerPreparations &preparations, u16 builder_port) {
     // Read one bounded request. There is no keepalive or pipelining.
     std::array<char, 16384> input{};
     string_view raw;
@@ -3335,6 +3482,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
     const bool attesters = req.path.starts_with(attester_route);
     const bool liveness = req.path.starts_with(liveness_route);
     const bool prepare = req.path == prepare_route;
+    const bool registrations = req.path == register_route;
     const bool ptc = req.path.starts_with(ptc_route);
     const bool sync = req.path.starts_with(sync_route);
     const bool rewards =
@@ -3346,7 +3494,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
     }
     const bool ids_only = route == "validator_balances" || route == "validator_identities";
     const bool collection = route == "validators" || ids_only || route == "builders";
-    const bool post_only = attesters || liveness || ptc || sync || rewards || prepare ||
+    const bool post_only = attesters || liveness || ptc || sync || rewards || prepare || registrations ||
                            route == "validator_identities" || route == "builders";
     const bool post = method == "POST";
     if (post_only ? !post : method != "GET" && !head && !(collection && post)) {
@@ -3387,8 +3535,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
             throw Invalid("unexpected body framing");
     }
     ensure(host || first == "HTTP/1.0", "missing host");
-    if (prepare && (!host || origin))
-        return Response::error(403, "Proposer preparation requires a local non-browser client");
+    if ((prepare || registrations) && (!host || origin))
+        return Response::error(403, "Validator updates require a local non-browser client");
     if (!post) {
         ensure(!length.value_or(0) && initial.empty(), "unexpected body");
         if (req.path == events_route)
@@ -3399,8 +3547,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
         ensure(initial.empty(), "unexpected body");
         return snapshot.get(req, string_view{});
     }
-    ensure(length && *length && initial.size() <= *length, "invalid body length");
-    if (*length > (collection || ptc || sync || rewards || prepare ? 262144 : 65536))
+    ensure(length && (*length || registrations) && initial.size() <= *length, "invalid body length");
+    if (*length > (collection || ptc || sync || rewards || prepare || registrations ? 262144 : 65536))
         return Response::error(413, "Request body too large");
     string body(initial);
     body.resize(*length);
@@ -3415,7 +3563,10 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
             return Response::error(408, "Incomplete body");
         received += usize(n);
     }
-    if (lower(trim(split(content_type, ";"))) != "application/json")
+    const auto type = lower(trim(split(content_type, ";")));
+    if (registrations)
+        return register_validators(snapshot, req, body, type, builder_port);
+    if (type != "application/json")
         return Response::error(415, "Expected application/json");
     if (prepare)
         return preparations.submit(snapshot, req, body);
@@ -3438,8 +3589,9 @@ class Views {
   public:
     std::optional<EventStreams> events;
     ProposerPreparations preparations;
-    Views(std::shared_ptr<const Snapshot> start, bool follow, usize capacity)
-        : current(std::move(start)), preparations(capacity) {
+    const u16 builder_port;
+    Views(std::shared_ptr<const Snapshot> start, bool follow, usize capacity, u16 relay)
+        : current(std::move(start)), preparations(capacity), builder_port(relay) {
         if (follow)
             events.emplace();
     }
@@ -3597,7 +3749,8 @@ void worker(int server, Views &views, u16 port) {
         bool head = false;
         try {
             auto [snapshot, el_offline] = views.request_view();
-            auto response = read_request(peer.fd, *snapshot, head, port, el_offline, views.preparations);
+            auto response = read_request(peer.fd, *snapshot, head, port, el_offline,
+                                         views.preparations, views.builder_port);
             if (response.event_topics) {
                 snapshot.reset();
                 if (views.events && views.events->subscribe(peer, response.event_topics))
@@ -3633,6 +3786,7 @@ void listen_local(Views &views, u16 port, const NetworkIdentity &identity, const
                getsockname(server.fd, reinterpret_cast<sockaddr *>(&addr), &length) == 0,
            "cannot listen");
     port = ntohs(addr.sin_port);
+    ensure(port != views.builder_port, "builder and REST ports must differ");
     std::cout << "http://127.0.0.1:" << port << std::endl;
     std::vector<std::thread> workers;
     if (opts.watch) {
@@ -3660,6 +3814,7 @@ int main(int argc, char *argv[]) {
         bool selected_columns = false;
         bool verify_finality = false;
         u64 preparation_capacity = 0;
+        u64 builder_port = 0;
         string proof_source;
         u64 port = 5052;
         for (int i = 1; i < argc; ++i) {
@@ -3672,6 +3827,7 @@ int main(int argc, char *argv[]) {
                 std::cout << "beacon-rest --state-root 0x... [--block SIGNED_BLOCK] [--config FILE] "
                              "[--port N] [--proposer-preferences FILE] "
                              "[--prepare-proposers LIMIT] "
+                             "[--builder-registration-port PORT] "
                              "[--pool-proposer-slashings FILE] [--pool-bls-changes FILE] "
                              "[--pool-voluntary-exits FILE] [--pool-attester-slashings FILE] "
                              "[--pool-payload-attestations FILE] [--pool-attestations FILE] "
@@ -3750,6 +3906,9 @@ int main(int argc, char *argv[]) {
             } else if (arg == "--require-columns" && setup.empty()) {
                 setup = value();
                 ensure(!setup.empty(), "empty KZG setup path");
+            } else if (arg == "--builder-registration-port" && !builder_port) {
+                builder_port = decimal(value());
+                ensure(builder_port && builder_port <= 65535, "expected a builder port of 1..65535");
             } else if (arg == "--prepare-proposers" && !preparation_capacity) {
                 preparation_capacity = decimal(value());
                 ensure(preparation_capacity && preparation_capacity <= 65536,
@@ -3861,10 +4020,12 @@ int main(int argc, char *argv[]) {
         std::optional<Buffer> signed_block;
         if (!block.empty())
             signed_block = read_file(block);
+        if (builder_port)
+            ensure(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK, "cannot initialize builder HTTP");
         Views views(std::make_shared<const Snapshot>(spec, identity, read_file(path), *expected,
                                                      std::move(signed_block), source, std::nullopt,
                                                      inputs),
-                    opts.watch, preparation_capacity);
+                    opts.watch, preparation_capacity, u16(builder_port));
         std::shared_ptr<Kzg> kzg;
         if (opts.watch && !setup.empty()) {
             const auto &s = views.get()->spec;

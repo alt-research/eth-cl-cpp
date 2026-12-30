@@ -92,6 +92,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/validator/sync_committee_contribution` | Retrieve a [sync committee contribution](#sync-committee-contributions) by slot, subcommittee and block root. An optimistic match returns 503. |
 | `v1/validator/liveness/{epoch}` | POST validator indices for observed activity in the checkpoint epoch or its predecessor. |
 | `v1/validator/prepare_beacon_proposer` | POST fee recipients to the opt-in [pre-Gloas preparation cache](#preparing-pre-gloas-proposers). |
+| `v1/validator/register_validator` | POST signed JSON or SSZ [builder registrations](#pre-gloas-builder-registrations) to a configured loopback Builder API. |
 | `v1/validator/duties/proposer/{epoch}`, `v2/validator/duties/proposer/{epoch}` | Both versions serve this epoch. V2 also serves the next epoch from Fulu when the lookahead covers it. |
 | `v1/validator/duties/attester/{epoch}` | POST decimal validator index strings for current or next epoch duties in slot, committee and position order. |
 | `v1/validator/duties/sync/{epoch}` | POST decimal validator index strings for all positions assigned to each participating validator in the current or following sync period. |
@@ -295,6 +296,43 @@ Entries last for the wall-clock epoch of submission and the next two
 epochs, including across checkpoint refreshes. Restarting clears them.
 The listener provides a local lookup for a future block producer. It
 does not produce a block, sign anything or change the served state.
+
+### Pre-Gloas builder registrations
+
+Set `--builder-registration-port PORT` to enable the
+[registration endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/validator/register_validator.yaml)
+on a trusted host. Choose a port from 1 to 65,535 distinct from the REST
+listener. Only use this option with a trusted local builder. Any local
+client can submit signed registrations. The listener requires a loopback
+Host header and rejects requests with an Origin header.
+
+Send `POST /eth/v1/validator/register_validator` with Content-Length and
+either a JSON array of signed registrations or `application/octet-stream`
+containing concatenated 180-byte SSZ records. The limits are 512 records
+and 256 KiB per batch. The server filters unknown and exited validators
+using the loaded registry and the later of the checkpoint and wall-clock
+epochs. A lagging checkpoint can lack recent deposits or exits. For
+active and pending validators, it checks the
+[builder signature](https://github.com/ethereum/builder-specs/blob/fce64468a81a87892d7cb9b4858272bb3d010e50/specs/bellatrix/builder.md#verify_registration_signature)
+with the network's genesis fork version and a zero validators root, and
+rejects timestamps over ten seconds ahead. A malformed record or invalid
+eligible signature rejects the entire batch before forwarding.
+
+The server posts the retained records as one JSON list to
+`http://127.0.0.1:PORT/eth/v1/builder/validators`. It disables proxies
+and redirects, sends no caller headers or credentials, and waits up to
+four seconds. The builder is responsible for registration history and
+timestamp ordering. A builder 200 or a fully filtered batch produces an
+empty 200. A builder rejection returns 400. A missing builder, transport
+failure, or other response status returns 500. Unsupported media returns
+415. From Gloas the endpoint returns 404. The listener does not sign,
+retain registrations, or request bids.
+
+The [loopback test](../tests/rest.py) with `--replay-fork` uses a
+[public Flashbots registration](https://github.com/flashbots/mev-boost-relay/blob/7acedf38425f0e43a5b628d29f78ba55586ae502/internal/investigations/validator-registration-signature-check/main_test.go#L17-L21),
+synthetic Fulu registries and a disposable local HTTP receiver. It checks
+both encodings, filtering, invalid signatures, domain changes, redirects
+and builder status handling.
 
 ### Local validator envelope
 

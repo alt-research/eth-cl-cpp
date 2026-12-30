@@ -1,0 +1,87 @@
+{
+  "network": "hegota-devnet-1",
+  "date_utc": "2026-12-30",
+  "execution_checked": true,
+  "block_and_envelope_source": "native libp2p",
+  "column_source": "same libp2p peer as blocks",
+  "finality_source": "pinned canonical finalized header",
+  "range_sync_sha256": "99b77599a38df70e283fa1f9fe131d6be34f158db8e9965fca22d3748b62b5cc",
+  "eth_cpp_sha256": "7836853b5515a9b7ef6662a486ab3084c93aa2568e35b8b91db0621d3c1ad48d",
+  "anchor": 1600,
+  "anchor_sha256": "d33bddaafb55cd4d72501c521d1b3006f26c3494db4dd6faa4737b105c01f165",
+  "start_labels": {
+    "latest": [
+      1599,
+      "0x1570b6a8d4b29cd8c54e9f29369d2e24debe01916212cc350a490291e82cc4e2"
+    ],
+    "safe": [
+      1535,
+      "0x4061eff43f178776688e6a0787dd7f124fc899dc90a5d3212e5b3a4923adadcb"
+    ],
+    "finalized": [
+      1535,
+      "0x4061eff43f178776688e6a0787dd7f124fc899dc90a5d3212e5b3a4923adadcb"
+    ]
+  },
+  "end": 1856,
+  "result": {
+    "execution_head": [
+      "0xa996fe54031a1b5c59ec5da4818358c0ed2d1e4c1bfe31f5c7930e6e18a2d3cb",
+      "safe",
+      "0xb1a6c000dc2bf7230bbfe3051ffac51ba80dfac3afe5c589ad2a12012252f160",
+      "finalized",
+      "0xb1a6c000dc2bf7230bbfe3051ffac51ba80dfac3afe5c589ad2a12012252f160"
+    ],
+    "slot": [
+      "1856"
+    ],
+    "block_root": [
+      "0xdd79793c9ca09053457d66dc0d840f6295b0a86e03a61f9012116eb22c377b9b"
+    ],
+    "state_root": [
+      "0xd5208698c91b35de4b19a9f882f622156c955c9ec3505b89bf2570388f47df64"
+    ],
+    "blocks": [
+      "256",
+      "envelopes",
+      "257",
+      "engine",
+      "enabled"
+    ],
+    "exchanges": [
+      "287",
+      "peak_buffered_bytes",
+      "4595238"
+    ],
+    "libp2p_peer": [
+      "16Uiu2HAmCcsgAPPe1DZwp2iyK2XpwUy54cqX8EjA8Qg9L7A6TYA8"
+    ],
+    "status_requests": [
+      "1",
+      "selected_peer",
+      "0"
+    ],
+    "verified_columns": [
+      "16192",
+      "column_requests",
+      "253"
+    ]
+  },
+  "labels_after_restart": {
+    "latest": [
+      1855,
+      "0xa996fe54031a1b5c59ec5da4818358c0ed2d1e4c1bfe31f5c7930e6e18a2d3cb"
+    ],
+    "safe": [
+      1791,
+      "0xb1a6c000dc2bf7230bbfe3051ffac51ba80dfac3afe5c589ad2a12012252f160"
+    ],
+    "finalized": [
+      1791,
+      "0xb1a6c000dc2bf7230bbfe3051ffac51ba80dfac3afe5c589ad2a12012252f160"
+    ]
+  },
+  "output_sha256": "a2dbb6bae27f4fecde944bdc9afc8a82c08b829a879518be8907dceb7ad5c2f8",
+  "public_header_match": true,
+  "public_execution_match": true
+}

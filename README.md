@@ -35,14 +35,15 @@ make -j6 test-changed
 
 Both build profiles use sccache when available. After transferring source with preserved timestamps, use [`make RECOMPILE=1`](docs/DEVELOPMENT.md#rebuild-after-transferring-source) to check the inputs again. The [development build](docs/DEVELOPMENT.md) uses a separate directory and splits the transition rules. The default smoke test runs 118 Izar cases. Set `CL_VECTORS` or pass `--vectors` for a different path to the extracted tests. Run the full release checks before shipping.
 
-Use [`beacon-peers`](docs/PEER-DIRECTORY.md) to verify signed bootnode lists, import Beacon API identities and select candidates for a specific fork. The [C++ discv5 client](docs/DISCOVERY.md) can query one explicit signed seed over UDP and retain authenticated discovery results. Pass selected IDs from that cache or signed ENRs to the [native libp2p requester](docs/LIBP2P.md) for checkpoint-to-checkpoint sync.
+Use [`beacon-peers`](docs/PEER-DIRECTORY.md) to verify signed bootnode lists, import Beacon API identities and select candidates for a specific fork. The [C++ discv5 client](docs/DISCOVERY.md) can query up to eight explicit signed seeds concurrently over UDP and retain authenticated discovery results. Pass selected IDs from that cache or signed ENRs to the [native libp2p requester](docs/LIBP2P.md) for checkpoint-to-checkpoint sync.
 
 Two [public mainnet ranges](docs/results/mainnet-15985120-native.json) downloaded 96 signed blocks from two discovered libp2p peers. The second peer served both the finality proof and 32 blocks. The requester verified 5,504 sidecars from a [separate Beacon API](docs/RANGE-CLI.md#fetch-columns-from-a-beacon-api). Both checkpoints matched independent SSZ downloads. The [retention tool](docs/ARCHIVE-RETENTION.md) can export a replayable archive from a verified restart point while preserving the source.
 
-In a [two-block mainnet test](docs/LIBP2P.md#peer-supplied-mainnet-columns)
-one discovered peer supplied the signed finality update, both blocks and
-all 128 requested sidecars. The state at slot 15,985,472 matched a separate
-checkpoint download. Execution was unchecked.
+A [public mainnet peer](docs/LIBP2P.md#peer-supplied-mainnet-columns)
+supplied signed finality, four blocks and all 256 requested sidecars
+through slot 15,985,696. One batched column request covered the four
+slots. The output matched an independent checkpoint download. This
+range did not check execution or follow the unfinalized head.
 
 ## Run
 
@@ -103,12 +104,12 @@ Add [`--column-peer PATH`](docs/RANGE-CLI.md#additional-column-peers) to a socke
 
 ## Hegotá devnet 1 with eth-cpp
 
-The [paired test](docs/HEGOTA-1.md) starts at genesis, crosses the Heze and Bogotá fork at slot 640 and checks 16 execution restarts through slot 1,600. For the last 800 slots native libp2p supplied the signed blocks, payload envelopes and all 51,136 data column sidecars. The finalized targets came from the public Beacon API.
+The [paired test](docs/HEGOTA-1.md) starts at genesis, crosses the Heze and Bogotá fork at slot 640 and checks 17 execution restarts through slot 1,856. For the last 1,056 slots native libp2p supplied the signed blocks, payload envelopes and all 67,328 data column sidecars. The finalized targets came from the public Beacon API.
 
 ## Replay Orbit with eth-cpp
 
 The [native Orb run](docs/ORBIT.md#native-continuation-from-14784) used the
-public peer's custody assignments for paired replay from 14,784 through 14,880.
+public peer's custody assignments for paired replay from 14,784 through 14,912.
 Use [`--column-indices custody`](docs/RANGE-CLI.md#select-column-indices)
 to derive indices from a signed node record.
 

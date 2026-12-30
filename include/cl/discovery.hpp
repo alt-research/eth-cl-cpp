@@ -17,6 +17,11 @@ struct Result {
     std::vector<std::string> records;
 };
 
+// Validate the whole operator-specified batch before sending any datagram.
+// The returned records are for checking sequence numbers against a snapshot.
+inline constexpr usize max_seeds = 8;
+std::vector<Enr> checked_seeds(std::span<const std::string> seeds, const Query &query);
+
 // Exchange with exactly one explicitly configured, signed UDP endpoint.
 // Only a complete authenticated result may be imported. No recursive dials.
 Result lookup(std::string_view seed, const Query &query);

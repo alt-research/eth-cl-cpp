@@ -134,6 +134,10 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                (settings.column_range_slots <= 128 && settings.require_columns && !settings.by_head &&
                 !settings.column_source && settings.column_peers.empty()),
            "invalid --column-range-slots configuration");
+    ensure(!settings.retry_ranges ||
+               (settings.column_range_slots && settings.range_peers.empty() &&
+                settings.sync_peers.size() > usize(settings.split_finality)),
+           "--retry-ranges requires Fulu column ranges and at least two data peers");
     ensure(settings.sync_peers.size() <= RangeSyncOptions::max_sync_peers, "too many sync peers");
     for (const auto &peer : settings.sync_peers)
         ensure(bool(peer), "missing sync exchange");
@@ -235,6 +239,17 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     auto candidate_peer = [&](usize i) -> const RangeExchange & {
         return i ? settings.sync_peers.at(i - 1) : exchange;
     };
+    std::vector<usize> reserves;
+    usize used = 0;
+    auto replace_source = [&] {
+        if (used == reserves.size())
+            return false;
+        selected_peer = reserves[used++];
+        primary = &candidate_peer(selected_peer);
+        if (!advertised.empty())
+            custodians.assign(1, selected_peer);
+        return true;
+    };
     auto request = [&](rpc::Request q, auto consume, const RangeExchange *source = nullptr,
                        usize *remaining = nullptr) {
         auto bytes = q.write(network);
@@ -276,9 +291,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                                   std::span<const Pubkey> keys, const SignedBeaconBlockHeader *fulu,
                                   const ColumnSink &save) {
             if (settings.column_range_slots) {
-                if (window.rows.empty()) {
+                auto download = [&] {
                     auto room = settings.max_buffered_bytes - buffered;
-                    window.plan(s, unapplied, settings.column_range_slots, room);
                     const auto count = window.rows.back().slot - slot + 1;
                     CustodyMask assigned;
                     // Partition the selection once for this window. Every
@@ -304,7 +318,25 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                         request({ColumnsByRange, std::move(batch)}, collect, source, &room);
                         ensure(!needed, "incomplete column response");
                     }
+                };
+                while (window.rows.empty()) {
+                    window.plan(s, unapplied, settings.column_range_slots,
+                                settings.max_buffered_bytes - buffered);
+                    try {
+                        download();
+                    } catch (const Invalid &) {
+                        if (!replace_source())
+                            throw;
+                        // Drop all rows, even complete responses from other
+                        // members of the old custody group. Charge a fresh
+                        // budget only after releasing the previous window.
+                        window = {};
+                        ++rejected;
+                        ++fallbacks;
+                    }
                 }
+                // Once committed to a complete response, block binding, KZG
+                // and local storage errors are fatal. Never switch here.
                 window.consume(s, root, slot, keys, fulu, opts.column_indices,
                                *settings.require_columns, save);
                 verified_columns += follow_column_count;
@@ -532,10 +564,20 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         custodians.clear();
         selection.reset();
         CustodyMask covered;
+        bool ready = false;
         for (usize i = first; i <= settings.sync_peers.size(); ++i) {
             const auto &peer = candidate_peer(i);
             const bool proof_only = settings.split_finality && !i;
-            if (!custodians.empty() && (advertised[i] & ~covered).none())
+            if (ready) {
+                // A reserve must replace the entire original set, even when
+                // several peers jointly covered the selected indices.
+                if (!advertised.empty() &&
+                    !std::ranges::all_of(opts.column_indices, [&](u64 c) { return advertised[i][c]; }))
+                    continue;
+                if (!settings.peer_column_indices.empty() &&
+                    settings.peer_column_indices[i] != opts.column_indices)
+                    continue;
+            } else if (!custodians.empty() && (advertised[i] & ~covered).none())
                 continue;
             wire::Status candidate{};
             std::optional<u64> pending;
@@ -560,8 +602,15 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                         &peer);
                 }
             } catch (const Invalid &) {
-                if (proof_only || i == settings.sync_peers.size())
+                if (proof_only || (!ready && i == settings.sync_peers.size()))
                     throw;
+                continue;
+            }
+            if (ready) {
+                if (candidate.earliest_available_slot.value_or(0) > state.slot + 1)
+                    continue;
+                reserves.push_back(i);
+                claims.push_back({candidate, pending});
                 continue;
             }
             if (custodians.empty())
@@ -603,9 +652,11 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             }
             if (!settings.peer_column_indices.empty())
                 opts.column_indices = settings.peer_column_indices[i];
-            return;
+            if (!settings.retry_ranges)
+                return;
+            ready = true;
         }
-        throw Invalid("insufficient custody coverage after Status");
+        ensure(ready, "insufficient custody coverage after Status");
     };
     if (settings.check_status || settings.current_slot || settings.slot_clock ||
         !settings.sync_peers.empty() || !advertised.empty())
@@ -774,12 +825,37 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                     if (b.slot == target.slot)
                         valid_target = b.state_root == target.state &&
                                        hash_tree_root(target_spec, b) == target.block;
-                    if (range_providers == 1) {
+                    if (range_providers == 1 && !settings.retry_ranges) {
                         ensure(valid_target, "range target mismatch");
                         append(Hint(b), b.slot, account(std::move(raw)));
                     } else
                         fresh.push_back({b.slot, Hint(b), std::move(raw)});
                 };
+                if (settings.retry_ranges) {
+                    // Stage the entire response before touching the parent
+                    // cursor, replay or Engine. Retry exactly this interval.
+                    for (;;) {
+                        auto room = settings.max_buffered_bytes;
+                        try {
+                            request(q, receive, primary, &room);
+                            ensure(!fresh.empty() || count < target.slot - cursor,
+                                   "required range block unavailable");
+                            break;
+                        } catch (const Invalid &) {
+                            if (!replace_source())
+                                throw;
+                            fresh.clear();
+                            valid_target = true;
+                            ++range_requests;
+                            ++range_fallbacks;
+                            ++rejected_ranges;
+                        }
+                    }
+                    ensure(valid_target, "range target mismatch");
+                    for (auto &b : fresh)
+                        append(b.hint, b.slot, account(std::move(b.bytes)));
+                    break;
+                }
                 if (range_providers == 1) {
                     // A peer may explicitly close the first block
                     // stream or return no blocks even for the proven target.

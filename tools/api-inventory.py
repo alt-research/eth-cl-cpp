@@ -133,7 +133,7 @@ def dispatch(text):
     for guard in (
         'const bool ids_only = route == "validator_balances" || route == "validator_identities";',
         'const bool collection = route == "validators" || ids_only || route == "builders";',
-        'const bool post_only = attesters || liveness || ptc || sync || rewards || prepare || '
+        'const bool post_only = attesters || liveness || ptc || sync || rewards || prepare || registrations || '
         'route == "validator_identities" || route == "builders";',
         'const bool post = method == "POST";',
         'if (post_only ? !post : method != "GET" && !head && !(collection && post))',
@@ -159,6 +159,9 @@ def dispatch(text):
     if ("const bool prepare = req.path == prepare_route;" in read and
             "if (prepare) return preparations.submit(snapshot, req, body);" in read):
         add(constants["prepare_route"], "POST")
+    if ("const bool registrations = req.path == register_route;" in read and
+            "if (registrations) return register_validators(snapshot, req, body, type, builder_port);" in read):
+        add(constants["register_route"], "POST")
     # A single gate selects one of three cached archive responses. A route
     # needs both its gate and the corresponding response assignment.
     debug_routes = ("/eth/v2/debug/beacon/heads", "/eth/v2/debug/fork_choice",

@@ -48,7 +48,7 @@ def run(binary, cache, *args, reject=None):
     if reject is not None:
         require(result.returncode == 1 and not result.stdout and result.stderr.startswith("beacon-peers "),
                 f"expected a clean rejection for {reject}")
-        return
+        return result.stderr.strip()
     require(result.returncode == 0, "beacon-peers failed to complete " +
             ("discovery" if "--discover" in args else "cache read"))
     report = json.loads(result.stdout)
@@ -111,6 +111,7 @@ def policy(binary, oracle, work):
         invalid = [
             ("loopback without consent", target),
             ("repeated target", [*allowed, *target]),
+            ("invalid later target", [*allowed, "--discover", "enr:"]),
             ("repeated loopback", [*allowed, "--allow-loopback"]),
             ("repeated timeout", [*allowed, "--timeout-ms", "3000", "--timeout-ms", "3000"]),
             ("repeated distances", [*allowed, "--distances", "0", "--distances", "0"]),
@@ -123,6 +124,9 @@ def policy(binary, oracle, work):
         for name, args in invalid:
             run(binary, cache, *args, reject=name)
             require(saved.read_bytes() == snapshot, f"{name} changed the cache")
+        error = run(binary, cache, *(target * 9), "--allow-loopback", reject="too many seeds")
+        require("too many discovery seeds" in error and saved.read_bytes() == snapshot,
+                "seed count limit did not apply before lookup")
     match_peer(loaded, enr, summary)
     require(summary["received"] == 0, "implicit discovery or invalid input sent a UDP datagram")
 
@@ -138,6 +142,46 @@ def timeout(binary, oracle, cache, expected):
             "a failed handshake modified the verified cache")
 
 
+def multiple(binary, oracle, work):
+    cache = work / "many"
+    flags = ["--allow-loopback", "--timeout-ms", "1500"]
+    # A silent first seed must not prevent either independent exchange.
+    # The report order follows the inputs even though the timeout ends last.
+    with fixture(oracle, silent=True) as (silent, a), fixture(oracle) as (left, b), \
+            fixture(oracle) as (right, c):
+        report = run(binary, cache, *flags, "--discover", silent, "--discover", left,
+                     "--discover", right)
+    require(a["received"] == 1 and not a["events"], "retried the silent seed")
+    attempts = [{"node_id": a["node_id"], "error": "discovery timeout"}]
+    for record, summary in ((left, b), (right, c)):
+        match_peer(report, record, summary)
+        require(summary["events"] == EXCHANGE and summary["received"] == 3, "missing geth exchange")
+        attempts.append({"node_id": summary["node_id"], "sequence": summary["sequence"],
+                         "records": 1, "packets": 1})
+    require(report["discovery"] == {"succeeded": 2, "failed": 1, "attempts": attempts}
+            and report["identities"] == 2 and report["peers"] == run(binary, cache)["peers"],
+            "wrong ordered results or cached a failed seed")
+
+    saved = cache / "peers.enr"
+    snapshot = saved.read_bytes()
+    with fixture(oracle, silent=True) as (first, x), fixture(oracle, silent=True) as (second, y):
+        error = run(binary, cache, "--allow-loopback", "--timeout-ms", "500",
+                    "--discover", first, "--discover", second, reject="all seeds silent")
+    prefix = "beacon-peers all discovery seeds failed "
+    require(error.startswith(prefix) and json.loads(error[len(prefix):]) ==
+            [{"node_id": s["node_id"], "error": "discovery timeout"} for s in (x, y)]
+            and x["received"] == y["received"] == 1 and saved.read_bytes() == snapshot,
+            "lost failures or modified the previous cache")
+
+    # Both replies authenticate but only the first would fit. Capacity
+    # exhaustion must fail the import without committing either record.
+    with fixture(oracle) as (first, x), fixture(oracle) as (second, y):
+        error = run(binary, cache, *flags, "--capacity", "3", "--discover", first,
+                    "--discover", second, reject="batch exceeds capacity")
+    require("peer directory full" in error and x["events"] == y["events"] == EXCHANGE
+            and saved.read_bytes() == snapshot, "published a partial batch on overflow")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -149,5 +193,6 @@ if __name__ == "__main__":
         peers = successful(args.binary, args.oracle, cache)
         policy(args.binary, args.oracle, work)
         timeout(args.binary, args.oracle, cache, peers)
-    print("Verified two geth discv5 handshakes, PING/PONG, distance-zero FINDNODE/NODES, "
-          "explicit loopback access, silent timeout and cache retention")
+        multiple(args.binary, args.oracle, work)
+    print("Verified geth discv5 handshakes, PING/PONG, distance-zero FINDNODE/NODES, "
+          "multi-seed deadlines, explicit loopback access and atomic cache updates")

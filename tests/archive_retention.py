@@ -289,6 +289,25 @@ def fulu(args, tmp):
     reject("--column-indices requires --require-columns", custom)
     reject("wrong KZG trusted setup", ["--require-columns", cfg])
     reject(finality, setup)
+    # The second range starts at checkpoint 1, although its only block is 2.
+    switch = ["--column-indices-from", "1", custom[1]]
+    mixed = [*setup, *switch]
+    reject("--column-indices-from requires --require-columns", switch)
+    reject("expected a column selection start slot", [*setup, *switch[:2]])
+    reject("expected 64 distinct", [*setup, *switch[:2], "0,1"])
+    for slot in ("0", "01"):
+        reject("canonical and strictly increasing", [*setup, switch[0], slot, custom[1]])
+    reject("canonical and strictly increasing", [*mixed, *switch])
+    terminal = [switch[0], "2", custom[1]]
+    reject("canonical and strictly increasing", [*setup, *terminal, *switch])
+    reject("later range anchor", [*setup, *terminal])
+    reject("unrequested or repeated column response", mixed)
+    paths[2].write_bytes(encoded([rows[2][i] for i in selected]))
+    reject(finality, mixed)
+    tampered = bytearray(paths[2].read_bytes())
+    tampered[-1] ^= 1
+    paths[2].write_bytes(tampered)
+    reject("invalid column subset KZG proof", mixed)
     for slot, path in paths.items():
         path.write_bytes(encoded([rows[slot][i] for i in selected]))
     flags = [*setup, *custom]
@@ -321,43 +340,123 @@ def fulu(args, tmp):
     print("Fulu retention checked signed headers, KZG, selections and finality refusal")
 
 
+def orb_witness(state):
+    # The pinned Izar state has no serialized eth1 fields. Its block-root
+    # ring repeats the preceding root across a missed finality boundary.
+    flags = 176 + 2 * 8192 * 32 + 3 * 4 + 65536 * 32 + 8192 * 8
+    final = flags + 2 * 4 + 1 + 2 * (8 + 32)
+    boundary = 32 * int.from_bytes(state[final:final + 8], "little")
+    root = state[final + 8:final + 40]
+
+    def block(slot):
+        pos = 176 + slot % 8192 * 32
+        return state[pos:pos + 32]
+
+    require(12064 < boundary < int.from_bytes(state[40:48], "little") and block(boundary) == root,
+            "wrong finalized checkpoint in retained state")
+    while boundary > 12064 and block(boundary - 1) == root:
+        boundary -= 1
+    return boundary
+
+
 def paired(args, tmp):
-    # Copy only four published ranges. Never stage files in the live archive.
+    # Select only the named ranges. The source archives stay read-only.
     reports = Path(__file__).resolve().parents[1] / "docs/results"
     start = json.loads((reports / "orb-after-10656.jsonl").read_text().splitlines()[-1])
-    rows = [json.loads(s) for s in (reports / "orb-12064-paired.jsonl").read_text().splitlines()[:4]]
-    require(start["slot"] == 12064 and [r["end"] for r in rows] == [12160, 12224, 12288, 12352],
+    paired_file = reports / "orb-12064-paired.jsonl"
+    rows = [json.loads(s) for s in paired_file.read_text().splitlines()]
+    require(start["slot"] == 12064 and [r["end"] for r in rows[:4]] == [12160, 12224, 12288, 12352],
             "wrong paired Orb ranges")
+    changes = []
+    if args.paired_through == 12352:
+        rows = rows[:4]
+        cut, capture = rows[2], "paired138"
+    else:
+        from orb_checkpoints import NATIVE, native_checkpoint, paired_checkpoints
+        # The expected selection comes from the pinned reports, never from a sidecar.
+        previous = list(paired_checkpoints(paired_file))[-1]
+        cut, capture = rows[-1], "paired293"
+        for spec in NATIVE:
+            if spec[0] > args.paired_through:
+                break
+            previous = native_checkpoint(previous, *spec)
+            rows.append(dict(end=previous["slot"], block=previous["block"], blocks=previous["blocks"],
+                             envelopes=previous["envelopes"] + 1, cell_proofs=previous["proofs"],
+                             verified_columns=64 * previous["column_lists"]))
+        require(len(rows) == {14880: 43, 14912: 44}[args.paired_through] and
+                cut["end"] == 14784 and rows[-1]["end"] == args.paired_through,
+                "wrong native Orb ranges")
+        changes = ["--column-indices-from", "14784", ",".join(map(str, previous["indices"]))]
     initial = args.paired_states / "seed/end.ssz"
-    retained = args.paired_states / "paired138/12288/end.ssz"
+    retained = args.paired_retained or args.paired_states / capture / str(cut["end"]) / "end.ssz"
+    checkpoint = retained.read_bytes()
     require(sha256(args.config.read_bytes()).hexdigest() == CONFIG_SHA and
             sha256(initial.read_bytes()).hexdigest() == start["sha256"] and
-            sha256(retained.read_bytes()).hexdigest() == rows[2]["sha256"], "wrong paired Orb pins")
+            sha256(checkpoint).hexdigest() == cut["sha256"], "wrong paired Orb pins")
+    keep = orb_witness(checkpoint)
+    del checkpoint
     store, dest = tmp / "archive", tmp / "retained"
     (store / "ranges").mkdir(parents=True)
-    parts = []
-    for row in rows:
-        part, = (args.paired_archive / "ranges").glob(f'*-{row["end"]:020d}-{row["block"]}')
-        parts.append(shutil.copytree(part, store / "ranges" / part.name, symlinks=True))
+    staged = {}
+
+    def stage(row):
+        end = row["end"]
+        if end not in staged:
+            matches = [p for base in args.paired_archive
+                       for p in (base / "ranges").glob(f'*-{end:020d}-{row["block"]}')]
+            require(len(matches) == 1 and not matches[0].is_symlink(), f"need one real range at {end}")
+            part, = matches
+            staged[end] = shutil.copytree(part, store / "ranges" / part.name, symlinks=True)
+        return staged[end]
+
+    command = [args.build / "archive-retention", "--config", args.config, "--archive-dir", store,
+               "--retain-state-root", cut["state"], "--require-columns", args.setup, "--export-dir", dest]
+    if changes:
+        # First isolate the switch to avoid replaying 39 ranges on each rejection.
+        boundary = rows.index(cut)
+        prior, following = rows[boundary - 1], rows[boundary + 1]
+        source = args.paired_states / capture / "14752/end.ssz"
+        require(prior["end"] == 14752 and sha256(source.read_bytes()).hexdigest() == prior["sha256"],
+                "wrong Orb state before custody change")
+        stage(cut)
+        native = stage(following)
+        short = [*command, "--state-root", prior["state"], "--target-root", following["block"],
+                 source, retained]
+        before = snapshot(tmp)
+        run(short, "unrequested or repeated column response")
+        run([*short, changes[0], "14785", changes[2]], "later range anchor")
+        require(snapshot(tmp) == before, "wrong selection changed the Orb archive")
+        first = min((native / "columns").iterdir(), key=lambda p: int(p.stem))
+        altered = bytearray(first.read_bytes())
+        altered[-1] ^= 1
+        first.write_bytes(altered)
+        before = snapshot(tmp)
+        run([*short, *changes], "invalid column subset KZG proof")
+        require(snapshot(tmp) == before, "bad proof changed the Orb archive")
+        altered[-1] ^= 1
+        first.write_bytes(altered)
+        print("Orb custody change rejected a stale selection, a non-anchor and a bad proof", flush=True)
+
+    parts = [stage(row) for row in rows]
     before = snapshot(store)
-    out = run([args.build / "archive-retention", "--config", args.config, "--archive-dir", store,
-               "--state-root", start["state"], "--target-root", rows[-1]["block"],
-               "--retain-state-root", rows[2]["state"], "--require-columns", args.setup,
-               "--export-dir", dest, initial, retained], timeout=900).splitlines()
+    out = run([*command, "--state-root", start["state"], "--target-root", rows[-1]["block"],
+               *changes, initial, retained], timeout=3600).splitlines()
     count = sum(row["verified_columns"] for row in rows)
     proofs = sum(row["cell_proofs"] for row in rows)
     require(snapshot(store) == before and f"verified_columns {count} cell_proofs {proofs}" in out and
-            any(s.endswith(" keep_from_block 12224") for s in out), "wrong Orb export or proof counts")
-    require(sorted(p.name for p in (dest / "ranges").iterdir()) == [p.name for p in parts[1:]],
+            any(s.endswith(f" keep_from_block {keep}") for s in out), "wrong Orb export or proof counts")
+    expected = [p.name for p, row in zip(parts, rows) if row["end"] >= keep]
+    require(sorted(p.name for p in (dest / "ranges").iterdir()) == expected,
             "wrong Orb retained ranges")
     for i, part in enumerate(parts):
         size = sum(p.stat().st_size for p in part.rglob("*") if p.is_file())
-        action = "retain" if i else "candidate"
+        action = "retain" if rows[i]["end"] >= keep else "candidate"
         require(f'{action}\t{part.name}\t{rows[i]["blocks"]}\t{rows[i]["envelopes"]}\t{size}' in out,
                 "wrong Orb archive byte accounting")
-        if i:
+        if action == "retain":
             independent(part, dest / "ranges" / part.name)
-    print(f"Orb retention verified {count} columns and {proofs} cell proofs through 12352")
+    print(f"Orb retention verified {count} columns and {proofs} cell proofs through {args.paired_through}, "
+          f"exported {len(expected)}/{len(rows)} ranges from witness {keep}")
 
 
 if __name__ == "__main__":
@@ -367,14 +466,18 @@ if __name__ == "__main__":
     parser.add_argument("--orb", type=Path)
     parser.add_argument("--setup", type=Path)
     parser.add_argument("--vectors", type=Path)
-    parser.add_argument("--paired-archive", type=Path)
+    parser.add_argument("--paired-archive", type=Path, action="append")
     parser.add_argument("--paired-states", type=Path)
+    parser.add_argument("--paired-retained", type=Path)
+    parser.add_argument("--paired-through", type=int, choices=(12352, 14880, 14912), default=12352)
     parser.add_argument("--config", type=Path)
     args = parser.parse_args()
     if not any((args.devnet, args.orb, args.vectors, args.paired_archive)):
         parser.error("supply at least one archive fixture")
     if (args.vectors or args.paired_archive) and not args.setup:
         parser.error("column fixtures require --setup")
+    if (args.paired_retained or args.paired_through != 12352) and not args.paired_archive:
+        parser.error("paired replay options require --paired-archive")
     if any((args.paired_archive, args.paired_states, args.config)) and not all(
             (args.paired_archive, args.paired_states, args.config)):
         parser.error("supply --paired-archive, --paired-states and --config together")

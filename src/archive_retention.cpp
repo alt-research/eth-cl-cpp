@@ -10,14 +10,18 @@
 #include <fcntl.h>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 
 using namespace cl;
 namespace {
 constexpr usize max_ranges = 4096, max_slots = 131072;
 constexpr u64 max_column_bytes = 64u << 20;
+// Entry zero is the base selection. Later entries name verified range anchors.
+using ColumnSchedule = std::map<u64, ColumnSelection>;
 constexpr char usage[] =
     "archive-retention --config FILE --archive-dir DIR --state-root HASH "
-    "--retain-state-root HASH --target-root HASH [--require-columns SETUP [--column-indices LIST]] "
+    "--retain-state-root HASH --target-root HASH [--require-columns SETUP [--column-indices LIST] "
+    "[--column-indices-from START_SLOT LIST]...] "
     "[--export-dir NEW_DIR] INITIAL.ssz RETAINED.ssz";
 
 Root parse_root(std::string_view value) {
@@ -47,7 +51,7 @@ Stamp inspect(const fs::path &path, u64 limit) {
 }
 struct Segment {
     fs::path path;
-    u64 first{}, last{}, bytes{};
+    u64 anchor{}, first{}, last{}, bytes{};
     Stamp manifest{};
     Root manifest_digest{};
     std::map<u64, Stamp> blocks, envelopes, columns;
@@ -78,6 +82,7 @@ std::vector<Segment> inventory(const fs::path &dir, u64 start, u64 limit, bool c
         ensure(name.size() == 108 && name[20] == '-' && name[41] == '-', "invalid range name");
         auto &part = parts.emplace_back();
         part.path = path;
+        part.anchor = anchor;
         part.first = number(name.substr(0, 20));
         part.last = number(name.substr(21, 20));
         ensure(anchor < part.first && part.first <= part.last && part.last - start <= max_slots,
@@ -145,11 +150,11 @@ Buffer read_columns(const fs::path &file, const Stamp &stamp) {
 
 struct ColumnChecks {
     Kzg kzg;
-    ColumnSelection indices;
+    const ColumnSchedule &schedule;
     std::map<fs::path, Root> verified;
     u64 proofs{};
 
-    ColumnChecks(const fs::path &setup, ColumnSelection selection) : kzg(setup), indices(selection) {}
+    ColumnChecks(const fs::path &setup, const ColumnSchedule &policy) : kzg(setup), schedule(policy) {}
 
     void check(const Segment &part, const Spec &s, u64 slot, const Root &root,
                std::span<const Pubkey> keys, const SignedBeaconBlockHeader *fulu = nullptr) {
@@ -159,6 +164,9 @@ struct ColumnChecks {
             return;
         const auto it = part.columns.find(slot);
         ensure(it != part.columns.end(), "missing required archive columns");
+        // The same block can be the previous tip and the new anchor. Each
+        // copy is independently bound to the selection for its own range.
+        const auto &indices = std::prev(schedule.upper_bound(part.anchor))->second;
         auto width = fulu ? fulu_column_sidecar_width(s, root, slot, keys.size())
                           : column_sidecar_width(s, root, slot, keys);
         ensure(it->second.bytes == indices.size() * (4 + width), "wrong archive column list size");
@@ -286,7 +294,7 @@ struct Inputs {
     fs::path config, dir, initial, retained;
     Root start_root, retained_root, target;
     fs::path output, setup;
-    ColumnSelection indices;
+    ColumnSchedule schedule;
 };
 void plan(const Inputs &in) {
     std::optional<Export> output;
@@ -312,13 +320,17 @@ void plan(const Inputs &in) {
     auto parts = inventory(in.dir, anchor, network.max_payload_size, !in.setup.empty());
     std::vector<fs::path> paths;
     usize cut_index = parts.size(), blocks = 0, lists = 0;
+    auto change = std::next(in.schedule.begin());
     for (const auto &part : parts) {
+        if (part.anchor != anchor && change != in.schedule.end() && change->first == part.anchor)
+            ++change;
         if (part.last == cut)
             cut_index = paths.size();
         paths.push_back(part.path);
         blocks += part.blocks.size();
         lists += part.columns.size();
     }
+    ensure(change == in.schedule.end(), "column selection must change at a later range anchor");
     ensure(cut_index + 1 < parts.size(), "retained checkpoint must end a nonterminal range");
     const auto tip = parts.back().last;
     Checkpoint final{}, first_final{};
@@ -327,7 +339,7 @@ void plan(const Inputs &in) {
     std::optional<ColumnChecks> columns;
     if (!in.setup.empty()) {
         inspect(in.setup, 4u << 20);
-        columns.emplace(in.setup, in.indices);
+        columns.emplace(in.setup, in.schedule);
     }
     // The initial checkpoint has no signed block in these ranges. Its
     // trusted Gloas bid can still be the first verified anchor envelope.
@@ -358,7 +370,8 @@ void plan(const Inputs &in) {
                                                     block.message.body.blob_kzg_commitments.items(),
                                                     &header);
                                  } else if (s.has(Fork::Gloas)) {
-                                     auto keys = post.latest_execution_payload_bid.blob_kzg_commitments.items();
+                                     const auto &bid = post.latest_execution_payload_bid;
+                                     auto keys = std::span(bid.blob_kzg_commitments.items());
                                      columns->check(part, s, post.slot, root, keys);
                                      if (part.last == post.slot && range + 1 < parts.size())
                                          columns->check(parts[range + 1], s, post.slot, root, keys);
@@ -446,16 +459,26 @@ void plan(const Inputs &in) {
 int main(int argc, char **argv) try {
     if (argc == 2 && std::string_view(argv[1]) == "--help") {
         std::cout << usage << "\nPlan by default. Export only to a new directory outside the "
-                              "offline archive snapshot.\n";
+                              "offline archive snapshot.\nColumn changes begin at later range "
+                              "anchors in strictly increasing order.\n";
         return 0;
     }
     std::map<std::string_view, std::string_view> flags;
+    ColumnSchedule schedule{{0, default_column_indices}};
     std::vector<fs::path> files;
     for (int i = 1; i < argc; ++i) {
         std::string_view arg = argv[i];
         if (!arg.starts_with("-"))
             files.emplace_back(arg);
-        else {
+        else if (arg == "--column-indices-from") {
+            ensure(argc - i > 2 && schedule.size() < max_ranges,
+                   "expected a column selection start slot and list within the range limit");
+            std::string_view raw = argv[++i];
+            auto slot = number(raw);
+            ensure(raw == std::to_string(slot) && slot > schedule.rbegin()->first,
+                   "column selection start slots must be canonical and strictly increasing");
+            schedule.emplace(slot, parse_column_indices(argv[++i]));
+        } else {
             ensure((arg == "--config" || arg == "--archive-dir" || arg == "--state-root" ||
                     arg == "--retain-state-root" || arg == "--target-root" || arg == "--export-dir" ||
                     arg == "--require-columns" || arg == "--column-indices") &&
@@ -466,10 +489,11 @@ int main(int argc, char **argv) try {
     ensure(flags.size() == 5u + flags.contains("--export-dir") + flags.contains("--require-columns") +
                                flags.contains("--column-indices") &&
                files.size() == 2, usage);
-    auto indices = default_column_indices;
+    ensure(schedule.size() == 1 || flags.contains("--require-columns"),
+           "--column-indices-from requires --require-columns");
     if (flags.contains("--column-indices")) {
         ensure(flags.contains("--require-columns"), "--column-indices requires --require-columns");
-        indices = parse_column_indices(flags.at("--column-indices"));
+        schedule.at(0) = parse_column_indices(flags.at("--column-indices"));
     }
     auto dir = fs::path(flags.at("--archive-dir"));
     if (dir.filename().empty())
@@ -480,7 +504,7 @@ int main(int argc, char **argv) try {
     plan({fs::path(flags.at("--config")), dir, files[0], files[1],
           parse_root(flags.at("--state-root")), parse_root(flags.at("--retain-state-root")),
           parse_root(flags.at("--target-root")), fs::path(flags["--export-dir"]),
-          fs::path(flags["--require-columns"]), indices});
+          fs::path(flags["--require-columns"]), std::move(schedule)});
 } catch (const std::exception &error) {
     std::cerr << "archive-retention: " << error.what() << '\n';
     return 1;

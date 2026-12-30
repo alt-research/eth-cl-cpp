@@ -5,6 +5,7 @@ import concurrent.futures
 import contextlib
 import hashlib
 import http.client
+import http.server
 import json
 import math
 import pathlib
@@ -12,6 +13,7 @@ import selectors
 import socket
 import subprocess
 import tempfile
+import threading
 import time
 import urllib.parse
 
@@ -446,6 +448,119 @@ def proposer_preparations(directory):
                 time.sleep(0.05)
     finally:
         base = previous
+
+
+def builder_registrations(directory):
+    global base, port
+    route = "v1/validator/register_validator"
+    flag = "--builder-registration-port"
+    # Public mainnet registration from flashbots/mev-boost-relay 7acedf38425f0e43a5b628d29f78ba55586ae502
+    # internal/investigations/validator-registration-signature-check/main_test.go
+    key = "0x84e975405f8691ad7118527ee9ee4ed2e4e8bae973f6e29aa9ca9ee4aea83605ae3536d22acc9aa1af0545064eacf82e"
+    message = dict(pubkey=key, fee_recipient="0xdb65fed33dc262fe09d9a2ba8f80b329ba25f941",
+                   gas_limit="30000000", timestamp="1606824043")
+    signature = ("0xaf12df007a0c78abb5575067e5f8b089cfcc6227e4a91db7dd8cf517fe86fb944ead859f0781277d9b78c672e4a18c5d"
+                 "06368b603374673cf2007966cece9540f3a1b3f6f9e1bf421d779c4e8010368e6aac134649c7a009210780d401a778a5")
+    item = dict(message=message, signature=signature)
+    unknown = dict(item, message=dict(message, pubkey="0x" + "00" * 48))
+    wire = (raw_hex(message["fee_recipient"], 20) + uint64(message["gas_limit"]) +
+            uint64(message["timestamp"]) + raw_hex(key, 48) + raw_hex(signature, 96))
+    assert len(wire) == 180
+    binary = {"Content-Type": binary_type}
+    calls = []
+
+    class Relay(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            calls.append((self.path, self.headers["Content-Type"], self.headers.get("X-Test"), json.loads(body)))
+            self.send_response(self.server.status)
+            if self.server.status == 307:
+                self.send_header("Location", "/forbidden-redirect")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    def checkpoint(kind):
+        # Change only a disposable checkpoint. The captured signature requires
+        # the mainnet genesis version and the builder domain's zero root.
+        state = bytearray(start.read_bytes())
+        offset = 176 + 64 * 64 + 4 + 84
+        at = int.from_bytes(state[offset:offset + 4], "little")
+        state[at:at + 48] = raw_hex(key, 48)
+        if kind == "pending":
+            state[at + 89:at + 105] = b"\xff" * 16
+        elif kind == "exited":
+            state[at + 105:at + 113] = uint64(0)
+        path = directory / f"{kind}.ssz"
+        path.write_bytes(state)
+        summary = subprocess.check_output([build / "beacon", "state", "--config", network, path],
+                                          text=True, timeout=30)
+        return ["--state-root", summary.split("state_root ")[1].split()[0], path]
+
+    for bad in ("0", "65536", "http://127.0.0.1:1"):
+        reject(flag, bad, "--state-root", genesis_root, start)
+    settings = {"GENESIS_FORK_VERSION": "0x00000000", "GLOAS_FORK_EPOCH": str(2**64 - 1),
+                "HEZE_FORK_EPOCH": str(2**64 - 1), "IZAR_FORK_EPOCH": str(2**64 - 1)}
+    lines = []
+    for line in config.read_text().splitlines():
+        name = line.partition(":")[0]
+        lines.append(f"{name}: {settings[name]}" if name in settings else line)
+    network = directory / "builder.yaml"
+    network.write_text("\n".join(lines) + "\n")
+    with http.server.HTTPServer(("127.0.0.1", 0), Relay) as relay:
+        relay.status = 200
+        thread = threading.Thread(target=relay.serve_forever, args=(0.05,), daemon=True)
+        thread.start()
+        flags = [flag, str(relay.server_port)]
+        previous = base
+        try:
+            with serve(*flags, "--state-root", state_root, before) as port:
+                post(route, [item], 404)
+            base = [server, "--port", "0", "--config", network]
+            active = checkpoint("active")
+            with serve(*active) as port:
+                post(route, [item], 500)
+            with serve(*flags, *checkpoint("exited")) as port:
+                assert post(route, [item]) == b""
+            with serve(*flags, *active) as port:
+                assert request(route, 405)[1]["Allow"] == "POST"
+                post(route, [item], 403, Origin="null")
+                post(route + "?url=ignored", [item], 400)
+                post(route, [item], 415, **{"Content-Type": "text/plain"})
+                assert post(route, [unknown]) == b""
+                assert post(route, []) == b""
+                assert request(route, 200, "POST", payload=b"", **binary)[0] == b""
+                for bad in (wire[:-1], wire + bytes(1), wire * 513, wire[:-1] + bytes([wire[-1] ^ 1])):
+                    request(route, 400, "POST", payload=bad, **binary)
+                for bad in (None, [{}], [item] * 513, [dict(item, extra="bad")],
+                            [dict(item, signature="0x00")], [dict(item, message=dict(message, gas_limit=1))],
+                            [dict(item, message=dict(message, timestamp=str(2**64)))],
+                            [item, dict(item, message=dict(message, gas_limit="30000001"))]):
+                    post(route, bad, 400)
+                duplicate = json.dumps([item]).replace('"pubkey":', '"pubkey":"bad","pubkey":')
+                request(route, 400, "POST", payload=duplicate, **{"Content-Type": "application/json"})
+                assert not calls
+                assert post(route, [unknown, item], **{"X-Test": "local"}) == b""
+                assert request(route, 200, "POST", payload=wire, **binary)[0] == b""
+                expected = ("/eth/v1/builder/validators", "application/json", None, [item])
+                assert calls == [expected] * 2
+                for relay.status, response in ((400, 400), (307, 500), (500, 500), (204, 500)):
+                    post(route, [item], response)
+                assert calls == [expected] * 6
+            relay.status = 200
+            with serve(*flags, *checkpoint("pending")) as port:
+                assert post(route, [item]) == b""
+            network.write_text(network.read_text().replace("GENESIS_FORK_VERSION: 0x00000000",
+                                                           "GENESIS_FORK_VERSION: 0x00000001"))
+            with serve(*flags, *active) as port:
+                post(route, [item], 400)
+            assert calls == [expected] * 7
+        finally:
+            base = previous
+            relay.shutdown()
+            thread.join(timeout=5)
 
 
 liveness_path = "v1/validator/liveness/"
@@ -1375,6 +1490,8 @@ def duty_rejections():
 assert b"trusted state root" in reject("--state-root", zero, before)
 with tempfile.TemporaryDirectory() as tmp:
     proposer_preparations(pathlib.Path(tmp))
+    if args.replay_fork:
+        builder_registrations(pathlib.Path(tmp))
 assert b"does not match" in reject("--state-root", state_root, "--block",
                                   capture / "blocks/00000038.ssz", before)
 with tempfile.TemporaryDirectory() as tmp:

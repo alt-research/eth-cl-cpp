@@ -48,6 +48,13 @@ exact index set, header including the proposer signature, commitments,
 inclusion branch and KZG proofs against each replayed block. It cannot
 publish a prefix if a later block or sidecar fails.
 
+Set `RangeSyncOptions::retry_ranges` to preflight [replacement peers](RANGE-CLI.md#retry-a-fulu-range-on-another-peer).
+The client stages the full block response and retries a failed exchange
+before updating the parent cursor. For a failed column window it releases
+all rows before allocating the replacement window. Each reserve gets one
+turn for the rest of the replay. A complete response that fails binding
+to the signed block or fails KZG verification ends the run.
+
 Set `RangeSyncOptions::require_columns` to a pointer to a [cl::Kzg](../include/cl/kzg.hpp) instance loaded with the trusted setup. Keep it alive for the entire synchronous call. The default null pointer disables column retrieval. The effective starting checkpoint must be Fulu or later on a 128-column network. For an in-process exchange, route `cl::rpc::Protocol::ColumnsByRoot` to a [ColumnResponder or ArchiveColumns](COLUMN-RESPONDER.md) on the same verified branch. The block responder alone cannot answer this method.
 
 On Fulu, the client requests the selected indices using `DataColumnSidecarsByRoot` v1 after verifying each new signed block with blob commitments and before submitting its payload to the Engine. The sidecars must carry that exact proposer signature, header and ordered commitments. The client verifies each commitment inclusion branch.
@@ -70,7 +77,7 @@ The default window is 16 slots in range mode or 16 blocks in head mode, adjustab
 
 With `n` commitments, one uncompressed Fulu sidecar occupies `356 + 2144 * n` bytes including a signed header, four branch nodes and the commitments. A Gloas or later sidecar occupies `56 + 2096 * n` bytes. Each cell uses 2,048 bytes and its KZG proof uses 48. The client subtracts the current window's block and envelope bytes from `max_buffered_bytes`, then requests as many remaining indices as fit. It verifies and releases each batch before the next request. If the window exceeds the budget or leaves less than one sidecar of space, the sync fails. Reduce `slots_per_request` or raise the byte limit.
 
-`RangeSyncResult::requests` counts req/resp exchanges. `column_requests` counts either column RPCs (included in exchanges) or separate HTTP GETs (excluded from exchanges). `column_fallbacks` counts requests to additional providers. `rejected_column_responses` counts discarded exchanges, excluding valid short or empty replies. `verified_columns` counts accepted sidecars across the entire replay. `peak_buffered_bytes` includes the queued block and envelope SSZ and the largest concurrent sidecar batch, including retained partial results. It excludes beacon state, responder storage, transport buffers, temporary codec allocations and proof workspaces.
+`RangeSyncResult::requests` counts req/resp exchanges. `column_requests` counts either column RPCs (included in exchanges) or separate HTTP GETs (excluded from exchanges). For by-root retrieval, `column_fallbacks` counts requests to additional providers and `rejected_column_responses` excludes valid short or empty replies. For by-range retrieval, each discarded window followed by a retry increments both counters. `verified_columns` counts accepted sidecars across the entire replay. `peak_buffered_bytes` includes the queued block and envelope SSZ and the largest concurrent sidecar batch, including retained partial results. It excludes beacon state, responder storage, transport buffers, temporary codec allocations and proof workspaces.
 
 ```sh
 make -j4 build/range-sync-test

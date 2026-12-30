@@ -1,0 +1,48 @@
+{
+  "date_utc": "2026-12-30",
+  "network": "mainnet",
+  "bootstrap_commit": "8b2c59b0cc847907ff867c485491e8e22ea934c9",
+  "bootstrap_enr_sha256": [
+    "39a7e9bd08776779ed8ff17e539121f60d62c815f610cfc11a86438a66888daa",
+    "2d8b7103c625aa89f48090684d0dc24840c971d488d8c26b8bde6f0c93e75f4d",
+    "4bc77357e15b87a1fe3608fb24b8bfe03bbd6a2166626441dd27a78c8a1b456a"
+  ],
+  "beacon_peers_sha256": "75ee518dff0aaa22c2954a122365c84464589e277ea94604435a8d099ddb2225",
+  "config_sha256": "018d5589e77de9732a03aa82f52ad8a62d19032c4cc7e134fc28b2cd604f3ed5",
+  "distances": [
+    0,
+    255,
+    256
+  ],
+  "timeout_ms": 6000,
+  "discovery": {
+    "attempts": [
+      {
+        "node_id": "0x10166d3113e9119c5065535edb1958cdced9de4f00871dcd7583bdadd8211301",
+        "packets": 6,
+        "records": 16,
+        "sequence": "1"
+      },
+      {
+        "node_id": "0x349540d802e892fe951188f53ae7b72f94988647542283e546b4ff74f049a427",
+        "packets": 3,
+        "records": 17,
+        "sequence": "1"
+      },
+      {
+        "error": "discovery timeout",
+        "node_id": "0x384241dbeec49282df80af89ce0da3ddd230fea931ca0b5d1e60362785c4d090"
+      }
+    ],
+    "failed": 1,
+    "succeeded": 2
+  },
+  "identities": 32,
+  "duplicates": 1,
+  "conflicts": 1,
+  "quarantined": 1,
+  "cache_sha256": "d8cbfd0593e8d71c3ff61d1535fd2c46fc76d262e92f587bc5f6dc6a5cfb493e",
+  "fork_epoch": 499553,
+  "role": "custody",
+  "ipv4_tcp_candidates": 15
+}

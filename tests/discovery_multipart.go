@@ -133,9 +133,16 @@ func main() {
 	for i, n := range nodes {
 		records[i] = record(n)
 	}
-	err = json.NewEncoder(os.Stdout).Encode(map[string]interface{}{
+	meta := map[string]interface{}{
 		"seed": record(seed), "distances": distances, "records": records,
-	})
+	}
+	if mode == "conflict" {
+		// A second signer advertises the same UDP socket. No packet should
+		// reach this listener during the duplicate endpoint checks.
+		alias, _ := identity(db, c)
+		meta["alias"] = record(alias.Node())
+	}
+	err = json.NewEncoder(os.Stdout).Encode(meta)
 	require(err == nil, "announcement")
 
 	var remote netip.AddrPort

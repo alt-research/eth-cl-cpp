@@ -111,6 +111,8 @@ def suites(args):
             cmd = [args.build, "--vectors", args.vectors, "--setup", args.setup]
             if name == "follow_fulu_columns":
                 cmd.extend(["--jobs", str(min(4, args.threads))])
+            if name == "range_fulu_columns" and args.native_libp2p:
+                cmd.extend(peer)
             if name == "branch_fork_columns":
                 cmd.extend(["--devnet", args.devnet])
             if name == "follow_peers":
