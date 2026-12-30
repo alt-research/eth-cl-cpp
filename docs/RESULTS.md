@@ -15,6 +15,7 @@ output. The guests were shared. Compare the two times within a row.
 | --- | --- | ---: | ---: | ---: |
 | 64 mainnet blocks, [Rattle v0.5.1](#selecting-committee-members) | `a0e263f61e84` | 12.405 s | 12.860 s | 6/6 |
 | 64 mainnet blocks, [Rattle v0.5.1](#streaming-mainnet-checkpoints) | `aea8e497ac98` | 12.744 s | 13.096 s | 10/12 |
+| 64 mainnet blocks, [Prysm transition adapter](results/mainnet-committee-prysm-8cpu-x86_64.jsonl) | `a0e263f61e84` | 15.262 s | 74.256 s | 4/4 |
 | 64 mainnet blocks, [Prysm transition adapter](#prysm-on-two-signed-mainnet-epochs) | `415e63ee0a34` | 14.591 s | 74.885 s | 4/4 |
 | 64 mainnet blocks, [Teku 26.12.1](#teku-on-two-signed-mainnet-epochs) | `415e63ee0a34` | 17.003 s | 115.447 s | 4/4 |
 | 32 signed Orb blocks, [Rattle v0.5.1](results/orb-13441-13472-committee-rattle-8pairs-8cpu-x86_64.jsonl) | `a0e263f61e84` | 0.698 s | 1.473 s | 8/8 |
@@ -604,6 +605,15 @@ the median replay throughput of this Prysm invocation.
 | Elapsed time | 14.591 s | 74.885 s |
 | CPU time | 71.31 s | 98.34 s |
 | Peak RSS | 876.76 MB | 3,845.75 MB |
+
+The [repeat with committee selection](results/mainnet-committee-prysm-8cpu-x86_64.jsonl)
+kept the Prysm executable, inputs, CPU set and signature control unchanged.
+Both commands rejected the control and all eight outputs matched the public
+state. C++ finished first in four of four pairs with median times of
+15.262 versus 74.256 seconds, or 4.87× the adapter's throughput. CPU time
+was 77.58 versus 98.46 seconds and peak RSS was 876.76 versus 3,847.64 MB.
+This repeat does not isolate the effect of committee selection. The direct
+[C++ comparison](#selecting-committee-members) measures that change.
 
 The [small Go adapter](../tools/prysm-replay/main.go) calls the upstream
 [`VerifyBlockSignatureUsingCurrentFork`](https://github.com/OffchainLabs/prysm/tree/24cc458b58fcd0a5c054d9f7f0313974d06ec1f4/beacon-chain/core/blocks)

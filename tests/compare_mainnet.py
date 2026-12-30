@@ -67,6 +67,7 @@ def main():
         ("orb-13441-13472-pack-rattle-8pairs", "f97df9ef5e3ea38e81b01cd3f537cfccb9b2980249fa20791a23d50da101242b", 32, "XMSS"),
         ("mainnet-committee-previous", "66794f33190bfeca76ce16398de8bf777502063d776d3a77a208fb97277b4353", 64, "BLS"),
         ("mainnet-committee-rattle-6pairs", "55abdcdf918f05a2935f8a83f74cb7007db9f32f10a65433f59a4d0e5afaff14", 64, "BLS"),
+        ("mainnet-committee-prysm", "01328248d98a2a486bedd3dd3db24f74b0b9d005492c5eb6b406555ca09f7fc4", 64, "BLS"),
         ("orb-13441-13472-committee-rattle-8pairs", "e886c9c49fc44e90c2b1b7f8e9261cdd23a2769534bd3eb52b0bfb9cdb556c01", 32, "XMSS"),
     ]
     mainnet = None
@@ -95,6 +96,7 @@ def main():
           {"cpp": candidate, "previous_cpp": packed["binaries"]["cpp"]}, "wrong previous build")
     for new, old in (
             ("mainnet-committee-rattle-6pairs", "mainnet-15982656-pack-rattle"),
+            ("mainnet-committee-prysm", "mainnet-15982656-prysm"),
             ("orb-13441-13472-committee-rattle-8pairs", "orb-13441-13472-pack-rattle-8pairs")):
         baseline = configs[old]
         binaries = {**baseline["binaries"], "cpp": candidate}
