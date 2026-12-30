@@ -18,6 +18,15 @@ Use only public fixture directories. Paths are relative to the directory where y
 
 ## Verified coverage on December 30, 2026
 
+The [latest run](results/orb-e511a46-71-suites.json) at
+[`e511a46`](https://github.com/jiayaoqijia/eth-cl-cpp/commit/e511a466285d02f3baea1468917e5f9ffc73716b)
+passed 71 of 71 suites in 299.51 seconds. All suites ran from scratch.
+The report contains binary digests and individual durations. It includes
+the new HTTP retry cases for prefetched envelopes and columns, fallback
+order, failed publication and Engine submission counts. A separate
+[checkpoint test](ENGINE-CHECKPOINT.md) accepted the canonical child
+and rejected a retained sibling on a disposable eth-cpp database.
+
 A GCP run with native Bogota `eth-cpp`, public Orb snapshots, v1.7.3
 vectors, the blob fixture, saved public columns and a Go libp2p responder
 passed all 71 selected offline suites in 302.01 seconds. The runner used
