@@ -43,6 +43,34 @@ Every signed replay reproduced the exact state at slot 15,982,400. The
 candidate used less peak memory in all four pairs. Median signed replay
 wall time rose 1.9%. The signed timings establish no speed advantage.
 
+### Same signed range against eth-cl-rattle
+
+In a separate [four-pair comparison](results/mainnet-15982400-rattle-x86_64.jsonl)
+the C++ executable built from `40a2fa5` and the installed Linux x86-64
+eth-cl-rattle v0.5.1 release each replayed the same 32 signed blocks
+with six threads. The release identifies its source as
+[`73c0591`](https://github.com/alt-research/eth-cl-rattle/tree/73c0591eb4f3be4b65a7d4bb8b6004fd266d7560).
+All eight outputs matched the independently downloaded slot 15,982,400 state.
+
+| Median | C++ | Rattle 0.5.1 |
+| --- | ---: | ---: |
+| Full process | 21.539 s | 17.632 s |
+| CPU time | 87.464 s | 43.940 s |
+| Peak resident memory | 758.21 MB | 1,112.39 MB |
+
+C++ used 31.8% less peak memory and took 22.2% more wall time. The VM
+was shared and load varied. Compare within these alternating pairs, not
+against wall times from the earlier C++ build comparison. The input is
+one Fulu epoch, and the installed Rattle release differs from the Cargo
+reference used in other tables.
+
+As an untimed control, both clients returned status 1 and reported a
+signature error when the first signature byte of the first block was
+changed. C++ created no output file. Rattle wrote a state at slot
+15,982,369 with the original block root. Its SHA-256 matched the C++
+empty-slot transition to 15,982,369. Neither client accepted the
+altered block. Check the process exit code before using a saved state.
+
 ## Batching offline branch checks
 
 The [Deneb and Electra test driver](BRANCH-BLOB-GOSSIP.md#reproduce-the-checks) ran twice in each mode, reversing order for the second pair. Each run used two workers. We compared `--single` to [batch mode](BRANCH-BATCH.md) on the same binary and pinned fixtures. The timer covers the whole Python command, including process launches, proof checks, and additional protocol and isolation tests in batch mode. Each host used the same test revision in both modes, before the two competing-child cases were added.
