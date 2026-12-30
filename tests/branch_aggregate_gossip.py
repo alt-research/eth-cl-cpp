@@ -9,7 +9,7 @@ import re
 import subprocess
 import tempfile
 
-from branch_gossip import fork_digest, topic
+from branch_gossip import fork_digest, frame_events, topic
 from branch_slashing_gossip import uncompressed
 from orbit import require
 
@@ -138,7 +138,11 @@ def run(args, tmp):
     observations = [observation(1, FIRST, 2, False), observation(2, FIRST, 3, False)]
     baseline = invoke([*prefix, "2 3002 observe", "3 0 observe"])
     require(baseline == [*observations, observation(3, FIRST, 3, True)], "wrong unvoted branch")
-    voted = invoke([*prefix, packet, "2 3002 observe", "3 0 observe"], SECOND)
+    queued = [*prefix, packet, "2 3002 observe", "3 0 observe"]
+    voted = invoke(queued, SECOND)
+    framed = frame_events(tmp / "siblings", queued)
+    require(invoke(framed, SECOND) == voted, "GossipSub aggregate did not switch the slot-3 head")
+    invoke([*framed[:4], packet, "2 3002 observe"], error="gossip ignored: duplicate gossip")
     direct = invoke([*prefix, "2 3002 observe", f"3 0 attestation {inner}", "3 0 observe"], SECOND)
     delayed = invoke([*prefix, "2 3002 observe", f"3 0 gossip {aggregates} {vote}", "3 0 observe"], SECOND)
     require(voted == direct == delayed == [*observations, observation(3, SECOND, 3, True)],
@@ -163,13 +167,18 @@ def run(args, tmp):
             packets.append(stem)
             events.append(f"{slot} {offset} gossip {aggregates} {path}")
         events.append(f"{slot} 5999 observe")
+        framed = frame_events(tmp / case, events)
         if error:
             invoke(events, error=error)
+            invoke(framed, error=error)
         else:
-            require(slot == 1 and invoke([*events, "2 0 observe"]) ==
-                    [observations[0], observation(2, FIRST, 2, True)], f"wrong aggregate result in {case}")
+            expected = [observations[0], observation(2, FIRST, 2, True)]
+            require(slot == 1 and invoke([*events, "2 0 observe"]) == expected,
+                    f"wrong aggregate result in {case}")
+            require(invoke([*framed, "2 0 observe"]) == expected, f"wrong GossipSub result in {case}")
     require((len(packets), len(set(packets))) == (32, 24), "changed aggregate packet coverage")
-    print(f"Matched {len(CASES)} Fulu aggregate cases ({len(packets)} messages) and verified "
+    print(f"Matched {len(CASES)} Fulu aggregate cases ({len(packets)} messages) via raw gossip and "
+          "GossipSub and verified "
           "the slot-3 branch switch with queued, delayed and direct votes")
 
 

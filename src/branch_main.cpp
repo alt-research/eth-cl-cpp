@@ -3,6 +3,7 @@
 #include "cl/execution.hpp"
 #include "cl/fork_choice.hpp"
 #include "cl/gossip.hpp"
+#include "cl/gossipsub.hpp"
 #include <charconv>
 #include <cstdlib>
 #include <deque>
@@ -29,8 +30,11 @@ Replay signed events in receipt order within one fork from Deneb through Izar.
 Each line contains
   SLOT OFFSET_MS block|envelope|attestation|payload_vote|slashing SSZ_FILE
   SLOT OFFSET_MS gossip TOPIC SSZ_SNAPPY_FILE
+  SLOT OFFSET_MS gossipsub TOPIC FRAMED_FILE
   SLOT OFFSET_MS observe|observe_head
 Gossip requires a full /eth2/.../ssz_snappy topic and one raw Snappy block.
+For gossipsub supply one length-prefixed /meshsub/1.1.0 RPC containing only
+one anonymous publication on that topic. Both operations share validation.
 Use beacon_block, execution_payload, beacon_attestation_<subnet>, beacon_aggregate_and_proof,
 attester_slashing, payload_attestation_message, blob_sidecar_<subnet>, data_column_sidecar_<subnet>,
 proposer_preferences, execution_payload_bid, proposer_slashing, bls_to_execution_change,
@@ -202,25 +206,30 @@ Buffer read_limited(const fs::path &path, usize limit, bool ssz = false) {
     return bytes;
 }
 
-// Reserve the larger of wire and decoded sizes before decoding or updating
-// gossip's seen sets. Keep the exact prefix checked here for the full decoder.
-Buffer read_gossip(const fs::path &path, usize limit, usize &remaining) {
-    auto [input, size] = open_limited(path, std::min(remaining, 32 + limit + limit / 6));
-    Bytes<5> prefix;
-    usize used = 0;
+// Charge the larger of the whole wire input and its declared SSZ size
+// before decompression or updates to gossip's seen sets. Only the raw
+// Snappy bytes count towards the permitted expansion ratio.
+void reserve_gossip(View prefix, usize compressed, usize wire_size, usize limit, usize &remaining) {
     u64 plain = 0;
-    for (;;) {
-        ensure(used < prefix.size(), "Snappy length overflow");
-        ensure(used < size, "short Snappy input");
-        const int byte = input.get();
-        ensure(byte >= 0, "input read failed");
-        plain |= u64(byte & 127) << (7 * used);
-        prefix[used++] = u8(byte);
+    for (usize i = 0;; ++i) {
+        ensure(i < 5, "Snappy length overflow");
+        ensure(i < prefix.size(), "short Snappy input");
+        const auto byte = prefix[i];
+        plain |= u64(byte & 127) << (7 * i);
         if (byte < 128)
             break;
     }
-    ensure(plain && plain <= limit && plain <= remaining && plain <= size * 64, "invalid Snappy length");
-    remaining -= std::max(size, usize(plain));
+    ensure(plain && plain <= limit && plain <= remaining && plain <= compressed * 64,
+           "invalid Snappy length");
+    // open_limited already bounded the file size by remaining.
+    remaining -= std::max(wire_size, usize(plain));
+}
+Buffer read_gossip(const fs::path &path, usize limit, usize &remaining) {
+    auto [input, size] = open_limited(path, std::min(remaining, 32 + limit + limit / 6));
+    Bytes<5> prefix;
+    const auto used = std::min(prefix.size(), size);
+    ensure(bool(input.read(reinterpret_cast<char *>(prefix.data()), used)), "input read failed");
+    reserve_gossip(View(prefix).first(used), size, size, limit, remaining);
     Buffer bytes(size);
     std::copy_n(prefix.begin(), used, bytes.begin());
     ensure(bool(input.read(reinterpret_cast<char *>(bytes.data() + used), size - used)),
@@ -260,7 +269,8 @@ std::vector<Event> schedule(const fs::path &file, const Spec &s, const Root &gen
         ensure(bool(row >> slot >> offset >> op), "incomplete event line");
         const auto n = number(slot, "invalid event slot");
         const auto ms = number(offset, "invalid event offset");
-        const bool genesis_packet = n == 0 && first == 1 && expected == first && op == "gossip";
+        const bool packet = op == "gossip" || op == "gossipsub";
+        const bool genesis_packet = n == 0 && first == 1 && expected == first && packet;
         ensure(genesis_packet || (n == expected && n >= first && n - first < 8192),
                "expected contiguous slots starting at the initial replay slot, at most 8192");
         ensure(ms < s.slot_duration_ms, "event offset outside slot");
@@ -271,8 +281,9 @@ std::vector<Event> schedule(const fs::path &file, const Spec &s, const Root &gen
         if (observation(op)) {
             ensure(op != "observe" || s.has(Fork::Electra), "Deneb requires observe_head");
             expected = add(expected, 1);
-        } else if (op == "gossip") {
-            ensure(bool(row >> topic >> path), "expected gossip topic and Snappy file");
+        } else if (packet) {
+            ensure(bool(row >> topic >> path), op == "gossip" ? "expected gossip topic and Snappy file"
+                                                            : "expected gossip topic and GossipSub file");
             const auto parsed = wire::Topic::parse(topic);
             using wire::Kind;
             ensure(parsed.kind != Kind::Column || has_setup,
@@ -331,13 +342,24 @@ SignedExecutionPayloadEnvelope read_envelope(const Spec &s, View raw, u64 curren
     return decode<SignedExecutionPayloadEnvelope>(s, raw);
 }
 
-wire::GossipObject read_event(const Spec &s, const Event &event, Gossip &gossip, const Kzg *setup,
-                              usize &remaining) {
+wire::GossipObject read_event(const Spec &s, const Root &genesis, const Event &event, Gossip &gossip,
+                              const Kzg *setup, usize &remaining) {
     if (!event.topic.empty()) {
-        auto raw = read_gossip(event.file, s.max_payload_size, remaining);
+        const auto epoch = event.slot / s.slots_per_epoch;
+        Buffer bytes;
+        View raw;
+        if (event.operation == "gossipsub") {
+            const p2p::gossipsub::Codec codec(s, genesis, epoch);
+            bytes = read_limited(event.file, std::min(remaining, codec.max_message_size()));
+            raw = codec.single_publication(bytes, wire::Topic::parse(event.topic));
+            reserve_gossip(raw, raw.size(), bytes.size(), s.max_payload_size, remaining);
+        } else {
+            bytes = read_gossip(event.file, s.max_payload_size, remaining);
+            raw = bytes;
+        }
         gossip.time_ms(event.time_ms);
         try {
-            auto packet = gossip.receive(event.slot / s.slots_per_epoch, event.topic, raw, setup);
+            auto packet = gossip.receive(epoch, event.topic, raw, setup);
             if (auto *proof = std::get_if<SignedAggregateAndProof>(&packet.object))
                 return std::move(proof->message.aggregate);
             return std::move(packet.object);
@@ -713,7 +735,7 @@ std::string replay(const Args &a, BatchSetup *batch) {
         // Gossip validates the packet. Only this common path mutates fork
         // choice and submits payloads. Preserve the object's own fork and
         // slot bounds even within the gossip clock disparity allowance.
-        const auto object = read_event(s, event, gossip, kzg, remaining);
+        const auto object = read_event(s, genesis, event, gossip, kzg, remaining);
         auto same_fork = [&](u64 at) { return s.fork_at(at / s.slots_per_epoch) == s.fork; };
         if (const auto *block = std::get_if<SignedBeaconBlock>(&object)) {
             ensure(same_fork(block->message.slot), "block outside fixed fork");

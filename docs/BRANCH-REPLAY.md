@@ -39,7 +39,7 @@ Start the log at the boundary slot. On Gloas and later forks, supply the earlier
 
 ## Event log
 
-Each line has a decimal receipt slot, milliseconds into the slot, and an operation. Times must be nondecreasing. Each slot ends with exactly one `observe` or `observe_head`, including missed slots. A block can arrive after its own slot. Every operation except these observations ends with one unquoted file path, absolute or relative to the working directory. Paths cannot contain whitespace. The `.ssz_snappy` extension selects raw Snappy compression for direct SSZ inputs. Gossip packets always use raw Snappy.
+Each line has a decimal receipt slot, milliseconds into the slot, and an operation. Times must be nondecreasing. Each slot ends with exactly one `observe` or `observe_head`, including missed slots. A block can arrive after its own slot. Every operation except these observations ends with one unquoted file path, absolute or relative to the working directory. Paths cannot contain whitespace. The `.ssz_snappy` extension selects raw Snappy compression for direct SSZ inputs. For gossip, the operation selects the file format regardless of extension.
 
 | Operation | Input |
 | --- | --- |
@@ -49,6 +49,7 @@ Each line has a decimal receipt slot, milliseconds into the slot, and an operati
 | `payload_vote` | Signed payload attestation message for the receipt slot |
 | `slashing` | Attester slashing |
 | `gossip` | Full topic name followed by a file containing one compressed SSZ message |
+| `gossipsub` | Full topic name followed by a file containing one length-prefixed GossipSub v1.1 RPC with a single publication |
 | `observe` | No file. Record selected head, unsigned vote and execution labels |
 | `observe_head` | No file. Track the head and execution without preparing an unsigned vote |
 
@@ -66,7 +67,17 @@ A log can mix direct events and recorded gossip messages. These lines show the f
 1 2 observe
 ```
 
-The runner checks the topic and fork digest for the receipt epoch, including blob schedule rotations, before contacting the Engine. It charges the larger of the compressed length and the declared SSZ size to the input budget before decoding. The [gossip validator](../src/gossip.cpp) checks each packet at its recorded receipt time. A rejected or ignored packet aborts this strict replay, withholding observations and the terminal fork-choice update. Payloads that already reached the Engine can remain in its database.
+For a capture from a negotiated `/meshsub/1.1.0` stream, supply the unsigned varint length prefix and protobuf body in each file.
+
+```text
+1 0 gossipsub /eth2/8f08b7c1/beacon_block/ssz_snappy block-1.rpc
+1 1 gossipsub /eth2/8f08b7c1/execution_payload/ssz_snappy envelope-1.rpc
+1 2 observe
+```
+
+Each event represents one arrival. The [codec](../src/gossipsub.cpp) requires exactly one anonymous publication whose topic matches the log. It rejects extra frames, trailing bytes, additional publications, subscriptions and control records. The publication must contain the topic and raw Snappy data fields exactly once. The `from`, `seqno`, `signature` and `key` fields are forbidden. Consensus signatures inside the SSZ data remain mandatory. This offline replay opens no peer connections and has no mesh or scoring state.
+
+The runner checks the logged topic and fork digest for the receipt epoch, including blob schedule rotations, before contacting the Engine. When reading a file it enforces the [GossipSub size limits](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/phase0/p2p-interface.md#gossipsub-size-limits). It charges the larger of the complete file size and the declared SSZ size to the input budget before decompression. Both operations use the same [gossip validator](../src/gossip.cpp) at the recorded receipt time, share duplicate tracking and feed the same fork-choice store. A rejected or ignored packet aborts this strict replay, withholding observations and the terminal fork-choice update. Payloads that already reached the Engine can remain in its database.
 
 The topics that can influence fork choice are `beacon_block`, `execution_payload`, `beacon_attestation_<subnet>`, `beacon_aggregate_and_proof`, `attester_slashing` and `payload_attestation_message`. Use the decimal subnet number without leading zeros. Deneb uses `Attestation` on individual attestation subnets. Electra and later forks use `SingleAttestation`. Izar disables aggregate gossip. For an earlier anchor at a missed boundary, use a direct `envelope` event because that packet predates the trusted checkpoint.
 
@@ -96,13 +107,13 @@ python3 -B tests/branch_column_gossip.py build/beacon-forks --vectors ../eth-cl-
   --setup .deps/c-kzg/src/trusted_setup.txt --jobs 2
 ```
 
-The [Orb driver](../tests/branch_gossip.py) builds topic names and raw Snappy packets independently from the saved signed inputs. It compares 192 observations with direct replay of 177 blocks and 176 envelopes. The optional eth-cpp run checks every canonical execution header after restart. The Fulu and Gloas tests compare the exact calls to a mock Engine.
+The [Orb driver](../tests/branch_gossip.py) builds topic names, raw Snappy packets and length-prefixed RPCs independently from the saved signed inputs. It compares 192 observations from each format with direct replay of 177 blocks and 176 envelopes. The optional eth-cpp run uses raw gossip and checks every canonical execution header after restart. The Fulu and Gloas tests compare the exact calls to a mock Engine.
 
 In a separate test the driver derives the first two slots' committees from Orb genesis and recovers 451 individual votes from signed blocks. It withholds block 3 to check whether those votes advance confirmation from genesis to block 1. Queuing all 451 votes or delivering the 223 slot-2 votes one slot late has the same effect as applying the slot-2 aggregate directly.
 
 The [payload test](../tests/branch_payload_gossip.py) replays 95 occurrences of 17 distinct signed messages in 17 minimal Izar scenarios. All slot-1 prefixes pass. Seven two-slot runs match direct input. The other ten select an empty branch whose genesis execution timestamp is unknown, so the runner withholds the report.
 
-The [aggregate test](../tests/branch_aggregate_gossip.py) checks 32 messages across 26 Fulu scenarios. In a separate two-branch replay the aggregate changes the selected block, post-state and execution hash at slot 3. A packet queued at slot 2, a delayed packet and its unwrapped attestation produce identical observations.
+The [aggregate test](../tests/branch_aggregate_gossip.py) checks 32 messages across 26 Fulu scenarios. In a separate two-branch replay the aggregate changes the selected block, post-state and execution hash at slot 3. The test compares raw and framed gossip with the unwrapped attestation, including a packet queued at slot 2 and a delayed packet.
 
 The [slashing test](../tests/branch_slashing_gossip.py) checks 39 messages across 14 Fulu and 23 Izar scenarios. It moves the slot-zero packets to slot 1, the first receipt slot after genesis. In a separate Fulu replay an attestation changes the head. Evidence of equivocation removes that weight whether it arrives before or after the vote. Eight additional cases cover malformed index lists and overlapping evidence. The [Izar gossip rules](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/izar/p2p-interface.md#attester_slashing) check for an unseen common index before rejecting unordered indices. The validator preserves the original order for signature checks.
 

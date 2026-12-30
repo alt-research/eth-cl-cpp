@@ -70,6 +70,11 @@ class Codec {
     Buffer encode(const Rpc &) const;
     Rpc decode(View) const;
 
+    // Require one publication and no other records. Check only framing,
+    // topic and compressed size. The result borrows the frame's bytes and
+    // must go through Gossip::receive before use as a consensus message.
+    [[nodiscard]] View single_publication(View frame, const wire::Topic &expected) const;
+
     // Consume up to one frame, leaving subsequent bytes in input. A partial
     // frame returns nullopt. Discard the decoder after an error or finish().
     std::optional<Rpc> next(View &input);

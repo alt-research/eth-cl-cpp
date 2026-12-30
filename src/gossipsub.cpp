@@ -59,6 +59,12 @@ View field(View &input) {
     input = input.subspan(n);
     return out;
 }
+View frame_body(View input, usize limit) {
+    ensure(input.size() <= limit, "oversize GossipSub RPC");
+    View body = field(input);
+    ensure(input.empty() && !body.empty(), "expected one nonempty GossipSub RPC");
+    return body;
+}
 wire::Topic topic(View &input, const Spec &network, const Root &genesis, u64 epoch) {
     const auto raw = field(input);
     ensure(!raw.empty(), "empty GossipSub topic");
@@ -66,8 +72,11 @@ wire::Topic topic(View &input, const Spec &network, const Root &genesis, u64 epo
     result.validate(network, epoch, genesis);
     return result;
 }
-void check_payload(const Spec &network, wire::Kind kind, View data, usize &remaining) {
+void check_size(const Spec &network, View data) {
     ensure(!data.empty() && data.size() <= compressed_limit(network), "invalid GossipSub data size");
+}
+void check_payload(const Spec &network, wire::Kind kind, View data, usize &remaining) {
+    check_size(network, data);
     // As in wire::receive, require raw Snappy and a valid instance of the
     // topic's SSZ type. Also bound total expansion across the entire RPC.
     auto plain = unsnappy(data, remaining);
@@ -91,7 +100,7 @@ Subscription subscription(View input, const Spec &network, const Root &genesis, 
     ensure(subscribe && name, "incomplete GossipSub subscription");
     return {*subscribe, *name};
 }
-Message publication(View input, const Spec &network, const Root &genesis, u64 epoch, usize &remaining) {
+std::pair<wire::Topic, View> publication(View input, const Spec &network, const Root &genesis, u64 epoch) {
     std::optional<View> data;
     std::optional<wire::Topic> name;
     while (!input.empty()) {
@@ -106,8 +115,7 @@ Message publication(View input, const Spec &network, const Root &genesis, u64 ep
             throw Invalid("unexpected GossipSub publication field");
     }
     ensure(data && name, "incomplete GossipSub publication");
-    check_payload(network, name->kind, *data, remaining);
-    return {*name, Buffer(data->begin(), data->end())};
+    return {*name, *data};
 }
 
 // ControlMessage fields 1..4 contain nested protobufs. Ethereum message
@@ -278,10 +286,18 @@ Buffer Codec::encode(const Rpc &rpc) const {
     }
     return out;
 }
+View Codec::single_publication(View frame, const wire::Topic &expected) const {
+    auto body = frame_body(frame, max_message_size());
+    ensure(byte(body) == 0x12, "expected one GossipSub publication");
+    const auto message = field(body);
+    ensure(body.empty(), "expected one GossipSub publication");
+    const auto [name, data] = publication(message, network_, genesis_, epoch_);
+    ensure(name == expected, "GossipSub topic mismatch");
+    check_size(network_, data);
+    return data;
+}
 Rpc Codec::decode(View input) const {
-    ensure(input.size() <= max_message_size(), "oversize GossipSub RPC");
-    View body = field(input);
-    ensure(input.empty() && !body.empty(), "expected one nonempty GossipSub RPC");
+    auto body = frame_body(input, max_message_size());
     Rpc rpc;
     usize remaining = network_.max_payload_size;
     while (!body.empty()) {
@@ -291,7 +307,9 @@ Rpc Codec::decode(View input) const {
             rpc.subscriptions.push_back(subscription(field(body), network_, genesis_, epoch_));
         } else if (tag == 0x12) {
             ensure(rpc.publish.size() < max_publications, "too many GossipSub publications");
-            rpc.publish.push_back(publication(field(body), network_, genesis_, epoch_, remaining));
+            const auto [name, data] = publication(field(body), network_, genesis_, epoch_);
+            check_payload(network_, name.kind, data, remaining);
+            rpc.publish.push_back({name, Buffer(data.begin(), data.end())});
         } else if (tag == 0x1a && !rpc.control)
             rpc.control = read_control(field(body), network_, genesis_, epoch_);
         else

@@ -65,6 +65,96 @@ def gossip_event(directory, slot, offset, digest, kind, source):
     return f"{slot} {offset} gossip {topic(digest, kind)} {path}"
 
 
+def sized(data):
+    """Unsigned varint prefix for the meshsub stream and protobuf bytes fields."""
+    n = len(data)
+    prefix = bytearray()
+    while n >= 128:
+        prefix.append(128 | (n & 127))
+        n >>= 7
+    prefix.append(n)
+    return bytes(prefix) + data
+
+
+def publication(name, data, extra=b""):
+    # libp2p pubsub rpc.proto, RPC.publish = 2, Message.data = 2, Message.topic = 4.
+    return b"\x12" + sized(b"\x12" + sized(data) + b"\x22" + sized(name.encode()) + extra)
+
+
+def frame_events(directory, events):
+    """Wrap each raw gossip packet in its own independent StrictNoSign RPC."""
+    directory.mkdir()
+    framed = []
+    for i, event in enumerate(events):
+        slot, offset, op, *args = event.split()
+        if op == "gossip":
+            name, raw = args
+            path = directory / f"{i}.rpc"
+            path.write_bytes(sized(publication(name, Path(raw).read_bytes())))
+            event = f"{slot} {offset} gossipsub {name} {path}"
+        framed.append(event)
+    return framed
+
+
+def gossipsub_checks(invoke, tmp, config, direct, wire, framed):
+    # No partial output, even after a valid signed slot and observation.
+    prior = framed[:3]
+    _, _, _, name, raw = wire[3].split()
+    data = Path(raw).read_bytes()
+    msg = publication(name, data)
+    frame = sized(msg)
+    path = tmp / "invalid.rpc"
+    event = f"2 0 gossipsub {name} {path}"
+    tail = framed[4:6]
+
+    def reject(body, error):
+        path.write_bytes(body)
+        invoke([*prior, event, *tail], 2, error=error)
+
+    single = "expected one GossipSub publication"
+    sub = b"\x0a" + sized(b"\x08\x01\x12" + sized(name.encode()))
+    graft = b"\x1a" + sized(b"\x1a" + sized(b"\x0a" + sized(name.encode())))
+    for body in (sub, graft, sub + msg, msg + graft, msg + msg):
+        reject(sized(body), single)
+    for body in (sized(b""), frame + b"\x00", frame + frame):
+        reject(body, "expected one nonempty GossipSub RPC")
+    reject(b"\x81\x00\x00", "noncanonical GossipSub length")
+    reject(frame[:-1], "truncated GossipSub field")
+    reject(sized(msg[:-1]), "truncated GossipSub field")
+    for extra in (b"\x0a\x00", b"\x22" + sized(name.encode())):
+        reject(sized(publication(name, data, extra)), "unexpected GossipSub publication field")
+    reject(sized(publication(name, b"")), "invalid GossipSub data size")
+    reject(sized(publication(name, b"\xff\xff\xff\xff\x0f")), "invalid Snappy length")
+    reject(sized(publication(name.replace("8f08b7c1", "00000000"), data)), "wrong topic digest")
+    changed = bytearray(Path(direct[3].split()[-1]).read_bytes())
+    changed[4] ^= 1  # Signed container offset precedes the proposer signature.
+    reject(sized(publication(name, raw_snappy(changed))), "invalid XMSS signature")
+    invoke([*prior, framed[3].replace("beacon_block", "execution_payload"), *tail],
+           2, error="GossipSub topic mismatch")
+    invoke([*prior, event.rsplit(" ", 1)[0], *tail], 2, error="expected gossip topic and GossipSub file")
+    invoke([*prior, event + " extra", *tail], 2, error="unexpected event fields")
+    invoke([*prior, wire[3], framed[3], *tail], 2, error="gossip ignored: duplicate proposal")
+    invoke([*prior, framed[3], tail[0], wire[4], tail[1]], 2, error="gossip ignored: duplicate gossip")
+
+    # Check the input bound before parsing any protobuf and the exact decoded
+    # limit independently of the size of the compressed packet and its framing.
+    limit = 10485760
+    with path.open("wb") as f:
+        f.truncate(32 + limit + limit // 6 + 1024 + 1)
+    invoke([*prior, event, *tail], 2, error="empty or oversized input file")
+    custom = tmp / "bounded.yaml"
+    setting = f"MAX_PAYLOAD_SIZE: {limit}"
+    text = config.read_text()
+    require(text.count(setting) == 1, "unexpected public payload limit")
+    maximum = max(Path(row.split()[-1]).stat().st_size for row in direct[:2])
+    custom.write_text(text.replace(setting, f"MAX_PAYLOAD_SIZE: {maximum}"))
+    require(invoke(prior, network=custom) == invoke(direct[:3]), "exact GossipSub payload bound")
+    path.write_bytes(sized(publication(name, bytes(32 + maximum + maximum // 6 + 1))))
+    invoke([*prior, event, *tail], 2, network=custom, error="invalid GossipSub data size")
+    custom.write_text(text.replace(setting, f"MAX_PAYLOAD_SIZE: {maximum - 1}"))
+    invoke(prior, network=custom, error="invalid Snappy length")
+
+
 def orb_singles(genesis, block, slot, head):
     """Recover signed epoch-zero singles from a captured Izar aggregate."""
     def offset(raw, pos):
@@ -167,6 +257,8 @@ def attestation_checks(invoke, tmp, config, genesis, blocks, expected, digest, w
     delayed = [*wire[:6], *(event(3, path) for path in reversed(later)), missed]
     require(invoke(queued, 2) == reference, "current-slot singles failed to drain before observation")
     require(invoke(delayed, 2) == reference, "delayed singles changed confirmation")
+    require(invoke(frame_events(tmp / "queued", queued), 2) == reference,
+            "GossipSub singles did not advance confirmation at the missed slot")
 
     invoke([a, observe], error="gossip ignored: unknown block")
     invoke([block, a, a, observe], error="gossip ignored: duplicate gossip")
@@ -246,6 +338,9 @@ def run(args, tmp):
         require(row == want and all(type(row[k]) is type(v) for k, v in want.items()),
                 f"unexpected direct observation {row!r}")
     require(invoke(wire, 192) == baseline, "gossip changed the signed Orb fork-choice trace")
+    framed = frame_events(tmp / "framed", wire)
+    require(invoke(framed, 192) == baseline, "GossipSub changed the signed Orb fork-choice trace")
+    gossipsub_checks(invoke, tmp, config, direct, wire, framed)
 
     block, envelope, observe, next_block, next_envelope, next_observe = wire[:6]
     # The direct and gossip routes feed the same fork-choice store.
@@ -272,6 +367,8 @@ def run(args, tmp):
             invoke(delayed(wire, rotated), 3, network=rotation) == reference,
             "receipt-epoch blob rotation changed the branch")
     invoke(delayed(wire, digest), 3, network=rotation, error="wrong topic digest")
+    require(invoke(frame_events(tmp / "rotated", delayed(wire, rotated)), 3, network=rotation) == reference,
+            "GossipSub did not use the receipt epoch for the delayed block")
 
     # All malformed and ignored packets terminate replay. Even a successful
     # first observation must be withheld if a later event is rejected.
@@ -323,7 +420,8 @@ def run(args, tmp):
     invoke([block, envelope, wrong_voter, observe], error="not on PTC")
     attestation_checks(invoke, tmp, config, initial, blocks, expected, digest, wire)
     print(f"Matched {len(SLOTS)} signed blocks and {len(PAYLOADS)} envelopes over 192 Orb slots "
-          f"on gossip fork {digest}, including 451 signed singles, pruning, skipped payload and negative cases")
+          f"on fork {digest} via gossip and GossipSub, including 451 signed singles, pruning, "
+          "skipped payload and negative cases")
     if args.execution:
         paired(args, tmp, invoke, wire, canonical)
 
