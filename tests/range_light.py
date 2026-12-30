@@ -27,6 +27,8 @@ GOODBYE = method("goodbye")
 METADATA2 = method("metadata", 2)
 METADATA3 = method("metadata", 3)
 HEAD = method("beacon_blocks_by_head")
+RANGE = method("beacon_blocks_by_range", 2)
+ENVELOPES = method("execution_payload_envelopes_by_root")
 BOOT = method("light_client_bootstrap")
 PERIODS = method("light_client_updates_by_range")
 FINAL = method("light_client_finality_update")
@@ -108,10 +110,9 @@ def archive_requests(path, root, status, advertised):
         require(query(path, name, wrong_fork) == b"", "wrong peer fork received a response")
         require(query(path, name, status + suffix) == b"\0" + frame(advertised + suffix),
                 "wrong archive Status after rejected peer")
-    envelopes = method("execution_payload_envelopes_by_root")
-    invalid_request(path, envelopes, root[:-1])
+    invalid_request(path, ENVELOPES, root[:-1])
     invalid_request(path, method("execution_payload_envelopes_by_range"), u64(18) + u64(0))
-    require(query(path, envelopes, bytes(32)) == b"", "unknown payload root returned data")
+    require(query(path, ENVELOPES, bytes(32)) == b"", "unknown payload root returned data")
 
 
 def control(path):
@@ -419,6 +420,158 @@ def head_peers(client, peer, blocks, tmp, digest):
     print("Checked exact ancestry fallback roots, discarded broken streams and bounded retries")
 
 
+def interval(slot, count):
+    return frame(u64(slot) + u64(count) + u64(1))
+
+
+def range_peers(client, peer, blocks, tmp, digest):
+    """Check forward provider rotation and the exact suffix of each signed response."""
+    binary = client.build / "range-sync"
+    start, out = tmp / "prefix-15.ssz", tmp / "forward.ssz"
+    root, post = client.roots[20]
+    base = [binary, "--config", client.config, "--threads", "2", "--current-slot", "39",
+            "--state-root", client.roots[15][1], "--target-slot", "20",
+            "--target-root", root, "--target-state-root", post, "--out", out]
+    prefix = b"\0" + bytes.fromhex(digest)
+    raw = {i: blocks[i - 1].read_bytes() for i in range(16, 21)}
+    chunks = {i: prefix + frame(block) for i, block in raw.items()}
+
+    def check(steps, *, rejected=0, budget=None, error=None):
+        out.write_bytes(b"existing checkpoint")
+        with scripted_peers(peer, RANGE, 2, steps) as (primary, extras):
+            command = [*base, "--stream-socket", primary, "--range-peer", extras[0],
+                       "--range-peer", extras[1], "--envelope-peer", extras[1]]
+            if budget:
+                command += ["--max-buffered-bytes", str(budget)]
+            result = subprocess.run([*command, start], text=True, capture_output=True, timeout=60)
+            require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, result)
+        if error:
+            require(result.returncode == 1 and not result.stdout and error in result.stderr and
+                    out.read_bytes() == b"existing checkpoint", result)
+            return
+        other = sum(n != 0 for n, _, _ in steps)
+        counts = (f"range_requests {len(steps)} range_fallbacks {other} "
+                  f"rejected_range_responses {rejected}")
+        require(result.returncode == 0 and counts in result.stdout.splitlines() and
+                "envelope_fallbacks 0" in result.stdout and
+                out.read_bytes() == (tmp / "prefix-20.ssz").read_bytes(), result)
+
+    full, suffix = interval(16, 5), interval(18, 3)
+    pair = chunks[16] + chunks[17]
+    check([(0, full, None)])
+    check([(0, full, pair), (1, suffix, chunks[18] + chunks[19][:-1]), (2, suffix, None)], rejected=1)
+    check([(0, full, b""), (1, full, pair), (2, suffix, b"\3\0"), (0, suffix, None)], rejected=1)
+    unavailable = "required range block unavailable"
+    check([(0, full, b""), (1, full, b""), (2, full, b"")], error=unavailable)
+    check([(i, full, None) for i in range(3)], budget=sum(map(len, raw.values())) - 1, error=unavailable)
+    check([(0, full, b""), (1, full, chunks[17])], error="disconnected range response")
+    invalid = bytearray(raw[16])
+    invalid[4] ^= 1  # Proposer signature with valid SSZ and framing.
+    check([(0, full, b""), (1, full, prefix + frame(invalid))], error="signature")
+    invalid = bytearray(raw[20])
+    invalid[148] ^= 1  # Terminal block has the wrong post-state commitment.
+    check([(0, full, pair + chunks[18] + chunks[19] + prefix + frame(invalid))], error="target mismatch")
+
+    def reject(flags, paths, reason):
+        cmd = [binary, *flags]
+        for path in paths:
+            cmd += ["--range-peer", path]
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        require(result.returncode == 1 and reason in result.stderr, result)
+
+    remote = ["--stream-socket", peer]
+    extra = peer.with_name("extra")
+    for flags in ([], ["--by-head", *remote], ["--serve-fd", "3", *remote]):
+        reject(flags, [extra], "--range-peer requires")
+    for paths in ([peer], [extra, extra / ".." / extra.name]):
+        reject(remote, paths, "duplicate range peer path")
+    for path in ("", ".", "--by-head", "x" * 128):
+        reject(remote, [path], "invalid range peer path")
+    reject(remote, [peer.with_name(f"extra-{i}") for i in range(8)], "too many range peers")
+    print("Forward providers recovered sparse replies with bounded retries and preserved signed targets")
+
+
+def envelope_peers(client, peer, blocks, tmp, digest):
+    """Recover missing payloads on independent sockets with exact root subsets and a fixed byte cap."""
+    binary = client.build / "range-sync"
+    start, out = tmp / "prefix-15.ssz", tmp / "envelopes.ssz"
+    root, post = client.roots[20]
+    base = [binary, "--config", client.config, "--threads", "2", "--current-slot", "39",
+            "--state-root", client.roots[15][1], "--target-slot", "20",
+            "--target-root", root, "--target-state-root", post, "--out", out]
+    raw = {i: (client.config.parent / f"envelopes/{i}.ssz").read_bytes() for i in range(16, 22)}
+    prefix = b"\0" + bytes.fromhex(digest)
+    replies = {i: prefix + frame(data) for i, data in raw.items()}
+    budget = sum(blocks[i - 1].stat().st_size + len(raw[i]) for i in range(16, 21))
+
+    def request(*slots):
+        # The parent field of the signed child authenticates each requested root.
+        return frame(b"".join(blocks[i].read_bytes()[116:148] for i in slots))
+
+    def check(steps, *, reverse=True, rejected=0, disconnected=False, cap=budget, error=None):
+        out.write_bytes(b"existing checkpoint")
+        with scripted_peers(peer, ENVELOPES, 2, steps) as (primary, extras):
+            command = [*base, "--stream-socket", primary, "--max-buffered-bytes", str(cap)]
+            if reverse:
+                command += ["--by-head", "--head-peer", extras[0]]
+            if disconnected:
+                command += ["--envelope-peer", primary.with_name("absent")]
+            for path in extras:
+                command += ["--envelope-peer", path]
+            result = subprocess.run([*command, start], text=True, capture_output=True, timeout=60)
+            require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, result)
+        if error:
+            require(result.returncode == 1 and not result.stdout and error in result.stderr and
+                    out.read_bytes() == b"existing checkpoint", result)
+            return
+        requests = len(steps) + int(disconnected) + int(not reverse)
+        fallbacks = requests - 1 - int(not reverse)
+        counts = (f"envelope_requests {requests} envelope_fallbacks {fallbacks} "
+                  f"rejected_envelope_responses {rejected}")
+        require(result.returncode == 0 and counts in result.stdout.splitlines() and
+                f"peak_buffered_bytes {budget}\n" in result.stdout and
+                out.read_bytes() == (tmp / "prefix-20.ssz").read_bytes(), result)
+
+    full, tip = request(16, 17, 18, 19, 20), request(20)
+    check([(0, full, None)])
+    # Forward sync already received the four parents by range. Even after a
+    # socket failure and ResourceUnavailable, request only the terminal root.
+    check([(0, tip, b""), (1, tip, b"\3\0"), (2, tip, None)],
+          reverse=False, disconnected=True, rejected=2)
+    check([(0, full, replies[20] + replies[16]), (1, request(17, 18, 19), replies[18]),
+           (2, request(17, 19), None)])
+    # A valid prefix must disappear on a reset, duplicate, wrong root or context.
+    check([(0, full, replies[16] + replies[17][:-1]), (1, full, replies[16] * 2),
+           (2, full, None)], rejected=2)
+    check([(0, full, replies[16] + replies[21]), (1, full, b"\0" * 5 + frame(raw[17])),
+           (2, full, None)], rejected=2)
+    unavailable = "required range envelope unavailable"
+    check([(0, full, b""), (1, full, b""), (2, full, b"")], error=unavailable)
+    check([(0, full, replies[20]), (1, request(16, 17, 18, 19), None),
+           (2, request(16, 17, 18, 19), None)], cap=budget - 1, error=unavailable)
+    invalid = bytearray(raw[20])
+    invalid[4] ^= 1  # Valid SSZ and checksum, invalid builder signature.
+    check([(0, tip, b""), (1, tip, prefix + frame(invalid))], reverse=False, error="signature")
+
+    def reject(flags, paths, reason):
+        cmd = [binary, *flags]
+        for path in paths:
+            cmd += ["--envelope-peer", path]
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        require(result.returncode == 1 and reason in result.stderr, result)
+
+    remote = ["--stream-socket", peer]
+    extra = peer.with_name("extra")
+    for flags in ([], ["--serve-fd", "3", *remote]):
+        reject(flags, [extra], "--envelope-peer requires")
+    for paths in ([peer], [extra, extra / ".." / extra.name]):
+        reject(remote, paths, "duplicate envelope peer path")
+    for path in ("", ".", "--by-head", "x" * 128):
+        reject(remote, [path], "invalid envelope peer path")
+    reject(remote, [peer.with_name(f"extra-{i}") for i in range(8)], "too many envelope peers")
+    print("Gloas envelope peers preserved exact signed roots, byte limits and terminal verification")
+
+
 def clocked_fulu(client, data, genesis, blocks, tmp, fulu, gloas, ahead):
     """The negotiation clock changes Status, never the signed tip or its block contexts."""
     tip, state = client.roots[15]
@@ -505,6 +658,8 @@ def devnet(build, data, tmp, libp2p):
             if enabled:
                 gloas_prefix(client, path, state, blocks, tmp)
                 head_peers(client, path, blocks, tmp, gloas)
+                range_peers(client, path, blocks, tmp, gloas)
+                envelope_peers(client, path, blocks, tmp, gloas)
                 invalid_request(path, BOOT, bytes(31))
                 invalid_request(path, PERIODS, bytes(16))
                 invalid_request(path, FINAL, b"bad")
@@ -624,7 +779,8 @@ def upstream(build, minimal, tmp, prysm=None):
 
 
 def orb(build, cache, tmp):
-    head = "0xb892d42fd81e3d815c565f267b9e7fbaa661fb6d8f633c48124c36f9ea9e6a51"
+    from orb_missed_anchor import HEAD as head, ROOTS, STATE, STATE_130, STATE_SHA, check_archive
+
     state = cache / "cl/genesis.ssz"
     files = {s: cache / f"blocks/{s}.ssz" for s in SLOTS if s <= 135}
     cli, source = archive(build, cache / "cl", state, GENESIS, head, list(files.values()),
@@ -640,7 +796,61 @@ def orb(build, cache, tmp):
         prefix = bytes.fromhex("008f08b7c1")
         expected = b"".join(prefix + frame(files[i].read_bytes()) for i in (135, 134, 133, 130, 129))
         require(wire == expected, "wrong Orb descending block frames")
-    print("Range peer rejected Izar light protocols and matched Orb blocks across two missed slots")
+        start, out, archive_dir = tmp / "orb130.ssz", tmp / "orb135.ssz", tmp / "orb135"
+        common = [build / "range-sync", "--config", cache / "cl/config.yaml", "--threads", "2"]
+        report = subprocess.check_output([*common, "--stream-socket", path, "--current-slot", "135",
+                                          "--state-root", GENESIS, "--target-slot", "130",
+                                          "--target-root", ROOTS[130], "--target-state-root", STATE_130,
+                                          "--out", start, state], text=True, timeout=120)
+        require("envelope_requests" not in report and "range_requests" not in report,
+                "changed single-peer report")
+
+        def request(*slots):
+            return frame(b"".join(bytes.fromhex(ROOTS[i][2:]) for i in slots))
+
+        # The child at 133 needs the pending anchor at 130. The next child
+        # skips bid 133. Resolve the terminal first, then the pending anchor.
+        tip = prefix + frame((cache / "envelopes/135.ssz").read_bytes())
+        anchor = prefix + frame((cache / "envelopes/130.ssz").read_bytes())
+        steps = [(0, request(130, 134, 135), tip), (1, request(130, 134), anchor),
+                 (2, request(134), None)]
+        with scripted_peers(path, ENVELOPES, 2, steps) as (primary, extras):
+            report = subprocess.check_output([*common, "--stream-socket", primary, "--by-head",
+                                              "--envelope-peer", extras[0], "--envelope-peer", extras[1],
+                                              "--state-root", STATE_130, "--target-slot", "135",
+                                              "--target-root", head, "--target-state-root", STATE,
+                                              "--out", out, "--archive-dir", archive_dir, start],
+                                             text=True, timeout=60)
+        require("envelope_requests 3 envelope_fallbacks 2 rejected_envelope_responses 0" in
+                report.splitlines() and sha256(out.read_bytes()).hexdigest() == STATE_SHA, report)
+        check_archive(archive_dir, cache)
+        # Clean empty replies may advance the search past missed slots, never
+        # the trusted state. A short reply after the gap leaves slot 134 open.
+        a, b, c, d = interval(131, 2), interval(133, 2), interval(134, 1), interval(135, 1)
+        block133 = prefix + frame(files[133].read_bytes())
+        steps = [(0, a, b""), (1, a, b"\3\0"), (2, a, b""), (0, b, block133),
+                 (1, c, None), (0, d, b""), (1, d, None)]
+        out.unlink()
+        with scripted_peers(path, RANGE, 2, steps) as (primary, extras):
+            report = subprocess.check_output([*common, "--stream-socket", primary,
+                                              "--range-peer", extras[0], "--range-peer", extras[1],
+                                              "--slots-per-request", "2", "--state-root", STATE_130,
+                                              "--target-slot", "135", "--target-root", head,
+                                              "--target-state-root", STATE, "--out", out, start],
+                                             text=True, timeout=60)
+        require("range_requests 7 range_fallbacks 4 rejected_range_responses 1" in report.splitlines()
+                and sha256(out.read_bytes()).hexdigest() == STATE_SHA, report)
+        # The same gap with *only* errors cannot advance the cursor at all.
+        with scripted_peers(path, RANGE, 2, [(i, a, b"\3\0") for i in range(3)]) as (primary, extras):
+            result = subprocess.run([*common, "--stream-socket", primary,
+                                     "--range-peer", extras[0], "--range-peer", extras[1],
+                                     "--slots-per-request", "2", "--state-root", STATE_130,
+                                     "--target-slot", "135", "--target-root", head,
+                                     "--target-state-root", STATE, "--out", out, start],
+                                    text=True, capture_output=True, timeout=60)
+        require(result.returncode == 1 and "required range block unavailable" in result.stderr and
+                not result.stdout and sha256(out.read_bytes()).hexdigest() == STATE_SHA, result)
+    print("Izar rejected light requests and verified block and envelope failover across two misses and skipped bid 133")
 
 
 if __name__ == "__main__":

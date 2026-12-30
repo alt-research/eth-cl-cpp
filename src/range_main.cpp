@@ -178,8 +178,12 @@ void usage() {
 range-sync [options] --stream-socket PATH STATE
 range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --stream-socket PATH     primary Unix socket for negotiated streams
+  --range-peer PATH        extra forward block socket (repeat up to 7 times
+                           with --stream-socket, without --by-head)
   --head-peer PATH         extra ancestry socket (repeat up to 7 times with
                            --stream-socket and --by-head)
+  --envelope-peer PATH     extra by-root envelope socket (repeat up to 7 times
+                           with --stream-socket)
   --column-peer PATH       extra column socket (repeat up to 7 times with
                            --stream-socket and --require-columns)
   --serve-fd FD            serve a checked branch on an inherited Unix listener
@@ -220,7 +224,7 @@ int main(int argc, char *argv[]) {
         fs::path config, endpoint, column_dir, setup;
         std::optional<int> listener;
         bool collect_light = false;
-        std::vector<fs::path> files, column_peers, head_peers;
+        std::vector<fs::path> files, column_peers, head_peers, envelope_peers, range_peers;
         std::optional<Root> trusted, head, state_root;
         std::optional<u64> slot;
         u64 timeout = 30000;
@@ -231,27 +235,35 @@ int main(int argc, char *argv[]) {
                 files.emplace_back(flag);
                 continue;
             }
-            const bool head_peer = flag == "--head-peer", column_peer = flag == "--column-peer";
-            ensure(seen.insert(flag).second || column_peer || head_peer, "duplicate option");
-            auto bad_path = head_peer ? "invalid head peer path" : "invalid column peer path";
-            auto value = [&] {
-                ensure(++i < argc && argv[i][0],
-                       column_peer || head_peer ? bad_path : "missing option value");
+            ensure(seen.insert(flag).second || flag == "--column-peer" || flag == "--head-peer" ||
+                       flag == "--envelope-peer" || flag == "--range-peer",
+                   "duplicate option");
+            auto value = [&](const char *error = "missing option value") {
+                ensure(++i < argc && argv[i][0], error);
                 return argv[i];
+            };
+            auto add_peer = [&](auto &peers, usize limit, const char *too_many, const char *bad_path) {
+                ensure(peers.size() < limit, too_many);
+                auto &path = peers.emplace_back(value(bad_path));
+                ensure(valid_socket_path(path) && !path.native().starts_with("--"), bad_path);
             };
             if (flag == "--config")
                 config = value();
             else if (flag == "--stream-socket")
                 endpoint = value();
-            else if (column_peer || head_peer) {
-                auto &peers = head_peer ? head_peers : column_peers;
-                auto limit =
-                    head_peer ? RangeSyncOptions::max_head_peers : RangeSyncOptions::max_column_peers;
-                ensure(peers.size() < limit,
-                       head_peer ? "too many head peers" : "too many column peers");
-                auto &path = peers.emplace_back(value());
-                ensure(valid_socket_path(path) && !path.native().starts_with("--"), bad_path);
-            } else if (flag == "--archive-light")
+            else if (flag == "--column-peer")
+                add_peer(column_peers, RangeSyncOptions::max_column_peers, "too many column peers",
+                         "invalid column peer path");
+            else if (flag == "--head-peer")
+                add_peer(head_peers, RangeSyncOptions::max_head_peers, "too many head peers",
+                         "invalid head peer path");
+            else if (flag == "--range-peer")
+                add_peer(range_peers, RangeSyncOptions::max_range_peers, "too many range peers",
+                         "invalid range peer path");
+            else if (flag == "--envelope-peer")
+                add_peer(envelope_peers, RangeSyncOptions::max_envelope_peers, "too many envelope peers",
+                         "invalid envelope peer path");
+            else if (flag == "--archive-light")
                 collect_light = true;
             else if (flag == "--archive-columns")
                 column_dir = value();
@@ -317,6 +329,18 @@ int main(int argc, char *argv[]) {
                    "--head-peer requires --stream-socket and --by-head in requester mode");
             ensure(valid_socket_path(endpoint), "invalid primary socket for head peers");
             distinct(head_peers, "duplicate head peer path");
+        }
+        if (!range_peers.empty()) {
+            ensure(!listener && !endpoint.empty() && !opts.by_head,
+                   "--range-peer requires --stream-socket in forward requester mode");
+            ensure(valid_socket_path(endpoint), "invalid primary socket for range peers");
+            distinct(range_peers, "duplicate range peer path");
+        }
+        if (!envelope_peers.empty()) {
+            ensure(!listener && !endpoint.empty(),
+                   "--envelope-peer requires --stream-socket in requester mode");
+            ensure(valid_socket_path(endpoint), "invalid primary socket for envelope peers");
+            distinct(envelope_peers, "duplicate envelope peer path");
         }
         if (!column_peers.empty()) {
             ensure(!listener && !endpoint.empty() && !setup.empty(),
@@ -425,6 +449,10 @@ int main(int argc, char *argv[]) {
             opts.column_peers.emplace_back(fallback(path, rpc::Protocol::ColumnsByRoot));
         for (const auto &path : head_peers)
             opts.head_peers.emplace_back(fallback(path, rpc::Protocol::BlocksByHead));
+        for (const auto &path : range_peers)
+            opts.range_peers.emplace_back(fallback(path, rpc::Protocol::BlocksByRange));
+        for (const auto &path : envelope_peers)
+            opts.envelope_peers.emplace_back(fallback(path, rpc::Protocol::PayloadsByRoot));
         RangeTarget target{*slot, *head, *state_root};
         opts.check_status = true;
         if (!engine.engine.empty())
@@ -446,6 +474,14 @@ int main(int argc, char *argv[]) {
             std::cout << "head_requests " << result.head_requests << " head_fallbacks "
                       << result.head_fallbacks << " rejected_head_responses "
                       << result.rejected_head_responses << "\n";
+        if (!opts.range_peers.empty())
+            std::cout << "range_requests " << result.range_requests << " range_fallbacks "
+                      << result.range_fallbacks << " rejected_range_responses "
+                      << result.rejected_range_responses << "\n";
+        if (!opts.envelope_peers.empty())
+            std::cout << "envelope_requests " << result.envelope_requests << " envelope_fallbacks "
+                      << result.envelope_fallbacks << " rejected_envelope_responses "
+                      << result.rejected_envelope_responses << "\n";
     } catch (const std::exception &e) {
         std::cerr << "range-sync " << e.what() << "\n";
         return 1;

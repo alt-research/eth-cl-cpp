@@ -47,6 +47,14 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     ensure(settings.head_peers.empty() || settings.by_head, "head peers require by-head sync");
     for (const auto &peer : settings.head_peers)
         ensure(bool(peer), "missing head exchange");
+    ensure(settings.envelope_peers.size() <= RangeSyncOptions::max_envelope_peers,
+           "too many range envelope peers");
+    for (const auto &peer : settings.envelope_peers)
+        ensure(bool(peer), "missing envelope exchange");
+    ensure(settings.range_peers.size() <= RangeSyncOptions::max_range_peers, "too many range peers");
+    ensure(settings.range_peers.empty() || !settings.by_head, "range peers require forward sync");
+    for (const auto &peer : settings.range_peers)
+        ensure(bool(peer), "missing range exchange");
     ensure(settings.output.extension() != ".ssz_snappy", "range checkpoint is uncompressed SSZ");
     // Negotiate under the trusted clock's fork and request bounds. Each
     // response still uses the fork digest and schema at its own slot.
@@ -85,6 +93,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     usize calls = 0, peak = 0, buffered = 0, verified_columns = 0, column_requests = 0;
     usize fallbacks = 0, rejected = 0;
     usize head_requests = 0, head_fallbacks = 0, rejected_heads = 0;
+    usize envelope_requests = 0, envelope_fallbacks = 0, rejected_envelopes = 0;
+    usize range_requests = 0, range_fallbacks = 0, rejected_ranges = 0;
     auto request = [&](rpc::Request q, auto consume, const RangeExchange *source = nullptr,
                        usize *remaining = nullptr) {
         auto bytes = q.write(network);
@@ -319,8 +329,11 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     // A peer may reject a range entirely below its advertised history.
     // Keep the trusted state fixed so the gap and first parent still check.
     const auto earliest = advertised ? advertised->earliest_available_slot.value_or(0) : 0;
-    if (!settings.by_head && earliest > cursor)
+    const auto range_providers = settings.range_peers.size() + 1;
+    if (!settings.by_head && range_providers == 1 && earliest > cursor)
         cursor = earliest - 1;
+    usize first_provider = 0;
+    u64 range_end = cursor;
     while (cursor < target.slot) {
         // Empty replies only advance the search cursor. A subsequent parent
         // link and the trusted target must still account for all missed slots.
@@ -361,16 +374,70 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 hints.pop_back();
             }
         } else {
-            request({BlocksByRange, wire::BlocksByRange{cursor + 1, count, 1}},
-                    [&](const rpc::Chunk &reply, Buffer raw) {
-                        auto &block = std::get<SignedBeaconBlock>(reply);
-                        auto &b = block.message;
-                        if (b.slot == target.slot)
-                            ensure(b.state_root == target.state &&
-                                       hash_tree_root(target_spec, b) == target.block,
-                                   "range target mismatch");
+            // Keep the original window end across clean short streams. A
+            // secondary may have older blocks than the primary advertises.
+            if (range_providers > 1) {
+                if (cursor == range_end) {
+                    first_provider = 0;
+                    if (cursor + 1 < earliest)
+                        count = std::min(count, earliest - cursor - 1);
+                    range_end = cursor + count;
+                } else {
+                    count = std::min(count, range_end - cursor);
+                }
+            }
+            const rpc::Request q{BlocksByRange, wire::BlocksByRange{cursor + 1, count, 1}};
+            bool empty = false;
+            for (usize attempt = 0; attempt < range_providers; ++attempt) {
+                const auto peer = (first_provider + attempt) % range_providers;
+                if (!peer && cursor + 1 < earliest)
+                    continue;
+                ++range_requests;
+                range_fallbacks += peer != 0;
+                struct Candidate {
+                    u64 slot;
+                    Hint hint;
+                    Buffer bytes;
+                };
+                std::vector<Candidate> fresh;
+                bool valid_target = true;
+                auto receive = [&](const rpc::Chunk &reply, Buffer raw) {
+                    const auto &b = std::get<SignedBeaconBlock>(reply).message;
+                    if (b.slot == target.slot)
+                        valid_target = b.state_root == target.state &&
+                                       hash_tree_root(target_spec, b) == target.block;
+                    if (range_providers == 1) {
+                        ensure(valid_target, "range target mismatch");
                         append(Hint(b), b.slot, account(std::move(raw)));
-                    });
+                    } else
+                        fresh.push_back({b.slot, Hint(b), std::move(raw)});
+                };
+                if (range_providers == 1) {
+                    request(q, receive);
+                    break;
+                }
+                auto room = settings.max_buffered_bytes;
+                try {
+                    request(q, receive, peer ? &settings.range_peers[peer - 1] : nullptr, &room);
+                } catch (const Invalid &) {
+                    ++rejected_ranges;
+                    continue;
+                }
+                if (fresh.empty()) {
+                    empty = true;
+                    continue;
+                }
+                // Only a clean stream can contribute blocks. The checked
+                // parent, trusted targets and signed transitions are fatal
+                // on disagreement, outside the exchange retry.
+                ensure(valid_target, "range target mismatch");
+                for (auto &b : fresh)
+                    append(b.hint, b.slot, account(std::move(b.bytes)));
+                first_provider = (peer + 1) % range_providers;
+                break;
+            }
+            if (range_providers > 1 && blocks.empty())
+                ensure(empty && range_end < target.slot, "required range block unavailable");
         }
         if (blocks.empty()) {
             cursor += count;
@@ -379,40 +446,77 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         // A peer may stop after an initial prefix. Restart just after its
         // last response rather than assuming the rest of the slots were empty.
         cursor = blocks.back().slot;
-        auto receive = [&](const rpc::Chunk &reply, Buffer raw) {
-            auto &payload = std::get<SignedExecutionPayloadEnvelope>(reply);
-            auto slot = payload.message.payload.slot_number;
-            auto it = std::ranges::lower_bound(needs, slot, {}, &Envelope::slot);
-            ensure(it != needs.end() && it->slot == slot &&
-                       it->root == payload.message.beacon_block_root && it->bytes.empty(),
-                   "unexpected envelope in range response");
-            it->bytes = account(std::move(raw));
+        const bool failover = !settings.envelope_peers.empty();
+        auto fetch_envelopes = [&](rpc::Request q, usize peer = 0) {
+            ++envelope_requests;
+            envelope_fallbacks += peer != 0;
+            std::vector<std::pair<Envelope *, Buffer>> fresh;
+            auto receive = [&](const rpc::Chunk &reply, Buffer raw) {
+                auto &payload = std::get<SignedExecutionPayloadEnvelope>(reply);
+                auto slot = payload.message.payload.slot_number;
+                auto it = std::ranges::lower_bound(needs, slot, {}, &Envelope::slot);
+                ensure(it != needs.end() && it->slot == slot &&
+                           it->root == payload.message.beacon_block_root && it->bytes.empty(),
+                       "unexpected envelope in range response");
+                // Req/Resp enforces unique slots for range and unique roots
+                // for root requests. The destinations are stable until EOF.
+                if (failover)
+                    fresh.emplace_back(&*it, std::move(raw));
+                else
+                    it->bytes = account(std::move(raw));
+            };
+            if (!failover)
+                return request(std::move(q), receive);
+            // Limit each decoded chunk against both the queued SSZ and the
+            // uncommitted bytes from this stream. A failed stream contributes
+            // nothing. Chain checks all signatures and bids outside this retry.
+            auto room = settings.max_buffered_bytes - buffered;
+            try {
+                request(std::move(q), receive, peer ? &settings.envelope_peers[peer - 1] : nullptr,
+                        &room);
+            } catch (const Invalid &) {
+                ++rejected_envelopes;
+                return;
+            }
+            for (auto &[need, raw] : fresh)
+                need->bytes = account(std::move(raw));
         };
         // Canonical range replies can omit the terminal bid. Fetch it by
         // root, along with any parent envelopes omitted by a partial reply.
         if (!settings.by_head && !needs.empty() && needs.back().slot >= earliest &&
             needs.back().slot - needs.front().slot < network.max_request_payloads)
-            request({PayloadsByRange,
-                     rpc::Range{needs.front().slot, needs.back().slot - needs.front().slot + 1}},
-                    receive);
+            fetch_envelopes({PayloadsByRange, rpc::Range{needs.front().slot,
+                                                         needs.back().slot - needs.front().slot + 1}});
         if (cursor == target.slot && outstanding)
             needs.push_back({cursor, target.block});
-        // A response can stop early at a transport or peer limit. Retry
-        // only unsatisfied roots, requiring forward progress on each stream.
-        for (;;) {
+        // Keep each failover batch fixed. Only its unresolved roots go to
+        // the next provider, including after an out-of-order subset.
+        for (usize first = 0; first < needs.size();) {
             rpc::Roots missing;
-            for (usize i = 0; i < needs.size(); ++i) {
-                if (!needs[i].bytes.empty())
-                    continue;
-                missing.push_back(needs[i].root);
-                if (missing.size() == network.max_request_payloads)
-                    break;
+            usize end = first;
+            while (end < needs.size() && missing.size() < network.max_request_payloads) {
+                if (needs[end].bytes.empty())
+                    missing.push_back(needs[end].root);
+                ++end;
             }
             if (missing.empty())
                 break;
-            const auto before = buffered;
-            request({PayloadsByRoot, std::move(missing)}, receive);
-            ensure(buffered > before, "required range envelope unavailable");
+            if (!failover) {
+                // Preserve single-peer progress retries across short streams.
+                const auto before = buffered;
+                fetch_envelopes({PayloadsByRoot, std::move(missing)});
+                ensure(buffered > before, "required range envelope unavailable");
+                continue;
+            }
+            for (usize peer = 0; !missing.empty(); ++peer) {
+                ensure(peer <= settings.envelope_peers.size(), "required range envelope unavailable");
+                fetch_envelopes({PayloadsByRoot, std::move(missing)}, peer);
+                missing.clear();
+                for (usize i = first; i < end; ++i)
+                    if (needs[i].bytes.empty())
+                        missing.push_back(needs[i].root);
+            }
+            first = end;
         }
 
         usize next = 0;
@@ -460,6 +564,12 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             rejected,
             head_requests,
             head_fallbacks,
-            rejected_heads};
+            rejected_heads,
+            envelope_requests,
+            envelope_fallbacks,
+            rejected_envelopes,
+            range_requests,
+            range_fallbacks,
+            rejected_ranges};
 }
 } // namespace cl

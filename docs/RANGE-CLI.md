@@ -23,9 +23,29 @@ Provide independently trusted roots and a target slot containing a block. Supply
 
 The peer replays the archive before serving. The client independently loads the same anchor, requests blocks and envelopes, verifies signed transitions and checks both final roots. Reported exchanges count request attempts, including fallback and column requests. Peak buffered bytes count the client's queued SSZ data.
 
+## Additional forward block peers
+
+For forward sync, a `--stream-socket` requester can add up to seven Unix sockets with repeated `--range-peer PATH` flags. These providers handle [BeaconBlocksByRange v2](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/p2p-interface.md#beaconblocksbyrange-v2). The primary socket remains responsible for Status. Each path must differ from the primary and from the other range paths after absolute path normalization. The same socket can also supply envelopes or columns when listed for those roles. Local range directories, `--serve-fd` and `--by-head` cannot use `--range-peer`.
+
+```sh
+build/range-sync --config "$config" --stream-socket "$primary" \
+  --range-peer "$history_a" --range-peer "$history_b" \
+  --envelope-peer "$payloads" \
+  --state-root "$anchor" --target-slot "$slot" --target-root "$head" \
+  --target-state-root "$post" "$state"
+```
+
+Each slot window starts on the primary, except that only the additional sockets are tried for slots before its advertised history. A clean short reply advances the next request to the slot after the last returned block. The next provider receives the remaining interval up to the original window end. Providers rotate in command-line order, wrapping to the primary. Each eligible provider gets one attempt per starting slot. Each attempt has its own `--timeout-ms` deadline. The default allows up to four minutes of socket I/O for a single starting slot with seven additional peers.
+
+An empty reply moves the same request to the next provider. If none supplies blocks, the search may advance over a nonterminal interval only after at least one clean empty response. If every exchange fails or the final interval stays empty, sync stops. [Missed slots](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#whats-the-effect-of-empty-slots-on-the-sync-algorithm) still count toward `--max-gap`. Empty responses leave the verified state unchanged. The next block must link to the last verified block and both trusted roots must match at the target.
+
+The requester stages each candidate under `--max-buffered-bytes` in uncompressed SSZ. A reset, peer error, invalid frame, wrong fork context or broken sequence discards the entire attempt. After clean EOF the client checks the first parent, verifies signed transitions and follows the usual envelope, column and Engine rules. A disconnected first block, target mismatch, invalid signature, execution rejection or storage failure stops sync without retrying the block source.
+
+With the option enabled, `range_requests` counts all forward block attempts, `range_fallbacks` counts attempts on extra sockets and `rejected_range_responses` counts discarded exchanges. Clean empty and short replies do not count as rejections.
+
 ## Additional ancestry peers
 
-With `--by-head`, a requester can add up to seven Unix sockets using repeated `--head-peer PATH` flags. Supply the trusted starting state root, target slot, target block root and target state root independently. The primary socket still handles Status and every execution payload envelope. An ancestry fallback only receives `BeaconBlocksByHead` requests. Forward sync, local range directories and `--serve-fd` cannot use this option.
+With `--by-head`, a requester can add up to seven Unix sockets using repeated `--head-peer PATH` flags. Supply the trusted starting state root, target slot, target block root and target state root independently. The primary socket still handles Status. An ancestry fallback only receives `BeaconBlocksByHead` requests unless explicitly listed for another role. Forward sync, local range directories and `--serve-fd` cannot use this option.
 
 ```sh
 build/range-sync --config "$config" --stream-socket "$primary" --by-head \
@@ -38,7 +58,26 @@ Each block window starts on the primary socket. Every response must start at the
 
 With fallbacks enabled, each candidate response must fit within `--max-buffered-bytes` in uncompressed SSZ before the client commits it to the private ancestry file. This includes overlapping ancestors across missed slots. The history limit remains 65,536 blocks and 4 GiB. Each socket attempt has its own `--timeout-ms` deadline. With seven fallback sockets the default deadline allows up to four minutes of socket I/O for one missing root. Only after reaching the trusted anchor does the client replay forward, verify signatures and transitions and submit payloads to the Engine. A transition, target or execution failure stops sync.
 
-The extra output line reports `head_requests` for all descending requests, `head_fallbacks` for attempts on additional sockets and `rejected_head_responses` for discarded exchanges. Clean short and empty replies do not count as rejections. Within each peer list, paths must differ from the primary and from each other after absolute path normalization. The same additional socket can serve both ancestry and columns if listed for both roles.
+The extra output line reports `head_requests` for all descending requests, `head_fallbacks` for attempts on additional sockets and `rejected_head_responses` for discarded exchanges. Clean short and empty replies do not count as rejections. Within each peer list, paths must differ from the primary and from each other after absolute path normalization. A socket can serve multiple roles if listed separately for each.
+
+## Additional envelope peers
+
+For forward or `--by-head` sync, a `--stream-socket` requester can add up to seven Unix sockets using repeated `--envelope-peer PATH` flags. Each additional provider receives only [ExecutionPayloadEnvelopesByRoot v1](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#executionpayloadenvelopesbyroot-v1) requests in this role. The paths must differ from the primary and each other after absolute path normalization. Local range directories and `--serve-fd` cannot use this option.
+
+```sh
+build/range-sync --config "$config" --stream-socket "$primary" \
+  --envelope-peer "$payloads_a" --envelope-peer "$payloads_b" \
+  --state-root "$anchor" --target-slot "$slot" --target-root "$head" \
+  --target-state-root "$post" "$state"
+```
+
+The client needs the signed envelope of each parent selected by its child, including a selected pending checkpoint bid. It skips abandoned bids and requires the terminal envelope. Forward sync first asks the primary for [canonical envelopes by range](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/gloas/p2p-interface.md#executionpayloadenvelopesbyrange-v1) when the selected parents fit a range request. Descending sync uses roots throughout.
+
+With additional providers, the requester groups the remaining block roots into batches of at most `MAX_REQUEST_PAYLOADS`. Each batch starts on the primary, then tries each additional socket once in command-line order. A clean reply can contain any subset of the requested roots. The next peer receives only the missing roots. A timeout, interrupted stream, peer error, malformed chunk, wrong fork context, repeated root or mismatched slot discards the entire attempt. Every decoded chunk must fit the remaining `--max-buffered-bytes` allowance alongside queued blocks, envelopes and the current reply. If any root remains missing after the last provider, sync fails. Without extra providers the requester keeps retrying a clean short reply on the primary while it makes progress.
+
+Each exchange has its own `--timeout-ms` deadline. At the default timeout, seven additional sockets allow up to four minutes of socket I/O per by-root batch, plus any preceding range request. The retry loop ends before signed replay. An invalid builder signature, a bid mismatch, a failed transition, an Engine rejection or a storage failure stops sync. Existing column and target root checks still apply.
+
+With this option, `envelope_requests` counts all by-range and by-root attempts, `envelope_fallbacks` counts those on extra sockets and `rejected_envelope_responses` counts discarded attempts. Clean short or empty replies do not count as rejections.
 
 ## Require data columns
 
@@ -124,7 +163,7 @@ The C++ API enables this check when `RangeSyncOptions::current_slot` is set, eve
 
 Pass `--current-slot N` to a `--serve-fd` listener to use the [negotiation clock](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/phase0/p2p-interface.md#status-v1) for the digest, request limits and head ancestry retention. The clock must be at least the archived head slot. A Fulu archive ending at slot 15 can therefore negotiate at Gloas slot 39 and still return Fulu blocks. Its advertised head and finalized checkpoint remain those of the checked archive.
 
-The forward search skips ranges wholly before the peer's advertised history, while the gap bound still counts every slot from the verified anchor. The first returned block must link to that anchor. If a child selects an earlier pending bid, the requester still needs its signed envelope and can request it by root.
+By default the forward search skips ranges wholly before the primary peer's advertised history. With [additional forward block peers](#additional-forward-block-peers), the requester searches those earlier slots on the extra sockets. In both cases the gap bound counts every slot from the verified anchor. The first returned block must link to that anchor. If a child selects an earlier pending bid, the requester still needs its signed envelope and can request it by root.
 
 ## Execution validation
 
@@ -159,7 +198,7 @@ The bridge test checks four 64-index request hashes across forward and by-head r
 
 ## Separate requester and responder
 
-Pass `--stream-socket PATH` to the requester and omit the archive ranges. Each request opens a new Unix connection to the selected endpoint, starting with the multistream-select handshake. The primary handles every request unless the requester uses [additional column peers](#additional-column-peers) for missing indices. The requester still needs a trusted starting state and independent target roots. It never reads the remote archive directory.
+Pass `--stream-socket PATH` to the requester and omit the archive ranges. Each request opens a new Unix connection to the selected endpoint, starting with the multistream-select handshake. The primary handles every request by default. Separate peer lists can supply [forward blocks](#additional-forward-block-peers), [ancestry](#additional-ancestry-peers), [envelopes](#additional-envelope-peers) and [columns](#additional-column-peers). The requester still needs a trusted starting state and independent target roots. It never reads the remote archive directory.
 
 A separate `range-sync` process can serve that endpoint. Supply `--serve-fd FD` with an inherited blocking Unix listener, `--state-root`, `--target-root`, the checkpoint and the branch ranges. It opens the archive once and handles one exchange at a time. The supervisor owns the socket path and process lifetime. Use a private directory because this interface grants read access to verified archive data. The [integration harness](../tests/range_peer.py) shows both commands and file descriptor handling. Add `--separate` to the Orb integration command to exercise this setup.
 
@@ -178,7 +217,7 @@ The server then negotiates v1 bootstrap, updates by range, finality and optimist
 
 Both server modes negotiate `/eth2/beacon_chain/req/beacon_blocks_by_head/1/ssz_snappy`. Send the selected block root and a positive little-endian uint64 count in a framed SSZ request. The responder starts with the named block and follows parent links toward the archive anchor, skipping missed slots. It stops at the requested count, the retention limit or the last available signed block. Unknown roots return no chunks.
 
-The [local integration test](../tests/range_light.py) uses Python's standard library to check negotiation, a Lodestar Ping fixture, both metadata layouts, Goodbye, malformed requests, frame lengths, CRC32C, fork digests, upstream SSZ and ordinary range sync with and without light collection. The optional Orb cache adds rejection of light collection on Izar and descending block requests across missed slots 131 and 132.
+The [local integration test](../tests/range_light.py) uses Python's standard library to check negotiation, a Lodestar Ping fixture, both metadata layouts, Goodbye, malformed requests, frame lengths, CRC32C, fork digests, upstream SSZ and ordinary range sync with and without light collection. Its Gloas sockets also check exact forward intervals, missing envelope root subsets, interrupted streams, byte limits and invalid proposer and builder signatures. The optional Orb cache adds rejection of light collection on Izar and both sync directions across missed slots 131 and 132. Forward sync distinguishes a clean empty reply from an interval where every provider returns an error. Three sockets supply the selected envelopes at 130, 134 and 135. The test checks the saved checkpoint and archive, including the skipped bid at 133.
 
 ```sh
 make -j4 build/beacon build/range-sync build/light

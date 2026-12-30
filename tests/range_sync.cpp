@@ -31,6 +31,8 @@ struct Peer {
     usize status_calls = 0, head_calls = 0;
     std::vector<Root> missing{};
     std::vector<rpc::Head> heads{};
+    std::vector<rpc::Roots> payloads{};
+    std::vector<wire::BlocksByRange> windows{};
     void operator()(rpc::Protocol method, View wire, const std::function<void(View)> &send) {
         ensure(!serving, "nested exchange");
         serving = true;
@@ -94,9 +96,10 @@ struct Peer {
             const auto &r = std::get<rpc::Range>(q.params);
             ensure(r.start + r.count > 133, "envelope range below retained history");
         }
-        if (method == BlocksByRange)
+        if (method == BlocksByRange) {
             ++block_calls;
-        else if (method == BlocksByHead) {
+            windows.push_back(std::get<wire::BlocksByRange>(q.params));
+        } else if (method == BlocksByHead) {
             ++head_calls;
             heads.push_back(std::get<rpc::Head>(q.params));
         } else if (method == PayloadsByRange)
@@ -104,8 +107,10 @@ struct Peer {
         else {
             ensure(method == PayloadsByRoot, "unexpected sync method");
             ++root_calls;
+            payloads.push_back(std::get<rpc::Roots>(q.params));
         }
         if (fault == "empty" || (fault == "head empty" && method == BlocksByHead) ||
+            (fault == "range empty" && method == BlocksByRange) ||
             (fault == "terminal" && method == PayloadsByRoot) ||
             (fault == "fallback" && method == PayloadsByRange) ||
             (fault == "missing" && method != BlocksByRange))
@@ -131,6 +136,10 @@ struct Peer {
                 return;
             if (fault == "bad suffix" && method == BlocksByHead && i++)
                 return send(chunk.first(chunk.size() - 1));
+            if (method == BlocksByRange && (fault == "range short" || fault == "range orphan") && i++)
+                return;
+            if (method == BlocksByRange && fault == "range truncated" && i++)
+                return send(chunk.first(chunk.size() - 1));
             if (fault == "truncated")
                 return send(chunk.first(chunk.size() - 1));
             if (fault == "trailing" || fault == "context") {
@@ -142,21 +151,27 @@ struct Peer {
                 return send(raw);
             }
             if ((method == BlocksByRange || method == BlocksByHead) &&
-                (fault == "signature" || fault == "parent")) {
+                (fault == "signature" || fault == "parent" || fault == "range orphan")) {
                 auto reply = in.read(chunk);
                 auto &b = std::get<SignedBeaconBlock>(reply);
-                if (fault == "parent")
+                if (fault != "signature")
                     b.message.parent_root[0] ^= 1;
+                else if (network.has(Fork::Izar))
+                    b.pq_signature[0] ^= 1;
                 else
                     b.signature[0] ^= 1;
                 return send(out.write(reply));
             }
             if ((method == PayloadsByRange && (fault == "payload" || fault == "association")) ||
-                (method == PayloadsByRoot && fault == "bad terminal")) {
+                (method == PayloadsByRoot && (fault == "bad terminal" || fault == "changed bid"))) {
                 auto reply = in.read(chunk);
                 auto &e = std::get<SignedExecutionPayloadEnvelope>(reply);
                 if (fault == "association")
                     e.message.beacon_block_root[0] ^= 1;
+                else if (fault == "changed bid")
+                    e.message.payload.gas_limit ^= 1;
+                else if (network.has(Fork::Izar))
+                    e.pq_signature[0] ^= 1;
                 else
                     e.signature[0] ^= 1;
                 return send(out.write(reply));
@@ -166,6 +181,8 @@ struct Peer {
                 send(chunk);
         });
         if ((method == PayloadsByRoot && fault == "broken stream") ||
+            (method == BlocksByRange && fault == "range reset") ||
+            ((method == PayloadsByRange || method == PayloadsByRoot) && fault == "payload reset") ||
             (method == BlocksByHead && fault == "head reset"))
             throw Invalid("reset before EOF");
     }
@@ -241,7 +258,10 @@ void exercise(const fs::path &data, bool orb) {
     ensure(result.blocks == (orb ? 177 : 39) && result.envelopes == (orb ? 176 : 24) &&
                result.state.slot == end && peer.status_calls == 1 && !result.column_requests &&
                !result.verified_columns && !result.column_fallbacks &&
-               !result.rejected_column_responses &&
+               !result.rejected_column_responses && result.range_requests == peer.block_calls &&
+               !result.range_fallbacks && !result.rejected_range_responses &&
+               result.envelope_requests == peer.range_calls + peer.root_calls &&
+               !result.envelope_fallbacks && !result.rejected_envelope_responses &&
                result.requests ==
                    peer.block_calls + peer.range_calls + peer.root_calls + peer.status_calls &&
                result.peak_buffered_bytes <= config.max_buffered_bytes && peer.range_calls &&
@@ -321,6 +341,22 @@ void exercise(const fs::path &data, bool orb) {
     config.head_peers.clear();
     config.by_head = false;
     ensure(peer.status_calls == status_before, "contacted peer with invalid head settings");
+    config.envelope_peers.emplace_back();
+    reject("", "missing envelope exchange", target, resume_root);
+    config.envelope_peers.resize(RangeSyncOptions::max_envelope_peers + 1, std::ref(peer));
+    reject("", "too many range envelope peers", target, resume_root);
+    config.envelope_peers.clear();
+    ensure(peer.status_calls == status_before, "contacted peer with invalid envelope settings");
+    config.range_peers.emplace_back();
+    reject("", "missing range exchange", target, resume_root);
+    config.range_peers.front() = std::ref(peer);
+    config.by_head = true;
+    reject("", "range peers require forward sync", target, resume_root);
+    config.by_head = false;
+    config.range_peers.resize(RangeSyncOptions::max_range_peers + 1, std::ref(peer));
+    reject("", "too many range peers", target, resume_root);
+    config.range_peers.clear();
+    ensure(peer.status_calls == status_before, "contacted peer with invalid range settings");
     auto before = peer.block_calls;
     reject("no status", "missing response", target, resume_root);
     reject("digest", "fork digest", target, resume_root);
@@ -442,10 +478,156 @@ void exercise(const fs::path &data, bool orb) {
                std::set<Root>(submitted.begin(), submitted.end()).size() == submitted.size() &&
                updates.size() == 1 && updates.front().head == submitted[submitted.size() - 2],
            "fallback changed execution or primary peer routing");
+    config.head_peers.clear();
+    // Replay the same branch via independently routed envelope providers.
+    // On Orb, the first root is the pending checkpoint and slot 133 is Empty.
+    const auto roots = peer.payloads.back();
+    ensure(roots.size() == part.envelopes && roots.back() == near.block &&
+               (!orb || roots.front() == split_target.block),
+           "wrong selected payloads");
+    const auto expected = submitted;
+    submitted.clear();
     updates.clear();
+    config.envelope_peers = {std::ref(second), std::ref(third)};
+    peer.fault = "payload reset";
+    second.fault = "prefix";
+    config.by_head = false;
+    auto filled = sync(middle, resume_root, near);
+    ensure(filled.envelopes == roots.size() && filled.envelope_requests == 4 &&
+               filled.envelope_fallbacks == 2 && filled.rejected_envelope_responses == 2 &&
+               peer.payloads.back() == roots && second.payloads.back() == roots &&
+               third.payloads.back() == rpc::Roots(roots.begin() + 1, roots.end()) &&
+               submitted == expected && updates.size() == 1,
+           "interrupted envelope streams affected fallback or execution");
+    config.by_head = true;
+    config.max_buffered_bytes = filled.peak_buffered_bytes;
+    const auto max_payloads = spec.max_request_payloads;
+    spec.max_request_payloads = 2;
+    peer.fault = "terminal";
+    second.fault.clear();
+    submitted.clear();
+    updates.clear();
+    auto groups = sync(middle, resume_root, near);
+    spec.max_request_payloads = max_payloads;
+    const auto batches = ceil_div(roots.size(), 2);
+    ensure(groups.envelope_requests == batches * 2 && groups.envelope_fallbacks == batches &&
+               !groups.rejected_envelope_responses &&
+               groups.peak_buffered_bytes == config.max_buffered_bytes && submitted == expected &&
+               updates.size() == 1 && third.root_calls == 1 && second.payloads.size() == batches + 1 &&
+               !second.status_calls && !third.status_calls && !second.range_calls && !third.range_calls,
+           "wrong per-batch envelope limit, byte accounting or provider order");
+    for (usize i = 0; i < batches; ++i) {
+        auto end = std::min(roots.size(), 2 * (i + 1));
+        const auto batch = rpc::Roots(roots.begin() + 2 * i, roots.begin() + end);
+        ensure(second.payloads[i + 1] == batch, "wrong envelope batch");
+    }
+    submitted.clear();
+    updates.clear();
+    config.output = tmp.path / "checkpoint.ssz";
+    config.archive_dir = tmp.path / "rejected";
+    --config.max_buffered_bytes;
+    reject("terminal", "envelope unavailable", near, resume_root);
+    config.max_buffered_bytes = 64u << 20;
+    second.fault = "error";
+    third.fault = "broken stream";
+    reject("terminal", "envelope unavailable", near, resume_root);
+    ensure(third.root_calls == 3 && submitted.empty() && updates.empty(),
+           "retried exhausted envelope providers or submitted unchecked data");
+    const auto attempts = second.root_calls;
+    third.fault.clear();
+    second.fault = "bad terminal";
+    reject("terminal", "signature", near, resume_root);
+    second.fault = "changed bid";
+    reject("terminal", "disagrees with bid", near, resume_root);
+    ensure(submitted.empty() && updates.empty(), "unchecked fallback envelope reached execution");
+    second.fault.clear();
+    config.execute = [](const Spec &, const NewPayloadRequest &) { throw Invalid("bad payload"); };
+    reject("terminal", "bad payload", near, resume_root);
     config.execute = {};
     config.notify = {};
-    config.head_peers.clear();
+    // Reject an archive symlink at the first staged write, after
+    // the complete batch was fetched. No provider gets a second attempt.
+    const auto empty = tmp.path / "empty";
+    fs::create_directory(empty);
+    config.archive_dir = tmp.path / "archive-link";
+    fs::create_directory_symlink(empty, config.archive_dir);
+    reject("terminal", "expected real archive directory", near, resume_root);
+    ensure(second.root_calls == attempts + 4 && third.root_calls == 3 && updates.empty(),
+           "retried an invalid envelope, Engine failure or archive failure");
+    config.envelope_peers.clear();
+    // A clean prefix advances the search to its last slot. A reset or
+    // truncated suffix must leave the entire next interval uncommitted.
+    config.by_head = false;
+    config.range_peers = {std::ref(second), std::ref(third)};
+    config.archive_dir = tmp.path / "rejected";
+    reject("digest", "fork digest", near, resume_root);
+    ensure(!second.block_calls && !third.block_calls, "retried a failed primary Status");
+    second.fault = "range truncated";
+    third.fault = "range reset";
+    reject("range reset", "range block unavailable", near, resume_root);
+    second.fault = third.fault = "range empty";
+    reject("range empty", "range block unavailable", near, resume_root);
+    second.fault = "range orphan";
+    reject("range empty", "disconnected range response", near, resume_root);
+    second.fault = "signature";
+    reject("range empty", "signature", near, resume_root);
+    second.fault.clear();
+    reject("range empty", "target mismatch", bad_state, resume_root);
+    config.execute = [](const Spec &, const NewPayloadRequest &) { throw Invalid("bad payload"); };
+    reject("range empty", "bad payload", near, resume_root);
+    config.execute = {};
+    config.archive_dir = tmp.path / "archive-link";
+    reject("range empty", "expected real archive directory", near, resume_root);
+    ensure(second.block_calls == 7 && third.block_calls == 2,
+           "retried a block, target, storage or Engine validation failure");
+    third.fault.clear();
+    config.archive_dir = tmp.path / "rejected";
+    config.max_buffered_bytes = responder.block_at(orb ? 133 : 16)->size();
+    reject("", "range block unavailable", near, resume_root);
+    config.max_buffered_bytes = 64u << 20;
+    if (orb) {
+        config.slots_per_request = 1;
+        config.max_gap = 2;
+        const auto prior = third.block_calls;
+        reject("", "gap exceeds limit", near, resume_root);
+        ensure(third.block_calls == prior + 2, "missed slots bypassed the gap limit");
+        config.max_gap = 8192;
+        config.slots_per_request = 16;
+    }
+    config.output.clear();
+    config.archive_dir.clear();
+    peer.fault = "range short";
+    second.fault = "range truncated";
+    auto forward = sync(middle, resume_root, near);
+    const auto next_slot = orb ? 134u : 17u;
+    ensure(forward.range_requests == 3 && forward.range_fallbacks == 2 &&
+               forward.rejected_range_responses == 1 && forward.blocks == part.blocks &&
+               forward.envelopes == part.envelopes && second.windows.back().start_slot == next_slot &&
+               third.windows.back().start_slot == next_slot &&
+               third.windows.back().count == near.slot - next_slot + 1 &&
+               second.windows.back().count == third.windows.back().count &&
+               forward.state.finalized_checkpoint == near_finality,
+           "range providers lost the missing suffix");
+    second.fault.clear();
+    if (orb) {
+        // Only the extra provider can serve slot 133. Once the primary's
+        // advertised history begins, restore primary-first routing.
+        peer.fault = "pruned parent";
+        auto early = sync(middle, resume_root, near);
+        ensure(early.range_requests == 2 && early.range_fallbacks == 1 &&
+                   second.windows.back().start_slot == 131 && second.windows.back().count == 3 &&
+                   peer.windows.back().start_slot == 134 && peer.windows.back().count == 2,
+               "primary history hid an available block");
+    }
+    peer.fault = "terminal";
+    config.envelope_peers = {std::ref(second)};
+    auto mixed = sync(middle, resume_root, near);
+    ensure(mixed.range_requests == 1 && !mixed.range_fallbacks && mixed.envelope_fallbacks == 1 &&
+               !second.status_calls && !third.status_calls,
+           "range routing changed primary status or envelope fallback");
+    config.range_peers.clear();
+    config.envelope_peers.clear();
+    config.by_head = true;
     if (!orb) {
         // Status uses Gloas at slot 39, while the entire prefix through 15,
         // including the independent target root check, still uses Fulu.
