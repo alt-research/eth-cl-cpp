@@ -7,10 +7,15 @@ import math
 import os
 import pathlib
 import platform
+import re
+import shutil
 import statistics
 import subprocess
 import tempfile
 import time
+
+TEKU = "consensys/teku:26.12.1"
+TEKU_ID = "sha256:b93bd5ec93fe5726034fd76b81838a77ddd19b6cbe94e948b395fa8633c44673"
 
 def digest(file):
     h = hashlib.sha256()
@@ -18,6 +23,67 @@ def digest(file):
         for chunk in iter(lambda: f.read(1 << 20), b""):
             h.update(chunk)
     return h.hexdigest()
+
+def replay_command(args, name, binary, blocks, out=None):
+    if name == "prysm":
+        return [binary, args.state, str(out), *blocks]
+    if name == "teku":
+        cpus = ",".join(map(str, sorted(os.sched_getaffinity(0))))
+        return ["docker", "run", "--rm", "--pull=never", "--network=none",
+                "--hostname=localhost", "--cpuset-cpus", cpus,
+                "--user", f"{os.getuid()}:{os.getgid()}",
+                "-v", f"{args.data}:/data:ro", "-v", f"{args.results}:/results",
+                binary, "transition", "blocks", "--network=mainnet",
+                "--pre=/data/start.ssz", "--post=/results/" + out.name,
+                *["/data/" + pathlib.Path(b).name for b in blocks]]
+    cmd = [binary, "blocks", "--config", args.config, "--threads", str(args.threads)]
+    if out is not None:
+        cmd += ["--out", str(out)]
+    if args.hegota_devnet_0 and name in ("cpp", "previous_cpp"):
+        cmd.append("--hegota-devnet-0")
+    if args.payload_dir:
+        cmd += ["--payload-dir", args.payload_dir]
+    return [*cmd, args.state, *blocks]
+
+def signature_control(args, binaries, directory):
+    # Both SignedBeaconBlock layouts place a fixed-width signature between
+    # the initial message offset and the message. Change just that signature.
+    first = pathlib.Path(args.blocks[0]).read_bytes()
+    second = pathlib.Path(args.blocks[1]).read_bytes()
+    offset = int.from_bytes(first[:4], "little")
+    if (offset not in (100, 2268) or first[:4] != second[:4] or
+            min(len(first), len(second)) < offset + 84):
+        raise ValueError("expected two uncompressed signed blocks with the same signature layout")
+    if first[4:offset] == second[4:offset]:
+        raise ValueError("identical proposer signatures")
+    control = directory / "control.ssz"
+    control.write_bytes(first[:4] + second[4:offset] + first[offset:])
+    checksum = digest(control)
+    kind = "BLS" if offset == 100 else "XMSS"
+    results = {}
+    for name, binary in binaries.items():
+        # Rattle may serialize a partially mutated state on error. Only supply
+        # an output path for the commands that require one.
+        out = args.results / "invalid.ssz" if name in ("prysm", "teku") else None
+        cmd = replay_command(args, name, binary, [str(control)], out)
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                              text=True, errors="replace", timeout=360)
+        if digest(control) != checksum:
+            raise ValueError("modified signature control")
+        if out is not None and out.exists() and out.stat().st_size:
+            raise ValueError("unexpected output after signature control")
+        errors = (f": invalid {kind} signature", "isn't valid: a signature is wrong",
+                  "isn't valid: a signature is no valid point")
+        if name == "prysm":
+            errors = (": invalid proposer signature",)
+        rejected = any(s.endswith(errors) for s in proc.stdout.splitlines())
+        if name == "teku":
+            rejected = re.search(r"(?:invalid|fail).{0,96}signature|signature.{0,96}(?:invalid|fail)",
+                                 proc.stdout, re.I)
+        if proc.returncode != 1 or not rejected:
+            raise RuntimeError(f"{name} did not reject the signature control: {proc.stdout[-500:]}")
+        results[name] = "rejected"
+    return {"kind": kind, "sha256": checksum, "outcomes": results}
 
 def measure(cmd, metrics):
     if not metrics:
@@ -60,45 +126,77 @@ def run():
     p.add_argument("blocks", nargs="+")
     p.add_argument("--threads", type=int, default=12)
     p.add_argument("--runs", type=int, default=3)
-    p.add_argument("--reference-label", choices=("rattle", "previous_cpp"), default="rattle",
-                   help="Identify the reference executable in the timing records.")
+    p.add_argument("--reference-label", choices=("rattle", "previous_cpp", "prysm", "teku"),
+                   default="rattle", help="Rattle, previous C++, mainnet Fulu Prysm adapter or Teku image.")
     p.add_argument("--payload-dir")
     p.add_argument("--hegota-devnet-0", action="store_true",
                    help="Use the C++ legacy schema and a matching patched Rattle binary.")
     p.add_argument("--expected", help="Saved reference SSZ post-state")
+    p.add_argument("--signature-control", action="store_true",
+                   help="Require both clients to reject a replaced proposer signature before timing. "
+                        "Needs --expected and two uncompressed signed blocks with matching layouts.")
     p.add_argument("--metrics", action="store_true",
                    help="Record child CPU time, peak RSS and paired results on Linux/macOS, "
                         "plus load_s/process_s if both clients report them.")
     args = p.parse_args()
     if args.runs < 1:
         p.error("need a positive number of runs")
+    if args.threads < 1:
+        p.error("need a positive thread count")
+    if args.signature_control and (not args.expected or len(args.blocks) < 2):
+        p.error("--signature-control requires --expected and at least two signed blocks")
+    if args.reference_label in ("prysm", "teku"):
+        # Both use the built-in mainnet preset. Pin the corresponding
+        # network config for C++ and require both commands to check the proposer.
+        if (not args.signature_control or args.hegota_devnet_0 or args.payload_dir or
+                digest(args.config) != "018d5589e77de9732a03aa82f52ad8a62d19032c4cc7e134fc28b2cd604f3ed5"):
+            p.error("requires --signature-control and the pinned mainnet config without envelopes")
+    if args.reference_label == "prysm":
+        os.environ["GOMAXPROCS"] = str(args.threads)
+    if args.reference_label == "teku":
+        if (args.reference != TEKU or platform.system() != "Linux" or args.metrics or
+                args.threads != len(os.sched_getaffinity(0))):
+            p.error(f"use {TEKU} on Linux with one thread per allowed CPU and no --metrics")
+        image = subprocess.check_output(["docker", "image", "inspect", "--format", "{{.Id}}",
+                                         TEKU], text=True).strip()
+        if image != TEKU_ID:
+            p.error("unexpected Teku image digest")
     if args.metrics and platform.system() not in ("Linux", "Darwin"):
         p.error("--metrics supports Linux and macOS only")
     names = ["cpp", args.reference_label]
     # Digest and execute exactly the same file, even when a local binary
     # was named without a slash and the working directory is not in PATH.
-    binaries = {name: str(pathlib.Path(path).resolve(strict=True))
+    binaries = {name: TEKU_ID if name == "teku" else str(pathlib.Path(path).resolve(strict=True))
                 for name, path in zip(names, (args.client, args.reference))}
     samples = {name: [] for name in names}
     expected = digest(args.expected) if args.expected else None
-    print(json.dumps({"platform": platform.platform(), "threads": args.threads,
-                      "config": digest(args.config), "hegota_devnet_0": args.hegota_devnet_0,
-                      "envelopes": bool(args.payload_dir), "expected": expected,
-                      "binaries": {n: digest(path) for n, path in binaries.items()},
-                      "blocks": len(args.blocks), "first": pathlib.Path(args.blocks[0]).name,
-                      "last": pathlib.Path(args.blocks[-1]).name, "start": digest(args.state)}), flush=True)
+    header = {"platform": platform.platform(), "threads": args.threads,
+              "config": digest(args.config), "hegota_devnet_0": args.hegota_devnet_0,
+              "envelopes": bool(args.payload_dir), "expected": expected,
+              "binaries": {n: path if n == "teku" else digest(path) for n, path in binaries.items()},
+              "blocks": len(args.blocks), "first": pathlib.Path(args.blocks[0]).name,
+              "last": pathlib.Path(args.blocks[-1]).name, "start": digest(args.state)}
+    if hasattr(os, "sched_getaffinity"):
+        header["cpus"] = sorted(os.sched_getaffinity(0))
     with tempfile.TemporaryDirectory() as tmp:
+        args.data, args.results = pathlib.Path(tmp) / "data", pathlib.Path(tmp) / "results"
+        args.data.mkdir()
+        args.results.mkdir()
+        if args.reference_label == "teku":
+            # Share only the selected inputs with the offline container.
+            # Both commands read exactly these copies. Stage before timing.
+            header["image"] = TEKU
+            args.state = shutil.copyfile(args.state, args.data / "start.ssz")
+            args.blocks = [shutil.copyfile(b, args.data / f"{i:08d}.ssz")
+                           for i, b in enumerate(args.blocks)]
+        if args.signature_control:
+            header["signature_control"] = signature_control(args, binaries, args.data)
+        print(json.dumps(header), flush=True)
         for i in range(args.runs):
             order = names[::(-1 if i % 2 else 1)]
             for n in order:
-                out = pathlib.Path(tmp) / (n + ".ssz")
-                cmd = [binaries[n], "blocks", "--config", args.config, "--threads", str(args.threads),
-                       "--out", str(out)]
-                if args.hegota_devnet_0 and n in ("cpp", "previous_cpp"):
-                    cmd.append("--hegota-devnet-0")
-                if args.payload_dir:
-                    cmd += ["--payload-dir", args.payload_dir]
-                cmd += [args.state, *args.blocks]
+                out = args.results / (n + ".ssz")
+                cmd = replay_command(args, n, binaries[n], args.blocks, out)
                 values = measure(cmd, args.metrics)
                 actual = digest(out)
                 out.unlink()

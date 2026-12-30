@@ -157,6 +157,20 @@ build/beacon blocks --config config.yaml --payload-dir replay/envelopes \
 
 Set `START` and `END` to the zero-padded slot and block root used as the file stem. The exporter validates v1 record checksums and walks parent links from the chosen block to the anchor. It reads loose records only. For the public Hegota devnet 0 capture, add `--hegota-devnet-0` to the beacon command. This option requires that network's Heze version and epoch. It selects the older v1.7.0-beta.6 registration lengths and exit rules.
 
+## Compare signed replay
+
+The [timings and raw samples](docs/RESULTS.md#comparing-client-commands-on-eight-cpus)
+separate [single-block command latency](docs/RESULTS.md#signed-mainnet-block-15976033)
+from replay of complete signed ranges. Each comparison checks the starting
+checkpoint and final state and requires rejection of a substituted proposer
+signature. The results cover offline replay. Public head sync and execution
+use additional network and storage paths.
+
+```sh
+python3 -B tests/compare_mainnet.py
+python3 -B tests/compare_metrics.py
+```
+
 ## Reproduce the checks
 
 ```sh

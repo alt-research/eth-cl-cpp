@@ -2,6 +2,34 @@
 
 The measurements below were taken on December 29 and 30, 2026. They cover state transition and signed block replay from an existing checkpoint. The separate framing and HTTP tests describe their input and timing boundaries. No timing here measures public peer sync, disk database compaction, validator production or a live execution client.
 
+## Comparing client commands on eight CPUs
+
+The same 64 signed mainnet blocks cover slots 15,982,593 to 15,982,656.
+Each row compares two commands in alternating order on one GCP Linux x86-64
+guest. Both commands had to reject a substituted proposer signature before
+timing. Every run had to produce the same SSZ bytes as a saved public state.
+Times include startup, loading, signature checks, state transitions and
+output. The guests were shared. Compare the two times within a row.
+
+| Workload and reference | C++ build | C++ median | Reference median | Faster C++ pairs |
+| --- | --- | ---: | ---: | ---: |
+| 64 mainnet blocks, [Rattle v0.5.1](#streaming-mainnet-checkpoints) | `aea8e497ac98` | 12.744 s | 13.096 s | 10/12 |
+| 64 mainnet blocks, [Prysm transition adapter](#prysm-on-two-signed-mainnet-epochs) | `415e63ee0a34` | 14.591 s | 74.885 s | 4/4 |
+| 64 mainnet blocks, [Teku 26.12.1](#teku-on-two-signed-mainnet-epochs) | `415e63ee0a34` | 17.003 s | 115.447 s | 4/4 |
+| 32 signed Orb blocks, [Rattle v0.5.1](results/orb-13441-13472-pack-rattle-8pairs-8cpu-x86_64.jsonl) | `aea8e497ac98` | 0.691 s | 1.457 s | 8/8 |
+
+The largest remaining cost in these comparisons is CPU time on mainnet.
+Against Rattle, C++ used 64.94 versus 42.02 CPU seconds despite finishing
+2.7% sooner by wall time. Peak resident memory was 876.75 versus 1,152.58 MB.
+On Orb, C++ used 1.53 versus 1.82 CPU seconds, 37.97 versus 51.30 MB and
+achieved 2.11× the replay throughput. The C++ checkpoint writer changed
+between the builds. Earlier results with Rattle below include losses.
+
+Prysm used a small adapter that checks the proposer before calling its
+transition API. Teku includes Docker and JVM startup. See the separate
+[single-block comparison](#signed-mainnet-block-15976033) for Nimbus and
+Lighthouse. Live head sync and validator performance remain unmeasured.
+
 ## Signed finality on Fulu mainnet
 
 On December 30, 2026 a Linux x86-64 guest started at the trusted state
@@ -444,6 +472,164 @@ python3 -B tools/compare.py --metrics --threads 6 --runs 4 \
 
 For signed block replay, each pair starts two new processes in alternating order. Both clients use the same thread count, config, starting state and ordered signed blocks. The timer includes input, initial cache construction, signature and state-root checks, serialization and writing a post-state. It excludes hashing that output for comparison. The harness rejects any post-state digest mismatch. Relative throughput is reference time divided by C++ time for the same number of blocks.
 
+### Eight-CPU signed replay against Rattle
+
+On December 30, four pairs per range ran on a shared GCP Linux x86-64 guest,
+pinned to logical CPUs 0–7. Both programs used eight threads. The same
+C++ executable (`415e63ee0a34`) and Rattle v0.5.1 release (`e249c9a80c13`)
+ran each workload. Each rejected a substituted proposer signature before timing.
+All 24 final SSZ files matched the saved checkpoints. The links contain the
+individual measurements and SHA-256 values.
+
+| Signed blocks | C++ median | Rattle median | Faster C++ pairs | CPU seconds, C++ / Rattle | Peak MB, C++ / Rattle |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Mainnet Fulu, 15,982,593–15,982,656](results/mainnet-15982656-8cpu-x86_64.jsonl) | 14.215 s | 13.951 s | 2/4 | 69.05 / 43.22 | 876.82 / 1,149.56 |
+| [Public Orb Izar, 13,441–13,472](results/orb-13441-13472-8cpu-x86_64.jsonl) | 0.954 s | 2.019 s | 4/4 | 2.03 / 2.41 | 43.45 / 51.88 |
+| [Minimal Fulu to Gloas, 1–39](results/fulu-gloas-39-8cpu-x86_64.jsonl) | 0.452 s | 0.545 s | 4/4 | 0.73 / 0.54 | 21.30 / 21.30 |
+
+On the two mainnet epochs, C++ took 1.9% more wall time and 59.8% more CPU
+time with 23.7% less peak RSS. The elapsed ranges overlapped (13.98–14.50 s
+for C++, 12.95–14.52 s for Rattle). On Orb, C++ reached 2.12× Rattle's
+median throughput. On the minimal chain, C++ reached 1.21× but used more
+CPU time in every pair. Identical RSS readings on that small input can
+reflect the launcher's memory footprint. CPU times sum all threads.
+
+The [64 signed block digests](results/mainnet-15982656.sha256) matched on
+both GCP guests. Before repeating the two-epoch comparison, run
+`(cd blocks && sha256sum -c ../mainnet-15982656.sha256)` with the manifest
+beside the block directory. Each log identifies the mainnet config, starting
+SSZ and expected final SSZ by SHA-256. The Rattle, Prysm and C++ comparisons
+used the same inputs but ran as separate alternating pairs.
+
+The Orb range includes [validator 45221's finalized vote](results/orb-included-13441.json).
+Both Orb and the minimal chain used cached signed envelopes. These runs
+exclude peer sync, data availability, execution and validator duties.
+
+### Prysm on two signed mainnet epochs
+
+The [Prysm comparison](results/mainnet-15982656-prysm-8cpu-x86_64.jsonl)
+used the same C++ binary, mainnet checkpoint, signed blocks through
+15,982,656 and expected SigP state as the eight-CPU Rattle run. This was a
+separate four-pair run on the same shared GCP guest. Both commands rejected
+the swapped proposer signature. All eight saved states matched the SigP
+download byte for byte. C++ finished first in all four pairs, with **5.13×**
+the median replay throughput of this Prysm invocation.
+
+| Median | C++ | Prysm adapter |
+| --- | ---: | ---: |
+| Elapsed time | 14.591 s | 74.885 s |
+| CPU time | 71.31 s | 98.34 s |
+| Peak RSS | 876.76 MB | 3,845.75 MB |
+
+The [small Go adapter](../tools/prysm-replay/main.go) calls the upstream
+[`VerifyBlockSignatureUsingCurrentFork`](https://github.com/OffchainLabs/prysm/tree/24cc458b58fcd0a5c054d9f7f0313974d06ec1f4/beacon-chain/core/blocks)
+and [`ExecuteStateTransition`](https://github.com/OffchainLabs/prysm/blob/24cc458b58fcd0a5c054d9f7f0313974d06ec1f4/beacon-chain/core/transition/transition.go)
+for each block. The separate proposer check matters because the
+[transition signature batch](https://github.com/OffchainLabs/prysm/blob/24cc458b58fcd0a5c054d9f7f0313974d06ec1f4/beacon-chain/core/transition/transition_no_verify_sig.go)
+covers RANDAO, attestations and BLS changes. The adapter checks the mainnet
+genesis root and Fulu schedule, writes the full post-state and calls
+`Sync`. The [pcli debug command](#signed-mainnet-block-15976033)
+is excluded from the single-block timings. These measurements cover the
+adapter's direct calls to Prysm at `24cc458` with Go 1.26.10 and
+`GOMAXPROCS=8`. A running node can use different caches and batching.
+
+To reproduce, use a clean checkout at the pinned revision in `$PRYSM`.
+Use the same uncompressed ordered SSZ range and signed replay inputs.
+
+```sh
+root=$PWD
+(cd "$PRYSM" && GOWORK=off go build -mod=readonly -trimpath \
+  -o "$root/build/prysm-replay" "$root/tools/prysm-replay/main.go")
+taskset -c 0-7 python3 -B tools/compare.py --threads 8 --runs 4 --metrics \
+  --reference-label prysm --expected expected.ssz --signature-control \
+  build/beacon build/prysm-replay config.yaml start.ssz blocks/*.ssz
+```
+
+### Teku on two signed mainnet epochs
+
+The [Teku run](results/mainnet-15982656-teku-8cpu-x86_64.jsonl) paired
+the same C++ build (`415e63ee0a34`) with Teku 26.12.1 on a second shared
+GCP guest. Both commands rejected the substituted signature and produced
+the expected SigP state in every timed run. All four pairs favored C++,
+with **6.79×** Teku's median replay throughput on this workload.
+
+| 64 signed blocks | Median | Observed range |
+| --- | ---: | ---: |
+| C++ beacon | 17.003 s | 13.366–22.346 s |
+| Teku 26.12.1 | 115.447 s | 97.335–149.844 s |
+
+The comparison used CPUs 0–7, one process per client per range, and a
+single container launch for all 64 blocks in each Teku sample. The timer
+includes Docker and JVM startup. Both clients read the same staged files.
+The harness disables networking in the container and pins the local image
+by digest. It reports only elapsed time because the Docker CLI's child
+resource counts do not cover the full container. Host load varied
+substantially. Compare within this run only.
+
+```sh
+taskset -c 0-7 python3 -B tools/compare.py --threads 8 --runs 4 \
+  --reference-label teku --expected expected.ssz --signature-control \
+  build/beacon consensys/teku:26.12.1 config.yaml start.ssz blocks/*.ssz
+```
+
+### Streaming mainnet checkpoints
+
+The checkpoint writer fills the SSZ offsets before writing the fixed
+section, then emits the registry in batches of up to 4,096 records. It
+retains temporary-file replacement and `fsync`. Unit tests compare the
+saved bytes to the standard SSZ encoder for all ten forks, including
+8,192 and 8,193 validators. The benchmarks compare the new executable
+(`d2f231521380`) with the previous C++ build (`415e63ee0a34`).
+
+| Eight-CPU median | Streaming | Previous | Faster streaming pairs |
+| --- | ---: | ---: | ---: |
+| [Save 341,337,317 bytes at 15,976,032](results/mainnet-15976032-stream-8cpu-x86_64.jsonl) | 1.952 s | 2.727 s | 6/6 |
+| [Replay 33 signed blocks through 15,976,065](results/mainnet-15976065-stream-8cpu-x86_64.jsonl) | 15.219 s | 16.865 s | 4/4 |
+| [Replay 64 signed blocks through 15,982,656](results/mainnet-15982656-stream-8cpu-x86_64.jsonl) | 20.161 s | 17.795 s | 0/4 |
+| [Save 341,251,117 bytes at 15,982,656](results/mainnet-15982656-save-8cpu-x86_64.jsonl) | 0.667 s | 1.049 s | 6/6 |
+| [Repeat the same 64 signed blocks](results/mainnet-15982656-stream-repeat-8cpu-x86_64.jsonl) | 13.095 s | 14.034 s | 4/4 |
+
+The save test excludes loading, includes `fsync` and discards one warm-up
+pair. The full replay includes loading, all signature and state checks,
+and the final save. On that input the median elapsed time fell by 9.8% and
+peak RSS went from 759.49 to 748.77 MB. The 64-block run on a different
+guest went the other way. Streaming took 13.3% longer and used more CPU
+time in all four pairs. During that run the one-minute host load average
+rose from 9.68 to 27.87. Peak RSS was about 877 MB for both builds.
+After load fell, the same guest ran the save test and repeated the
+64-block comparison with the same binaries and inputs. Streaming won
+all four repeat pairs. Across both runs the two builds split the eight
+wins evenly. The most repeatable improvement was in writing checkpoints.
+
+In [four pairs against Rattle](results/mainnet-15982656-stream-rattle-8cpu-x86_64.jsonl)
+on the **64-block** mainnet range, streaming C++ took 15.283 s and Rattle
+14.415 s. C++ won one pair and used less memory in all four (876.35 versus
+1,148.43 MB median peak RSS). C++ used 75.62 CPU seconds versus 44.79 for
+Rattle. Both commands rejected the substituted signature and all eight
+states matched the expected SigP state. This comparison used a separate
+guest from the 33-block test.
+
+A second experiment wrote plain validator fields directly into a scratch
+buffer with the same 4,096-record limit. This [packing trial](results/mainnet-15976032-pack-8cpu-x86_64.jsonl)
+used the streaming build as its baseline. The packing variant
+(`aea8e497ac98`) saved the 15,976,032 checkpoint in 1.576 s versus
+1.625 s for streaming, winning four of six pairs. This difference was
+small relative to variation between runs.
+
+On [the same mainnet blocks against Rattle](results/mainnet-15982656-pack-rattle-8cpu-x86_64.jsonl),
+the packed writer took 12.680 s versus 12.925 s for Rattle and finished
+first in three of four pairs. CPU time favored Rattle in every pair
+(41.80 s versus 64.35 s). Peak RSS favored C++ in every pair (876.71
+versus 1,153.85 MB). This is a narrow wall-time lead on one shared VM.
+
+An [eight-pair repeat](results/mainnet-15982656-pack-rattle-8pairs-8cpu-x86_64.jsonl)
+with identical inputs, CPU affinity and binaries gave 12.908 s versus
+13.162 s. C++ won seven pairs. The table at the top uses the medians of
+all 12 individual samples for each command. Elapsed times ranged from
+12.43 to 14.82 s for C++ and 12.76 to 14.90 s for Rattle. Across the
+12 pairs, Rattle used less CPU time in every pair and C++ used less peak
+memory in every pair. All 24 outputs matched the independent SigP state.
+
 ### Reusing identical validator fields
 
 For consecutive validators within a page, the [SSZ implementation](../src/hash.cpp) can reuse a pair hash when both fields match. It also reuses the epoch subtree when both epoch pairs match. Each validator still has its own public key and withdrawal credentials in the tree. The production builds on each host differed only in the hash object. The baseline uses the `src/hash.cpp` from `2993d5f`.
@@ -614,9 +800,19 @@ The timing logs record the machine platform, binary digests, input anchor digest
 On Linux and macOS, `--metrics` records each child process's user and system CPU seconds, their sum, elapsed seconds and peak resident bytes. CPU time sums work across threads and can exceed wall time. The summary counts paired observations where each client used less time or memory, with ties listed separately. It reports internal loading and processing times only when both programs supply them. Every run requires identical post-state bytes by SHA-256 comparison. Use `--expected` with an independent SSZ checkpoint to check the first output as well.
 
 ```sh
-python3 tools/compare.py --runs 3 --threads 24 build/beacon "$RATTLE" \
+taskset -c 0-7 python3 -B tools/compare.py --runs 4 --threads 8 --metrics \
+  --expected expected.ssz --signature-control build/beacon "$RATTLE" \
   config.yaml start.ssz blocks/*.ssz
 ```
+
+On Linux, the example pins both processes to CPUs 0–7. Add
+`--payload-dir envelopes` when replaying signed envelopes. The optional
+`--signature-control` requires a saved post-state and at least two
+uncompressed signed blocks of the same signature layout. It replaces only
+the first block's proposer signature with the second block's. Each command
+must exit with status 1 and report a signature error before any timings
+are recorded. The control omits `--out` for both beacon commands because a
+failed Rattle transition can leave an intermediate SSZ file.
 
 For Hegota, build the reference from a separate checkout of the pinned revision. Apply `devnet/heze-1.7.0.patch` and `devnet/heze-beta6.patch` in that order, then run `cargo build --locked --release -p beacon`. The C++ profile is built in.
 
@@ -706,6 +902,24 @@ A [second run](results/mainnet-15976033-repeat-x86_64.jsonl) used the C++ execut
 | Nimbus ncli | 20.483 s | 20.249–20.595 s |
 | Teku 26.12.0 | 30.615 s | 30.093–30.837 s |
 | Lighthouse lcli v8.3.3 | 36.291 s | 35.748–36.893 s |
+
+The [eight-CPU run](results/mainnet-15976033-8cpu-x86_64.jsonl) used
+C++ `415e63ee0a34`, the same four upstream binaries or images, and
+the same inputs. All five warm-ups matched the reference and the same
+four commands qualified. All 16 timed outputs matched the pinned SSZ
+digest. Four rotating rounds on CPUs 0–7 gave the following times.
+
+| Standalone command | Median | Observed range |
+| --- | ---: | ---: |
+| C++ beacon, eight threads | 4.400 s | 3.761–5.215 s |
+| Nimbus ncli | 20.712 s | 20.572–21.091 s |
+| Teku 26.12.0 | 31.538 s | 30.926–56.072 s |
+| Lighthouse lcli v8.3.3 | 57.097 s | 48.467–78.606 s |
+
+The 341 MB starting state, process startup and full state write make this
+a latency test. The two Docker commands include container startup. The
+large differences between samples on this shared VM also limit conclusions.
+Use `taskset -c 0-7` before the Python command below for this CPU set.
 
 Use the initial public checkpoint described [above](#captured-chains) as `anchor.ssz`, the matching mainnet `config.yaml` and the uncompressed signed blocks `15976033.ssz` and `15976034.ssz`. The runner checks four input digests. It needs local Docker images and native pcli and ncli binaries. The log identifies each executable or image by digest. The Nimbus source checkout was `51b25eb399f41c94937527c93669affba5664332`. The signature control determines which commands qualify here independently of the earlier synthetic comparison.
 

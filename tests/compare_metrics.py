@@ -87,7 +87,75 @@ def run(tmp):
     compare(ref, "--metrics", error="post-states differ")
 
 
+def controls(tmp):
+    # Stand-ins verify the exact substituted bytes, separate negative input,
+    # and matching configuration of the positive and negative invocations.
+    first, second = tmp / "one", tmp / "two"
+    expected = tmp / "post"
+    expected.write_bytes(b"post")
+    candidate = tmp / "candidate"
+    reference = tmp / "other"
+    program = """#!/usr/bin/env python3
+import sys
+from pathlib import Path
+args = sys.argv[1:]
+assert args[:5] == ["blocks", "--config", "config", "--threads", "3"]
+assert args[args.index("--payload-dir")+1] == "envelopes"
+if "--out" in args:
+    assert args[-3:] == ["anchor", "one", "two"]
+    Path(args[args.index("--out")+1]).write_bytes(b"post")
+else:
+    assert args[-2] == "anchor"
+    one, two = Path("one").read_bytes(), Path("two").read_bytes()
+    n = int.from_bytes(one[:4], "little")
+    assert Path(args[-1]).read_bytes() == one[:4] + two[4:n] + one[n:]
+    kind = "BLS" if n == 100 else "XMSS"
+    """
+    candidate.write_text(program + "print(f'beacon control.ssz: invalid {kind} signature'); sys.exit(1)\n")
+    candidate.chmod(0o700)
+    command = [sys.executable, "-B", TOOL, candidate, reference, "config", "anchor", "one", "two",
+               "--threads", "3", "--runs", "1", "--signature-control", "--payload-dir", "envelopes"]
+
+    def check(action, error=None, pinned=True):
+        reference.write_text(program + action + "\n")
+        reference.chmod(0o700)
+        cmd = [*command, "--expected", "post"] if pinned else command
+        proc = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True, timeout=15)
+        if error:
+            assert proc.returncode and not proc.stdout and error in proc.stderr, proc
+        else:
+            proc.check_returncode()
+            header, a, b, _ = map(json.loads, proc.stdout.splitlines())
+            assert a["post"] == b["post"] == header["expected"]
+            return header["signature_control"]
+
+    reject = """print("123 0x45 isn't valid: a signature is wrong"); sys.exit(1)"""
+    check(reject, "requires --expected", pinned=False)
+    for flags, diagnostic in ((["--threads", "0"], "positive thread count"),
+                              (["--reference-label", "prysm"], "pinned mainnet config"),
+                              (["--reference-label", "teku"], "pinned mainnet config")):
+        proc = subprocess.run([*command, "--expected", "post", *flags], cwd=tmp,
+                              capture_output=True, text=True, timeout=15)
+        assert proc.returncode == 2 and diagnostic in proc.stderr, proc
+    for n, kind in ((100, "BLS"), (2268, "XMSS")):
+        head = n.to_bytes(4, "little")
+        first.write_bytes(head + b"a" * (n - 4) + bytes(84))
+        second.write_bytes(head + b"b" * (n - 4) + bytes([1]) * 84)
+        changed = head + b"b" * (n - 4) + bytes(84)
+        assert check(reject) == {"kind": kind, "sha256": hashlib.sha256(changed).hexdigest(),
+                                 "outcomes": {"cpp": "rejected", "rattle": "rejected"}}
+    for action in ("sys.exit(0)", "print('invalid signature file name'); sys.exit(1)",
+                   "print('beacon control.ssz: invalid XMSS signature'); sys.exit(2)"):
+        check(action, "rattle did not reject")
+    second.write_bytes(first.read_bytes())
+    check(reject, "identical proposer signatures")
+    for payload in (b"", head + b"a", (100).to_bytes(4, "little") + bytes(200)):
+        second.write_bytes(payload)
+        check(reject, "same signature layout")
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as directory:
         run(Path(directory))
+        controls(Path(directory))
     print("paired replay metrics smoke checks passed")

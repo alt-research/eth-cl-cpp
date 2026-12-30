@@ -1,0 +1,8 @@
+{"platform": "Linux-7.0.0-1021-gcp-x86_64-with-glibc2.39", "threads": 8, "bytes": 341251117, "state": "91de0d6bbbc43f55d2744bf597567d7e81a6f2ff8951dbddf7968a6f225a8a4c", "config": "018d5589e77de9732a03aa82f52ad8a62d19032c4cc7e134fc28b2cd604f3ed5", "binaries": {"cpp": "d2f231521380bdcd8deab7acc99ad403011f878820bd8f65152881a508786758", "previous_cpp": "415e63ee0a34a2cceb4855b0d1fd6c4015330b64522bec8c07eaa45c061a4b80"}}
+{"pair": 1, "seconds": {"cpp": 0.658185, "previous_cpp": 1.10263}}
+{"pair": 2, "seconds": {"previous_cpp": 0.994858, "cpp": 0.676145}}
+{"pair": 3, "seconds": {"cpp": 0.708286, "previous_cpp": 1.12107}}
+{"pair": 4, "seconds": {"previous_cpp": 0.895121, "cpp": 0.66663}}
+{"pair": 5, "seconds": {"cpp": 0.661557, "previous_cpp": 1.10301}}
+{"pair": 6, "seconds": {"previous_cpp": 0.976344, "cpp": 0.667752}}
+{"root": "0x15b6a2861ea5113b5fb1cb5c4cbe6ee68a28c8b095cc15fd1d8a1db9580caa5b", "median_seconds": {"cpp": 0.667191, "previous_cpp": 1.0487440000000001}, "faster_pairs": 6, "speedup": 1.5718797166028922}

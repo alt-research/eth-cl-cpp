@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Verify both signed mainnet timing records and the CLI eligibility gate offline."""
+"""Verify the signed mainnet timing records and the CLI eligibility gate offline."""
 import hashlib
 import json
 import math
@@ -37,7 +37,113 @@ def main():
     binaries["cpp"] = repeat["binaries"]["cpp"]
     check(binaries != first["binaries"] and {**first, "binaries": binaries} == repeat,
           "the repeat must change only the C++ executable in the run configuration")
-    print("Two mainnet runs, ten controls and 32 timed SSZ results verified")
+    eight = verify(tool, LOG.with_name("mainnet-15976033-8cpu-x86_64.jsonl"),
+                   "567eb4f70116caaaa5e22aaa3b67b08cb2f5ff96f5b9eff2d9513648464ecaea")
+    binaries["cpp"] = "415e63ee0a34a2cceb4855b0d1fd6c4015330b64522bec8c07eaa45c061a4b80"
+    check({**repeat, "cpus": list(range(8)), "cpp_threads": 8, "binaries": binaries} == eight,
+          "changed inputs or other client builds in the eight-CPU comparison")
+    print("Three mainnet runs, fifteen controls and 48 timed SSZ results verified")
+    manifest = LOG.with_name("mainnet-15982656.sha256").read_bytes()
+    check(hashlib.sha256(manifest).hexdigest() ==
+          "8404783a439bb6d7b80073e64e5634c5f5c0d0952ea22174701a6f5634d96f17", "changed input manifest")
+    check([line.split()[1] for line in manifest.decode().splitlines()] ==
+          [f"{slot:020d}.ssz" for slot in range(15982593, 15982657)], "missing mainnet slots")
+    verify_save("mainnet-15976032-stream", first["inputs"]["anchor.ssz"],
+                "207a44b6ca17108362df3677e009603b3143f18fec9cd6de8b312b7fea1833ea")
+    verify_save("mainnet-15976032-pack", first["inputs"]["anchor.ssz"],
+                "e3aae451717bf34ae617600382a1150a2541d7f1000405e38e11f02d702268b6")
+    pairs = [
+        ("fulu-gloas-39", "b16b80e0453a8d3a99f96121c4caa1200fb1294a6669b04144b790117c4c3fb0", 39, "BLS"),
+        ("orb-13441-13472", "450c146cece12c0a16dbb3db97818b5862e42e0775e55c7300fe14bf48d4aa7b", 32, "XMSS"),
+        ("mainnet-15982656", "3f0d2fc4c292b222ccb207b5f031f99f53b800435cfeff972f706734511b18d9", 64, "BLS"),
+        ("mainnet-15982656-prysm", "c30fe08ffda67631ee7773edf21217a1f02eafcec79b5e7cd35b8b00eeb505bb", 64, "BLS"),
+        ("mainnet-15976065-stream", "fded0c7e3130257fc1300b612476819156b9859334e77b69ec49e1bff90c983f", 33, "BLS"),
+        ("mainnet-15982656-stream-rattle", "5e97c2ecbc68842a23b92d9ff631ffb5ce5456e8339eff542617c5dc1727d688", 64, "BLS"),
+        ("mainnet-15982656-stream", "185d5394f82be1470cec7741867078b47103db077bb88f52c86af16771db8e01", 64, "BLS"),
+        ("mainnet-15982656-stream-repeat", "509c8d89c2a92d8f833606333f6a664db1b92040364dde7a7c8f2bde59764444", 64, "BLS"),
+        ("mainnet-15982656-teku", "15625b697caf073c6ac36016c3a332fdff9602f159526368f43449f87ced65a5", 64, "BLS"),
+        ("mainnet-15982656-pack-rattle", "f7e720b6fd4204e73ec746b6367259f4a1da47284793cb991eaf2ebe14ea7acf", 64, "BLS"),
+        ("mainnet-15982656-pack-rattle-8pairs", "d0f3ecb286e089cd5fcdfdf4685f8e5d380eb85ce74a8aca3ec8a67f07280cd4", 64, "BLS"),
+        ("orb-13441-13472-pack-rattle-8pairs", "f97df9ef5e3ea38e81b01cd3f537cfccb9b2980249fa20791a23d50da101242b", 32, "XMSS"),
+    ]
+    mainnet = None
+    outputs = 0
+    pooled = []
+    packed = None
+    for name, digest, count, kind in pairs:
+        rounds = 8 if name.endswith("-8pairs") else 4
+        cfg, rows = verify_pairs(LOG.with_name(name + "-8cpu-x86_64.jsonl"), digest, count, kind, rounds)
+        outputs += rounds * 2
+        if name.startswith("mainnet-15982656-pack-rattle"):
+            if packed is None:
+                packed = cfg
+            check(packed == cfg, "pooled different machines, arguments, binaries or data")
+            pooled.extend(rows)
+        if count == 64:
+            inputs = {k: cfg[k] for k in ("start", "config", "first", "last", "expected")}
+            inputs["control"] = cfg["signature_control"]["sha256"]
+            if mainnet is None:
+                mainnet = inputs
+            check(inputs == mainnet, "different mainnet replay inputs or control")
+    verify_save("mainnet-15982656-save", mainnet["expected"],
+                "fc307f8183c03c9e2f096a5bd46c42755655018ecb95d20d460f74a9d189499c")
+    for field, precision, expected, wins in (
+            ("seconds", 3, [12.744, 13.096], 10), ("cpu_s", 2, [64.94, 42.02], 0),
+            ("peak_bytes", 0, [876754944, 1152581632], 12)):
+        a, b = [[row[field] for row in pooled if row["client"] == c] for c in ("cpp", "rattle")]
+        check(len(a) == len(b) == 12 and sum(x < y for x, y in zip(a, b)) == wins,
+              f"incorrect pooled pairs for {field}")
+        check([round(statistics.median(x), precision) for x in (a, b)] == expected,
+              f"incorrect pooled median for {field}")
+    print(f"{len(pairs)} signed replay comparisons and {outputs} outputs verified")
+
+
+def verify_save(name, state, digest):
+    checkpoint = LOG.with_name(name + "-8cpu-x86_64.jsonl").read_bytes()
+    check(hashlib.sha256(checkpoint).hexdigest() == digest, "changed save timings")
+    config, *rows, summary = map(json.loads, checkpoint.splitlines())
+    check(config["state"] == state and config["threads"] == 8, "unexpected save workload")
+    check([row["pair"] for row in rows] == list(range(1, 7)), "missing save pair")
+    times = [row["seconds"] for row in rows]
+    medians = {c: statistics.median(t[c] for t in times) for c in ("cpp", "previous_cpp")}
+    check(medians == summary["median_seconds"] and
+          summary["faster_pairs"] == sum(t["cpp"] < t["previous_cpp"] for t in times) and
+          summary["speedup"] == medians["previous_cpp"] / medians["cpp"], "incorrect save summary")
+
+
+def verify_pairs(path, digest, count, kind, rounds):
+    raw = path.read_bytes()
+    check(hashlib.sha256(raw).hexdigest() == digest, f"changed timing log {path.name}")
+    cfg, *rows, summary = map(json.loads, raw.splitlines())
+    check(cfg["threads"] == 8 and cfg["blocks"] == count and len(rows) == 2 * rounds,
+          "wrong workload")
+    if "cpus" in cfg:
+        check(cfg["cpus"] == list(range(8)), "wrong CPU set")
+    clients = list(cfg["binaries"])
+    check(len(clients) == 2 and clients[0] == "cpp", "wrong binaries")
+    control = cfg["signature_control"]
+    check(control["kind"] == kind and control["outcomes"] == dict.fromkeys(clients, "rejected"),
+          "missing negative control")
+    for i, row in enumerate(rows):
+        pair, position = divmod(i, 2)
+        order = clients[::-1] if pair % 2 else clients
+        check(row["run"] == pair + 1 and row["client"] == order[position],
+              "incorrect alternating order")
+        check(row["post"] == cfg["expected"], "wrong final state")
+        check(math.isfinite(row["seconds"]) and row["seconds"] > 0, "invalid sample")
+        if "cpu_s" in row:
+            check(row["cpu_s"] == row["user_s"] + row["system_s"], "wrong CPU time")
+    for field in set(rows[0]) - {"run", "client", "post"}:
+        a, b = [[row[field] for row in rows if row["client"] == c] for c in clients]
+        check(summary["median_" + field] == dict(zip(clients, map(statistics.median, (a, b)))),
+              f"incorrect median for {field}")
+        if "lower_in_pairs" in summary:
+            wins = [sum(x < y for x, y in zip(a, b)), sum(x > y for x, y in zip(a, b))]
+            check(summary["lower_in_pairs"][field] ==
+                  {**dict(zip(clients, wins)), "tied": rounds - sum(wins)}, f"incorrect pairs for {field}")
+    times = summary["median_seconds"]
+    check(summary["speedup"] == times[clients[1]] / times["cpp"], "incorrect relative throughput")
+    return cfg, rows
 
 
 def verify(tool, path, digest):
