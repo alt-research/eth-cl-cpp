@@ -73,6 +73,7 @@ Root digest(View raw) {
 Root content_hash(View content) {
     // EIP-778 signs the RLP list [seq, k, v, ...] without the signature.
     Buffer bytes;
+    bytes.reserve(3 + content.size());
     if (content.size() < 56)
         bytes.push_back(u8(0xc0 + content.size()));
     else {

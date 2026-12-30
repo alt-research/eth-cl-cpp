@@ -60,7 +60,7 @@ u64 number(Text text, Text key) {
     auto tail = after(text, key);
     auto at = tail.find_first_not_of(" \t");
     ensure(at != Text::npos, "missing fixture number");
-    u64 result;
+    u64 result = 0;
     auto parsed = std::from_chars(tail.data() + at, tail.data() + tail.size(), result);
     ensure(parsed.ec == std::errc{}, "invalid fixture number");
     return result;
