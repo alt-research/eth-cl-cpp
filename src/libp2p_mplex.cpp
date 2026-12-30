@@ -93,16 +93,18 @@ void Mplex::deliver(PeerStream &peer, View input, bool eof) const {
     }
     peer.sent += reply.data.size();
     reply_bytes_ += reply.data.size();
-    View output(reply.data);
-    while (!output.empty()) {
-        auto n = std::min(output.size(), chunk);
-        send(peer.id, receiver_data, output.first(n));
-        output = output.subspan(n);
-    }
-    if (reply.finish) {
-        peer.handler = {};
-        send(peer.id, receiver_close);
-    }
+    reply.respond([&] {
+        View output(reply.data);
+        while (!output.empty()) {
+            auto n = std::min(output.size(), chunk);
+            send(peer.id, receiver_data, output.first(n));
+            output = output.subspan(n);
+        }
+        if (reply.finish) {
+            peer.handler = {};
+            send(peer.id, receiver_close);
+        }
+    });
 }
 
 void Mplex::inbound(u64 id, u8 tag, usize length) const {

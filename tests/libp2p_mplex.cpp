@@ -294,6 +294,28 @@ void large_frames() {
     s.check(expected);
 }
 
+void goodbye() {
+    for (bool closed : {false, true}) {
+        Script s;
+        Mplex mux(s.transport(), [&] {
+            return [&](View, bool eof) -> InboundReply {
+                ensure(eof, "expected Goodbye FIN");
+                s.fail_writes = closed;
+                return {{7}, true, false, "peer Goodbye (reason 3)"};
+            };
+        });
+        mux.open();
+        s.input = {0, 0, 4, 0};
+        Bytes<1> one;
+        rejects([&] { mux.read(one); }, closed ? "reason 3) during reply" : "peer Goodbye (reason 3)");
+        rejects([&] { mux.open(); }, "failed mplex session");
+        Buffer expected{0, 1, '0'};
+        if (!closed)
+            expected.insert(expected.end(), {1, 1, 7, 3, 0});
+        s.check(expected);
+    }
+}
+
 void failures() {
     auto bad = [](Buffer input, std::string_view reason) {
         Script s;
@@ -350,6 +372,7 @@ void failures() {
 int main() {
     try {
         directions();
+        goodbye();
         interleaved();
         inbound_resets();
         inbound_bounds();

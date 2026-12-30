@@ -134,16 +134,18 @@ void Yamux::incoming_frame(u8 type, u16 flags, u32 id, u32 value) const {
     ensure(reply.data.size() <= it->credit, "insufficient inbound yamux send credit");
     it->credit -= u32(reply.data.size());
     it->sent += reply.data.size();
-    View bytes = reply.data;
-    while (!bytes.empty()) {
-        auto n = std::min(chunk, bytes.size());
-        send(data, 0, id, u32(n), bytes.first(n));
-        bytes = bytes.subspan(n);
-    }
-    if (reply.finish) {
-        it->handle = {};
-        send(window, fin, id, 0);
-    }
+    reply.respond([&] {
+        View bytes = reply.data;
+        while (!bytes.empty()) {
+            auto n = std::min(chunk, bytes.size());
+            send(data, 0, id, u32(n), bytes.first(n));
+            bytes = bytes.subspan(n);
+        }
+        if (reply.finish) {
+            it->handle = {};
+            send(window, fin, id, 0);
+        }
+    });
 }
 
 void Yamux::pump(bool need_credit) const try {
@@ -164,7 +166,7 @@ void Yamux::pump(bool need_credit) const try {
         }
         if (type == go_away) {
             ensure(!id && !flags, "invalid yamux GOAWAY");
-            throw Invalid("yamux GOAWAY");
+            throw Invalid("yamux GOAWAY (code " + std::to_string(value) + ")");
         }
         ensure(id && flags <= rst, "invalid yamux stream header");
         if (!(id & 1)) {

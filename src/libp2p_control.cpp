@@ -60,7 +60,7 @@ struct Profile {
         ensure(method == (s.has(Fork::Fulu) ? StatusV2 : StatusV1), "wrong local Status protocol");
         local = std::get<wire::Status>(rpc::Request::read(s, method, request).params);
         check_status_head(s, root, slot, local, local);
-        protocols = {identify, echo, rpc::id(method), rpc::id(Ping), rpc::id(MetadataV1)};
+        protocols = {identify, echo, rpc::id(method), rpc::id(Ping), rpc::id(Goodbye), rpc::id(MetadataV1)};
         if (s.has(Fork::Altair))
             protocols.push_back(rpc::id(MetadataV2));
         if (s.has(Fork::Fulu))
@@ -76,7 +76,7 @@ struct Profile {
         append(message, record);
     }
 
-    Buffer answer(std::string_view name, View input) const {
+    Buffer answer(std::string_view name, View input, std::string &disconnect) const {
         const auto method = rpc::protocol(name);
         auto request = rpc::Request::read(network, method, input);
         rpc::Response response(network, genesis, request);
@@ -88,6 +88,9 @@ struct Profile {
                    "invalid crossed Status clock");
             check_status_head(network, genesis, received, local, std::get<wire::Status>(request.params));
             out = response.write(local);
+        } else if (method == Goodbye) {
+            out = response.write(u64(0));
+            disconnect = "peer Goodbye (reason " + std::to_string(std::get<u64>(request.params)) + ")";
         } else {
             // No persistent custody or changing subscriptions. Never claim
             // custody of columns merely requested during a range download.
@@ -174,7 +177,7 @@ struct Handler {
             // plus the length prefix and Snappy framing. Require half-close.
             ensure(bytes.size() <= 256, "oversize control request");
             if (eof) {
-                append(out.data, peer->answer(selected, bytes));
+                append(out.data, peer->answer(selected, bytes, out.disconnect));
                 out.finish = true;
             }
         }

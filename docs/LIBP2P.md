@@ -1,6 +1,6 @@
 # Native libp2p requests
 
-The [GossipSub v1.1 codec](../include/cl/gossipsub.hpp) handles length-prefixed subscriptions and anonymous publications, including fragmented streams. It checks fork-specific topics, raw Snappy size limits and SSZ types. Run `make test-gossipsub` for the codec tests. It rejects mesh control records and has no active mesh or connection to live fork choice.
+The [GossipSub v1.1 codec](../include/cl/gossipsub.hpp) handles subscriptions, anonymous publications and IHAVE, IWANT, GRAFT and PRUNE control records, including fragmented streams. It checks fork-specific topics, raw Snappy limits and SSZ types. The codec accepts up to 500 control records and 5,000 opaque 20-byte message IDs in total per RPC. It preserves optional PRUNE backoff in seconds. PRUNE peer exchange and unknown fields fail the entire RPC. Run `make test-gossipsub` for the [wire tests](../tests/gossipsub.cpp). A live router still needs to maintain the mesh, enforce backoff, validate gossip and deliver accepted objects to fork choice.
 
 The C++ requester opens one outbound TCP connection to a named Ethereum peer. It authenticates the peer against its signed Ethereum node record (ENR), exchanges Status, then opens a fresh stream for each request. This supports a bounded [range sync](RANGE-CLI.md), [light client sync](LIGHT-REQ.md) or [historical backfill](BACKFILL.md). The requester uses OpenSSL 3. Only the interoperability tests need Go.
 
@@ -51,11 +51,12 @@ While processing an outbound request, both multiplexers can serve [control strea
 | libp2p Ping `/ipfs/ping/1.0.0` | Echo each complete 32-byte challenge. |
 | Ethereum Status | Check the peer's fork digest, head and finality, then return the local Status used to open this session. An incoming Status cannot satisfy the outbound handshake or select a branch. |
 | Ethereum Ping | Return the local metadata sequence number, currently zero. |
+| Ethereum Goodbye | Reply with one zero uint64 chunk, close the session and report the peer's numeric reason. |
 | Ethereum Metadata | Serve v1, adding v2 from Altair, v3 from Fulu and v4 from Izar. Downloading columns creates no custody claim. |
 
 Ethereum requests require a write half-close. Unsupported offers receive `na` during negotiation. Malformed control requests reset that stream. Each multiplexer tracks up to 64 peer-initiated stream IDs per connection, with at most eight active handlers. Each handler can receive and send up to 64 KiB per direction. The outbound request deadline still applies. Exceeding session limits or violating mux framing can terminate the connection.
 
-The requester has no listening socket, peer-facing block or column server, QUIC transport, persistent identity, automatic peer maintenance or live gossip.
+A malformed Goodbye resets its stream. A valid Goodbye ends the session on both multiplexers, even if the other side closes before receiving the reply. Yamux GOAWAY also reports its reason code. Neither diagnostic authorizes continuing a range on a different connection. The requester has no listening socket, peer-facing block or column server, QUIC transport, persistent identity, automatic peer maintenance or live gossip.
 
 ## Public mainnet observations
 
@@ -64,6 +65,10 @@ On December 30, before support for peer-initiated streams, a public peer authent
 With control streams enabled, a run using a fixed `--current-slot` decoded Status and rejected the advertised range. A run using `--wall-clock` passed Status and received a range of signed blocks. A stream send failed during RPC negotiation for the first `DataColumnSidecarsByRoot` request. The cause remains unknown. None of these runs published a checkpoint or demonstrated a complete public sync.
 
 A subsequent [public mainnet replay](results/mainnet-15976065-native.json) used the same authenticated peer for Status and signed blocks. It used `--wall-clock --slots-per-request 64` and a separate [HTTP column source](RANGE-CLI.md#fetch-columns-from-a-beacon-api). The requester verified 33 signed blocks and 1,728 sidecars. The saved checkpoint at slot 15,976,065 matched the reference file byte for byte. The operator supplied the start and target roots. Execution, peer-only availability and independent head selection remain unverified in this run.
+
+Two [subsequent signed finality runs](results/mainnet-15983424-native.json) used `--wall-clock --slots-per-request 96`, `--finality-source` and `--column-source`. Both HTTP options pointed to PublicNode. The requester authenticated the same native peer on each run. A fresh process loaded the first output to start the second range. Neither command specified target roots. The [saved states](RESULTS.md#native-mainnet-blocks-and-signed-finality) matched the HTTPS follower.
+
+In separate runs with `--peer-finality`, the peer supplied a verifiable finality update but the first block request ended in a Yamux stream reset or GOAWAY. The requester accepted zero block chunks in both cases and wrote no checkpoint. A further diagnostic run from 15,983,424 with Goodbye support observed a Yamux reset with value zero and no Goodbye reason. The cause is undetermined. The successful runs above used separate invocations with explicit HTTP sources. The requester never downgrades verification on a failed connection.
 
 ## Checked replays
 

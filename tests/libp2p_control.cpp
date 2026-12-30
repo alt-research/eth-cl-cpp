@@ -125,6 +125,29 @@ void pings(const InboundFactory &make) {
         ensure(negotiate(make, rpc::id(Ping))(bad, true).reset, "accepted malformed Ping");
 }
 
+void goodbyes(const InboundFactory &make) {
+    for (u64 reason : {u64(0), u64(3), u64(128), u64(-1)}) {
+        auto stream = negotiate(make, rpc::id(Goodbye));
+        Bytes<8> body;
+        for (usize i = 0; i < body.size(); ++i)
+            body[i] = u8(reason >> (8 * i));
+        auto request = wire::message(body, 256);
+        auto partial = stream(request, false);
+        expect(partial, {});
+        ensure(partial.disconnect.empty(), "early disconnect before half-close");
+        auto reply = stream({}, true);
+        expect(reply, success(Bytes<8>{}), true);
+        ensure(reply.disconnect == "peer Goodbye (reason " + std::to_string(reason) + ")",
+               "lost Goodbye reason");
+    }
+    auto twice = wire::message(Bytes<8>{3}, 256);
+    append(twice, wire::message(Bytes<8>{1}, 256));
+    for (const auto &bad : {Buffer{}, wire::message(Bytes<7>{}, 256), twice}) {
+        auto reply = negotiate(make, rpc::id(Goodbye))(bad, true);
+        ensure(reply.reset && reply.disconnect.empty(), "malformed Goodbye disconnected peer");
+    }
+}
+
 void metadata(const InboundFactory &make, const Spec &s) {
     auto check = [&](rpc::Protocol method, Fork since, usize length) {
         if (!s.has(since)) {
@@ -156,6 +179,7 @@ void exercise(Fork fork) {
     auto initial = rpc::Request{method, local}.write(s);
     auto make = control_streams(s, genesis, now, method, initial, identity);
     metadata(make, s);
+    goodbyes(make);
 
     auto remote = local;
     remote.head_slot = now;

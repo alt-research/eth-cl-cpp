@@ -297,6 +297,32 @@ void blocked_writer() {
     s.check(expected);
 }
 
+void goodbye() {
+    for (bool closed : {false, true}) {
+        Script s;
+        Yamux mux(s.io(), [&] {
+            return [&](View, bool eof) -> InboundReply {
+                ensure(eof, "expected Goodbye FIN");
+                s.write_failure = closed;
+                return {{7}, true, false, "peer Goodbye (reason 3)"};
+            };
+        });
+        mux.open();
+        frame(s.input, update, syn | fin, 2);
+        Bytes<1> one;
+        rejects([&] { mux.read(one); }, closed ? "reason 3) during reply" : "peer Goodbye (reason 3)");
+        rejects([&] { mux.open(); }, "failed yamux session");
+        Buffer expected;
+        frame(expected, update, syn, 1);
+        frame(expected, update, ack, 2);
+        if (!closed) {
+            payload(expected, 0, 2, Bytes<1>{7});
+            frame(expected, update, fin, 2);
+        }
+        s.check(expected);
+    }
+}
+
 void failures() {
     auto bad = [](auto setup, std::string_view why) {
         Script s;
@@ -311,8 +337,8 @@ void failures() {
         bad([&](Buffer &b) { frame(b, type, flags, id, length); }, why);
     };
     malformed(4, 0, 0, 0, "invalid yamux frame");
-    malformed(3, 0, 0, 0, "GOAWAY");
-    malformed(3, 0, 0, 2, "GOAWAY");
+    malformed(3, 0, 0, 0, "GOAWAY (code 0)");
+    malformed(3, 0, 0, 2, "GOAWAY (code 2)");
     malformed(3, 0, 1, 0, "invalid yamux GOAWAY");
     malformed(ping, syn, 1, 0, "ping");
     malformed(ping, syn | ack, 0, 0, "ping");
@@ -373,6 +399,7 @@ void failures() {
 int main() {
     try {
         sequential();
+        goodbye();
         incoming();
         incoming_limits();
         large_reply();
