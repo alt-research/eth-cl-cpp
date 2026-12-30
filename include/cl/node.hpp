@@ -36,6 +36,9 @@ struct Options {
     std::optional<u64> envelope_prefetch;
     static constexpr u64 max_envelope_prefetch = 4;
     std::optional<u64> column_prefetch;
+    // One-shot follow can stop at an exact canonical finalized header.
+    std::optional<u64> finalized_slot;
+    bool retry_envelopes = false;
     static constexpr u64 max_column_prefetch = 4;
     u64 poll_seconds = 12;
     u64 max_gap = 8192;

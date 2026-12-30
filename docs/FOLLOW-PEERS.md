@@ -48,8 +48,9 @@ the selected child.
 
 Only unanimous 404 replies can leave the terminal envelope pending. A
 transient failure mixed with missing responses cannot establish that result.
-For a required parent envelope, watch mode retains its three primary-only
-retries after unanimous 404, waiting 250, 750 and 2000 ms. The maximum is
+For a required parent envelope, watch mode and one-shot `beacon follow`
+with `--retry-envelopes` make three primary-only retries after unanimous
+404, waiting 250, 750 and 2000 ms. The maximum is
 seven attempts per required envelope per advance. A missing block or
 required column set fails the advance.
 

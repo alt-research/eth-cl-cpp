@@ -34,6 +34,20 @@ ETHCPP_NATIVE_BOGOTA=1 python3 -B tools/check-orb.py --build build \
 
 ### Follow and restart
 
+To save intermediate checkpoints on a long replay, choose a later slot with a known finalized block. For example, starting from the checked state at 12,064, run
+
+```sh
+build/beacon follow --config "$ORB_CONFIG" --state-root "$ROOT_12064" \
+  --source https://beacon.orb-devnet-1.ethpandaops.io --by-root \
+  --finalized-slot 12288 --retry-envelopes --prefetch-envelopes 3 \
+  --require-columns "$SETUP" --recover-columns --prefetch-columns 3 \
+  --out state-12288.ssz state-12064.ssz
+```
+
+This example checks consensus and data availability with the Engine disabled. The source must report a canonical, finalized, execution-nonoptimistic header at exactly the requested slot. A missed slot cannot be a target. The client verifies the signed path back to the trusted state and checks both target roots. It relies on the source for finality. This option requires `--by-root`, `--state-root` and one primary source. It cannot be combined with `--watch` or `--verify-finality`. Keep each accepted state and pin its state root on the next invocation.
+
+With `--retry-envelopes`, a one-shot replay waits 250, 750 and 2,000 ms before retrying a required parent envelope that returned HTTP 404. Watch mode already does this. Each retry goes to the primary for the same root. A terminal 404 still leaves the envelope pending. Invalid bytes, signature failures and HTTP 503 do not trigger this retry. See [alternate sources](FOLLOW-PEERS.md) for the separate fallback policy.
+
 The slot 96 restart precedes a nonzero execution checkpoint. The test checks that the CL sent zero safe and finalized hashes. Older eth-cpp builds return the genesis block for both labels. A newer build returns JSON null for both until an explicit checkpoint arrives. The test preserves the exact representation across failed batches, rejects RPC errors and still requires concrete labels after finalization.
 
 After caching the inputs above, run these tests without external connections.

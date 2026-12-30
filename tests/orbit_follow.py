@@ -158,6 +158,10 @@ def watch_retry(args, tmp, source, url, config, state, genesis, parent, head, po
                     result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
                     stdout, stderr = result.stdout, result.stderr
                     require(result.returncode == 1 and error in stderr, f"{name}: {stderr}")
+                elif not watch:
+                    result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+                    stdout, stderr = result.stdout, result.stderr
+                    require(result.returncode == 0, f"{name}: {stderr}")
                 else:
                     stdout, stderr = watch_once(cmd, marker)
             finally:
@@ -167,7 +171,7 @@ def watch_retry(args, tmp, source, url, config, state, genesis, parent, head, po
             require(retries == [f"retry_envelope 2 {parent} after {ms}ms" for ms in delays],
                     f"{name}: unexpected retry log {stderr}")
             expected = [1] + [2] * (1 + len(delays))
-            if not error or prefetch == flags:
+            if not error or "--prefetch-envelopes" in flags:
                 expected.append(3)
             require(sorted(probe.requested) == expected, f"{name}: unexpected GETs {probe.requested}")
             if error:
@@ -195,6 +199,32 @@ def watch_retry(args, tmp, source, url, config, state, genesis, parent, head, po
         trial("invalid", "invalid", [], [], "invalid XMSS signature")
         trial("http-error", "503", [], [], "HTTP 503")
         trial("late-invalid", "late-invalid", prefetch, [250], "invalid XMSS signature")
+        retry = ["--retry-envelopes"]
+        limited = [*prefetch, "--finalized-slot", "3", *retry]
+        trial("once-exhausted", "missing", retry, [250, 750, 2000], missing, watch=False)
+        trial("once-invalid", "late-invalid", limited, [250], "invalid XMSS signature", watch=False)
+        trial("once-503", "503", retry, [], "HTTP 503", watch=False)
+        for name, flags, error in (
+            ("wrong-slot", ["--by-root", "--finalized-slot", "4"], "wrong finalized header slot"),
+            ("not-final", ["--by-root", "--finalized-slot", "5"], "not finalized"),
+            ("optimistic", ["--by-root", "--finalized-slot", "6"], "optimistic"),
+            ("sibling", ["--by-root", "--finalized-slot", "7"], "noncanonical"),
+            ("watch", [*limited, "--watch"], "--finalized-slot"),
+            ("proof", [*limited, "--verify-finality"], "--finalized-slot"),
+            ("no-root", ["--finalized-slot", "3"], "--finalized-slot"),
+            ("repeat", [*limited, "--finalized-slot", "3"], "--finalized-slot"),
+            ("retry-twice", [*retry, *retry], "--retry-envelopes"),
+        ):
+            before = tmp / f"{name}.ssz"
+            before.write_bytes(b"old")
+            cmd = [args.beacon, "follow", "--config", config, "--state-root", GENESIS,
+                   "--source", url, "--out", before, *flags, state]
+            bad = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+            require(bad.returncode == 1 and error in bad.stderr and not bad.stdout and
+                    before.read_bytes() == b"old", f"{name} accepted bad target: {bad}")
+        trial("once-numeric", "once", retry, [250], watch=False)
+        trial("once-target", "once", limited, [250], watch=False)
+        trial("once-terminal", "terminal", limited, [], watch=False)
         trial("numeric", "once", [], [250])
         trial("prefetched", "once", prefetch, [250])
         out = trial("deferred", "terminal", prefetch, [])
@@ -202,7 +232,7 @@ def watch_retry(args, tmp, source, url, config, state, genesis, parent, head, po
                                          text=True, timeout=30).splitlines()
         require(len(checkpoints) == 1 and f"state_root {post}" in report and f"block_root {head}" in report,
                 "watch retry changed the independently committed checkpoint")
-    print("Watch recovered a required 404 in numeric and prefetched replay, bounded failures and deferred the tip")
+    print("Watch and one-shot replays checked bounded 404 recovery, historical targets and deferred tips")
 
 
 def check_prefetch(source, cmd, read, tmp):
@@ -321,10 +351,15 @@ def run(args, tmp):
             probe = self.server.probe
             if self.path.startswith(ENVELOPE) and probe:
                 return probe.get(self, files.get(self.path))
-            if self.path == "/eth/v1/beacon/headers/finalized":
+            if self.path == "/eth/v1/beacon/headers/finalized" or (
+                    args.watch_retry and self.path.startswith("/eth/v1/beacon/headers/")):
+                requested = self.path.rsplit("/", 1)[1]
+                if args.watch_retry:
+                    require(requested in ("finalized", "3", "4", "5", "6", "7"), "wrong header path")
                 msg = dict(slot=str(end), state_root=expected)
-                data = dict(canonical=True, root=head, header=dict(message=msg))
-                raw = json.dumps(dict(finalized=True, execution_optimistic=False, data=data)).encode()
+                data = dict(canonical=requested != "7", root=head, header=dict(message=msg))
+                raw = json.dumps(dict(finalized=requested != "5", execution_optimistic=requested == "6",
+                                      data=data)).encode()
             elif self.path in files:
                 raw = files[self.path].read_bytes()
             else:

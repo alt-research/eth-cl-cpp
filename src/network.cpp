@@ -641,19 +641,19 @@ struct Prefetch {
 // Chain asks for a nonterminal envelope only after the child selected that
 // bid. At the target itself a 404 must still defer the decision to a later
 // child. Only binary HTTP 404 returns an empty buffer; every other error throws.
-FetchEnvelope envelope_reader(std::shared_ptr<Http> http, const RootEndpoint &endpoint, bool watch,
+FetchEnvelope envelope_reader(std::shared_ptr<Http> http, const RootEndpoint &endpoint, bool retry,
                               u64 end, std::shared_ptr<OrderedDownloads> queue = {}) {
-    return [http = std::move(http), endpoint, watch, end, queue = std::move(queue)](u64 slot,
+    return [http = std::move(http), endpoint, retry, end, queue = std::move(queue)](u64 slot,
                                                                                     const Root &root) {
         // Consume each planned read once. Its worker may already be handling
         // the next ring entry, so use the synchronous handle for all retries.
         auto data = queue ? queue->receive(slot, root) : endpoint.read(*http, root);
-        if (watch && slot < end && data.empty()) {
+        if (retry && slot < end && data.empty()) {
             for (auto delay : {250, 750, 2000}) {
                 std::cerr << "retry_envelope " << slot << " " << hex(root) << " after " << delay
                           << "ms\n";
                 std::this_thread::sleep_for(std::chrono::milliseconds(delay));
-                // Keep the watch retry budget independent of peer count.
+                // Keep the retry budget independent of peer count.
                 data = http->request(endpoint.primary() + hex(root), true);
                 if (!data.empty())
                     break;
@@ -735,7 +735,8 @@ Prefetch follow_roots(Chain &chain, const Options &opts, const std::shared_ptr<H
     if (envelope_window > 1)
         downloads.envelopes =
             std::make_shared<OrderedDownloads>(std::move(envelope_plan), envelope_window, envelopes);
-    chain.fetch = envelope_reader(http, envelopes, opts.watch, end, downloads.envelopes);
+    chain.fetch = envelope_reader(http, envelopes, opts.watch || opts.retry_envelopes, end,
+                                  downloads.envelopes);
     if (column_window > 1) {
         downloads.columns =
             std::make_shared<OrderedDownloads>(std::move(column_plan), column_window, columns);
@@ -778,7 +779,8 @@ FollowTarget next_target(const Chain &chain, const Options &opts, Http &http, co
             }
         }
     }
-    auto response = Json::parse(http.request(url + "/eth/v1/beacon/headers/finalized"));
+    auto id = opts.finalized_slot ? std::to_string(*opts.finalized_slot) : "finalized";
+    auto response = Json::parse(http.request(url + "/eth/v1/beacon/headers/" + id));
     ensure(response.at("finalized").get<bool>(), "source target is not finalized");
     ensure(!response.at("execution_optimistic").get<bool>(), "source target is optimistic");
     const auto &target = response.at("data");
@@ -789,10 +791,15 @@ FollowTarget next_target(const Chain &chain, const Options &opts, Http &http, co
     auto parsed = std::from_chars(slot.data(), slot.data() + slot.size(), end);
     ensure(parsed.ec == std::errc{} && parsed.ptr == slot.data() + slot.size(),
            "invalid finalized slot");
+    ensure(!opts.finalized_slot || end == *opts.finalized_slot, "wrong finalized header slot");
     return {end, target.at("root").get<std::string>(), message.at("state_root").get<std::string>(), {}};
 }
 } // namespace
 void follow(Chain &chain, const Options &opts, const PublishTip &publish, bool pending_tip) {
+    ensure(!opts.finalized_slot ||
+               (opts.by_root && !opts.watch && !opts.read_finality &&
+                *opts.finalized_slot > std::max(chain.step.state.slot, opts.resume_after)),
+           "expected a later --finalized-slot for one unsigned-header follow by root");
     ensure(!opts.read_finality || (opts.by_root && !opts.resume_after),
            "signed finality requires by-root replay from a post-block state");
     ensure(!publish || (opts.by_root && opts.archive_dir.empty()),
@@ -848,7 +855,7 @@ void follow(Chain &chain, const Options &opts, const PublishTip &publish, bool p
             if (opts.by_root)
                 downloads = follow_roots(chain, opts, http, blocks, end, target.block, envelopes, columns,
                                          chain.collecting ? &chain.collecting->block : nullptr);
-            else if (opts.watch)
+            else if (opts.watch || opts.retry_envelopes)
                 chain.fetch = envelope_reader(http, envelopes, true, end);
             while (!opts.by_root && consumed < end) {
                 ensure(consumed - state.slot < opts.max_gap, "gap exceeds limit");
