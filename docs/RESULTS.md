@@ -351,6 +351,28 @@ python3 tools/compare-clients.py "$CASES" "$PCLI" --runs 3
 python3 tools/compare-clients.py "$CASES" "$PCLI" --runs 3 --partial
 ```
 
+### Signed mainnet block 15,976,033
+
+[The complete run](results/mainnet-15976033-x86_64.jsonl) uses a public Fulu block and a 341 MB mainnet pre-state. All five standalone transition commands reached the expected post-state. Four produced identical SSZ and Prysm reported the same root. For the control, the [runner](../tools/compare-mainnet.py) substitutes the genuine signature from the next block without changing the message. C++, Lighthouse, Teku and Nimbus exited with a signature diagnostic and no output bytes. This pcli invocation returned the expected state root again, so it received no timing entry. This result concerns that particular CLI invocation. It says nothing about how a live Prysm node admits blocks.
+
+| Standalone command | Median | Observed range |
+| --- | ---: | ---: |
+| C++ beacon, `f271c4ab80` | 3.488 s | 3.481–5.891 s |
+| Nimbus ncli | 20.915 s | 20.615–31.033 s |
+| Teku 26.12.0 | 34.860 s | 30.689–52.312 s |
+| Lighthouse lcli v8.3.3 | 47.800 s | 34.741–66.844 s |
+
+The Linux VM exposed CPUs 0–31. The runner used a new process for each invocation, one successful warm-up, one signature control and four timed rounds rotating the starting client. Timings include startup, loading the checkpoint, checking a single block and writing full state SSZ. The script checked its SHA-256 after stopping the timer. Teku and Lighthouse include local Docker startup. C++ used 32 threads. The other commands used their own defaults within the same CPU set. There was substantial variation across rounds. This measures the latency of these specific commands and cannot establish relative sustained sync speed or validator performance.
+
+Use the initial public checkpoint described [above](#captured-chains) as `anchor.ssz`, the matching mainnet `config.yaml` and the uncompressed signed blocks `15976033.ssz` and `15976034.ssz`. The runner checks four input digests. It needs local Docker images and native pcli and ncli binaries. The log identifies each executable or image by digest. The Nimbus source checkout was `51b25eb399f41c94937527c93669affba5664332`. The signature control determines which commands qualify here independently of the earlier synthetic comparison.
+
+```sh
+make build/beacon
+python3 -B tools/compare-mainnet.py "$MAINNET_CASE" --cpp build/beacon \
+  --prysm "$PCLI" --nimbus "$NCLI" --runs 4
+python3 -B tests/compare_mainnet.py
+```
+
 ## Official cases
 
 [Consensus and client fixtures](CONFORMANCE.md) lists the 96,365 release cases, 1,587 supplemental cases, client-specific checks, known differences and reproduction commands. The earlier timing runs in this document used smaller test selections. Instrumented builds cover the C++ translation units. The separately built C dependencies are outside that instrumentation.
