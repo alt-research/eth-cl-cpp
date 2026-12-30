@@ -34,6 +34,18 @@ Add [`--archive-dir DIR`](ARCHIVE.md#published-layout) to retain the verified si
 
 With [`--column-peer PATH`](RANGE-CLI.md#additional-column-peers), the range requester can fill gaps from additional providers of the selected indices. The HTTP follower continues to use its configured Beacon API. The independent recovery command below can use parity columns as well.
 
+For a [checked mainnet run](RESULTS.md#fulu-mainnet-with-verified-columns),
+the follower used the following settings from a trusted Fulu checkpoint.
+The endpoint must retain the full interval through its current finalized
+target. Each restart requires the verified root of the saved state.
+
+```sh
+build/beacon follow --state-root "$TRUSTED_STATE_ROOT" \
+  --source https://ethereum-beacon-api.publicnode.com --by-root \
+  --prefetch-ancestry 4 --threads 6 --require-columns .deps/c-kzg/src/trusted_setup.txt \
+  --prefetch-columns 2 --out next.ssz --archive-dir archive start.ssz
+```
+
 ## Offline command
 
 ```sh

@@ -2,6 +2,38 @@
 
 The measurements below were taken on December 29 and 30, 2026. They cover state transition and signed block replay from an existing checkpoint. The separate framing and HTTP tests describe their input and timing boundaries. No timing here measures public peer sync, disk database compaction, validator production or a live execution client.
 
+## Fulu mainnet with verified columns
+
+On December 30, 2026 the Linux x86-64 follower at `40a2fa5` resumed from
+the trusted state at slot 15,982,464. It fetched signed blocks and columns
+by root from [PublicNode](https://ethereum-beacon-api.publicnode.com).
+The first range contained 63 blocks and one missed slot, 15,982,506.
+For each blob-bearing block it required indices 0 through 63 and verified
+the sidecars and KZG cell proofs before advancing. The [run record](results/mainnet-15982528-columns.json)
+includes the binary, setup and state digests.
+
+| End slot | Blob-bearing blocks | Blobs | Sidecars | Cell proofs | SHA-256 of uncompressed BeaconState |
+| ---: | ---: | ---: | ---: | ---: | --- |
+| 15,982,528 | 52 | 402 | 3,328 | 25,728 | `cb4d58c4b7650f6e02eead89cfbda5afa953e1a3d2f917765562f76e8c74974b` |
+| 15,982,592 after restart | 52 | 383 | 3,328 | 24,512 | `202f5c60755eb4d15a3c6e54c21996d4717f3e783edba4a7b77f41cbb57bb579` |
+
+The first output was byte-identical to the earlier signed replay without
+columns. A fresh process started at 15,982,528 with the same column policy
+and advanced through 15,982,560 to 15,982,592. Counts in the second row
+cover only new blocks. Both outputs and the initial state matched
+separate [SigP finalized downloads](https://mainnet.checkpoint.sigp.io/eth/v2/debug/beacon/states/finalized)
+byte for byte.
+
+For the first range we also checked the archived parent links, SSZ headers,
+commitment lists and indices against the signed blocks. The archive digest
+hashes a SHA-256 file list beginning with `manifest.tsv` and continuing in
+slot order with each block followed by its column file when present. Each line uses
+lowercase hex, two spaces, a path relative to the range and LF.
+
+These are [single-source retrieval checks](COLUMN-SYNC.md#check-columns-during-follow).
+The API supplied the finalized targets. The run did not validate execution,
+select an independent head or measure network-wide availability.
+
 ## Fulu mainnet restart and registry memory
 
 On December 30 a Linux x86-64 GCP guest started at slot 15,982,368 from the

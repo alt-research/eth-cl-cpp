@@ -1,0 +1,57 @@
+{
+  "network": "mainnet",
+  "fork": "fulu",
+  "date_utc": "2026-12-30",
+  "client_commit": "40a2fa5",
+  "platform": "Linux x86_64",
+  "binary_sha256": "3c2f978252c11ddb5324c05addd33c5ddc69cf6c2caff25b660990f8639b05bc",
+  "kzg_setup_sha256": "d39b9f2d047cc9dca2de58f264b6a09448ccd34db967881a6713eacacf0f26b7",
+  "source_finalized": "https://ethereum-beacon-api.publicnode.com",
+  "independent_states": "https://mainnet.checkpoint.sigp.io/eth/v2/debug/beacon/states/finalized",
+  "anchor": {
+    "slot": 15982464,
+    "block_root": "0xcffeb9abf895d6937035cf8d3595ad2fd9399837d827bc0605c8313c46125191",
+    "state_root": "0x3d338c7ee1d5cee0ed0815945185fdddec420d4875320c17b3d2d13597349ed0",
+    "ssz_sha256": "c3ebb1e502d09904d997cd722d912bf59730c779e30da5eae21457da85df6bf7"
+  },
+  "target": {
+    "slot": 15982528,
+    "block_root": "0x8db2d6364d3881fce0837f315557ba1711faa152297e76031178c2655de7b9be",
+    "state_root": "0x6677e5da2c37b8c358508fcf894270be64de914425df1827fc46b8c28d02c1c4",
+    "ssz_sha256": "cb4d58c4b7650f6e02eead89cfbda5afa953e1a3d2f917765562f76e8c74974b"
+  },
+  "anchor_matches_independent_state": true,
+  "target_matches_independent_state": true,
+  "target_matches_replay_without_columns": true,
+  "engine": "unchecked",
+  "signature_checks": true,
+  "block_count": 63,
+  "missed_slots": [
+    15982506
+  ],
+  "blob_bearing_blocks": 52,
+  "blobs": 402,
+  "column_indices_inclusive": [
+    0,
+    63
+  ],
+  "sidecars": 3328,
+  "cell_proofs": 25728,
+  "archive_sha256_list_digest": "a19d6cb13a39af43e730e4c2984a9e0e30ff8f0ae2cef1a28722a747d2b2da1e",
+  "restart": {
+    "anchor_slot": 15982528,
+    "source_finalized_slots": [
+      15982528,
+      15982560,
+      15982592
+    ],
+    "target_slot": 15982592,
+    "target_block_root": "0x92e3dd5c71fa5db0565a20d582883e13024a6da78bdeb5ee2807fbdb27a680cc",
+    "target_ssz_sha256": "202f5c60755eb4d15a3c6e54c21996d4717f3e783edba4a7b77f41cbb57bb579",
+    "target_matches_independent_state": true,
+    "blob_bearing_blocks": 52,
+    "blobs": 383,
+    "sidecars": 3328,
+    "cell_proofs": 24512
+  }
+}
