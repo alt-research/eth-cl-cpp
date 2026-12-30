@@ -151,6 +151,24 @@ In every pair C++ used less peak memory and Rattle used less wall and CPU
 time. The C++ medians were 32.3% lower for memory and 11.2% higher for wall
 time. These timings do not isolate a change between C++ revisions.
 
+### Two signed mainnet epochs
+
+On December 30, [four alternating pairs](results/mainnet-15982656-6c1fe21-x86_64.jsonl)
+ran on a shared GCP x86-64 guest with six threads. Both clients started at
+15,982,592 and replayed the same 64 signed blocks through 15,982,656. Each
+rejected an altered proposer signature before timing. All eight output states
+matched the independent SigP download. These runs exclude the Engine, column
+checks and network downloads.
+
+| Median | C++ 6c1fe21 | Rattle 0.5.1 |
+| --- | ---: | ---: |
+| Full process | 15.980 s | 14.737 s |
+| CPU time | 63.700 s | 34.961 s |
+| Peak resident memory | 875.63 MB | 1,145.31 MB |
+
+C++ used 23.5% less peak memory and took 8.4% longer by wall time.
+Rattle finished faster in all four pairs. Memory favored C++ in all four.
+
 ## Encoding fixed-width SSZ containers
 
 The writer now uses the existing layout calculation to reserve the full
