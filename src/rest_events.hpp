@@ -12,10 +12,9 @@ Response event_request(const Request &req) {
     Response response;
     while (!query.empty()) {
         auto list = split(query, "&");
-        ensure(split(list, "=") == "topics" && !list.empty() && !list.ends_with(','),
-               "invalid event topics");
+        ensure(split(list, "=") == "topics" && !list.empty(), "invalid event topics");
         while (!list.empty()) {
-            auto name = split(list, ",");
+            auto name = query_item(list);
             unsigned topic = name == "head"                   ? HeadEvent
                              : name == "head_v2"              ? HeadV2Event
                              : name == "finalized_checkpoint" ? FinalizedEvent

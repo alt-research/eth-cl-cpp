@@ -52,6 +52,27 @@ string_view split(string_view &s, string_view sep) {
     s = pos == s.npos ? string_view{} : s.substr(pos + sep.size());
     return value;
 }
+// Some proxies encode the commas in list-valued query parameters. Recognize
+// those delimiters after splitting the key and value. Never reinterpret an
+// escaped '&' or '=' as a parameter boundary, or decode an item twice.
+string_view query_item(string_view &list) {
+    auto pos = list.find_first_of(",%");
+    auto value = list.substr(0, pos);
+    ensure(!value.empty(), "empty query item");
+    if (pos == list.npos) {
+        list = {};
+        return value;
+    }
+    list.remove_prefix(pos);
+    if (list.front() == ',')
+        list.remove_prefix(1);
+    else {
+        ensure(list.starts_with("%2C") || list.starts_with("%2c"), "invalid query separator");
+        list.remove_prefix(3);
+    }
+    ensure(!list.empty(), "empty query item");
+    return value;
+}
 string_view trim(string_view s) {
     while (!s.empty() && (s.front() == ' ' || s.front() == '\t'))
         s.remove_prefix(1);
@@ -291,9 +312,9 @@ struct RegistryFilters {
             auto part = split(input, "&");
             auto key = split(part, "=");
             ensure(key == "id" || (!ids_only && key == "status"), "invalid validator filter");
-            ensure(!part.empty() && !part.ends_with(','), "empty validator filter");
+            ensure(!part.empty(), "empty validator filter");
             while (!part.empty())
-                add(split(part, ","), key == "status");
+                add(query_item(part), key == "status");
         }
     }
     void post(string_view input, bool ids_only) {
@@ -1831,11 +1852,10 @@ struct Snapshot {
         ensure(!query.ends_with('&'), "empty availability filter");
         while (!query.empty()) {
             auto list = split(query, "&");
-            ensure(split(list, "=") == (columns ? "indices" : "versioned_hashes") && !list.empty() &&
-                       !list.ends_with(','),
+            ensure(split(list, "=") == (columns ? "indices" : "versioned_hashes") && !list.empty(),
                    "invalid availability filter");
             while (!list.empty()) {
-                auto value = split(list, ",");
+                auto value = query_item(list);
                 if (columns) {
                     const auto i = decimal(value);
                     ensure(i < indices.size() && !indices[i], "invalid or duplicate column index");

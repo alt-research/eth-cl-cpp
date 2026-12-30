@@ -168,6 +168,7 @@ def queries(port, keys, blobs):
     both(port, path + UNKNOWN, [])
     both(port, path + "0x" + "00" * 32, [])
     both(port, path + ",".join(reversed(keys)), blobs)
+    both(port, path + "%2c".join(reversed(keys)), blobs)
     # Mixed repeated and comma-separated filters. Neither hash order nor
     # query order equals the first occurrence order in the signed bid.
     mixed = BLOCK + "?" + FILTER + keys[6] + "," + UNKNOWN + "&" + FILTER + upper + "," + keys[5]
@@ -212,13 +213,14 @@ def column_queries(port, rows):
     # Only the 64 supplied parity columns are held, despite full blob recovery.
     columns(port, "head", rows[64:])
     columns(port, BLOCK + "?indices=127,12,68&indices=101,64", [rows[i] for i in (64, 68, 101, 127)])
+    columns(port, BLOCK + "?indices=127%2C12,68&indices=101%2c64", [rows[i] for i in (64, 68, 101, 127)])
     columns(port, "7814?indices=63,0", [])
     for alias in ("finalized", "genesis", 7813, PARENT, POST, UNKNOWN, 7815):
         request(port, alias, 404, route=COLUMNS)
     for alias in ("justified", "-1", str(2**64), "0x12", "head?versioned_hashes=" + UNKNOWN):
         request(port, alias, 400, route=COLUMNS)
     for bad in ("", "128", "-1", "0x01", "+2", str(2**64), "0,00", "64&indices=64",
-                "2,", ",1", "3,,4", "5&", "6&index=3"):
+                "2,", ",1", "3,,4", "5&", "6&index=3", "1%2C", "5%2C5", "0%2C128"):
         request(port, "head?indices=" + bad, 400, route=COLUMNS)
     request(port, "head", 405, route=COLUMNS, method="POST")
     request(port, "head", 406, route=COLUMNS, accept="text/plain")

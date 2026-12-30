@@ -173,6 +173,7 @@ def run(build, data):
                 require(waiting.get(timeout=30) == 0, "first header not requested")
                 for query in ("", "?topics=", "?topics=block", "?topics=chain_reorg",
                               HEAD_V2 + ",head_v2", HEAD_V2 + "&topics=head_v2", HEAD_V2 + ",block",
+                              HEAD + "%2chead", HEAD + "%2C", HEAD + "%252Chead_v2",
                               "?topics=head,", HEAD + "&topics=head", HEAD + "&other=head",
                               HEAD + "&", "?topics=,head", "?topics=head,,finalized_checkpoint"):
                     reject(port, query, 400)
@@ -186,7 +187,7 @@ def run(build, data):
                 head = stack.enter_context(events(port, HEAD))
                 final = stack.enter_context(events(port, FINAL, accept="*/*"))
                 v2 = stack.enter_context(events(port, HEAD_V2))
-                combined = stack.enter_context(events(port, FINAL + ",head_v2&topics=head"))
+                combined = stack.enter_context(events(port, FINAL + "%2Chead_v2&topics=head"))
                 stack.enter_context(events(port, HEAD))
                 with events(port, HEAD):
                     reject(port, HEAD, 503)

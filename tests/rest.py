@@ -431,6 +431,7 @@ def registry_checks(count=None):
     query = "?id=" + ",".join(ids[:-1]) + "&id=" + ids[-1]
     expected = {**meta, "data": pair}
     assert request(registry_path + query)[0] == expected
+    assert request(registry_path + query.replace(",", "%2C"))[0] == expected
     assert post(registry_path, {"ids": ids, "statuses": None}) == expected
     assert request(balances_path + query)[0] == post(balances_path, ids) == {**meta, "data": balances}
     identities = [{"index": r["index"], "pubkey": "0x" + r["validator"]["pubkey"][2:].zfill(96),
@@ -442,6 +443,7 @@ def registry_checks(count=None):
     assert post(identities_path, [ids[3]])["data"] == []
     encoded = b"".join(uint64(r["index"]) + uint64(r["balance"]) for r in pair)
     assert request(balances_path + query, Accept=binary_type)[0] == encoded
+    assert request(balances_path + query.replace(",", "%2c"), Accept=binary_type)[0] == encoded
     assert post(balances_path, ids, Accept=binary_type) == encoded
     assert request(balances_path + query, Accept=binary_type + ";q=0.5,application/json")[0]["data"] == balances
     for path in (registry_path, balances_path):
@@ -489,14 +491,19 @@ def registry_limits(state):
     post(identities_path, ids, 413)
     assert request(registry_path + "?id=1,2&status=pending,exited&status=active")[0] == post(
         registry_path, {"ids": ["2", "1"], "statuses": ["active_ongoing"]})
+    assert request(registry_path + "?id=1%2C2&status=pending%2cactive")[0] == post(
+        registry_path, {"ids": ["1", "2"], "statuses": ["pending", "active"]})
     assert not post(registry_path, {"ids": ["0"], "statuses": ["withdrawal_done"]})["data"]
     for path in (registry_path, balances_path):
         assert len(request(path + "?id=" + ",".join(ids[:64]))[0]["data"]) == 64
         request(path + "?id=" + ",".join(ids[:65]), 414)
+        request(path + "?id=" + "%2C".join(ids[:65]), 414)
         payload = lambda values: {"ids": values} if path == registry_path else values
         assert len(post(path, payload(ids[:2048]))["data"]) == 256
         post(path, payload(ids), 413)
         for query in ("id=", "id=1,", "id=0&id=0", "id=-1", "id=18446744073709551616",
+                      "id=%2C1", "id=1%2c", "id=0%2C%2c2", "id=0,%2c2", "id=1%2C1",
+                      "id=1%", "id=1%2", "id=1%252C2", "id=1%26id%3D2", "id=0%002",
                       "id=0x" + "gg" * 48, "id=0x11", "bogus=1"):
             request(path + "?" + query, 400)
         for invalid in ([0], [None], [["1"]], ["1", "1"], [""], ["not-a-key"]):
