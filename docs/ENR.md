@@ -1,0 +1,26 @@
+# Signed Ethereum node records
+
+The [C++ ENR reader](../include/cl/enr.hpp) accepts public discovery records as canonical RLP bytes with `Enr::read` or unpadded `enr:` text with `Enr::parse`. Both return an owning record only after checking the v4 signature. Invalid records throw `cl::Invalid`. Parsing and address conversion perform no network I/O.
+
+The [implementation](../src/enr.cpp) follows [EIP-778](https://eips.ethereum.org/EIPS/eip-778). It bounds records to 300 decoded bytes, checks canonical RLP lengths, strictly ordered keys and minimally encoded unsigned integers, and verifies the compact low-S signature over the Keccak-256 hash of the unsigned RLP list. OpenSSL 3 verifies the secp256k1 identity. Extension fields are included in the signature and skipped after checking RLP syntax, with a nesting cap of 32.
+
+`node_id` contains the 32-byte Keccak digest of the uncompressed public key coordinates in discovery byte order. Reverse those bytes before passing the discovery integer to the SSZ little-endian custody helper. `peer_id()` returns the libp2p identifier derived from the compressed public key. `multiaddrs()` produces TCP and QUIC-v1 dial addresses for advertised numeric IPs. UDP discovery ports alone produce no dial address.
+
+## Peer selection
+
+Supply a trusted network configuration, current epoch and genesis validators root to `enr_match`. A missing `eth2` field or a different current fork digest gives `Incompatible`. Use the [Phase 0 ENRForkID](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#enr-structure) and [Fulu discovery rules](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/fulu/p2p-interface.md#enr-structure) to interpret the other outcomes.
+
+* `CurrentAndNext` means the current digest, next activation epoch, version and required next fork digest agree. The next activation includes blob-parameter-only changes.
+* `Current` means the current digest agrees but the future schedule is different or incomplete. The peer remains usable until the boundary. Repeat the check with a fresh record at that point.
+
+These results cover fork compatibility only. The record exposes optional custody group count, attestation subnets and sync committee subnets. Verify custody claims against local network limits and actual data responses. A signed address is an advertisement. Callers still need destination policy, sequence tracking, endpoint reachability, authenticated transport and the [Status handshake](REQRESP.md). This component does not initiate discovery, dial addresses or run a peer pool.
+
+## Offline regression
+
+With OpenSSL 3 and the project's existing dependencies, run
+
+```sh
+make -j2 test-enr
+```
+
+The [native test](../tests/enr.cpp) embeds four public signed records. The [Lodestar networking test](https://github.com/ChainSafe/lodestar/blob/f11afa9f565b31ac42039bf17119d20b1973f711/packages/beacon-node/test/unit/network/util.test.ts#L36-L56) supplies the exact TCP multiaddress and UDP-only control. The [EIP-778 sample](https://github.com/ChainSafe/lodestar/blob/f11afa9f565b31ac42039bf17119d20b1973f711/src/discv5/identity/enr_test.zig#L42-L65) supplies the discovery ID and loopback endpoint, and the [Teku interoperability sample](https://github.com/ChainSafe/lodestar/blob/f11afa9f565b31ac42039bf17119d20b1973f711/src/discv5/identity/enr_test.zig#L190-L200) supplies separate QUIC and discovery ports. An altered port checks signature binding. Additional controls cover malformed framing, field ordering, integer canonicality and synthetic Fulu schedule changes.
