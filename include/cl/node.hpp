@@ -35,9 +35,10 @@ using FetchEnvelope = FetchByRoot;
 inline constexpr usize follow_column_count = 64;
 // A verifier passes fully checked batches to the optional synchronous archive
 // sink. Batches cover consecutive indices, in any order within each batch.
+// The signed header is borrowed for this call only and present only for Fulu.
 using ColumnSink = std::function<void(std::span<const DataColumnSidecar>)>;
-using CheckColumns =
-    std::function<void(const Spec &, const Root &, u64, std::span<const Pubkey>, const ColumnSink &)>;
+using CheckColumns = std::function<void(const Spec &, const Root &, u64, std::span<const Pubkey>,
+                                        const SignedBeaconBlockHeader *fulu, const ColumnSink &)>;
 struct ForkchoiceUpdate {
     Root head, safe, finalized;
     u64 timestamp;
@@ -73,6 +74,7 @@ class Chain {
     bool pending_update = false;
     void remember_checkpoint();
     void check_parent_payload(const BeaconBlock *);
+    void verify_columns(std::span<const Pubkey>, const SignedBeaconBlockHeader *fulu);
     void validate_execution(const NewPayloadRequest &);
 
   public:

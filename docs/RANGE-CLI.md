@@ -42,7 +42,7 @@ The extra output line reports `head_requests` for all descending requests, `head
 
 ## Require data columns
 
-For a Gloas or later starting checkpoint on a 128-column network, use `--require-columns SETUP` with the KZG trusted setup file. The requester retrieves indices 0 through 63 for each required signed envelope whose bid commits to blobs. This includes a pending anchor envelope selected by the first child and the terminal envelope. Skipped bids and blob-free payloads need no column requests. The check works with forward sync and `--by-head`, independently of Engine validation.
+For a Fulu or later starting checkpoint on a 128-column network, use `--require-columns SETUP` with the KZG trusted setup file. The requester retrieves indices 0 through 63 for each new Fulu block with blob commitments. From Gloas onward, the same requirement applies to each selected signed envelope whose bid commits to blobs. This includes a pending anchor envelope selected by the first child and the terminal envelope. Skipped bids and blob-free payloads need no column requests. The check works with forward sync and `--by-head`, independently of Engine validation.
 
 | Mode | Flags to enable columns | Inputs |
 | --- | --- | --- |
@@ -57,6 +57,15 @@ Point `--archive-columns` at a single directory of [uncompressed SSZ lists](COLU
 The [requester](RANGE-SYNC.md#column-verification) checks the exact index set, slot, block root and KZG proofs. By default, one peer must supply every requested column. Retrieving these cells does not establish network-wide availability or advertise PeerDAS custody.
 
 On success the CLI reports `verified_columns` and `column_requests`. A smaller `--max-buffered-bytes` can split a 64-index request into several requests. Leave space for at least one sidecar in addition to the queued blocks and envelopes. With `--archive-dir DEST`, verified batches are staged in index order and published as canonical 64-column lists at `DEST/ranges/<range>/columns/SLOT.ssz`, including the anchor slot when its blob-bearing envelope was required. To serve a saved range, pass its `columns` directory explicitly as the source.
+
+### Fulu range check
+
+The [signed range test](../tests/range_fulu_columns.py) starts from the minimal PeerDAS anchor. It verifies two signed blocks and 128 columns in both sync directions, compares the post-state, manifest and saved sidecars byte for byte and forces eight requests with room for 17 sidecars per batch. The fallback tests split custody across peers and verify full retries after a wrong proposer signature and a changed cell proof. With no valid replacement the previous checkpoint stays intact.
+
+```sh
+make -j6 build/beacon build/range-sync
+python3 -B tests/range_fulu_columns.py build --vectors ../eth-cl-refs/vectors/tests
+```
 
 ### Additional column peers
 

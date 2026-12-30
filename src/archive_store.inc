@@ -206,10 +206,14 @@ class ArchiveStore {
     // sidecars when the range requester uses a small buffer. A failed
     // stream leaves only private staging files for discard().
     void capture_columns(const Spec &s, const Root &root, u64 slot, std::span<const Pubkey> keys,
-                         const CheckColumns &check) {
-        constexpr usize count = 64;
+                         const SignedBeaconBlockHeader *fulu, const CheckColumns &check) {
+        constexpr usize count = follow_column_count;
         const auto &record = first ? last : anchor;
-        ensure(record.slot == slot && record.block == root, "unexpected archive column block");
+        ensure(record.slot == slot && record.block == root &&
+                   (fulu ? s.fork == Fork::Fulu && fulu->message.slot == slot &&
+                               hash_tree_root(s, fulu->message) == root
+                         : s.has(Fork::Gloas)),
+               "unexpected archive column block");
         begin();
         if (!has_columns) {
             fs::create_directory(staging / "columns");
@@ -218,12 +222,13 @@ class ArchiveStore {
         int fd = archive_create(staging / "columns" / (std::to_string(slot) + ".ssz"));
         try {
             usize next = 0, width = 0;
-            check(s, root, slot, keys, [&](std::span<const DataColumnSidecar> batch) {
+            check(s, root, slot, keys, fulu, [&](std::span<const DataColumnSidecar> batch) {
                 ensure(!batch.empty() && batch.size() <= count - next, "wrong archive column count");
                 std::array<const DataColumnSidecar *, count> ordered{};
                 for (const auto &column : batch) {
-                    ensure(column.slot == slot && column.beacon_block_root == root &&
-                               column.index >= next && column.index < next + batch.size() &&
+                    const bool matches = fulu ? column.signed_block_header == *fulu
+                                              : column.slot == slot && column.beacon_block_root == root;
+                    ensure(matches && column.index >= next && column.index < next + batch.size() &&
                                !ordered[column.index],
                            "wrong archive column batch");
                     ordered[column.index] = &column;

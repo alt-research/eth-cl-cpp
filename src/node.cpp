@@ -208,6 +208,14 @@ void Chain::validate_execution(const NewPayloadRequest &req) {
                   << " " << hex(p.parent_hash) << " " << hex(p.state_root) << " "
                   << p.transactions.size() << " " << p.gas_used << "\n";
 }
+void Chain::verify_columns(std::span<const Pubkey> keys, const SignedBeaconBlockHeader *fulu) {
+    if (!check_columns || keys.empty())
+        return;
+    if (archive)
+        archive->capture_columns(step.s, head, step.state.slot, keys, fulu, check_columns);
+    else
+        check_columns(step.s, head, step.state.slot, keys, fulu, {});
+}
 void Chain::check_parent_payload(const BeaconBlock *next) {
     if (envelope == Envelope::None || (!next && envelope == Envelope::Deferred))
         return;
@@ -233,13 +241,7 @@ void Chain::check_parent_payload(const BeaconBlock *next) {
         auto req = verify_envelope(step, payload, head);
         // Bind the sidecars to the authenticated parent bid, including when
         // resuming a deferred envelope from a trusted post-block checkpoint.
-        if (check_columns && !bid.blob_kzg_commitments.empty()) {
-            const auto &keys = bid.blob_kzg_commitments.items();
-            if (archive)
-                archive->capture_columns(step.s, head, step.state.slot, keys, check_columns);
-            else
-                check_columns(step.s, head, step.state.slot, keys, {});
-        }
+        verify_columns(bid.blob_kzg_commitments.items(), nullptr);
         validate_execution(req);
         if (archive)
             archive->resolve(step.state.slot, data);
@@ -275,15 +277,25 @@ void Chain::apply(View data, std::optional<u64> expected_slot) {
         }
         awaiting_child.reset();
     }
-    if (step.payload_request)
-        validate_execution(*step.payload_request);
-    envelope = step.s.has(Fork::Gloas) ? Envelope::Pending : Envelope::None;
     root = block.message.state_root;
     head = latest_root(step.s, step.state, root);
-    remember_checkpoint();
+    // Stage the signed block before streaming its columns. No range can be
+    // published unless verification and execution both complete successfully.
     if (archive)
         archive->append(slot, head, block.message.parent_root, root, data, step.s.has(Fork::Gloas),
                         bool(execute));
+    if (check_columns && step.s.fork == Fork::Fulu) {
+        // Step::apply verified this exact header and settled the proposer
+        // signature. The state's header holds the authenticated body root
+        // and leaves state_root zero until the next slot.
+        SignedBeaconBlockHeader header{step.state.latest_block_header, block.signature};
+        header.message.state_root = root;
+        verify_columns(block.message.body.blob_kzg_commitments.items(), &header);
+    }
+    if (step.payload_request)
+        validate_execution(*step.payload_request);
+    envelope = step.s.has(Fork::Gloas) ? Envelope::Pending : Envelope::None;
+    remember_checkpoint();
     ++blocks;
     usable = true;
     if (!opts.quiet)

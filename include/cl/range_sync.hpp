@@ -23,8 +23,8 @@ struct RangeSyncOptions {
     // Resolve the selected ancestry first via descending BlocksByHead responses.
     bool by_head = false;
     fs::path post_block_state;
-    // A borrowed setup enables mandatory column requests for nonempty
-    // envelope bids. It must outlive the synchronous sync_range call.
+    // A borrowed setup enables mandatory columns for blob-bearing Fulu
+    // blocks and selected Gloas+ payloads. Keep it alive through sync_range.
     const Kzg *require_columns = nullptr;
     // Additional, ordered providers for ColumnsByRoot only. Each is tried
     // at most once per batch, after the primary. Signal a failed exchange

@@ -6,7 +6,7 @@ The [recovery code](RECOVER-COLUMNS.md) verifies the commitments and reconstruct
 
 ## Check columns during follow
 
-Start with a trusted Gloas or later checkpoint and a source that exposes the [debug sidecar endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/debug/data_column_sidecars.yaml).
+Start with a trusted Fulu or later checkpoint and a source that exposes the [debug sidecar endpoint](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/debug/data_column_sidecars.yaml).
 
 ```sh
 build/beacon follow --config config.yaml --state-root "$TRUSTED_STATE_ROOT" \
@@ -14,11 +14,11 @@ build/beacon follow --config config.yaml --state-root "$TRUSTED_STATE_ROOT" \
   --require-columns .deps/c-kzg/src/trusted_setup.txt --out checked.ssz start.ssz
 ```
 
-When the flag is present, the follower requests indices 0 through 63 by beacon block root for each authenticated envelope with blob commitments. These indices contain the original blob data on a 128-column network. Responses can arrive in any column order. The client requires exactly one sidecar for every requested index, checks the slot and block root, then verifies every cell proof against the ordered commitments from the signed bid. Each worker passes multiple columns to c-kzg. The [benchmark](RESULTS.md#checking-column-proofs) measures the effect on proof verification.
+When the flag is present, the follower requests indices 0 through 63 by beacon block root for each new blob-bearing Fulu block or authenticated Gloas or later envelope. Fulu sidecars include the signed header, the ordered commitments and their inclusion proof. The follower binds each of them to the signed block. These indices contain the original blob data on a 128-column network. Responses can arrive in any column order. The client requires exactly one sidecar for every requested index, checks the slot and block root, then verifies every cell proof against the ordered commitments from the block or signed bid. Each worker passes multiple columns to c-kzg. The [benchmark](RESULTS.md#checking-column-proofs) measures the effect on proof verification.
 
-This check runs before `engine_newPayload` for that envelope and applies to a pending parent selected after restart. A skipped bid or empty commitment list needs no column request. A missing terminal envelope follows the [pending envelope rules](ORBIT.md#follow-and-restart). With an envelope present, missing or invalid columns stop the advance. No checkpoint, archive range or fork-choice update is published for the failed advance. Earlier verified payloads may already have reached the Engine.
+This check runs before `engine_newPayload` for the corresponding payload. From Gloas onward it also applies to a pending parent selected after restart. A skipped bid or empty commitment list needs no column request. A missing terminal envelope follows the [pending envelope rules](ORBIT.md#follow-and-restart). With an envelope present, missing or invalid columns stop the advance. No checkpoint, archive range or fork-choice update is published for the failed advance. Earlier verified payloads may already have reached the Engine.
 
-With `--by-root --require-columns FILE`, add `--prefetch-columns N` to overlap up to four sidecar list downloads. The default of one fetches a list only after the corresponding envelope passes validation. Higher values use the backward walk to identify bids selected by signed child blocks, including a pending anchor. The follower checks each block message root before planning downloads. The column window is independent of `--prefetch-envelopes`. Each window holds at most four requests and each HTTP response is limited to 64 MiB.
+With `--by-root --require-columns FILE`, add `--prefetch-columns N` to overlap up to four sidecar list downloads. The default of one fetches a list only after validating the corresponding signed Fulu block or later envelope. Higher values use the backward walk to identify blob-bearing Fulu blocks and later bids selected by child blocks, including a pending anchor. The follower checks each block message root before planning downloads. The column window is independent of `--prefetch-envelopes`. Each window holds at most four requests and each HTTP response is limited to 64 MiB.
 
 Downloads can finish out of order. The follower verifies signatures, checks KZG proofs and submits payloads in chain order. When the terminal envelope returns HTTP 404, the follower discards that bid's speculative column response, including any download error, and keeps the bid pending. See the [Orb timing comparison](RESULTS.md#fetching-signed-orb-columns) for when overlap helps.
 

@@ -22,6 +22,16 @@ usize column_sidecar_width(const Spec &s, const Root &root, u64 slot,
 }
 namespace {
 using Requested = std::array<bool, 128>;
+usize subset_width(const Spec &s, const Root &root, u64 slot, std::span<const Pubkey> commitments,
+                   const SignedBeaconBlockHeader *fulu) {
+    if (!fulu)
+        return column_sidecar_width(s, root, slot, commitments);
+    auto width = fulu_column_sidecar_width(s, root, slot, commitments.size());
+    ensure(fulu->message.slot == slot && hash_tree_root(s, fulu->message) == root &&
+               fulu->signature != Signature{} && fulu->pq_signature == PqSignature{},
+           "wrong signed Fulu column header");
+    return width;
+}
 Requested check_indices(std::span<const u64> requested) {
     Requested wanted{};
     ensure(!requested.empty() && requested.size() <= wanted.size(), "invalid column request count");
@@ -33,9 +43,21 @@ Requested check_indices(std::span<const u64> requested) {
     return wanted;
 }
 void verify(const Spec &s, const Root &root, u64 slot, std::span<const Pubkey> commitments,
-            Requested wanted, std::span<const DataColumnSidecar> columns, const Kzg &kzg) {
+            Requested wanted, std::span<const DataColumnSidecar> columns, const Kzg &kzg,
+            const SignedBeaconBlockHeader *fulu) {
     for (const auto &c : columns) {
-        ensure(c.slot == slot && c.beacon_block_root == root, "column belongs to another block");
+        if (fulu) {
+            ensure(c.signed_block_header == *fulu && !c.slot && c.beacon_block_root == Root{},
+                   "wrong signed Fulu column header");
+            ensure(std::ranges::equal(c.kzg_commitments.items(), commitments),
+                   "wrong Fulu column commitments");
+            ensure(column_included(s, c), "invalid Fulu commitments branch");
+        } else {
+            ensure(c.slot == slot && c.beacon_block_root == root, "column belongs to another block");
+            ensure(c.kzg_commitments.empty() && c.kzg_commitments_inclusion_proof.empty() &&
+                       c.signed_block_header == SignedBeaconBlockHeader{},
+                   "unexpected legacy column fields");
+        }
         ensure(column_dimensions(s, c, commitments.size()), "wrong column subset dimensions");
         ensure(wanted[c.index], "unrequested or repeated column response");
         wanted[c.index] = false;
@@ -51,21 +73,25 @@ void verify(const Spec &s, const Root &root, u64 slot, std::span<const Pubkey> c
 Seq<DataColumnSidecar, Shape::Columns> verify_column_subset(const Spec &s, const Root &root, u64 slot,
                                                             std::span<const Pubkey> commitments,
                                                             std::span<const u64> requested,
-                                                            View response_ssz, const Kzg &kzg) {
-    auto width = column_sidecar_width(s, root, slot, commitments);
+                                                            View response_ssz, const Kzg &kzg,
+                                                            const SignedBeaconBlockHeader *fulu) {
+    auto width = subset_width(s, root, slot, commitments, fulu);
     auto wanted = check_indices(requested);
     ensure(response_ssz.size() <= (64u << 20), "oversized column subset response");
     ensure(response_ssz.size() == requested.size() * (4 + width), "wrong column subset response size");
+    for (usize i = 0; i < requested.size(); ++i)
+        ensure(offset_at(response_ssz, 4 * i) == 4 * requested.size() + i * width,
+               "invalid column subset SSZ offset");
     auto columns = decode<Seq<DataColumnSidecar, Shape::Columns>>(s, response_ssz);
     ensure(columns.size() == requested.size(), "wrong column subset count");
-    verify(s, root, slot, commitments, wanted, columns.items(), kzg);
+    verify(s, root, slot, commitments, wanted, columns.items(), kzg, fulu);
     return columns;
 }
 void verify_column_subset(const Spec &s, const Root &root, u64 slot, std::span<const Pubkey> commitments,
                           std::span<const u64> requested, std::span<const DataColumnSidecar> columns,
-                          const Kzg &kzg) {
-    column_sidecar_width(s, root, slot, commitments);
+                          const Kzg &kzg, const SignedBeaconBlockHeader *fulu) {
+    subset_width(s, root, slot, commitments, fulu);
     ensure(columns.size() == requested.size(), "incomplete column response");
-    verify(s, root, slot, commitments, check_indices(requested), columns, kzg);
+    verify(s, root, slot, commitments, check_indices(requested), columns, kzg, fulu);
 }
 } // namespace cl

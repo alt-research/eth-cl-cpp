@@ -422,13 +422,20 @@ Prefetch follow_roots(Chain &chain, const Options &opts, Http &http, const std::
                "invalid finalized ancestry");
         if (envelope_window > 1 || column_window > 1) {
             auto fork = chain.step.s.at(chain.step.s.fork_at(slot / chain.step.s.slots_per_epoch));
-            if (fork.has(Fork::Gloas)) {
+            if (fork.has(Fork::Gloas) || (fork.fork == Fork::Fulu && column_window > 1)) {
                 auto block = decode<SignedBeaconBlock>(fork, raw);
                 ensure(hash_tree_root(fork, block.message) == root, "fetched block root mismatch");
-                const auto &bid = block.message.body.signed_execution_payload_bid.message;
-                if (slot == end || selected == bid.block_hash)
-                    plan(slot, root, bid);
-                selected = bid.parent_block_hash;
+                if (fork.fork == Fork::Fulu) {
+                    // Fulu carries the payload in the block. It has no
+                    // envelope and no child can skip its commitments.
+                    if (!block.message.body.blob_kzg_commitments.empty())
+                        column_plan.push_back({slot, root});
+                } else {
+                    const auto &bid = block.message.body.signed_execution_payload_bid.message;
+                    if (slot == end || selected == bid.block_hash)
+                        plan(slot, root, bid);
+                    selected = bid.parent_block_hash;
+                }
             }
         }
         history.push(root, slot, raw);

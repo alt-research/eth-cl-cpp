@@ -23,7 +23,7 @@ beacon engine --execution-endpoint URL --execution-jwt-secret FILE
   --by-root             follow finalized ancestry by block root, then replay forward
   --prefetch-envelopes N  concurrent bid envelope reads with --by-root (1..4)
   --prefetch N          concurrent block downloads in follow (1..8, default 1)
-  --require-columns FILE  check 64 columns per nonempty Gloas bid using KZG setup
+  --require-columns FILE  check 64 columns for Fulu blocks and delivered Gloas+ bids with blobs
   --prefetch-columns N  concurrent column reads with --by-root and --require-columns (1..4)
   --archive-dir DIR     store checked block and envelope SSZ ranges (blocks, follow)
   --payload-dir DIR     verify signed Gloas envelopes DIR/SLOT.ssz
@@ -48,11 +48,11 @@ static CheckColumns require_columns(const FetchByRoot &fetch, const fs::path &se
         indices[i] = i;
     return [&fetch, indices, kzg = std::make_shared<Kzg>(setup)](
                const Spec &s, const Root &root, u64 slot, std::span<const Pubkey> commitments,
-               const ColumnSink &save) {
+               const SignedBeaconBlockHeader *fulu, const ColumnSink &save) {
         ensure(bool(fetch), "missing data column source");
         auto data = fetch(slot, root);
         ensure(!data.empty(), "required data columns unavailable");
-        auto columns = verify_column_subset(s, root, slot, commitments, indices, data, *kzg);
+        auto columns = verify_column_subset(s, root, slot, commitments, indices, data, *kzg, fulu);
         if (save)
             save(columns.items());
         std::cout << "verified_columns " << slot << " " << hex(root) << " count " << indices.size()
@@ -218,8 +218,8 @@ int main(int argc, char *argv[]) {
         auto loaded = std::chrono::steady_clock::now();
 #ifdef CL_NETWORK
         if (!column_setup.empty()) {
-            ensure(s.has(Fork::Gloas) && s.number_of_columns == 128,
-                   "--require-columns needs a Gloas or later checkpoint with 128 columns");
+            ensure(s.has(Fork::Fulu) && s.number_of_columns == 128,
+                   "--require-columns needs a Fulu or later checkpoint with 128 columns");
             chain.check_columns = require_columns(chain.fetch_columns, column_setup);
         }
         if (!opts.engine.empty())
