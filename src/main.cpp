@@ -12,7 +12,7 @@ static void usage() {
 beacon blocks [options] STATE BLOCK [BLOCK ...]
 beacon slots [options] STATE TARGET_SLOT
 beacon follow [options] STATE --source URL [--watch]
-beacon engine --execution-endpoint URL --execution-jwt-secret FILE
+beacon engine --execution-endpoint URL --execution-jwt-secret FILE [--state-root HASH STATE]
   --config FILE         network config.yaml (default mainnet)
   --hegota-devnet-0     legacy Heze v1.7.0-beta.6 registration format
   --state-root HASH     require a specific starting state root
@@ -182,11 +182,29 @@ int main(int argc, char *argv[]) {
                                            !opts.engine.empty() && expected.has_value()),
                "fork choice updates require blocks or follow, an Engine endpoint and --state-root");
         if (mode == "engine") {
-            ensure(files.empty() && !opts.engine.empty() && !opts.secret.empty() &&
-                       opts.source.empty() && opts.output.empty() && opts.envelopes.empty() &&
-                       config.empty() && !expected && !opts.watch && !opts.trace_payloads && !hegota,
+            where = "engine";
+            ensure(!opts.engine.empty() && !opts.secret.empty() && opts.source.empty() &&
+                       opts.output.empty() && opts.envelopes.empty() && !opts.watch &&
+                       !opts.trace_payloads && !hegota,
                    "engine requires an endpoint and a JWT secret");
-            engine_client(opts, true);
+            if (files.empty() && !expected && config.empty()) {
+                engine_client(opts, true);
+                return 0;
+            }
+            ensure(files.size() == 1 && expected,
+                   "engine checkpoint requires one state and --state-root");
+            Spec s;
+            auto state = [&] {
+                try {
+                    if (!config.empty())
+                        s = read_network(text(config));
+                    return load_state(s, read_file(files.front()));
+                } catch (const std::exception &) {
+                    throw Invalid("cannot load Engine checkpoint or configuration");
+                }
+            }();
+            ensure(hash_tree_root(s, state) == *expected, "trusted state root mismatch");
+            check_engine_checkpoint(opts, s, state.latest_execution_payload_header);
             return 0;
         }
 #endif

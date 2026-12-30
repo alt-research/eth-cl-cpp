@@ -11,6 +11,7 @@
 #include <json.hpp>
 #include <atomic>
 #include <charconv>
+#include <cctype>
 #include <chrono>
 #include <ctime>
 #include <cstdio>
@@ -131,6 +132,14 @@ struct Engine {
                s.version(Fork::Izar) == Bytes<4>{0xa0, 0x88, 0x22, 0x95} &&
                s.start_of(Fork::Izar) == 0 && supports("engine_newPayloadV6");
     }
+    int payload_version(const Spec &s, u64 timestamp) const {
+        return bogota(s, timestamp)   ? 6
+               : s.has(Fork::Gloas)   ? 5
+               : s.has(Fork::Electra) ? 4
+               : s.has(Fork::Deneb)   ? 3
+               : s.has(Fork::Capella) ? 2
+                                      : 1;
+    }
     bool supports(const std::string &method) const {
         return std::find(methods.begin(), methods.end(), method) != methods.end();
     }
@@ -155,7 +164,12 @@ struct Engine {
     }
     explicit Engine(const Options &opts, Use use = Use::Import)
         : url(opts.engine), bogota_time(opts.bogota_time) {
-        auto input = text(opts.secret);
+        std::string input;
+        try {
+            input = text(opts.secret);
+        } catch (const std::exception &) {
+            throw Invalid("cannot read Engine API secret");
+        }
         while (!input.empty() && std::isspace(static_cast<unsigned char>(input.back())))
             input.pop_back();
         secret = unhex(input);
@@ -245,6 +259,59 @@ void submit_izar_attestation(const std::string &url, View bytes, long timeout_ms
     Http client;
     client.request(url, false, std::string(bytes.begin(), bytes.end()), {}, true, timeout_ms);
 }
+void check_engine_checkpoint(const Options &opts, const Spec &s, const ExecutionPayloadHeader &h) {
+    ensure(s.has(Fork::Bellatrix) && !s.has(Fork::Gloas) && h.block_hash != Root{},
+           "expected a merged Bellatrix through Fulu execution checkpoint");
+    // Match canonical byte widths and quantity encodings, allowing uppercase hex digits.
+    auto matches = [](const Json &field, const std::string &expected) {
+        if (!field.is_string())
+            return false;
+        const auto &value = field.get_ref<const std::string &>();
+        return value.starts_with("0x") &&
+               std::ranges::equal(value, expected,
+                                  [](unsigned char a, char b) { return std::tolower(a) == b; });
+    };
+    // Never propagate a path, authentication data or provider-controlled error body.
+    const char *failure = "Engine authentication or capability exchange failed";
+    try {
+        Engine client(opts);
+        auto method = "engine_newPayloadV" + std::to_string(client.payload_version(s, h.timestamp));
+        ensure(client.supports(method), "execution client did not advertise required payload version");
+        failure = "Engine chain ID query failed";
+        ensure(matches(client.call("eth_chainId", Json::array()), quantity(s.deposit_chain_id)),
+               "execution chain ID mismatch");
+        failure = "Engine checkpoint block query failed";
+        const auto hash = hex(h.block_hash);
+        auto block = client.call("eth_getBlockByHash", Json::array({hash, false}));
+        ensure(!block.is_null(), "execution checkpoint block unavailable");
+        ensure(block.is_object() && matches(block.at("hash"), hash) &&
+                   matches(block.at("number"), quantity(h.block_number)) &&
+                   matches(block.at("timestamp"), quantity(h.timestamp)) &&
+                   matches(block.at("parentHash"), hex(h.parent_hash)) &&
+                   matches(block.at("stateRoot"), hex(h.state_root)) &&
+                   matches(block.at("receiptsRoot"), hex(h.receipts_root)),
+               "execution checkpoint header mismatch");
+
+        // A retained block body need not imply retained state. Probe one
+        // account at that exact block, never the EL's moving latest tag.
+        failure = "execution checkpoint state query failed";
+        Json selector{{"blockHash", hash}};
+        auto code = client.call("eth_getCode", Json::array({hex(s.deposit_contract_address), selector}));
+        ensure(code.is_string(), "invalid execution checkpoint code");
+        const auto &bytes = code.get_ref<const std::string &>();
+        ensure(bytes.starts_with("0x") && bytes.size() % 2 == 0 &&
+                   std::all_of(bytes.begin() + 2, bytes.end(),
+                               [](unsigned char c) { return std::isxdigit(c); }),
+               "invalid execution checkpoint code");
+        std::cout << "execution_checkpoint matched chain_id " << s.deposit_chain_id << " block_number "
+                  << h.block_number << " block_hash " << hash << " state_root " << hex(h.state_root)
+                  << " timestamp " << h.timestamp << " payload_method " << method << "\n";
+    } catch (const Invalid &) {
+        throw;
+    } catch (const std::exception &) {
+        throw Invalid(failure);
+    }
+}
 Execution engine_client(const Options &opts, bool report, NotifyForkchoice *notify) {
     auto client = std::make_shared<Engine>(opts);
     if (report)
@@ -277,12 +344,7 @@ Execution engine_client(const Options &opts, bool report, NotifyForkchoice *noti
                        "fork choice inclusion list not satisfied");
         };
     return [client](const Spec &s, const NewPayloadRequest &req) {
-        int v = client->bogota(s, req.execution_payload.timestamp) ? 6
-                : s.has(Fork::Gloas)                               ? 5
-                : s.has(Fork::Electra)                             ? 4
-                : s.has(Fork::Deneb)                               ? 3
-                : s.has(Fork::Capella)                             ? 2
-                                                                   : 1;
+        int v = client->payload_version(s, req.execution_payload.timestamp);
         ensure(v != 6 || s.has(Fork::Gloas), "Bogota requires an Amsterdam payload");
         auto method = "engine_newPayloadV" + std::to_string(v);
         ensure(std::find(client->methods.begin(), client->methods.end(), method) !=

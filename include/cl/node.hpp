@@ -114,5 +114,7 @@ class Chain {
 // Validate the optional peer list before Engine setup or listener startup.
 std::vector<std::string> checked_follow_sources(const Options &);
 void follow(Chain &, const Options &, const PublishTip &publish = {}, bool pending_tip = false);
+// Read-only preflight for an execution header from an authenticated checkpoint.
+void check_engine_checkpoint(const Options &, const Spec &, const ExecutionPayloadHeader &);
 Execution engine_client(const Options &, bool report = false, NotifyForkchoice *notify = nullptr);
 } // namespace cl
