@@ -86,6 +86,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/states/{state_id}/committees` | Current or next epoch committees in slot and index order. Each `validators` array preserves committee position. |
 | `v1/beacon/states/{state_id}/randao` | State's RANDAO mix, optionally for a retained `epoch`. |
 | `v1/validator/attestation_data` | Historical JSON or SSZ at the exact checkpoint slot. An execution-optimistic head returns 503. |
+| `v2/validator/aggregate_attestation` | Retrieve a [verified aggregate](#committee-attestations) by data root, slot and committee. An optimistic match returns 503. |
 | `v1/validator/liveness/{epoch}` | POST validator indices for observed activity in the checkpoint epoch or its predecessor. |
 | `v1/validator/duties/proposer/{epoch}`, `v2/validator/duties/proposer/{epoch}` | Both versions serve this epoch. V2 also serves the next epoch from Fulu when the lookahead covers it. |
 | `v1/validator/duties/attester/{epoch}` | POST decimal validator index strings for current or next epoch duties in slot, committee and position order. |
@@ -106,6 +107,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/pool/proposer_slashings`, `v1/beacon/pool/bls_to_execution_changes` | [Operation pools](#operation-pools) verified against a static checkpoint. |
 | `v1/beacon/pool/voluntary_exits`, `v2/beacon/pool/attester_slashings` | Signed exits and conflicting indexed attestations from [operation pools](#operation-pools). |
 | `v1/beacon/pool/payload_attestations` | Gloas and Heze payload attestations from a [verified pool](#operation-pools), with an optional `slot` filter. |
+| `v2/beacon/pool/attestations` | Signed [committee attestations](#committee-attestations) in file order. Filter by `slot`, `committee_index` or both. |
 | `v1/beacon/blinded_blocks/{block_id}` | Deprecated companion route through Fulu. Returns 404 from Gloas. |
 | `v1/beacon/light_client/bootstrap/{block_root}` | JSON or SSZ by verified block root from Altair through Heze. |
 | `v1/beacon/light_client/updates` | Best available archive updates by sync committee period. |
@@ -308,7 +310,7 @@ An Izar validator record follows the [pinned Rattle schema](https://github.com/j
 
 ## Operation pools
 
-Load any combination of pools at startup. Each file holds an uncompressed SSZ list of signed operations. All five routes support GET and HEAD with JSON. A successful response lists the records in file order under `data`.
+Load any combination of pools at startup. Each file holds an uncompressed SSZ list of signed operations. All pool routes support GET and HEAD with JSON. A successful response lists the records in file order under `data`.
 
 | Flag | Contents | Supported checkpoints |
 | --- | --- | --- |
@@ -317,6 +319,7 @@ Load any combination of pools at startup. Each file holds an uncompressed SSZ li
 | `--pool-voluntary-exits FILE` | [Signed voluntary exits](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/pool/voluntary_exits.yaml) | Phase 0 through Heze |
 | `--pool-attester-slashings FILE` | [Conflicting indexed attestations](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/pool/attester_slashings.v2.yaml) | Phase 0 through Heze, plus Izar with `pq_signatures` |
 | `--pool-payload-attestations FILE` | [Signed PTC aggregates](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/pool/payload_attestations.yaml) | Gloas and Heze |
+| `--pool-attestations FILE` | [Signed committee attestations](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/pool/attestations.v2.yaml) | Phase 0 through Heze |
 
 The server verifies every signature and checks slashability, withdrawal credentials or exit eligibility at the checkpoint. A signed exit must already be valid at that epoch. From Deneb onward, exit signatures use the Capella fork version. Each proposer, withdrawal credential change or exit may appear once per validator within its own pool.
 
@@ -338,6 +341,20 @@ python3 -B tests/rest_evidence_pool.py build ../eth-cl-refs/vectors/tests
 ```
 
 The [regression test](../tests/rest_operation_pool.py) uses signed Fulu and Izar gossip fixtures. It compares every JSON field to the input SSZ and checks invalid signatures, mismatched headers, duplicate validators, malformed files and immutable concurrent reads. The [exit and attester slashing tests](../tests/rest_evidence_pool.py) exercise both signature formats, malformed SSZ offsets, the slashing pause and signed Fulu exits after 512 empty slots.
+
+### Committee attestations
+
+Pass `--pool-attestations FILE` with an SSZ list of `Attestation` objects, including the variable-length list offset table. Use the inner attestation from each signed aggregate. Each record must match the checkpoint slot, latest block root, justified source and epoch boundary target. A missed slot can retain the preceding head. Before Electra, `data.index` selects the committee. From Electra onward, set exactly one committee bit and use `data.index = 0`. The static server cannot establish a Full payload vote for Gloas or Heze.
+
+The server verifies each BLS signature against the assigned committee before combining disjoint participants. It rejects overlapping votes within a committee and verifies the combined signature again. The pool GET returns the original signed records in versioned JSON, including when the execution head is optimistic.
+
+The [aggregate GET](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/validator/aggregate_attestation.v2.yaml) requires `attestation_data_root`, `slot` and `committee_index`. Use the SSZ hash tree root of the 128-byte `AttestationData` container. Missing or malformed parameters return 400. A missing match returns 404. A matching optimistic head returns 503, which includes all static post-Merge checkpoints. A successful response carries `Eth-Consensus-Version` and either versioned JSON or the aggregate's SSZ bytes. These are historical queries and do not participate in gossip.
+
+The [regression test](../tests/rest_attestations.py) uses pinned networking vectors from Phase 0 through Heze. It compares pre-Merge aggregates to independent signed SSZ, checks committee separation in Fulu and swaps signatures between voters to ensure each input is verified.
+
+```sh
+python3 -B tests/rest_attestations.py build ../eth-cl-refs/vectors/tests
+```
 
 ## Signed proposer preferences
 

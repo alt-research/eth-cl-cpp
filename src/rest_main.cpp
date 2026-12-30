@@ -478,7 +478,7 @@ struct EngineReceipt {
 };
 
 struct StaticInputs {
-    fs::path preferences, slashings, changes, exits, attester_slashings, payload_attestations;
+    fs::path preferences, slashings, changes, exits, attester_slashings, payload_attestations, attestations;
 };
 
 struct Snapshot {
@@ -544,6 +544,11 @@ struct Snapshot {
         string json;
     };
     std::optional<PayloadPool> payload_pool;
+    struct VotePool {
+        std::vector<std::pair<u64, Attestation>> records;
+        std::map<u64, Attestation> aggregates;
+    };
+    std::optional<VotePool> attestation_pool;
     Root attester_anchor, proposer_anchor, proposer_v2_anchor;
     Json proposers;
     std::optional<Json> next_proposers;
@@ -576,7 +581,7 @@ struct Snapshot {
                     {"finalized", checkpoint(finalized)}};
 
         // A state alone contains the unsigned header. Never invent the signature.
-        index_duties(state);
+        index_duties(state, !inputs.attestations.empty());
         if (!inputs.preferences.empty())
             load_preferences(state, inputs.preferences);
         if (!inputs.slashings.empty())
@@ -594,6 +599,8 @@ struct Snapshot {
             attester_pool = load_pool(state, inputs.attester_slashings, &Step::check_attester_slashing);
         if (!inputs.payload_attestations.empty())
             load_payload_pool(state, inputs.payload_attestations);
+        if (!inputs.attestations.empty())
+            load_attestations(state, inputs.attestations);
         if (history)
             open_archive(*history);
         // Reuse the terminal proof from verified archive replay, when present.
@@ -779,7 +786,7 @@ struct Snapshot {
         if (block.slot && block.slot <= slot && current - epoch < activity.size())
             activity[current - epoch].at(block.proposer_index) = 1;
     }
-    void index_duties(BeaconState &state) {
+    void index_duties(BeaconState &state, bool importing_votes) {
         Shared cache;
         Step step(spec, state, cache);
         index_activity(step);
@@ -808,7 +815,9 @@ struct Snapshot {
             // references have been validated for this exact tip.
             head_optimistic = optimistic || !checked;
         }
-        if (!head_optimistic && justified.epoch <= epoch) {
+        // An optimistic head can still bind signed pool entries to the
+        // checkpoint. Both validator endpoints independently gate on execution.
+        if ((!head_optimistic || importing_votes) && justified.epoch <= epoch) {
             const bool consistent = header.slot == slot ? header.state_root == state_root
                                                         : step.block_root_at(slot - 1) == block_root;
             const auto target = slot == start ? block_root : step.block_root(epoch);
@@ -1043,10 +1052,7 @@ struct Snapshot {
         }
         return duties(epoch == slot / spec.slots_per_epoch ? attester_anchor : proposer_anchor, rows);
     }
-    // Apply the same read-only operation checks as gossip. Keep each pool
-    // independent so checking one operation never mutates another's input.
-    template <class T, class Result>
-    string load_pool(BeaconState &state, const fs::path &file, Result (Step::*check)(const T &)) {
+    template <class T, class Visit> void read_pool(const fs::path &file, Visit visit) const {
         constexpr usize max_bytes = 1 << 20;
         constexpr usize max_items = 1024;
         const auto width = Codec<T>::fixed(spec);
@@ -1057,7 +1063,7 @@ struct Snapshot {
         const auto raw = read_file(file);
         ensure(raw.size() <= max_bytes, "invalid operation pool length");
         // The pool capacity is independent of the per-block inclusion limit.
-        // Attester slashings have a variable-width SSZ offset table.
+        // Attestations and attester slashings have an SSZ offset table.
         const View data(raw);
         usize start = 0, count = 0;
         if (width == dynamic && !data.empty()) {
@@ -1069,10 +1075,6 @@ struct Snapshot {
             count = data.size() / width;
         }
         ensure(count <= max_items, "invalid operation pool length");
-        Shared cache;
-        Step step(spec, state, cache);
-        std::set<usize> seen;
-        auto rows = Json::array();
         for (usize i = 0; i < count; ++i) {
             usize end = data.size();
             if (width != dynamic)
@@ -1080,8 +1082,19 @@ struct Snapshot {
             else if (i + 1 < count)
                 end = offset_at(data, 4 * (i + 1));
             ensure(start < end && end <= data.size(), "invalid operation pool offsets");
-            const auto item = decode<T>(spec, data.subspan(start, end - start));
+            visit(decode<T>(spec, data.subspan(start, end - start)));
             start = end;
+        }
+    }
+    // Apply the same read-only operation checks as gossip. Keep each pool
+    // independent so checking one operation never mutates another's input.
+    template <class T, class Result>
+    string load_pool(BeaconState &state, const fs::path &file, Result (Step::*check)(const T &)) {
+        Shared cache;
+        Step step(spec, state, cache);
+        std::set<usize> seen;
+        auto rows = Json::array();
+        read_pool<T>(file, [&](const T &item) {
             if constexpr (std::is_same_v<T, AttesterSlashing>) {
                 ensure(spec.permits_attester_slashings(slot), "attester slashings disabled");
                 const auto witnesses = item.attestation_1.attesting_indices.size() +
@@ -1096,7 +1109,7 @@ struct Snapshot {
             } else
                 ensure(seen.insert((step.*check)(item)).second, "duplicate validator in operation pool");
             rows.push_back(BlockJson(spec).field(item));
-        }
+        });
         step.settle();
         Json response = {{"data", std::move(rows)}};
         if constexpr (std::is_same_v<T, AttesterSlashing>)
@@ -1113,6 +1126,109 @@ struct Snapshot {
         result.cached_json = pool;
         if (versioned)
             result.version = names[usize(spec.fork)];
+        return result;
+    }
+    void load_attestations(BeaconState &state, const fs::path &file) {
+        ensure(!spec.has(Fork::Izar), "attestation pools require Phase 0 through Heze");
+        Shared cache;
+        Step step(spec, state, cache);
+        auto &pool = attestation_pool.emplace();
+        read_pool<Attestation>(file, [&](Attestation vote) {
+            const auto &data = vote.data;
+            ensure(attestation_target && data.slot == slot && data.beacon_block_root == block_root &&
+                       data.source == justified && data.target == *attestation_target,
+                   "attestation does not match checkpoint");
+            auto committee = data.index;
+            if (spec.has(Fork::Electra)) {
+                // This checkpoint has no verified Full payload fork choice.
+                ensure(!data.index && vote.committee_bits.count() == 1,
+                       "expected one committee and zero attestation index");
+                while (committee < vote.committee_bits.size() && !vote.committee_bits.get(committee))
+                    ++committee;
+            }
+            step.check_indexed_attestation(step.index_attestation(vote));
+            pool.records.emplace_back(committee, std::move(vote));
+        });
+        // Verify every input independently before combining signatures. Two
+        // invalid contributions must never pass by cancelling in the sum.
+        step.settle();
+        std::set<u64> combined;
+        for (const auto &[committee, vote] : pool.records) {
+            auto [it, inserted] = pool.aggregates.try_emplace(committee, vote);
+            if (inserted)
+                continue;
+            auto &aggregate = it->second;
+            auto &bits = aggregate.aggregation_bits;
+            ensure(aggregate.data == vote.data && bits.size() == vote.aggregation_bits.size(),
+                   "incompatible committee votes");
+            for (usize i = 0; i < bits.bytes.size(); ++i) {
+                const auto mask = vote.aggregation_bits.bytes[i];
+                ensure(!(bits.bytes[i] & mask), "overlapping attestation participants");
+                bits.bytes[i] |= mask;
+            }
+            blst_p2 sum{};
+            for (const auto &signature : {aggregate.signature, vote.signature}) {
+                blst_p2_affine point;
+                ensure(blst_p2_uncompress(&point, signature.data()) == BLST_SUCCESS,
+                       "invalid aggregate signature");
+                blst_p2_add_or_double_affine(&sum, &sum, &point);
+            }
+            blst_p2_compress(aggregate.signature.data(), &sum);
+            combined.insert(committee);
+        }
+        for (auto id : combined)
+            step.check_indexed_attestation(step.index_attestation(pool.aggregates.at(id)));
+        step.settle();
+    }
+    Response pool_attestations(const Request &req, bool aggregate) const {
+        auto query = req.query;
+        std::optional<u64> selected, committee;
+        std::optional<Root> data_root;
+        ensure(!query.ends_with('&'), "empty attestation filter");
+        while (!query.empty()) {
+            auto part = split(query, "&");
+            auto key = split(part, "=");
+            if (key == "slot" && !selected)
+                selected = decimal(part);
+            else if (key == "committee_index" && !committee)
+                committee = decimal(part);
+            else if (aggregate && key == "attestation_data_root" && !data_root)
+                data_root = parse_root(part);
+            else
+                throw Invalid("unknown or duplicate attestation filter");
+        }
+        ensure(!aggregate || (selected && committee && data_root), "missing aggregate parameters");
+        if (!attestation_pool)
+            return Response::error(404, "Attestation pool unavailable");
+        Response result;
+        result.version = names[usize(spec.fork)];
+        if (!aggregate) {
+            if (!req.accepts("application/json"))
+                return Response::error(406, "Request application/json");
+            auto rows = Json::array();
+            if (!selected || *selected == slot)
+                for (const auto &[index, vote] : attestation_pool->records)
+                    if (!committee || index == *committee)
+                        rows.push_back(BlockJson(spec).field(vote));
+            result.body = Json{{"version", result.version}, {"data", std::move(rows)}}.dump();
+            return result;
+        }
+        const auto it = attestation_pool->aggregates.find(*committee);
+        if (*selected != slot || it == attestation_pool->aggregates.end() ||
+            hash_tree_root(spec, it->second.data) != *data_root)
+            return Response::error(404, "No matching attestation");
+        if (head_optimistic)
+            return Response::error(503, "Execution-optimistic checkpoint");
+        const auto json = req.quality("application/json");
+        if (req.quality("application/octet-stream") > json) {
+            const auto bytes = encode(spec, it->second);
+            result.octet_stream = true;
+            result.body.assign(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+        } else if (!json)
+            return Response::error(406, "Request application/json or application/octet-stream");
+        else
+            result.body =
+                Json{{"version", result.version}, {"data", BlockJson(spec).field(it->second)}}.dump();
         return result;
     }
     void load_payload_pool(BeaconState &state, const fs::path &file) {
@@ -2356,6 +2472,10 @@ struct Snapshot {
             return operation_pool(req, attester_pool, true);
         if (path == "/eth/v1/beacon/pool/payload_attestations")
             return payload_attestations(req);
+        if (path == "/eth/v2/beacon/pool/attestations")
+            return pool_attestations(req, false);
+        if (path == "/eth/v2/validator/aggregate_attestation")
+            return pool_attestations(req, true);
         if (path == "/eth/v1/beacon/proposer_preferences")
             return proposer_preferences(req);
         if (path == "/eth/v1/validator/attestation_data")
@@ -3047,7 +3167,7 @@ int main(int argc, char *argv[]) {
                              "[--port N] [--proposer-preferences FILE] "
                              "[--pool-proposer-slashings FILE] [--pool-bls-changes FILE] "
                              "[--pool-voluntary-exits FILE] [--pool-attester-slashings FILE] "
-                             "[--pool-payload-attestations FILE] "
+                             "[--pool-payload-attestations FILE] [--pool-attestations FILE] "
                              "[--archive-state FILE --archive-state-root HASH "
                              "--archive-head-root HASH --archive-range DIR ... [--archive-light] "
                              "[--archive-fork-choice [--archive-anchor-block BLOCK.ssz "
@@ -3137,6 +3257,9 @@ int main(int argc, char *argv[]) {
             } else if (arg == "--pool-payload-attestations" && inputs.payload_attestations.empty()) {
                 inputs.payload_attestations = value();
                 ensure(!inputs.payload_attestations.empty(), "empty payload attestations path");
+            } else if (arg == "--pool-attestations" && inputs.attestations.empty()) {
+                inputs.attestations = value();
+                ensure(!inputs.attestations.empty(), "empty attestations path");
             } else if (arg == "--config" && config.empty())
                 config = value();
             else if (arg == "--block" && block.empty())
@@ -3166,7 +3289,7 @@ int main(int argc, char *argv[]) {
                "--proposer-preferences conflicts with --follow-source");
         ensure(!opts.watch || (inputs.slashings.empty() && inputs.changes.empty() &&
                                inputs.exits.empty() && inputs.attester_slashings.empty() &&
-                               inputs.payload_attestations.empty()),
+                               inputs.payload_attestations.empty() && inputs.attestations.empty()),
                "operation pools conflict with --follow-source");
         if (!opts.fallback_sources.empty())
             checked_follow_sources(opts);

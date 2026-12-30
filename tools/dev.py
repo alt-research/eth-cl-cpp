@@ -14,7 +14,7 @@ SMOKE = ("minimal/izar/operations/block_header", "minimal/izar/operations/attest
          "minimal/izar/networking/gossip_beacon_block")
 GROUPS = {"unit", "journal", "attestation", "orb-watch", "xmss", "keystore", "deposit", "reqresp", "peers",
           "changed", "signing", "ptc-sign", "orb-observe", "api-inventory", "enr", "engine",
-          "peer-directory", "peer-cli", "discovery", "discovery-geth", "libp2p",
+          "peer-directory", "peer-cli", "discovery", "discovery-geth", "libp2p", "gossipsub",
           "rest-preferences", "rest-operation-pool", "follow-finality"}
 BRANCH = {"fork_choice", "fork_choice_compliance", "fast_confirmation", "sync"}
 
@@ -66,6 +66,8 @@ def plan(args):
                 checks.append((sys.executable, "-B", "tests/rest_evidence_pool.py", build,
                                str(args.vectors)))
                 checks.append((sys.executable, "-B", "tests/rest_payload_attestation.py", build,
+                               str(args.vectors)))
+                checks.append((sys.executable, "-B", "tests/rest_attestations.py", build,
                                str(args.vectors)))
             continue
         if name == "peers":
