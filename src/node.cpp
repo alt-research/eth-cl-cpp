@@ -81,6 +81,31 @@ struct StateWriter : Gaps {
             if (width == dynamic || list.size() <= batch)
                 return emit(encode(s, list));
             Buffer chunk;
+            // StateOffsets already bounded list.size() * width. Both
+            // validator schemas visit only plain, fixed-width SSZ fields.
+            // Keep the storage live across batches, writing neither native
+            // padding nor the pointer to the optional Izar data.
+            if constexpr (std::is_same_v<T, Validator>) {
+                ensure(width && batch <= chunk.max_size() / width, "oversize validator batch");
+                chunk.resize(batch * width);
+                const auto &rows = list.items();
+                for (usize i = 0; i < rows.size(); i += batch) {
+                    const auto end = std::min(i + batch, rows.size());
+                    auto *dest = chunk.data();
+                    const auto *limit = dest + (end - i) * width;
+                    auto put = [&]<class F>(const F &field, const char *) {
+                        static_assert(std::is_base_of_v<Plain<F>, Codec<F>>);
+                        ensure(usize(limit - dest) >= sizeof(F), "oversize validator field");
+                        std::memcpy(dest, &field, sizeof(F));
+                        dest += sizeof(F);
+                    };
+                    for (usize j = i; j < end; ++j)
+                        Validator::visit(s, rows[j], put);
+                    ensure(dest == limit, "wrong checkpoint validator size");
+                    emit({chunk.data(), (end - i) * width});
+                }
+                return;
+            }
             chunk.reserve(batch * width);
             for (usize i = 0; i < list.size(); i += batch) {
                 chunk.clear();

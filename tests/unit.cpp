@@ -38,6 +38,17 @@ void check_checkpoint_writer() {
         for (usize i = 0; i < n; ++i) {
             Validator v{};
             v.pubkey[0] = u8(i);
+            v.withdrawal_credentials[31] = u8(i + 1);
+            v.effective_balance = 32000000000ULL + i;
+            if (s.has(Fork::Izar) && i % 3) {
+                auto fields = std::make_shared<IzarValidator>();
+                fields->version = u8(i);
+                fields->pq_pubkey[39] = u8(i + 1);
+                fields->vrf_root[12] = u8(i + 2);
+                fields->execution_address[19] = u8(i + 3);
+                fields->max_effective_balance = 2048000000000ULL - i;
+                v.izar.data = fields;
+            }
             v.activation_epoch = i;
             v.slashed = i % 3 == 0;
             state.validators.push_back(v);
