@@ -1,6 +1,8 @@
-# Local range sync
+# Range sync
 
-`range-sync` runs the [range client](RANGE-SYNC.md) against a [verified archive responder](ARCHIVE-REQ.md) over Unix stream sockets on Linux and macOS. Optional Engine API calls use the same authenticated client as `beacon`. The C++ endpoints negotiate multistream-select on each supplied byte stream. An optional test connects two independent C++ processes through local libp2p hosts. The CLI has no public discovery, peer identity or native Noise or Yamux transport.
+`range-sync` runs the [range client](RANGE-SYNC.md) against an explicit [native libp2p peer](LIBP2P.md) or a [verified archive responder](ARCHIVE-REQ.md) over Unix stream sockets. Optional Engine API calls use the same authenticated client as `beacon`.
+
+For outbound TCP, pass `--peer-enr ENR` or `--peer-cache DIR --peer-id ID` and the trusted roots. The requester negotiates Noise and a stream multiplexer, checks Status and reuses the selected connection for subsequent requests. Only the Unix transport supports serving archives and separate lists of providers by request type.
 
 ## Run a capture
 

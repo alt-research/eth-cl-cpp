@@ -1,10 +1,28 @@
-# Native range sync over local stream sockets, with optional Engine API checks.
+# Local streams and outbound TCP, Noise XX and Yamux for range sync.
+$(BUILD)/src/libp2p_noise.o $(BUILD)/tests/libp2p_noise.o: CPPFLAGS += $(NET_INCLUDES)
 all: $(BUILD)/range-sync
-$(BUILD)/range-sync: $(LIGHT_REQ_OBJS) $(COLUMN_VERIFICATION) $(addprefix $(BUILD)/src/,range_sync.o network.o range_main.o archive_columns.o column_responder.o build_columns.o) $(LIBS)
+$(BUILD)/range-sync: $(LIGHT_REQ_OBJS) $(COLUMN_VERIFICATION) $(LIBP2P_OBJS) $(addprefix $(BUILD)/src/,range_sync.o network.o range_main.o archive_columns.o column_responder.o build_columns.o) $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(NET_LIBS) -o $@
 
 # Optional test peer built with Prysm's pinned Go module graph.
 PRYSM ?= ../eth-cl-refs/prysm
+$(BUILD)/libp2p-native: tests/libp2p_native.go $(PRYSM)/go.mod $(PRYSM)/go.sum
+	@mkdir -p $(@D)
+	GOWORK=off go build -C "$(PRYSM)" -mod=readonly -o "$(abspath $@)" "$(abspath $<)"
+
+$(BUILD)/libp2p-noise-test: $(BUILD)/src/libp2p_noise.o $(BUILD)/tests/libp2p_noise.o
+	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
+$(BUILD)/libp2p-yamux-test: $(BUILD)/src/libp2p_yamux.o $(BUILD)/tests/libp2p_yamux.o
+	$(CXX) $(LDFLAGS) -pthread $^ -o $@
+$(BUILD)/libp2p-mplex-test: $(BUILD)/src/libp2p_mplex.o $(BUILD)/tests/libp2p_mplex.o
+	$(CXX) $(LDFLAGS) -pthread $^ -o $@
+.PHONY: test-libp2p
+test: test-libp2p
+test-libp2p: $(BUILD)/libp2p-noise-test $(BUILD)/libp2p-yamux-test $(BUILD)/libp2p-mplex-test
+	$(BUILD)/libp2p-noise-test
+	$(BUILD)/libp2p-yamux-test
+	$(BUILD)/libp2p-mplex-test
+
 $(BUILD)/libp2p-peer: tests/libp2p_peer.go $(PRYSM)/go.mod $(PRYSM)/go.sum
 	@mkdir -p $(@D)
 	GOWORK=off go build -C "$(PRYSM)" -mod=readonly -o "$(abspath $@)" "$(abspath $<)"

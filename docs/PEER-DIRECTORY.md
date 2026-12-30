@@ -76,6 +76,13 @@ dials a cached or relayed address. A signature authenticates the publisher's
 claim. Callers still enforce destination and admission policy, transport
 identity, reachability, [Status](REQRESP.md) compatibility and data validation.
 
+To use an entry with the [native TCP requester](LIBP2P.md), give
+`range-sync` the directory from `beacon-peers --cache DIR` using
+`--peer-cache DIR` and one or more
+`--peer-id ID` values from the consensus selection. The requester rechecks
+the cache under a shared lock, then dials only the named identities. Choose
+entries that advertise TCP. A QUIC-only entry cannot serve this requester.
+
 ## Regression
 
 ```sh

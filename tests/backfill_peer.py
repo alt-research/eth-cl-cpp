@@ -32,7 +32,7 @@ def command(build, path, config, state, registry, child, count, timeout=None, *,
     return [*args, config, state, registry, child, str(count)]
 
 
-def check(cmd, expected=None, *, steps=None, error=None, stats=None):
+def check(cmd, expected=None, *, steps=None, error=None, stats=None, identity=None):
     if steps is None:
         result = subprocess.run(cmd, text=True, capture_output=True, timeout=60)
     else:
@@ -45,6 +45,8 @@ def check(cmd, expected=None, *, steps=None, error=None, stats=None):
     verified, skipped, slot, root, requests = expected
     line = (f"verified {verified} unavailable 0 skipped {skipped} "
             f"oldest_slot {slot} oldest_root {root} requests {requests}\n")
+    if identity is not None:
+        line += f"libp2p_peer {identity}\n"
     for role, (calls, extra, rejected) in (stats or {}).items():
         line += (f"{role}_requests {calls} {role}_fallbacks {extra} "
                  f"rejected_{role}_responses {rejected}\n")
@@ -104,7 +106,7 @@ def gloas_peers(build, data, tmp, state, peer):
              error="invalid backfill BLS signature")
 
 
-def gloas(build, data, tmp):
+def gloas(build, data, tmp, native=None):
     initial, state = data / "states/start.ssz", tmp / "39.ssz"
     blocks = [data / f"blocks/{s:08d}.ssz" for s in range(1, 40)]
     cli, source = archive(build, data, initial, GLOAS_GENESIS, GLOAS_HEAD, blocks,
@@ -118,6 +120,26 @@ def gloas(build, data, tmp):
                  [(0, frame(bytes.fromhex(GLOAS_HEAD[2:]) + u64(25)), None)], [],
                  error="expected a Gloas or later block")
         gloas_peers(build, data, tmp, state, path)
+        if native:
+            # The fixed-size BLS signature puts the signed message at 100.
+            # Each child commits to the preceding parent after slot and proposer.
+            parents = b"".join(block.read_bytes()[116:148] for block in reversed(blocks[16:]))
+            require(len(parents) == 23 * 32 and parents.endswith(bytes.fromhex(GLOAS_16[2:])),
+                    "wrong Gloas parent commitments")
+            requests = [(BY_HEAD, bytes.fromhex(GLOAS_HEAD[2:]) + u64(24)), (PAYLOADS, parents)]
+            native_walk(native, build, path, tmp, "637c25d2", data / "config.yaml", state,
+                        GLOAS_STATE, GLOAS_HEAD, 23, (23, 0, 16, GLOAS_16, 2), requests)
+
+
+def check_trace(bridge, expected):
+    trace = b""
+    while trace.count(b"\n") < len(expected):
+        require(select([bridge.stdout], [], [], 5)[0], "missing backfill stream")
+        chunk = os.read(bridge.stdout.fileno(), 4096)
+        require(chunk, "backfill bridge exited early")
+        trace += chunk
+    require(trace.decode().splitlines() == expected and not select([bridge.stdout], [], [], 0)[0],
+            f"wrong backfill request order or bytes: {trace!r}")
 
 
 def bridge_test(executable, peer, walks, tmp):
@@ -135,15 +157,97 @@ def bridge_test(executable, peer, walks, tmp):
     with process([executable, path, peer, "--request-hashes"], tmp / "bridge.log") as (ready, bridge):
         require(ready == "ready tcp /noise /yamux/1.0.0", ready)
         walks(path)
-        trace = b""
-        while trace.count(b"\n") < len(expected):
-            require(select([bridge.stdout], [], [], 5)[0], "missing backfill stream")
-            chunk = os.read(bridge.stdout.fileno(), 4096)
-            require(chunk, "backfill bridge exited early")
-            trace += chunk
-        require(trace.decode().splitlines() == expected and not select([bridge.stdout], [], [], 0)[0],
-                f"wrong backfill request order or bytes: {trace!r}")
+        check_trace(bridge, expected)
     print("Backfill matched all three Orb request hashes in order over TCP, Noise and Yamux")
+
+
+def native_walk(executable, build, peer, tmp, digest, config, state, registry, child, count,
+                summary, requests, *, clock=None, controls=False):
+    # Only the C++ client dials. Go owns the signed loopback ENRs and
+    # records the exact decoded protocol, request hash and connection number.
+    # Both pinned registries finalized epoch 2. Read its root from block_roots
+    # at the epoch boundary (minimal and mainnet have different epoch lengths).
+    slot, head, boundary = {GLOAS_STATE: (39, GLOAS_HEAD, 16), STATE: (135, HEAD, 64)}[registry]
+    with state.open("rb") as source:
+        prefix = source.read(72)
+        version = prefix[52:56].hex()
+        require(prefix[40:48] == prefix[64:72] == u64(slot), "wrong backfill registry head")
+        source.seek(176 + 32 * boundary)
+        final = source.read(32)
+    # Report the trusted registry head even when the requested child is older.
+    status = (bytes.fromhex(digest) + final + u64(2) + bytes.fromhex(head[2:]) +
+              u64(slot) + u64(slot + 1))
+    requests = [(method("status", 2), status), *requests]
+    fork_id = digest + version + "ff" * 8
+    cmd = [executable, peer, fork_id, "--request-hashes"]
+    with process(cmd, tmp / "native.log") as (ready, server):
+        tag, identity, enr, wrong = ready.split()
+        require(tag == "ready" and enr != wrong and enr.startswith("enr:") and wrong.startswith("enr:"),
+                "bad signed loopback ENRs")
+
+        def walk(*options, record=enr, trusted=registry, allow=True):
+            flags = ["--allow-loopback"] if allow else []
+            return [build / "backfill", "--peer-enr", record, *flags, *options,
+                    config, state, trusted, child, str(count)]
+
+        if controls:
+            check(walk(allow=False), error="disallowed libp2p address")
+            check(walk(record=wrong), error="Noise identity differs from ENR")
+            # Even a malformed ENR must not be resolved before validating the registry.
+            check(walk(record="enr:invalid", trusted=child), error="registry state root mismatch")
+            check(walk("--current-slot", "134"), error="current slot precedes registry")
+            for flag, value in (("--peer-enr", enr), ("--stream-socket", peer),
+                                ("--head-peer", peer), ("--envelope-peer", peer)):
+                check(walk(flag, value))
+            check(walk("--allow-loopback"), error="duplicate backfill option")
+            check(walk("--current-slot", "135", "--current-slot", "135"),
+                  error="duplicate backfill option")
+            unix = command(build, peer, config, state, registry, child, count)
+            for options in (["--allow-loopback"], ["--current-slot", "135"], ["--peer-enr", enr]):
+                check([*unix[:3], *options, *unix[3:]])
+        flags = ["--timeout-ms", "30000", "--max-bytes", str(64 << 20)]
+        if clock is not None:
+            # The newer fork ID is incompatible until we advance the trusted
+            # negotiation clock. All signed reply contexts remain historical.
+            check(walk(), error="incompatible peer fork digest")
+            flags.extend(["--current-slot", str(clock)])
+        check_trace(server, [])  # No rejected attempt can request a proof.
+        check(walk(*flags), summary, identity=identity)
+        # Serial 1 on every entry proves that backfill reuses its authenticated
+        # connection across methods. No extra stream for a skipped bid.
+        expected = [f"{i} {proto[1:-1].decode()} {sha256(frame(body)).hexdigest()} 1"
+                    for i, (proto, body) in enumerate(requests, 1)]
+        check_trace(server, expected)
+
+
+def native_orb(executable, build, peer, tmp, config, state, initial, archive_dir):
+    def root(slot):
+        return bytes.fromhex(ROOTS[slot][2:])
+
+    requests = [(BY_HEAD, root(135) + u64(4)), (PAYLOADS, root(134) + root(130))]
+    native_walk(executable, build, peer, tmp, "8f08b7c1", config, state, STATE, HEAD, 3,
+                (2, 1, 130, ROOTS[130], 2), requests, controls=True)
+
+    # Keep the signed branch intact but rotate the blob schedule at epoch 5
+    # after the slot-135 registry. Fulu's digest XORs in this epoch and limit.
+    text = config.read_text()
+    schedule = "BLOB_SCHEDULE:\n  - EPOCH: 0\n    MAX_BLOBS_PER_BLOCK: 21"
+    require(text.count(schedule) == 1, "unexpected Orb blob schedule")
+    rotated = tmp / "next-bpo.yaml"
+    rotated.write_text(text.replace(schedule, schedule + "\n  - EPOCH: 5\n    MAX_BLOBS_PER_BLOCK: 21"))
+    with state.open("rb") as source:
+        prefix = source.read(56)
+    base = sha256(prefix[52:56] + bytes(28) + prefix[8:40]).digest()
+    mask = sha256(u64(5) + u64(21)).digest()
+    digest = bytes(x ^ y for x, y in zip(base[:4], mask)).hex()
+    # Serve the identical historical blocks with the rotated Status digest.
+    cli = [build / "range-sync", "--config", rotated, "--threads", "2", "--state-root", GENESIS,
+           "--target-root", HEAD, "--current-slot", "160"]
+    with serve(cli, initial, archive_dir, light=False) as future_peer:
+        native_walk(executable, build, future_peer, tmp, digest, rotated, state, STATE, ROOTS[134], 1,
+                    (0, 1, 133, ROOTS[133], 1), [(BY_HEAD, root(134) + u64(2))], clock=160)
+    print("Native backfill matched eight Gloas and Orb streams including Status/2, "
+          "one connection per walk, skipped bids and a future blob schedule")
 
 
 def orb_peers(build, data, tmp, state, peer):
@@ -292,7 +396,7 @@ def invalid_options(build, config, state, tmp):
     reject(lambda path: ["--max-bytes", str((64 << 20) + 1)], "invalid backfill byte limit")
 
 
-def orb(build, data, tmp, libp2p):
+def orb(build, data, tmp, libp2p, native=None):
     config, initial = data / "cl/config.yaml", data / "cl/genesis.ssz"
     require(sha256(config.read_bytes()).hexdigest() == CONFIG_SHA and
             sha256(initial.read_bytes()).hexdigest() == GENESIS_SHA, "wrong Orb inputs")
@@ -317,6 +421,8 @@ def orb(build, data, tmp, libp2p):
         orb_peers(build, data, tmp, state, peer)
         if libp2p:
             bridge_test(libp2p, peer, walks, tmp)
+        if native:
+            native_orb(native, build, peer, tmp, config, state, initial, source)
 
     # Invalid local input must fail before a stream is opened. invoke checks
     # the complete exchange list, including the empty list.
@@ -337,9 +443,10 @@ if __name__ == "__main__":
     parser.add_argument("devnet", type=Path)
     parser.add_argument("orb_cache", type=Path)
     parser.add_argument("--libp2p", type=Path)
+    parser.add_argument("--native-libp2p", type=Path)
     args = parser.parse_args()
     with TemporaryDirectory(dir="/tmp") as folder:
-        gloas(args.build, args.devnet, Path(folder))
-        orb(args.build, args.orb_cache, Path(folder), args.libp2p)
+        gloas(args.build, args.devnet, Path(folder), args.native_libp2p)
+        orb(args.build, args.orb_cache, Path(folder), args.libp2p, args.native_libp2p)
     print("Backfill peers verified Gloas 39 to 16, Orb 135 to 130, skipped bid 133, "
           "partial replies, retries and the shared byte cap")

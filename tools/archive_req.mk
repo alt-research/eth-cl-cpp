@@ -10,7 +10,7 @@ $(BUILD)/archive-req-test: $(ARCHIVE_REQ_OBJS) $(BACKFILL_CHECKS) $(BUILD)/tests
 # Check pre-checkpoint payloads from their canonical child and a later registry.
 BACKFILL_OBJS := $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o backfill.o)
 all: $(BUILD)/backfill
-$(BUILD)/backfill: $(ARCHIVE_REQ_OBJS) $(BACKFILL_CHECKS) $(BUILD)/src/backfill_main.o $(LIBS)
+$(BUILD)/backfill: $(ARCHIVE_REQ_OBJS) $(BACKFILL_CHECKS) $(LIBP2P_OBJS) $(BUILD)/src/backfill_main.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 $(BUILD)/backfill-test: $(BACKFILL_OBJS) $(BUILD)/tests/backfill.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@

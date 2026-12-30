@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#pragma once
+#include "cl/enr.hpp"
+#include "cl/range_sync.hpp"
+
+namespace cl::p2p {
+// A cache lookup never authorizes a dial by itself. The operator supplies
+// either each complete ENR or an explicit list of libp2p IDs in that cache.
+struct Targets {
+    fs::path cache;
+    std::vector<std::string> records, ids;
+    bool loopback = false;
+
+    bool enabled() const { return !records.empty() || !ids.empty(); }
+    void validate() const;
+    std::vector<Enr> resolve(const Spec &, u64 epoch, const Root &genesis) const;
+};
+
+// A lazy, single-connection requester. sync_range validates the trusted
+// checkpoint before its initial Status and chooses among known identities.
+RangeExchange requester(const Enr &peer, bool loopback, u64 timeout_ms, usize max_payload);
+// For light bootstraps and backfill, check compatibility before the first
+// data request. Range sync has its own target and ancestry checks.
+void handshake(const RangeExchange &, const Spec &, const Root &genesis, u64 now,
+               wire::Status local);
+} // namespace cl::p2p

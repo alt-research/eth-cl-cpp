@@ -4,7 +4,7 @@
 
 ## Sync over negotiated streams
 
-The [C++ requester](../src/light_sync.cpp) supports the four [light client request protocols](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/light-client/p2p-interface.md) through a Unix stream socket. A separate [archive process](RANGE-CLI.md#historical-light-client-and-descending-block-requests) or transport bridge must be listening on the supplied path.
+The [C++ requester](../src/light_sync.cpp) supports the four [light client request protocols](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/light-client/p2p-interface.md) over [native libp2p](LIBP2P.md) or a Unix stream socket. For TCP use `--peer-enr "$ENR" --genesis-block-root "$GENESIS_BLOCK_ROOT"` in place of `--stream-socket "$SOCKET"`. The light client advertises the network's genesis block at slot zero in the initial Status. The genesis validators root and the trusted bootstrap block root remain separate inputs. The socket form needs a separate [archive process](RANGE-CLI.md#historical-light-client-and-descending-block-requests) or transport bridge listening on the supplied path.
 
 ```sh
 make -j4 build/light
@@ -14,9 +14,9 @@ build/light --stream-socket "$SOCKET" --timeout-ms 10000 config.yaml \
 
 Use an independently trusted beacon **block** root and a current slot from a trusted clock. The client requests that bootstrap, then up to 128 consecutive periods per request through the current period. A short prefix resumes at the first missing period. Sync fails if no provider supplies that period. The client then requests finality and optimistic updates. Supply [explicit actions](LIGHT-JSON.md#sync-from-a-beacon-api) after the current slot to select a different sequence. An explicit range requires the exact count. Use `bootstrap` alone to stop after checking the anchor.
 
-Each request opens a fresh connection, negotiates one multistream-select protocol, writes the request and closes the write half. Finality and optimistic requests have empty bodies. The deadline covers connection, negotiation and all response chunks for one request. The default is 30,000 ms and the allowed range is 1–300,000 ms. With one socket, a peer error, invalid context, truncated frame, failed proof or bad signature terminates the run without printing either head.
+Each request opens a fresh stream on one authenticated TCP connection or opens a new Unix socket. It negotiates one multistream-select protocol, writes the request and closes the write half. Finality and optimistic requests have empty bodies. The deadline covers connection, negotiation and all response chunks for one request. The default is 30,000 ms and the allowed range is 1–300,000 ms. With one peer, a peer error, invalid context, truncated frame, failed proof or bad signature terminates the run without printing either head.
 
-The client uses the fork and blob parameters at the attested slot to verify the response context. It checks the trusted root, sync committees, finality branches and signatures in the same store as the HTTP reader. Izar has no sync committees and fails before opening a socket. The command does not discover peers, establish a libp2p session itself, download a beacon state or select a new trust anchor.
+The client uses the fork and blob parameters at the attested slot to verify the response context. It checks the trusted root, sync committees, finality branches and signatures in the same store as the HTTP reader. Izar has no sync committees and fails before opening a socket. The operator supplies the peer and trust anchor. Full state downloads require the HTTP interface.
 
 ### Additional light client peers
 

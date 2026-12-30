@@ -5,6 +5,7 @@ Run `tools/dev.py` from a checkout with the build dependencies listed in the REA
 ```sh
 tools/dev.py unit reqresp
 tools/dev.py --release enr peer-directory peer-cli -j4
+tools/dev.py --release libp2p -j4
 tools/dev.py --release engine follow-finality rest-preferences rest-operation-pool -j4
 tools/dev.py peers
 tools/dev.py --release peers --orb-cache ../eth-cl-refs/orb-devnet-1
@@ -35,6 +36,11 @@ and Izar minimal gossip fixtures from the same directory for proposer and
 attester slashings, signed BLS changes and voluntary exits. These tests need no live validator.
 Combining selectors builds each target once and runs independent Python
 checks in parallel up to the selected job count.
+
+The `libp2p` group exercises C++ Noise identity binding and record framing,
+Yamux flow control, Mplex fragmentation, resets and malformed inputs.
+For [cross-implementation checks](LIBP2P.md#checked-replays), run the
+requesters against the Go responder using the pinned Prysm module graph.
 
 ## Focus on a failing case
 

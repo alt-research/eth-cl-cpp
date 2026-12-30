@@ -64,7 +64,8 @@ int main(int argc, char *argv[]) {
     auto args = std::span<const std::string_view>(options);
     auto mode = args.empty() ? std::string_view{} : args.front();
     const bool binary = mode == "--ssz-source";
-    const bool stream = mode == "--stream-socket";
+    const bool native = mode == "--peer-enr";
+    const bool stream = native || mode == "--stream-socket";
     const bool remote = stream || binary || mode == "--source";
     const bool json = mode == "--beacon-json";
     if (mode == "--help" || args.size() < (remote || json ? 6u : 5u)) {
@@ -75,27 +76,48 @@ int main(int argc, char *argv[]) {
                "BOOTSTRAP.json [UPDATE.json ...]\n"
                "light (--source URL | --ssz-source URL) [--out NEW_FILE] CONFIG GENESIS_VALIDATORS_ROOT "
                "TRUSTED_BLOCK_ROOT CURRENT_SLOT [ACTION ...]\n"
+               "  --out creates an uncompressed SSZ state at the verified finalized header.\n"
                "light --stream-socket PATH [--light-peer PATH]... [--timeout-ms N] [--max-bytes N]\n"
                "      CONFIG GENESIS_VALIDATORS_ROOT TRUSTED_BLOCK_ROOT CURRENT_SLOT [ACTION ...]\n"
                "  Add up to seven fallback sockets. Retries share a 64 MiB SSZ limit.\n"
-               "  --out creates an uncompressed SSZ state at the verified finalized header.\n"
+               "light --peer-enr ENR --genesis-block-root ROOT [--allow-loopback]\n"
+               "      [--timeout-ms N] [--max-bytes N]\n"
+               "      CONFIG GENESIS_VALIDATORS_ROOT TRUSTED_BLOCK_ROOT CURRENT_SLOT [ACTION ...]\n"
+               "  Dial one signed TCP peer with Noise and Yamux or Mplex. --allow-loopback restricts\n"
+               "  the endpoint to 127.0.0.1 or ::1.\n"
                "  Default: sync committee periods, finality and optimistic updates.\n"
                "  ACTION: updates:START_PERIOD:COUNT, finality, optimistic or bootstrap alone.\n";
         return mode == "--help" && args.size() == 1 ? 0 : 2;
     }
     try {
         std::string url;
-        if (remote)
+        LightStreamOptions sockets;
+        ensure(!stream || !args[1].starts_with("--"), "expected light peer after stream mode");
+        if (native)
+            sockets.peer_enr = args[1];
+        else if (remote)
             url = args[1];
         args = args.subspan(remote ? 2 : json ? 1 : 0);
         fs::path output;
         u64 timeout_ms = 30000;
-        LightStreamOptions sockets;
         bool has_timeout = false;
         while (stream && args.front().starts_with("--")) {
+            if (args.front() == "--allow-loopback") {
+                ensure(native, "--allow-loopback requires --peer-enr");
+                ensure(!sockets.allow_loopback, "duplicate --allow-loopback");
+                ensure(args.size() >= 5, "expected light client network arguments");
+                sockets.allow_loopback = true;
+                args = args.subspan(1);
+                continue;
+            }
             ensure(args.size() >= 6, "expected light client option value and network arguments");
             auto option = args[0], token = args[1];
-            if (option == "--light-peer") {
+            if (option == "--genesis-block-root") {
+                ensure(native, "--genesis-block-root requires --peer-enr");
+                ensure(!sockets.genesis_block, "duplicate --genesis-block-root");
+                sockets.genesis_block = root_arg(token);
+            } else if (option == "--light-peer") {
+                ensure(!native, "--light-peer requires --stream-socket");
                 ensure(sockets.peers.size() < LightStreamOptions::max_extra_peers,
                        "too many light peers");
                 sockets.peers.emplace_back(token);

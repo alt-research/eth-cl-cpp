@@ -98,7 +98,7 @@ class OrbCache(unittest.TestCase):
             (self.root / "tests" / (name + ".py")).write_text(DRIVER)
         for name in ("beacon", "range-sync", "light", "backfill", "eth-cpp", "libp2p-peer", "build-blob-test",
                      "availability-engine-test", "column-sync", "deposit-check", "column-subset-test",
-                     "beacon-forks", "orb-validator", "beacon-rest", "inclusion"):
+                     "beacon-forks", "beacon-peers", "orb-validator", "beacon-rest", "inclusion"):
             binary = self.build / name
             binary.write_text("test")
             binary.chmod(0o755)
@@ -319,6 +319,19 @@ class OrbCache(unittest.TestCase):
         (self.root / "capture/blocks/1.ssz").unlink()
         self.invoke("orbit_availability", executed=[], code=2)
 
+    def test_native_transport_inputs(self):
+        names = ("range_engine", "resume_engine", "head_engine", "backfill_peer", "network")
+        drivers = ["range_engine"] * 3 + ["backfill_peer", "network"]
+        pos = self.command.index("--libp2p")
+        self.command[pos] = "--native-libp2p"
+        self.invoke(*names, executed=drivers)
+        self.invoke(*names, executed=[])
+        (self.build / "beacon-peers").write_text("new cache importer")
+        self.invoke(*names, executed=["range_engine"] * 2)
+        (self.build / "libp2p-peer").write_text("new native listener")
+        self.invoke(*names, executed=drivers[:-1])
+        self.invoke(*names, options=["--libp2p", "bin/libp2p-peer"], code=2, executed=[])
+
     def test_range_columns_bridge(self):
         self.command = [sys.executable, "-E", "-B", "tools/check-orb.py", "--build", "bin",
                         "--cache", "capture", "--columns", "columns", "--setup", "setup"]
@@ -344,6 +357,12 @@ class OrbCache(unittest.TestCase):
             self.invoke(suite, options=flags, executed=[suite])
             self.assertEqual(args.read_text().splitlines(), ["--libp2p", str(path.resolve())])
             self.invoke(suite, options=flags, executed=[])
+        flags = ["--native-libp2p", alias]
+        self.invoke(suite, options=flags, executed=[suite])
+        self.assertEqual(args.read_text().splitlines(), ["--native-libp2p", str(alias.resolve())])
+        self.invoke(suite, options=flags, executed=[])
+        alias.write_text("updated native listener")
+        self.invoke(suite, options=flags, executed=[suite])
         alias.chmod(0o644)
         message = self.invoke(suite, options=["--libp2p", alias], executed=[], code=2)
         self.assertIn("needs executable", message)

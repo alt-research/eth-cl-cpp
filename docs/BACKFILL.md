@@ -26,12 +26,14 @@ The command authenticates the state and child against the supplied roots. If the
 
 ## Fetch a historical branch
 
-Use the same state and child roots with a connected [stream bridge](RANGE-CLI.md#separate-requester-and-responder). The final argument counts parent links, from 1 to 127. It excludes the trusted child. Missed slots consume no links.
+Use the same state and child roots with a connected [stream bridge](RANGE-CLI.md#separate-requester-and-responder) or one [native libp2p peer](LIBP2P.md). The final argument counts parent links, from 1 to 127. It excludes the trusted child. Missed slots consume no links.
 
 ```sh
 build/backfill --stream-socket "$SOCKET" --timeout-ms 30000 \
   "$ORB/cl/config.yaml" state-135.ssz "$STATE_ROOT_135" "$BLOCK_ROOT_135" 3
 ```
+
+For TCP, replace `--stream-socket "$SOCKET"` with `--peer-enr "$ENR" --current-slot "$CURRENT_SLOT"`. The signed endpoint must match the fork at that slot. The default clock is the slot of the supplied registry state. Both methods reuse one connection.
 
 The [requester](../src/backfill_sync.cpp) walks backwards with `BeaconBlocksByHead` and requests envelopes only for selected bids with `ExecutionPayloadEnvelopesByRoot`. The example fetches blocks 135, 134, 133 and 130 and envelopes 134 and 130. A complete reply to each request gives two verified signatures, one skipped bid and two requests. The oldest root can serve as the child root for another walk.
 

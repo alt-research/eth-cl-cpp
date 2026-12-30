@@ -1,0 +1,68 @@
+{
+  "date_utc": "2026-12-30",
+  "network": "mainnet",
+  "fork": "fulu",
+  "platform": "Linux x86_64",
+  "engine": "unchecked",
+  "column_indices_inclusive": [
+    0,
+    63
+  ],
+  "setup_sha256": "d39b9f2d047cc9dca2de58f264b6a09448ccd34db967881a6713eacacf0f26b7",
+  "source_receipt": "mainnet-15982688-finality.json",
+  "transport": "loopback TCP, Noise XX, secp256k1, go-libp2p v0.55.0 responder",
+  "range_sync_sha256": "d55750c0b0bf280234979e411c183bf0904caaae0eced54f6d6c0b0576c859ce",
+  "responder_sha256": "d199adef1e6c5c9b6aa1052eaee1bbd126b525f86502c5f3b9f4f5960bfc90df",
+  "anchor": {
+    "slot": 15982592,
+    "block_root": "0x92e3dd5c71fa5db0565a20d582883e13024a6da78bdeb5ee2807fbdb27a680cc",
+    "state_root": "0x0141eda9f032a95b38bddc63ac3bc86cce2876f109ea1157b03e10321785c54c",
+    "ssz_sha256": "202f5c60755eb4d15a3c6e54c21996d4717f3e783edba4a7b77f41cbb57bb579"
+  },
+  "ranges": [
+    {
+      "slot": 15982656,
+      "block_root": "0xde5ec4b4d5fa204c28ab5bc1d37a0b8873776d48613b96e446d22e8954de6a64",
+      "state_root": "0x15b6a2861ea5113b5fb1cb5c4cbe6ee68a28c8b095cc15fd1d8a1db9580caa5b",
+      "ssz_sha256": "91de0d6bbbc43f55d2744bf597567d7e81a6f2ff8951dbddf7968a6f225a8a4c",
+      "matches_independent_state": true,
+      "manifest_sha256": "44707bfc889e35b03446c40502507caa48e6bb4715488177ed477b38a26e2f49",
+      "signed_blocks": 64,
+      "blob_bearing_blocks": 55,
+      "blobs": 397,
+      "sidecars": 3520,
+      "cell_proofs": 25408,
+      "restarted": false,
+      "address_family": "IPv4",
+      "multiplexer": "Mplex",
+      "connections": 1,
+      "streams": {
+        "status/2": 1,
+        "beacon_blocks_by_head/1": 4,
+        "data_column_sidecars_by_root/1": 55
+      }
+    },
+    {
+      "slot": 15982688,
+      "block_root": "0xcd4c3f258ff31e0f21faaaf767a48ba4f8439e696402f909e5ff7929f438cae1",
+      "state_root": "0xb3ec90783a1924220a691b7ba787d42f0fc99647c39464a20370435f081e357c",
+      "ssz_sha256": "dfa996c31e4cc49b74841ab941496bba6964e37bb928ae1e4495a336148f02d4",
+      "matches_independent_state": true,
+      "manifest_sha256": "ae51dddf76f71cfc5da2f4f0a276b9c888d7dbdcf1b0cf0369ce68919a82a1e3",
+      "signed_blocks": 32,
+      "blob_bearing_blocks": 28,
+      "blobs": 229,
+      "sidecars": 1792,
+      "cell_proofs": 14656,
+      "restarted": true,
+      "address_family": "IPv6",
+      "multiplexer": "Yamux",
+      "connections": 1,
+      "streams": {
+        "status/2": 1,
+        "beacon_blocks_by_range/2": 2,
+        "data_column_sidecars_by_root/1": 28
+      }
+    }
+  ]
+}

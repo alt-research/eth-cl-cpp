@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Negotiate archive control, historical light client and block requests on private Unix streams."""
+"""Check archive control, light client and block requests on Unix sockets and loopback libp2p."""
 import argparse
 from contextlib import contextmanager, ExitStack
 from hashlib import sha256
@@ -249,8 +249,9 @@ def archive(build, directory, state, trusted, head, blocks, target, *extra):
     return [build / "range-sync", *common], source
 
 
-def light(build, path, config, genesis, trusted, now, *actions, error=None, timeout=None, options=()):
-    cmd = [build / "light", "--stream-socket", path]
+def light(build, path, config, genesis, trusted, now, *actions, error=None, timeout=None, options=(),
+          mode="--stream-socket"):
+    cmd = [build / "light", mode, path]
     if timeout:
         cmd.extend(["--timeout-ms", str(timeout)])
     cmd.extend([*options, config, genesis, trusted, str(now), *actions])
@@ -317,26 +318,74 @@ class CheckHeads:
         return lines
 
 
-def bridge_test(executable, peer, client, direct):
+def native_request(peer, client, ready):
+    tag, _, enr, wrong = ready.split()
+    require(tag == "ready" and enr.startswith("enr:") and wrong.startswith("enr:"), ready)
+    anchor = client.roots[0][0]
+    local = ["--allow-loopback"]
+
+    def fetch(*actions, record=enr, genesis=client.genesis, now=39, options=local, error=None):
+        return light(client.build, record, client.config, genesis, anchor, now, *actions,
+                     mode="--peer-enr", options=["--genesis-block-root", anchor, *options],
+                     timeout=10000, error=error)
+
+    # These calls must never open a light RPC stream. In particular the
+    # current Gloas clock determines the digest even for a Fulu bootstrap.
+    light(client.build, enr, client.config, client.genesis, anchor, 39, mode="--peer-enr",
+          options=local, timeout=10000, error="--genesis-block-root")
+    fetch(options=[], error="disallowed libp2p address")
+    fetch(now=15, error="incompatible peer fork digest")
+    fetch(genesis=f"0x{int(client.genesis, 16) ^ 1:064x}", error="incompatible peer fork digest")
+    fetch(options=local * 2, error="duplicate --allow-loopback")
+    fetch(options=[*local, "--light-peer", peer], error="--light-peer requires --stream-socket")
+    fetch(options=[*local, "--max-bytes", "0"], error="invalid light byte limit")
+    for flag, other in (("--peer-enr", wrong), ("--stream-socket", peer), ("--source", "unused"),
+                        ("--ssz-source", "unused")):
+        fetch(options=[*local, flag, other], error="unexpected light client option")
+    light(client.build, peer, client.config, client.genesis, anchor, 39, options=local,
+          error="--allow-loopback requires --peer-enr")
+    fetch("optimistic", "updates:0:0", error="invalid light client range")
+    fetch(record=wrong, error="Noise identity differs from ENR")
+    return fetch(options=[*local, "--max-bytes", str(64 << 20)])
+
+
+def bridge_test(executable, peer, client, direct, *, digest=None):
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp:
         path = Path(tmp) / "client"
-        cmd = [executable, path, peer, "--request-hashes"]
+        if digest:
+            # The fixture's last scheduled fork is Gloas, version 0x80000038.
+            cmd = [executable, peer, digest + "80000038" + "ff" * 8, "--request-hashes"]
+        else:
+            cmd = [executable, path, peer, "--request-hashes"]
         with process(cmd, Path(tmp) / "bridge.log") as (ready, bridge):
-            require(ready == "ready tcp /noise /yamux/1.0.0", ready)
-            result = client.run(path, 0, 39, expected=(16, 38), timeout=10000)
+            if digest:
+                result = native_request(peer, client, ready)
+            else:
+                require(ready == "ready tcp /noise /yamux/1.0.0", ready)
+                result = client.run(path, 0, 39, expected=(16, 38), timeout=10000)
             require(result == direct, "different light heads over libp2p")
-            requests = [(BOOT, frame(bytes.fromhex(client.roots[0][0][2:]))),
+            genesis_block = bytes.fromhex(client.roots[0][0][2:])
+            requests = [(BOOT, frame(genesis_block)),
                         (PERIODS, frame(u64(0) + u64(1))), (FINAL, b""), (OPT, b"")]
+            if digest:
+                # Altair light-client/p2p-interface.md: before bootstrap a
+                # light-only node reports the genesis head, not the target.
+                status = bytes.fromhex(digest) + bytes(40) + genesis_block + u64(0) + u64(1)
+                requests.insert(0, (method("status", 2), frame(status)))
             trace = b""
             while trace.count(b"\n") < len(requests):
                 require(select([bridge.stdout], [], [], 5)[0], "missing libp2p stream")
                 chunk = os.read(bridge.stdout.fileno(), 4096)
                 require(chunk, "libp2p bridge exited early")
                 trace += chunk
-            expected = [f"{n} {method[1:-1].decode()} {sha256(body).hexdigest()}"
+            serial = " 1" if digest else ""
+            expected = [f"{n} {method[1:-1].decode()} {sha256(body).hexdigest()}{serial}"
                         for n, (method, body) in enumerate(requests, 1)]
             require(trace.decode().splitlines() == expected, f"unexpected libp2p requests {trace!r}")
-    print("Light client verified all four requests over loopback libp2p TCP, Noise and Yamux")
+    if digest:
+        print("Native light client verified Status/2 and four light RPCs over one TCP/Noise connection")
+    else:
+        print("Light client verified all four requests over loopback libp2p TCP, Noise and Yamux")
 
 
 def gloas_prefix(client, peer, genesis, blocks, tmp):
@@ -484,6 +533,8 @@ def sync_peers(client, peer, blocks, tmp, advertised):
                         (1, *terminal, b""), (4, *terminal, None)], selected=1, providers=True)
     wrong_tip = b"\0" + frame(advertised[:44] + roots[19] + u64(20) + u64(1))
     check([remote[:-1], wrong_digest, wrong_tip, too_late], [], error="selected target")
+    # A malformed Status length must fail before waiting for a Snappy body.
+    check([b"\0\x54", b"\0\x5b", b"\0\x5d", b"\0\x5d"], [], error="wrong status length")
     # Discovering a conflicting slot-16 checkpoint requires signed replay.
     # Once selected, a failed peer must never trigger a second Status.
     conflict = b"\0" + frame(damaged(advertised, 4) + u64(1))
@@ -696,7 +747,7 @@ def clocked_fulu(client, data, genesis, blocks, tmp, fulu, gloas, ahead):
     print("Fulu archive at 15 negotiated Gloas at 39 and matched both replay directions")
 
 
-def devnet(build, data, tmp, libp2p):
+def devnet(build, data, tmp, libp2p, native_libp2p=None):
     trusted = "0x1ceb10e6edb3d765b73433d0c88ab43b96096fbbe6b37d10e9622a6c546a6778"
     head = "0xa5f4d79c70ab5efaa909187fbfd2dfa466264ea133103e870eba72320757099e"
     target = "0xbc4306906789f6a09a9aec5e16214bcf85af54896e6c4c9249a16af95c4c99ed"
@@ -772,6 +823,13 @@ def devnet(build, data, tmp, libp2p):
                 client.run(path, 0, 39, "updates:0:2", error="wrong light client update count")
                 if libp2p:
                     bridge_test(libp2p, path, client, direct)
+                if native_libp2p:
+                    # The signed slot-1 block independently commits to the
+                    # genesis block root used in both Status and Bootstrap.
+                    first = blocks[0].read_bytes()
+                    require(first[100:108] == u64(1) and first[116:148] == anchor,
+                            "wrong devnet genesis block commitment")
+                    bridge_test(native_libp2p, path, client, direct, digest=gloas)
             else:
                 client.run(path, 0, 39, "bootstrap", error="no mutual multistream protocol")
             # A stock range client still completes status and all ordinary
@@ -1169,10 +1227,11 @@ if __name__ == "__main__":
     parser.add_argument("minimal", type=Path)
     parser.add_argument("--prysm", type=Path, help="check both directions with the Prysm codec")
     parser.add_argument("--libp2p", type=Path, help="also verify light sync over the loopback Go bridge")
+    parser.add_argument("--native-libp2p", type=Path, help="verify the native C++ dialer against go-libp2p")
     parser.add_argument("--cache", type=Path, help="optional public Orb archive inputs through slot 135")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as root:
-        devnet(args.build, args.devnet, Path(root), args.libp2p)
+        devnet(args.build, args.devnet, Path(root), args.libp2p, args.native_libp2p)
         upstream(args.build, args.minimal, Path(root), args.prysm)
         committee_handoff(args.build, args.minimal)
         if args.cache:

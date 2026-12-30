@@ -42,7 +42,8 @@ def suites(args):
     # Start the slowest replays first. Each execution test launches an
     # isolated eth-cpp with a disposable database and a loopback port.
     bridge = ["--libp2p", args.libp2p] if args.libp2p else []
-    transport = bridge or ["--separate"]
+    peer = ["--native-libp2p", args.native_libp2p] if args.native_libp2p else bridge
+    transport = peer or ["--separate"]
     tasks = [
         ("range_engine", [beacon, args.build / "range-sync", args.execution, *cache, *transport]),
         ("head_engine", [beacon, args.build / "range-sync", args.execution, *cache, *transport,
@@ -61,7 +62,7 @@ def suites(args):
         ("archive_req", [args.devnet, args.cache]),
         ("backfill", [args.devnet, args.cache]),
         ("backfill_cli", [args.build, args.devnet, args.cache]),
-        ("backfill_peer", [args.build, args.devnet, args.cache, *bridge]),
+        ("backfill_peer", [args.build, args.devnet, args.cache, *peer]),
         ("attestation_data", [args.cache]),
         ("attestation_engine", [args.build / "attestation-data-test", args.execution, *cache]),
         ("prune", [args.cache]),
@@ -126,7 +127,7 @@ def suites(args):
     if args.vectors or "light_req" in selected:
         tasks.append(("light_req", [minimal, args.devnet]))
     if args.vectors or "range_light" in selected:
-        tasks.append(("range_light", [args.build, args.devnet, minimal, *bridge,
+        tasks.append(("range_light", [args.build, args.devnet, minimal, *peer,
                                       *(["--cache", args.cache] if args.cache else [])]))
     for name in COLUMN_VECTORS:
         if args.vectors or name in selected:
@@ -142,7 +143,7 @@ def suites(args):
     if extended or "orbit_availability" in selected:
         tasks.insert(3, ("orbit_availability", [beacon, *columns]))
     if extended or "range_columns" in selected:
-        tasks.insert(4, ("range_columns", [beacon, args.build / "range-sync", *columns, *bridge]))
+        tasks.insert(4, ("range_columns", [beacon, args.build / "range-sync", *columns, *peer]))
     if extended or "rest_blobs" in selected:
         tasks.insert(5, ("rest_blobs", [args.build, *columns]))
     if (extended and args.vectors) or "rest_follow_data" in selected:
@@ -259,6 +260,10 @@ def suites(args):
             bins.append(args.build / "range-sync")
             if args.libp2p:
                 bins.append(args.libp2p)
+        if args.native_libp2p and args.native_libp2p in argv:
+            bins.append(args.native_libp2p)
+            if name in ("range_engine", "resume_engine"):
+                bins.append(args.build / "beacon-peers")
         for exe in bins:
             if not exe.is_file() or not os.access(exe, os.X_OK):
                 raise ValueError(f"{name} needs executable {exe}")
@@ -361,7 +366,10 @@ def main():
     parser.add_argument("--siblings", type=Path, help="public Orb 8096–8128 sibling branch capture")
     parser.add_argument("--missed", type=Path, help="public Orb missed-boundary capture at 8416")
     parser.add_argument("--hegota", type=Path, help="public Hegota devnet 0 capture, slots 60064 to 61088")
-    parser.add_argument("--libp2p", type=Path, help="interpose the independent Go test transport")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--libp2p", type=Path, help="interpose the independent Go test transport")
+    group.add_argument("--native-libp2p", type=Path,
+                       help="test the native requester with the Go loopback listener")
     parser.add_argument("--bogota", action="store_true", help="add the V6 payload construction suite")
     parser.add_argument("--blob-fixture", type=Path, help="add build, retrieval and availability suites using this pinned JSON")
     parser.add_argument("--setup", type=Path, default=Path(".deps/c-kzg/src/trusted_setup.txt"),

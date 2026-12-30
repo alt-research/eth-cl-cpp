@@ -41,6 +41,15 @@ and Go 1.26.10. Both endpoints ran on one guest. This exercised TCP,
 Noise and Yamux through Go while the C++ processes handled protocol
 negotiation and consensus data.
 
+A separate run of those five suites plus `range_columns` passed with the
+[native C++ requester](LIBP2P.md) and a Go responder. Build the responder
+with `make build/libp2p-native PRYSM=../eth-cl-refs/prysm` and add
+`--native-libp2p build/libp2p-native --only range_engine head_engine resume_engine range_light backfill_peer range_columns`
+after specifying the execution binary, `--vectors`, `--columns` and `--setup`
+in the runner. This exercises Yamux preference, Mplex fallback, signed
+peer selection and reconnecting from a saved checkpoint. Use only one
+of `--libp2p` and `--native-libp2p` per run.
+
 ## Required inputs
 
 | Input | Required contents |
@@ -132,7 +141,7 @@ tools/check-orb.py --only range_columns --build build \
   --setup .deps/c-kzg/src/trusted_setup.txt --libp2p build/libp2p-peer
 ```
 
-Omit `--libp2p` for the direct local stream test. Neither check needs an execution client. Both require `cl/config.yaml` under `--cache` and six files under `--columns` named `parent.ssz`, `parent-envelope.ssz`, `parent-columns.ssz`, `block.ssz`, `envelope.ssz` and `columns.ssz`. The `orbit_availability` suite also uses `cl/genesis.ssz`, `blocks/1.ssz` and `envelopes/1.ssz` for its blob-free control.
+Replace the bridge option with `--native-libp2p build/libp2p-native` to check the C++ requester over Yamux and Mplex. Omit both transport flags for the Unix stream test. All three modes run without an execution client. They require `cl/config.yaml` under `--cache` and six files under `--columns` named `parent.ssz`, `parent-envelope.ssz`, `parent-columns.ssz`, `block.ssz`, `envelope.ssz` and `columns.ssz`. The `orbit_availability` suite also uses `cl/genesis.ssz`, `blocks/1.ssz` and `envelopes/1.ssz` for its blob-free control.
 
 The separate capture tool `tests/column_sync.py` accepts `--download --with-parent-columns` to include both parent responses in a new capture. A standard capture without the parent envelope continues to select just `column_sync` through `--columns`. Explicitly selecting either extended suite with `--only` requires the parent files.
 

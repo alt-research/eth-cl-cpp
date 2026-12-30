@@ -17,6 +17,7 @@ CXXFLAGS += -Wall -Wextra
 YAML := $(addprefix $(BUILD)/yaml/,api.o loader.o parser.o reader.o scanner.o)
 BASE := $(addprefix $(BUILD)/src/,hash.o io.o config.o transition.o consensus.o genesis.o sidecars.o izar.o keccak.o) $(YAML)
 EXECUTION := $(BUILD)/src/execution.o
+LIBP2P_OBJS := $(addprefix $(BUILD)/src/,libp2p.o libp2p_noise.o libp2p_yamux.o libp2p_mplex.o enr.o peer_directory.o)
 LIBS := $(BLST)/libblst.a $(TREE)/build/lib/libhashtree.a
 
 .DEFAULT_GOAL := all
@@ -40,7 +41,7 @@ $(BUILD)/column-subset-test: $(BASE) $(COLUMN_VERIFICATION) $(BUILD)/tests/colum
 COLUMN_SUBSET_VECTORS ?= ../eth-cl-refs/vectors/tests
 test-column-subset: $(BUILD)/column-subset-test
 	python3 -B tests/build_columns.py $< --vectors $(COLUMN_SUBSET_VECTORS)
-$(BUILD)/light: $(BASE) $(EXECUTION) $(addprefix $(BUILD)/src/,node.o light_main.o light_sync.o wire.o reqresp.o light_json.o light_binary.o light.o proof.o) $(LIBS)
+$(BUILD)/light: $(BASE) $(EXECUTION) $(LIBP2P_OBJS) $(addprefix $(BUILD)/src/,node.o light_main.o light_sync.o wire.o reqresp.o light_json.o light_binary.o light.o proof.o) $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(NET_LIBS) -o $@
 $(BUILD)/src/light_sync.o: CPPFLAGS += $(NET_INCLUDES)
 $(BUILD)/src/light_json.o: CPPFLAGS += -I.deps
@@ -228,7 +229,7 @@ include tools/izar_pool.mk
 include tools/range_sync.mk
 
 .PHONY: orb-tests
-orb-tests: $(addprefix $(BUILD)/,beacon beacon-rest light orb-validator inclusion ptc-prepare \
+orb-tests: $(addprefix $(BUILD)/,beacon beacon-peers beacon-rest light orb-validator inclusion ptc-prepare \
   archive-req-test backfill backfill-test range-sync-test izar-pool-test range-sync ptc-pool-test izar-proposal-test \
   izar-proposal self-build-test izar-envelope-test izar-envelope build-payload build-blob-test \
   build-columns-test recover-columns-test column-subset-test light-req-test get-blobs-test \

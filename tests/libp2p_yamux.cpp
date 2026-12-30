@@ -1,0 +1,264 @@
+// SPDX-License-Identifier: GPL-3.0-only
+#include "../src/libp2p_yamux.hpp"
+#include <iostream>
+
+using namespace cl;
+using cl::p2p::Yamux;
+namespace {
+// go-yamux/v5 v5.1.0 spec.md and const.go. Construct the peer's bytes
+// independently, including malformed frames that no local encoder should emit.
+constexpr u32 credit = 256 * 1024;
+constexpr u8 update = 1, ping = 2;
+constexpr u16 syn = 1, ack = 2, fin = 4, rst = 8;
+
+void frame(Buffer &out, u8 type, u16 flags, u32 id, u32 length = 0) {
+    out.insert(out.end(), {0, type, u8(flags >> 8), u8(flags)});
+    for (u32 n : {id, length})
+        for (int shift : {24, 16, 8, 0})
+            out.push_back(u8(n >> shift));
+}
+void payload(Buffer &out, u16 flags, u32 id, View bytes) {
+    frame(out, 0, flags, id, u32(bytes.size()));
+    out.insert(out.end(), bytes.begin(), bytes.end());
+}
+void rejects(auto fn, std::string_view why) {
+    try {
+        fn();
+    } catch (const Invalid &error) {
+        ensure(std::string_view(error.what()).find(why) != std::string_view::npos, error.what());
+        return;
+    }
+    throw Invalid("missing yamux rejection");
+}
+
+struct Script {
+    Buffer input, output;
+    usize cursor{};
+    bool write_failure{};
+    p2p::IO io() {
+        return {[this](View bytes) {
+                    ensure(!write_failure, "transport write failed");
+                    output.insert(output.end(), bytes.begin(), bytes.end());
+                },
+                [this](std::span<u8> dst) {
+                    ensure(dst.size() <= input.size() - cursor, "transport truncated");
+                    // Simulate an IO adapter reassembling split Noise records.
+                    while (!dst.empty()) {
+                        auto n = std::min(dst.size(), 4093 - cursor % 4093);
+                        std::copy_n(input.data() + cursor, n, dst.data());
+                        cursor += n;
+                        dst = dst.subspan(n);
+                    }
+                }};
+    }
+    void check(const Buffer &expected) const {
+        ensure(cursor == input.size(), "unconsumed peer frames");
+        ensure(output == expected, "wrong yamux wire bytes");
+    }
+};
+
+void sequential() {
+    Script s;
+    Yamux mux(s.io());
+    Bytes<1> one{};
+    rejects([&] { mux.read(one); }, "closed");
+    mux.open();
+    // Literal WindowUpdate SYN, stream 1, no extra credit.
+    Buffer expected{0, 1, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0};
+    mux.write({});
+    ensure(!mux.read({}), "zero length read");
+    mux.write(Bytes<2>{1, 2});
+    payload(expected, 0, 1, Bytes<2>{1, 2});
+    mux.close_write();
+    frame(expected, update, fin, 1);
+    s.check(expected); // No ACK wait before sending or half-closing.
+    rejects([&] { mux.write(one); }, "closed");
+    rejects([&] { mux.open(); }, "unfinished");
+    frame(s.input, ping, syn, 0, 0x87654321);
+    frame(expected, ping, ack, 0, 0x87654321);
+    // An unsolicited go-libp2p stream sends Identify negotiation before
+    // receiving our RST. A second stream sends data directly with SYN.
+    frame(s.input, update, syn, 2);
+    frame(expected, update, rst, 2);
+    payload(s.input, 0, 2, Bytes<4>{3, '/', 'x', '\n'});
+    payload(s.input, syn | fin, 4, Bytes<1>{42});
+    frame(expected, update, rst, 4);
+    frame(s.input, update, ack, 1, 1024);
+    frame(s.input, update, rst, 2, UINT32_MAX);
+    payload(s.input, fin, 1, Bytes<2>{7, 8});
+    mux.read_exact(one);
+    ensure(one[0] == 7, "mixed inbound stream");
+    rejects([&] { mux.open(); }, "unfinished");
+    ensure(mux.read(one) == 1 && one[0] == 8 && !mux.read(one), "FIN before buffered bytes");
+    mux.open();
+    frame(expected, update, syn, 3);
+    frame(s.input, update, 0, 1, 123); // credit in flight for previous request
+    payload(s.input, ack, 3, Bytes<1>{9});
+    frame(s.input, update, fin, 3);
+    ensure(mux.read(one) == 1 && one[0] == 9 && !mux.read(one), "second reply");
+    rejects([&] { mux.open(); }, "unfinished");
+    mux.write(one); // Remote FIN does not close the local writer.
+    payload(expected, 0, 3, one);
+    mux.close_write();
+    frame(expected, update, fin, 3);
+    mux.open();
+    frame(expected, update, syn, 5);
+    frame(s.input, update, ack | fin, 5);
+    ensure(!mux.read(one), "empty reply");
+    mux.close_write();
+    frame(expected, update, fin, 5);
+    s.check(expected);
+}
+
+Buffer pattern(usize n) {
+    Buffer bytes(n);
+    for (usize i = 0; i < n; ++i)
+        bytes[i] = u8(i * 31 + i / 199);
+    return bytes;
+}
+
+void large_reply() {
+    Script s;
+    Yamux mux(s.io());
+    Buffer expected;
+    mux.open();
+    frame(expected, update, syn, 1);
+    mux.close_write();
+    frame(expected, update, fin, 1);
+    auto bytes = pattern(4 * credit + 7);
+    frame(s.input, update, ack, 1);
+    for (usize start = 0; start < 4 * credit; start += credit) {
+        // One frame can span multiple encrypted records. Reading only part
+        // of it must not immediately return the entire receive window.
+        payload(s.input, 0, 1, View(bytes).subspan(start, credit));
+        for (int part : {0, 1}) {
+            Buffer half(credit / 2);
+            mux.read_exact(std::span(half).first(half.size() - 1));
+            ensure(s.output == expected, "premature receive credit");
+            mux.read_exact(std::span(half).last(1));
+            frame(expected, update, 0, 1, credit / 2);
+            ensure(std::equal(half.begin(), half.end(), bytes.begin() + start + part * half.size()),
+                   "wrong large reply");
+        }
+    }
+    payload(s.input, 0, 1, View(bytes).subspan(4 * credit, 2));
+    payload(s.input, fin, 1, View(bytes).last(5));
+    Bytes<7> suffix;
+    mux.read_exact(suffix);
+    ensure(std::equal(suffix.begin(), suffix.end(), bytes.end() - 7) && !mux.read(suffix),
+           "read_exact across DATA frames");
+    s.check(expected);
+}
+
+void blocked_writer() {
+    Script s;
+    Yamux mux(s.io());
+    Buffer expected;
+    mux.open();
+    frame(expected, update, syn, 1);
+    auto request = pattern(2 * credit + 1);
+    auto reply = pattern(credit + credit / 2);
+    mux.write(View(request).first(credit));
+    ensure(!s.cursor, "initial credit unexpectedly blocked");
+    payload(s.input, ack, 1, View(reply).first(credit));
+    Buffer result(reply.size());
+    mux.read_exact(std::span(result).first(credit / 2));
+    // Wait for credit with a partially consumed reply buffered. The peer
+    // finishes its half and grants additional credit after FIN.
+    payload(s.input, fin, 1, View(reply).last(credit / 2));
+    frame(s.input, update, 0, 1, credit);
+    frame(s.input, update, 0, 1, 1);
+    mux.write(View(request).subspan(credit));
+    mux.close_write();
+    mux.read_exact(std::span(result).subspan(credit / 2));
+    ensure(result == reply && !mux.read(result), "buffered reply lost during write");
+    for (usize off = 0; off < 2 * credit; off += 16384) {
+        if (off == credit)
+            frame(expected, update, 0, 1, credit / 2);
+        payload(expected, 0, 1, View(request).subspan(off, 16384));
+    }
+    payload(expected, 0, 1, View(request).last(1));
+    frame(expected, update, fin, 1);
+    s.check(expected);
+}
+
+void failures() {
+    auto bad = [](auto setup, std::string_view why) {
+        Script s;
+        Yamux mux(s.io());
+        mux.open();
+        setup(s.input);
+        Bytes<1> byte;
+        rejects([&] { mux.read_exact(byte); }, why);
+        rejects([&] { mux.open(); }, "failed yamux session");
+    };
+    auto malformed = [&](u8 type, u16 flags, u32 id, u32 length, std::string_view why) {
+        bad([&](Buffer &b) { frame(b, type, flags, id, length); }, why);
+    };
+    malformed(4, 0, 0, 0, "invalid yamux frame");
+    malformed(3, 0, 0, 0, "GOAWAY");
+    malformed(3, 0, 0, 2, "GOAWAY");
+    malformed(3, 0, 1, 0, "invalid yamux GOAWAY");
+    malformed(ping, syn, 1, 0, "ping");
+    malformed(ping, syn | ack, 0, 0, "ping");
+    malformed(update, rst, 1, UINT32_MAX, "reset");
+    malformed(0, rst, 1, 0, "reset");
+    malformed(update, syn, 1, 0, "parity");
+    malformed(update, 0x100, 1, 0, "header");
+    malformed(update, rst | fin, 1, 0, "header");
+    malformed(update, ack, 0, 0, "header");
+    malformed(update, ack, 3, 0, "wrong yamux stream");
+    malformed(update, ack, 1, UINT32_MAX, "send window");
+    malformed(0, ack, 1, credit + 1, "receive window");
+    malformed(0, syn, 2, credit + 1, "inbound yamux window");
+    malformed(0, 0, 2, 1, "unknown inbound");
+    malformed(0, 0, 1, 1, "missing yamux ACK");
+    malformed(0, ack, 1, 42, "transport truncated");
+    malformed(0, ack | fin, 1, 0, "truncated yamux stream");
+    bad([](Buffer &b) { b.resize(11); }, "transport truncated");
+    bad([](Buffer &b) { b.resize(12, 1); }, "invalid yamux frame");
+    bad([](Buffer &b) {
+        frame(b, update, ack, 1);
+        frame(b, update, ack, 1);
+    }, "duplicate yamux ACK");
+    bad([](Buffer &b) {
+        frame(b, update, syn, 2);
+        frame(b, update, syn, 2);
+    }, "duplicate inbound");
+    bad([](Buffer &b) {
+        for (u32 i = 1; i <= 65; ++i)
+            frame(b, update, syn, i * 2);
+    }, "too many inbound");
+    bad([](Buffer &b) {
+        for (u32 i = 0; i < 256; ++i)
+            frame(b, ping, syn, 0, i);
+    }, "control frames");
+    for (bool early_fin : {false, true}) {
+        Script s;
+        Yamux mux(s.io());
+        mux.open();
+        // No further receive credit until the queued data is consumed.
+        payload(s.input, early_fin ? ack | fin : ack, 1, pattern(credit));
+        frame(s.input, 0, 0, 1, 1);
+        rejects([&] { mux.write(pattern(credit + 1)); }, early_fin ? "after FIN" : "receive window");
+    }
+    Script s;
+    Yamux mux(s.io());
+    s.write_failure = true;
+    rejects([&] { mux.open(); }, "transport write failed");
+    rejects([&] { mux.open(); }, "failed yamux session");
+}
+} // namespace
+
+int main() {
+    try {
+        sequential();
+        large_reply();
+        blocked_writer();
+        failures();
+        std::cout << "Yamux stream reuse, flow control, inbound refusal and malformed frames checked\n";
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

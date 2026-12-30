@@ -34,7 +34,7 @@ make -j6 test-changed
 
 Both build profiles use sccache when available. The [development build](docs/DEVELOPMENT.md) uses a separate directory and splits the transition rules. The default smoke test runs 118 Izar cases. Set `CL_VECTORS` or pass `--vectors` for a different path to the extracted tests. Run the full release checks before shipping.
 
-Use [`beacon-peers`](docs/PEER-DIRECTORY.md) to verify signed bootnode lists, import Beacon API identities and select candidates for a specific fork. The [C++ discv5 client](docs/DISCOVERY.md) can query one explicit signed seed over UDP and retain authenticated discovery results. Transport negotiation and block sync are separate steps.
+Use [`beacon-peers`](docs/PEER-DIRECTORY.md) to verify signed bootnode lists, import Beacon API identities and select candidates for a specific fork. The [C++ discv5 client](docs/DISCOVERY.md) can query one explicit signed seed over UDP and retain authenticated discovery results. Pass selected IDs from that cache or signed ENRs to the [native libp2p requester](docs/LIBP2P.md) for checkpoint-to-checkpoint sync.
 
 ## Run
 
@@ -82,7 +82,7 @@ build/beacon-rest --config config.yaml --state-root "$TRUSTED_STATE_ROOT" --port
 
 The [read-only Beacon API](docs/REST.md) serves an immutable checkpoint on IPv4 loopback, including attester and proposer duties for that epoch. Pass `--block signed-block.ssz` for the matching signed header and block. Other local users can read the snapshot. For continuous updates, [`--follow-source URL`](docs/REST.md#follow-finalized-checkpoints) replays signed blocks in the background. Each request sees a single verified checkpoint throughout its response. [Event streams](docs/REST.md#follow-events) announce head changes and local finalized checkpoints. [Optional Engine checks](docs/REST-ENGINE.md) validate new payloads before publication and leave fork choice unchanged.
 
-See the [archive guide](docs/ARCHIVE.md) to retain verified blocks and envelopes with `--archive-dir`. With `--require-columns`, both HTTP follow and [range sync](docs/RANGE-SYNC.md) also save checked sidecars in index order. The [range CLI](docs/RANGE-CLI.md) can serve these files alongside a [verified branch](docs/ARCHIVE-REQ.md) and request columns by block root before Engine submission. It negotiates multistream-select, with optional tests over a loopback Go libp2p connection.
+See the [archive guide](docs/ARCHIVE.md) to retain verified blocks and envelopes with `--archive-dir`. With `--require-columns`, both HTTP follow and [range sync](docs/RANGE-SYNC.md) also save checked sidecars in index order. The [range CLI](docs/RANGE-CLI.md) can serve these files alongside a [verified branch](docs/ARCHIVE-REQ.md) and request columns by block root before Engine submission. Its outbound C++ client supports TCP, Noise XX and Yamux or Mplex. A [loopback replay](docs/LIBP2P.md#checked-replays) verified 96 archived mainnet blocks and 5,312 sidecars across a restart. Live public peer sync remains unverified.
 
 For forward block requests, add [`--range-peer PATH`](docs/RANGE-CLI.md#additional-forward-block-peers) to retry missing intervals across peers. With [`--envelope-peer PATH`](docs/RANGE-CLI.md#additional-envelope-peers), up to seven additional providers can supply missing execution payload envelopes by root.
 
@@ -142,7 +142,7 @@ Use [`light --source URL` or `light --ssz-source URL`](docs/LIGHT-JSON.md#sync-f
 
 Add [`--out checkpoint.ssz`](docs/LIGHT-JSON.md#save-a-verified-checkpoint) immediately after the URL to save the finalized post-block state. The source must expose that state by root. The client verifies the state against the selected light header before creating the file.
 
-Use [`light --stream-socket PATH`](docs/LIGHT-REQ.md#sync-over-negotiated-streams) with a local peer or transport bridge. The C++ client negotiates each of the four light client methods and verifies the returned SSZ-snappy chunks against the same trust anchor and clock. State downloads require the HTTP interface.
+Use [`light --peer-enr ENR --genesis-block-root ROOT`](docs/LIGHT-REQ.md#sync-over-negotiated-streams) with a signed TCP peer or `light --stream-socket PATH` with a local peer or transport bridge. The C++ client negotiates each of the four light client methods and verifies the returned SSZ-snappy chunks against the same trust anchor and clock. State downloads require the HTTP interface.
 
 ## Replay a saved Rattle branch
 

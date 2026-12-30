@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/backfill_sync.hpp"
+#include "libp2p.hpp"
 #include "local_stream.hpp"
 #include <charconv>
 #include <iostream>
@@ -12,8 +13,13 @@ constexpr auto usage =
 backfill --stream-socket PATH [--timeout-ms N] [--max-bytes N]
          [--head-peer PATH]... [--envelope-peer PATH]...
          CONFIG STATE STATE_ROOT CHILD_ROOT COUNT
+backfill --peer-enr ENR [--allow-loopback] [--current-slot N]
+         [--timeout-ms N] [--max-bytes N] CONFIG STATE STATE_ROOT CHILD_ROOT COUNT
   Fetch COUNT parent links (1..127) over negotiated streams.
-  Add up to seven sockets per role. The primary handles both roles.
+  Unix mode can add up to seven sockets per role. The primary handles both roles.
+  Native mode uses one signed TCP peer over Noise and Yamux or Mplex. Match its fork at
+  the trusted registry slot or a later explicit --current-slot. --allow-loopback
+  restricts native connections to 127.0.0.1 or ::1.
   Use --max-bytes to lower the 64 MiB total signed SSZ limit.
   Read signed blocks in descending parent order. Use - for a skipped bid only.
   Supply a trusted registry state root and a canonical child block root.
@@ -63,36 +69,55 @@ BackfillResult files(const Spec &network, const BeaconState &state, const Root &
     return result;
 }
 void check(int argc, char **argv) {
-    ensure(argc >= 8 && argc % 2 == 0, usage);
-    const bool remote = std::string_view(argv[1]) == "--stream-socket";
+    ensure(argc >= 8, usage);
+    const std::string_view mode(argv[1]);
+    const bool native = mode == "--peer-enr";
+    const bool remote = native || mode == "--stream-socket";
+    p2p::Targets targets;
+    std::optional<u64> current_slot;
+    std::string identity;
     fs::path path;
     std::vector<fs::path> heads, envelopes;
     BackfillOptions options;
     u64 timeout_ms = 30000;
     int first = 1;
     if (remote) {
-        path = argv[2];
-        ensure(valid_socket_path(path) && !path.native().starts_with("--"),
-               "invalid stream socket path");
+        if (native)
+            targets.records.emplace_back(argv[2]);
+        else {
+            path = argv[2];
+            ensure(valid_socket_path(path) && !path.native().starts_with("--"),
+                   "invalid stream socket path");
+        }
         first = 3;
-        std::set<std::string_view> seen;
+        std::set<std::string_view> seen{mode};
         while (first < argc && std::string_view(argv[first]).starts_with("--")) {
-            ensure(first + 1 < argc, usage);
-            std::string_view flag(argv[first]), value(argv[first + 1]);
-            first += 2;
+            std::string_view flag(argv[first++]);
             ensure(seen.insert(flag).second || flag == "--head-peer" || flag == "--envelope-peer",
                    "duplicate backfill option");
+            if (flag == "--allow-loopback") {
+                ensure(native, "--allow-loopback requires --peer-enr");
+                targets.loopback = true;
+                continue;
+            }
+            ensure(first < argc, usage);
+            std::string_view value(argv[first++]);
             if (flag == "--timeout-ms") {
                 timeout_ms = decimal(value);
                 ensure(timeout_ms <= 300000, "invalid stream timeout");
+            } else if (flag == "--current-slot") {
+                ensure(native, "--current-slot requires --peer-enr");
+                current_slot = decimal(value);
             } else if (flag == "--max-bytes") {
                 auto limit = decimal(value);
                 ensure(limit <= BackfillOptions::byte_limit, "invalid backfill byte limit");
                 options.max_bytes = limit;
             } else if (flag == "--head-peer") {
+                ensure(!native, "--head-peer requires --stream-socket");
                 ensure(heads.size() < RangeSyncOptions::max_head_peers, "too many head peers");
                 heads.emplace_back(value);
             } else if (flag == "--envelope-peer") {
+                ensure(!native, "--envelope-peer requires --stream-socket");
                 ensure(envelopes.size() < RangeSyncOptions::max_envelope_peers,
                        "too many envelope peers");
                 envelopes.emplace_back(value);
@@ -111,9 +136,10 @@ void check(int argc, char **argv) {
         };
         distinct(heads, "invalid head peer path", "duplicate head peer path");
         distinct(envelopes, "invalid envelope peer path", "duplicate envelope peer path");
-    } else
-        ensure(!std::string_view(argv[1]).starts_with("--"),
-               "peer options require --stream-socket first");
+    } else {
+        ensure(!mode.starts_with("--"), "peer options require --stream-socket or --peer-enr first");
+        ensure(argc % 2 == 0, usage);
+    }
     auto network = read_network(text(argv[first]));
     ensure(network.checks_signatures && network.slots_per_epoch && network.slots_per_historical_root,
            "invalid backfill network");
@@ -123,8 +149,31 @@ void check(int argc, char **argv) {
     BackfillResult result;
     if (remote) {
         const auto count = decimal(argv[first + 4]);
+        RangeExchange connection;
         RangeExchange exchange = [&](rpc::Protocol method, View request, const auto &receive) {
-            stream_exchange(path, timeout_ms, network, method, request, receive);
+            if (!native)
+                return stream_exchange(path, timeout_ms, network, method, request, receive);
+            // sync_backfill authenticates the complete registry before the
+            // first exchange. Only then use its genesis root and clock to
+            // resolve the single requested peer. Reuse it across both methods.
+            if (!connection) {
+                auto slot = current_slot.value_or(state.slot);
+                ensure(slot >= state.slot, "current slot precedes registry");
+                auto epoch = slot / network.slots_per_epoch;
+                const auto current = network.at(network.fork_at(epoch));
+                auto peers = targets.resolve(current, epoch, state.genesis_validators_root);
+                ensure(peers.size() == 1, "expected one backfill peer");
+                identity = peers.front().peer_id();
+                connection = p2p::requester(peers.front(), targets.loopback, timeout_ms,
+                                            network.max_payload_size);
+                const auto schema = network.at(network.fork_at(state.slot / network.slots_per_epoch));
+                const auto &cp = state.finalized_checkpoint;
+                ensure(state.slot < UINT64_MAX, "invalid registry slot");
+                p2p::handshake(connection, current, state.genesis_validators_root, slot,
+                               {{}, cp.root, cp.epoch, latest_root(schema, state, registry),
+                                state.latest_block_header.slot, state.slot + 1});
+            }
+            connection(method, request, receive);
         };
         auto fallback = [&](fs::path peer, rpc::Protocol allowed) {
             return [peer, allowed, &network, timeout_ms](rpc::Protocol method, View request,
@@ -147,6 +196,8 @@ void check(int argc, char **argv) {
               << hex(result.oldest_root);
     if (remote)
         std::cout << " requests " << result.requests;
+    if (native)
+        std::cout << "\nlibp2p_peer " << identity;
     auto report = [](std::string_view role, const BackfillAttempts &stats) {
         std::cout << '\n'
                   << role << "_requests " << stats.requests << ' ' << role << "_fallbacks "

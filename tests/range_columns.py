@@ -12,9 +12,9 @@ from tempfile import TemporaryDirectory
 
 from orbit import require
 from orbit_availability import ANCHOR, BLOCK, POST, ROOTS, check_archived_columns, public_columns, trial
-from range_light import (INVALID_REQUEST, PING, VERSION, frame, invalid_request, method, query,
-                         scripted_peers, serve)
-from range_peer import exchange, process
+from range_light import (ENVELOPES, HEAD, INVALID_REQUEST, PING, RANGE, VERSION, frame, invalid_request,
+                         method, query, scripted_peers, serve)
+from range_peer import ORB_FORK_ID, exchange, process
 
 BY_ROOT = method("data_column_sidecars_by_root")
 BY_RANGE = method("data_column_sidecars_by_range")
@@ -187,6 +187,39 @@ def bridge_test(executable, peer, sync):
                         require(digest == sha256(frame(roots)).hexdigest(), "wrong envelope roots")
 
 
+def native_test(executable, peer, state, sync):
+    from libp2p_replay import service
+
+    # Mainnet-preset Izar BeaconState. Follow the fixed SSZ fields through
+    # both root rings, three list offsets, randao, slashings, two participation
+    # offsets, justification bits and the two justified checkpoints.
+    lists = 8 + 32 + 8 + 16 + 112 + 2 * 8192 * 32
+    flags = lists + 3 * 4 + 65536 * 32 + 8192 * 8
+    with state.open("rb") as source:
+        source.seek(flags + 2 * 4 + 1 + 2 * 40)
+        checkpoint = source.read(40)
+    require(len(checkpoint) == 40, "missing finalized checkpoint in Orb anchor")
+    parent, child = (bytes.fromhex(ROOTS[slot][2:]) for slot in (7813, 7814))
+    # Status v2 puts the finalized root before its epoch. The unsigned
+    # checkpoint is the local head but only its successor is available.
+    status = PREFIX[1:] + checkpoint[8:] + checkpoint[:8] + parent + pack("<QQ", 7813, 7814)
+    for head, mux in ((False, "--both"), (True, "--mplex")):
+        server = [executable, peer, ORB_FORK_ID, mux, "--request-hashes"]
+        with service(server) as (ready, trace):
+            tag, identity, record, wrong = ready.split()
+            require(tag == "ready" and record.startswith("enr:") and record != wrong,
+                    "bad native column peer fixture")
+            sync("native libp2p", native=(identity, record), head=head)
+        block = ((HEAD, frame(child + pack("<Q", 1))) if head else
+                 (RANGE, frame(pack("<QQQ", 7814, 1, 1))))
+        requests = [(method("status", 2), frame(status)), block, (ENVELOPES, frame(parent + child)),
+                    (BY_ROOT, request(7813)), (BY_ROOT, request(7814))]
+        expected = [f"{n} {proto[1:-1].decode()} {sha256(body).hexdigest()} 1\n"
+                    for n, (proto, body) in enumerate(requests, 1)]
+        rows = trace.result()
+        require(rows == expected, f"wrong {mux} request order, bytes or connection: {rows!r}")
+
+
 def run(args, tmp):
     columns = public_columns(args)
     archive = tmp / "archive"
@@ -217,7 +250,7 @@ def run(args, tmp):
     verification = ["--require-columns", args.setup]
     server = [*common, *verification, "--archive-columns", directory]
 
-    def sync(name, *, peer=None, head=False, budget=None, requests=2, error=None, local=directory,
+    def sync(name, *, peer=None, native=None, head=False, budget=None, requests=2, error=None, local=directory,
              extras=(), fallbacks=0, rejected=0, indices=None):
         with TemporaryDirectory(dir=tmp) as work:
             out, dest = Path(work) / "checkpoint.ssz", Path(work) / "received"
@@ -234,8 +267,13 @@ def run(args, tmp):
                 cmd.append("--by-head")
             for path in extras:
                 cmd += ["--column-peer", path]
-            cmd += (["--stream-socket", peer, state] if peer else
-                    ["--archive-columns", local, state, source])
+            if native:
+                identity, record = native
+                cmd += ["--peer-enr", record, "--allow-loopback", state]
+            elif peer:
+                cmd += ["--stream-socket", peer, state]
+            else:
+                cmd += ["--archive-columns", local, state, source]
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=120)
             problem = f"{name} ({proc.returncode}) {proc.stderr} {proc.stdout}"
             require("Sanitizer" not in proc.stderr and "runtime error:" not in proc.stderr, problem)
@@ -255,6 +293,9 @@ def run(args, tmp):
             require(proc.returncode == 0 and reports == summary and
                     f"slot 7814\nblock_root {BLOCK}\nstate_root {POST}\n" in proc.stdout and
                     "blocks 1 envelopes 2 engine unchecked" in proc.stdout, problem)
+            if native:
+                require(f"libp2p_peer {identity}" in proc.stdout.splitlines() and
+                        "status_requests 1 selected_peer 0" in proc.stdout.splitlines(), problem)
             exchanges = int(proc.stdout.split("exchanges ")[1].split()[0])
             peak = int(proc.stdout.split("peak_buffered_bytes ")[1].split()[0])
             require(exchanges == requests + 3 and
@@ -279,6 +320,8 @@ def run(args, tmp):
         sync("by head", peer=peer, head=True)
         if args.libp2p:
             bridge_test(args.libp2p, peer, sync)
+        if args.native_libp2p:
+            native_test(args.native_libp2p, peer, state, sync)
         # Fit 18 parent or 16 child columns in addition to the signed messages.
         sync("split", peer=peer, budget=base + 16 * len(columns[7814][0]), requests=8)
         sync("no space", peer=peer, budget=base + len(columns[7813][0]) - 1,
@@ -314,6 +357,9 @@ def run(args, tmp):
     print("Checked missing-only column retries, corrupt stream replacement and peer exhaustion.")
     if args.libp2p:
         print("Verified four 64-index requests across loopback libp2p TCP, Noise and Yamux.")
+    if args.native_libp2p:
+        print("Native Orb replay matched five request hashes and 128 verified columns per connection "
+              "over Yamux forward and mplex by head.")
 
 
 if __name__ == "__main__":
@@ -324,5 +370,6 @@ if __name__ == "__main__":
     parser.add_argument("--columns", type=Path, required=True)
     parser.add_argument("--setup", type=Path, default=Path(".deps/c-kzg/src/trusted_setup.txt"))
     parser.add_argument("--libp2p", type=Path)
+    parser.add_argument("--native-libp2p", type=Path, help="test the C++ requester with go-libp2p on loopback")
     with TemporaryDirectory() as folder:
         run(parser.parse_args(), Path(folder))

@@ -1,26 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-only
-#include "cl/hash.hpp"
 #include "cl/discovery.hpp"
-#include "cl/io.hpp"
-#include "cl/peer_directory.hpp"
 #include "http.hpp"
+#include "peer_cache.hpp"
 #include <json.hpp>
-#include <cerrno>
 #include <charconv>
-#include <fcntl.h>
-#include <fstream>
 #include <iostream>
 #include <set>
-#include <sys/file.h>
-#include <unistd.h>
-#include <utility>
 
 using namespace cl;
 namespace {
+using peer_cache::Cache;
+using peer_cache::line;
+using peer_cache::read_bounded;
 using Json = nlohmann::json;
 using std::string;
 using std::string_view;
-constexpr string_view magic = "# eth-cl-cpp peer directory v1 ";
 constexpr usize max_records = 2 * PeerDirectory::max_capacity;
 
 u64 decimal(string_view v) {
@@ -42,103 +36,12 @@ std::vector<u16> distances(string_view list) {
         list.remove_prefix(comma + 1);
     }
 }
-string read_bounded(const fs::path &path, usize limit) {
-    ensure(fs::is_regular_file(path), "expected a regular input file");
-    std::ifstream stream(path, std::ios::binary | std::ios::ate);
-    auto n = stream.tellg();
-    ensure(n > 0 && n <= std::streamoff(limit), "empty or oversized peer input");
-    string data(usize(n), '\0');
-    stream.seekg(0);
-    ensure(bool(stream.read(data.data(), n)) && stream.peek() == EOF, "cannot read peer input");
-    return data;
-}
 string_view trim(string_view v) {
     auto start = v.find_first_not_of(" \t\r");
     if (start == v.npos)
         return {};
     return v.substr(start, v.find_last_not_of(" \t\r") + 1 - start);
 }
-string_view line(string_view &data) {
-    auto n = data.find('\n');
-    auto value = data.substr(0, n);
-    data.remove_prefix(n == data.npos ? data.size() : n + 1);
-    return value;
-}
-
-// Keep both signed witnesses of a sequence conflict. Reloading verifies every
-// record again. A checksum over the whole snapshot also detects truncation
-// immediately after the first witness, even if the identity count is unchanged.
-string checksum(string_view text) {
-    return hex(sha256({reinterpret_cast<const u8 *>(text.data()), text.size()}));
-}
-string encode_directory(const PeerDirectory &dir) {
-    string result;
-    for (const auto &[id, entry] : dir.entries()) {
-        result += entry.text + "\n";
-        if (entry.conflicted)
-            result += entry.conflict_text + "\n";
-    }
-    return string(magic) + checksum(result) + "\n" + result;
-}
-class Cache {
-    int lock = -1;
-    fs::path path;
-
-  public:
-    Cache() = default;
-    Cache(const Cache &) = delete;
-    ~Cache() {
-        if (lock >= 0)
-            close(lock);
-    }
-    void open_directory(const fs::path &base, PeerDirectory &dir) {
-        fs::create_directories(base);
-        lock = open(base.c_str(), O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-        ensure(lock >= 0 && flock(lock, LOCK_EX | LOCK_NB) == 0, "peer cache unavailable or busy");
-        path = base / "peers.enr";
-        auto kind = fs::symlink_status(path);
-        if (!fs::exists(kind))
-            return;
-        ensure(fs::is_regular_file(kind), "expected a regular peer cache");
-        const auto raw = read_bounded(path, 64u << 20);
-        string_view rows(raw);
-        auto header = line(rows);
-        ensure(header.starts_with(magic), "wrong peer cache format");
-        ensure(!rows.empty() && header.substr(magic.size()) == checksum(rows),
-               "incomplete peer cache");
-        usize count = 0;
-        while (!rows.empty()) {
-            ensure(++count <= 2 * dir.capacity(), "excess peer cache entries");
-            auto event = dir.add(line(rows));
-            ensure(event == PeerUpdate::Added || event == PeerUpdate::Conflict,
-                   "invalid peer cache sequence");
-        }
-        ensure(encode_directory(dir) == raw, "noncanonical peer cache");
-    }
-    void save(const PeerDirectory &dir) {
-        auto data = encode_directory(dir);
-        auto tmp = path.string() + ".tmp.XXXXXX";
-        int fd = mkstemp(tmp.data());
-        ensure(fd >= 0, "cannot create peer cache");
-        try {
-            for (usize at = 0; at < data.size();) {
-                auto n = write(fd, data.data() + at, data.size() - at);
-                if (n < 0 && errno == EINTR)
-                    continue;
-                ensure(n > 0, "cannot write peer cache");
-                at += n;
-            }
-            ensure(fsync(fd) == 0 && close(std::exchange(fd, -1)) == 0, "cannot sync peer cache");
-            fs::rename(tmp, path);
-        } catch (...) {
-            if (fd >= 0)
-                close(fd);
-            unlink(tmp.c_str());
-            throw;
-        }
-        ensure(fsync(lock) == 0, "peer cache renamed but directory sync failed");
-    }
-};
 
 struct Imports {
     PeerDirectory &dir;

@@ -50,6 +50,10 @@ def check_streams(bridge, count, blocks, by_head, anchor, *, end=SLOTS[-1], offs
     names = set()
     for number in range(1, count + 1):
         index, method, *trace = bridge.stdout.readline().split()
+        if getattr(bridge, "native_peer", None):
+            # The prefix and full resume intentionally run in separate
+            # requester processes. Each must share one connection internally.
+            require(trace.pop() == ("2" if offset else "1"), "connection changed mid-range")
         require(int(index) == offset + number, "mismatched peer stream count")
         if number == 1:
             require(method == "/eth2/beacon_chain/req/status/2/ssz_snappy", "missing initial Status v2")
@@ -59,6 +63,16 @@ def check_streams(bridge, count, blocks, by_head, anchor, *, end=SLOTS[-1], offs
                     trace == [sha256(frame(request)).hexdigest()], f"wrong {name} request on stream {number}")
         names.add(method)
     print("Negotiated", count, "streams", sorted(names), flush=True)
+
+
+def native_status(bridge, report, fallback):
+    if not getattr(bridge, "native_peer", None):
+        return 0
+    skipped = int(fallback)
+    require(f"libp2p_peer {bridge.native_peer}" in report.splitlines() and
+            f"status_requests {1 + skipped} selected_peer {skipped}" in report.splitlines(),
+            "incorrect authenticated Status selection")
+    return skipped
 
 
 def run(args, tmp):
@@ -172,13 +186,15 @@ def run(args, tmp):
                 # Status, one ancestor request and one envelope request for 130/134/135.
                 offset = 3
                 if bridge:
+                    native_status(bridge, report, False)
                     check_streams(bridge, offset, blocks, True, anchor, end=135)
                 print("Peer 192 verified to 135, EL through 134, pending 135, retained epoch 2", flush=True)
             result = subprocess.check_output([*base, "--state-root", trusted, *mode, *goals, *inputs],
                                              text=True, timeout=480)
             if bridge:
                 count = int(result.split("exchanges ")[1].split()[0])
-                check_streams(bridge, count, blocks, args.by_head, anchor, offset=offset)
+                skipped = native_status(bridge, result, args.by_head and not anchor)
+                check_streams(bridge, count - skipped, blocks, args.by_head, anchor, offset=offset)
         counts = "blocks 57 envelopes 57" if anchor else "blocks 177 envelopes 176"
         require(f"slot 192\nblock_root {HEAD}\nstate_root {STATE}\n" in result and
                 counts + " engine enabled" in result and
@@ -218,7 +234,9 @@ if __name__ == "__main__":
     parser.add_argument("--by-head", action="store_true", help="fetch blocks by descending parent links")
     parser.add_argument("--resume-130", action="store_true", help="resume --by-head from slot 130 on separate peers")
     parser.add_argument("--separate", action="store_true", help="use separate C++ peers")
-    parser.add_argument("--libp2p", type=Path, help="interpose the test-only Go libp2p pair")
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--libp2p", type=Path, help="interpose the test-only Go libp2p pair")
+    group.add_argument("--native-libp2p", type=Path, help="use a native libp2p requester")
     parser.add_argument("--cache", type=Path, default=Path("build/orb-devnet-1"))
     parser.add_argument("--jobs", type=int, default=6, choices=range(1, 65))
     args = parser.parse_args()

@@ -46,6 +46,8 @@ class Stream {
         }
     }
     static bool retry() { return errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK; }
+  public:
+    void set_deadline(Clock::time_point end) { deadline = end; }
     usize read(std::span<u8> dst) const {
         for (;;) {
             ensure(Clock::now() < deadline, "range stream timed out");
@@ -59,7 +61,6 @@ class Stream {
         }
     }
 
-  public:
     void read_exact(std::span<u8> dst) const {
         while (!dst.empty()) {
             auto n = read(dst);
@@ -97,14 +98,17 @@ class Stream {
         address.sun_family = AF_UNIX;
         ensure(valid_socket_path(path), "invalid local stream path");
         std::memcpy(address.sun_path, path.c_str(), path.native().size() + 1);
-        if (connect(fd, reinterpret_cast<sockaddr *>(&address), sizeof(address)) == 0)
+        connect_to(reinterpret_cast<sockaddr *>(&address), sizeof(address));
+    }
+    void connect_to(const sockaddr *address, socklen_t size) const {
+        if (connect(fd, address, size) == 0)
             return;
         ensure(errno == EINPROGRESS, "cannot connect to stream socket");
         ready(POLLOUT);
         int error = 0;
-        socklen_t size = sizeof(error);
+        size = sizeof(error);
         ensure(getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) == 0 && !error,
-               "cannot establish local stream");
+               "cannot establish stream");
     }
     void send_request(rpc::Protocol method, View request) const {
         rpc::multistream::select(*this, std::span(&method, 1));
@@ -138,61 +142,69 @@ class Stream {
         raw.resize(size);
         return raw;
     }
-    void responses(rpc::Protocol method, usize maximum, const std::function<void(View)> &receive) const {
-        Bytes<1> status;
-        Buffer raw;
-        while (read(status)) {
-            raw.assign(1, status[0]);
-            usize limit = 16; // status, fork context and up to ten varint bytes
-            auto take = [&](usize n) -> View {
-                auto offset = raw.size();
-                ensure(n <= limit - offset, "oversize response frame");
-                raw.resize(offset + n);
-                read_exact(std::span(raw).subspan(offset));
-                return View(raw).subspan(offset);
-            };
-            if (!status[0] && rpc::has_context(method))
-                take(4);
-            u64 left = 0;
-            for (unsigned i = 0;; ++i) {
-                auto b = take(1)[0];
-                ensure(i < 9 || b <= 1, "response size overflow");
-                left |= u64(b & 127) << (7 * i);
-                if (!(b & 128))
-                    break;
-            }
-            ensure(left <= (status[0] ? std::min<usize>(maximum, 256) : maximum),
-                   "response exceeds payload limit");
-            limit = raw.size() + 32 + left + left / 6;
-            // Locate the end of one Snappy stream without assuming socket
-            // read boundaries. The codec independently checks the frame,
-            // decompression, checksums, context and response association.
-            while (left) {
-                auto header = take(4);
-                auto kind = header[0];
-                usize size = header[1] | (usize(header[2]) << 8) | (usize(header[3]) << 16);
-                auto data = take(size);
-                if (kind >= 128)
-                    continue;
-                ensure(kind <= 1 && size >= 4, "bad Snappy frame");
-                u64 count = size - 4;
-                if (!kind) {
-                    count = 0;
-                    for (unsigned i = 0;; ++i) {
-                        ensure(i < 5 && 4 + i < size, "invalid Snappy chunk length");
-                        auto b = data[4 + i];
-                        count |= u64(b & 127) << (7 * i);
-                        if (!(b & 128))
-                            break;
-                    }
-                }
-                ensure(count <= 65536 && count <= left, "invalid response chunk size");
-                left -= count;
-            }
-            receive(raw);
-        }
-    }
 };
+
+// Both a Unix socket and an authenticated Yamux stream terminate exactly
+// one RPC response. Frame boundaries are independent of transport reads.
+template <class Reader>
+void read_responses(const Reader &stream, rpc::Protocol method, usize maximum,
+                    const std::function<void(View)> &receive) {
+    Bytes<1> status;
+    Buffer raw;
+    while (stream.read(status)) {
+        raw.assign(1, status[0]);
+        usize limit = 16; // status, fork context and up to ten varint bytes
+        auto take = [&](usize n) -> View {
+            auto offset = raw.size();
+            ensure(n <= limit - offset, "oversize response frame");
+            raw.resize(offset + n);
+            stream.read_exact(std::span(raw).subspan(offset));
+            return View(raw).subspan(offset);
+        };
+        if (!status[0] && rpc::has_context(method))
+            take(4);
+        u64 left = 0;
+        for (unsigned i = 0;; ++i) {
+            auto b = take(1)[0];
+            ensure(i < 9 || b <= 1, "response size overflow");
+            left |= u64(b & 127) << (7 * i);
+            if (!(b & 128))
+                break;
+        }
+        ensure(left <= (status[0] ? std::min<usize>(maximum, 256) : maximum),
+               "response exceeds payload limit");
+        if (!status[0] && (method == rpc::Protocol::StatusV1 || method == rpc::Protocol::StatusV2))
+            ensure(left == (method == rpc::Protocol::StatusV1 ? 84u : 92u),
+                   "wrong status length");
+        limit = raw.size() + 32 + left + left / 6;
+        // Locate the end of one Snappy stream without assuming socket
+        // read boundaries. The codec independently checks the frame,
+        // decompression, checksums, context and response association.
+        while (left) {
+            auto header = take(4);
+            auto kind = header[0];
+            usize size = header[1] | (usize(header[2]) << 8) | (usize(header[3]) << 16);
+            auto data = take(size);
+            if (kind >= 128)
+                continue;
+            ensure(kind <= 1 && size >= 4, "bad Snappy frame");
+            u64 count = size - 4;
+            if (!kind) {
+                count = 0;
+                for (unsigned i = 0;; ++i) {
+                    ensure(i < 5 && 4 + i < size, "invalid Snappy chunk length");
+                    auto b = data[4 + i];
+                    count |= u64(b & 127) << (7 * i);
+                    if (!(b & 128))
+                        break;
+                }
+            }
+            ensure(count <= 65536 && count <= left, "invalid response chunk size");
+            left -= count;
+        }
+        receive(raw);
+    }
+}
 } // namespace stream_detail
 
 // Negotiate one protocol on a fresh Unix socket. The timeout covers the
@@ -204,6 +216,6 @@ inline void stream_exchange(const fs::path &path, u64 timeout_ms, const Spec &s,
     stream_detail::Stream client(socket.fd, end);
     client.connect_local(path);
     client.send_request(method, request);
-    client.responses(method, s.max_payload_size, receive);
+    stream_detail::read_responses(client, method, s.max_payload_size, receive);
 }
 } // namespace cl

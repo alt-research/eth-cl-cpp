@@ -9,7 +9,9 @@ import socket
 import subprocess
 import tempfile
 
-from orbit import HEAD, require
+from orbit import HEAD, STATE, require
+
+ORB_FORK_ID = "8f08b7c1a0882295ffffffffffffffff"
 
 
 def token(text):
@@ -145,9 +147,64 @@ def orb_prefix(args, peer, checkpoint, tmp):
     print("Orb peer at 192 served both walks from 130 to 135 with skipped bid 133", flush=True)
 
 
+def cache_record(args, tmp, enr):
+    path, cache = tmp / "input.enr", tmp / "directory"
+    path.write_text(enr + "\n")
+    subprocess.run([args.client.with_name("beacon-peers"), "--cache", cache, path],
+                   check=True, stdout=subprocess.DEVNULL, timeout=10)
+    return cache
+
+
+def native_rejections(args, common, state, path, tmp):
+    out, archive = tmp / "unchanged.ssz", tmp / "rejected"
+    out.write_bytes(b"last good")
+
+    def reject(error, *options, target=HEAD):
+        cmd = [args.client, *common, "--target-slot", "192", "--target-root", target,
+               "--target-state-root", STATE, "--out", out, "--archive-dir", archive,
+               "--timeout-ms", "5000", *options, state]
+        result = subprocess.run(cmd, text=True, capture_output=True, timeout=30)
+        require(result.returncode == 1 and error in result.stderr and not result.stdout and
+                "Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, result)
+        require(out.read_bytes() == b"last good" and not list(archive.glob("ranges/*")) and
+                not list(archive.glob(".stage-*")), "failed peer changed the checkpoint or archive")
+
+    with process([args.native_libp2p, path, "00" * 16], tmp / "badfork.log") as (greeting, _):
+        reject("incompatible peer fork", "--peer-enr", greeting.split()[2], "--allow-loopback")
+    with process([args.native_libp2p, path, ORB_FORK_ID], tmp / "badpeer.log") as (greeting, peer):
+        tag, identity, record, wrong = greeting.split()
+        require(tag == "ready" and record != wrong, "bad native peer fixture")
+        good = ["--peer-enr", record, "--allow-loopback"]
+        reject("disallowed libp2p address", *good[:2])
+        reject("Noise handshake /eth2/beacon_chain/req/status/2/ssz_snappy Noise identity",
+               "--peer-enr", wrong, "--allow-loopback")
+        reject("duplicate libp2p peer", *good, *good[:2])
+        reject("too many libp2p peers", *good[:2] * 9, "--allow-loopback")
+        reject("conflicting stream modes", *good, "--stream-socket", path)
+        reject("--allow-loopback requires", "--allow-loopback")
+        reject("--peer-cache and --peer-id", "--peer-id", identity)
+        cache = cache_record(args, tmp, record)
+        saved = cache / "peers.enr"
+        snapshot = saved.read_bytes()
+        cached = ["--peer-cache", cache, "--allow-loopback"]
+        reject("unavailable cached consensus peer", *cached, "--peer-id", "absent")
+        reject("choose --peer-enr", *cached, "--peer-id", identity, *good[:2])
+        require(saved.read_bytes() == snapshot, "read-only lookup modified the cache")
+        saved.write_bytes(snapshot[:-1])
+        reject("incomplete peer cache", *cached, "--peer-id", identity)
+        require(saved.read_bytes() == snapshot[:-1], "bad cache was rewritten")
+        saved.write_bytes(snapshot)
+        # An authenticated session with the wrong tip may exchange only Status.
+        reject("range peer does not advertise selected target", *good, target="0x" + "00" * 32)
+        require(peer.stdout.readline().split() ==
+                ["1", "/eth2/beacon_chain/req/status/2/ssz_snappy", "1"],
+                "unexpected traffic before the first authenticated Status")
+    print("Native identity, fork, target, peer selection and cache rejections passed", flush=True)
+
+
 @contextmanager
 def source_peer(args, common, state, source, checkpoint):
-    if not args.separate and not args.libp2p:
+    if not args.separate and not args.libp2p and not args.native_libp2p:
         yield [state, source], None
         return
     with ExitStack() as stack:
@@ -165,6 +222,31 @@ def source_peer(args, common, state, source, checkpoint):
         if args.resume_130:
             orb_prefix(args, path, checkpoint, tmp)
         bridge = None
+        if args.native_libp2p:
+            if not args.by_head:
+                native_rejections(args, common, state, path, tmp)
+            server = [args.native_libp2p, path, ORB_FORK_ID]
+            # Prefer Yamux when both are offered, then verify Mplex-only
+            # support over a complete by-head replay. Resume uses Yamux only.
+            if not args.resume_130:
+                server.append("--mplex" if args.by_head else "--both")
+            if args.by_head:
+                server.append("--request-hashes")
+            first, bridge = stack.enter_context(process(server, tmp / "native.log"))
+            tag, identity, record, wrong = first.split()
+            require(tag == "ready" and record != wrong, "bad native peer fixture")
+            bridge.native_peer = identity
+            if args.resume_130:
+                cache = cache_record(args, tmp, record)
+                snapshot = (cache / "peers.enr").read_bytes()
+                yield ["--peer-cache", cache, "--peer-id", identity, "--allow-loopback", checkpoint], bridge
+                require((cache / "peers.enr").read_bytes() == snapshot, "requester changed the cache")
+            else:
+                # The first candidate in reverse sync has the wrong key for
+                # this listener. No consensus data can be sent to that peer.
+                bad = ["--peer-enr", wrong] if args.by_head else []
+                yield [*bad, "--peer-enr", record, "--allow-loopback", checkpoint], bridge
+            return
         if args.libp2p:
             local = tmp / "client"
             bridge_args = [args.libp2p, local, path]

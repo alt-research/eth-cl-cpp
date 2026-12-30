@@ -20,7 +20,7 @@ auto result = cl::sync_range(spec, std::move(start), trusted_state_root,
                              exchange, options);
 ```
 
-Each exchange handles one request synchronously. There are no nested requests. A transport adapter negotiates `cl::rpc::id(method)`, sends the request, half-closes the write side, frames incoming reads and calls `receive` once per complete response chunk in order. Return only on clean EOF. Propagate every callback exception, reset or timeout. The adapter must bound its own reads, enforce deadlines and avoid retaining the supplied spans or callback. The [range CLI](RANGE-CLI.md) supports local Unix streams and a separate loopback test with a Go libp2p bridge.
+Each exchange handles one request synchronously. There are no nested requests. A transport adapter negotiates `cl::rpc::id(method)`, sends the request, half-closes the write side, frames incoming reads and calls `receive` once per complete response chunk in order. Return only on clean EOF. Propagate every callback exception, reset or timeout. The adapter must bound its own reads, enforce deadlines and avoid retaining the supplied spans or callback. The [range CLI](RANGE-CLI.md) supports Unix streams and [native libp2p](LIBP2P.md) over TCP.
 
 ## Verification and persistence
 

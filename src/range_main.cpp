@@ -2,6 +2,7 @@
 #include "cl/light_req.hpp"
 #include "cl/archive_columns.hpp"
 #include "cl/range_sync.hpp"
+#include "libp2p.hpp"
 #include "local_stream.hpp"
 #include <sys/un.h>
 #include <climits>
@@ -148,7 +149,7 @@ void transfer(const ArchivePeer &peer, rpc::Protocol method, View request,
     });
     try {
         client.send_request(method, request);
-        client.responses(method, maximum, receive);
+        stream_detail::read_responses(client, method, maximum, receive);
     } catch (...) {
         // Drop the client endpoint before joining. A pending write on
         // Darwin can otherwise poll until the full deadline after shutdown.
@@ -176,7 +177,13 @@ u64 number(std::string_view value) {
 void usage() {
     std::cout << R"(range-sync [options] STATE RANGE [RANGE ...]
 range-sync [options] --stream-socket PATH STATE
+range-sync [options] --peer-enr ENR [--peer-enr ENR ...] STATE
+range-sync [options] --peer-cache DIR --peer-id ID [--peer-id ID ...] STATE
 range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
+  --peer-enr ENR           signed TCP peer for Noise with Yamux or Mplex
+  --peer-cache DIR         read a beacon-peers cache for explicit IDs
+  --peer-id ID             cached libp2p ID (up to 8 peers, in Status order)
+  --allow-loopback         restrict native libp2p to 127.0.0.1 or ::1
   --stream-socket PATH     primary Unix socket for negotiated streams
   --sync-peer PATH         alternative primary if Status fails (repeat up to
                            7 times with --stream-socket)
@@ -197,7 +204,7 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --state-root HASH        trusted starting state root
   --target-slot N          required final block slot
   --current-slot N         trusted negotiation clock at or after the selected tip
-                           (--stream-socket or --serve-fd)
+                           (remote requester or --serve-fd)
   --target-root HASH       required final block root
   --target-state-root HASH required final state root
   --config FILE            network config.yaml (default mainnet)
@@ -208,7 +215,7 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --slots-per-request N    block window (1..128, default 16)
   --max-gap N              maximum gap from the latest block (default 8192)
   --max-buffered-bytes N   queued SSZ cap (default 64 MiB)
-  --timeout-ms N           local stream deadline (1..300000, default 30000)
+  --timeout-ms N           per-stream deadline (1..300000, default 30000)
   --threads N              verification workers
   --execution-endpoint URL --execution-jwt-secret FILE
   --bogota-time SEC        require Engine V6 from this execution timestamp
@@ -225,6 +232,7 @@ int main(int argc, char *argv[]) {
         }
         RangeSyncOptions opts;
         Options engine;
+        p2p::Targets targets;
         fs::path config, endpoint, column_dir, setup;
         std::optional<int> listener;
         bool collect_light = false;
@@ -239,7 +247,8 @@ int main(int argc, char *argv[]) {
                 files.emplace_back(flag);
                 continue;
             }
-            ensure(seen.insert(flag).second || flag == "--column-peer" || flag == "--head-peer" ||
+            ensure(seen.insert(flag).second || flag == "--peer-enr" || flag == "--peer-id" ||
+                       flag == "--column-peer" || flag == "--head-peer" ||
                        flag == "--envelope-peer" || flag == "--range-peer" || flag == "--sync-peer",
                    "duplicate option");
             auto value = [&](const char *error = "missing option value") {
@@ -255,6 +264,14 @@ int main(int argc, char *argv[]) {
                 config = value();
             else if (flag == "--stream-socket")
                 endpoint = value();
+            else if (flag == "--peer-enr")
+                targets.records.emplace_back(value());
+            else if (flag == "--peer-cache")
+                targets.cache = value();
+            else if (flag == "--peer-id")
+                targets.ids.emplace_back(value());
+            else if (flag == "--allow-loopback")
+                targets.loopback = true;
             else if (flag == "--sync-peer")
                 add_peer(sync_peers, RangeSyncOptions::max_sync_peers, "too many sync peers",
                          "invalid sync peer path");
@@ -323,11 +340,13 @@ int main(int argc, char *argv[]) {
             else
                 throw Invalid("unknown option");
         }
+        targets.validate();
+        ensure(!targets.enabled() || (!listener && endpoint.empty()), "conflicting stream modes");
+        const bool remote = targets.enabled() || !endpoint.empty();
         ensure(!opts.column_indices || (!listener && !setup.empty()),
                "--column-indices requires --require-columns in requester mode");
         if (opts.current_slot) {
-            ensure(listener || !endpoint.empty(),
-                   "--current-slot requires --stream-socket or --serve-fd");
+            ensure(listener || remote, "--current-slot requires --stream-socket or --serve-fd or a peer");
             ensure(!slot || *opts.current_slot >= *slot, "current slot precedes target");
         }
         std::set<fs::path> alternatives;
@@ -370,11 +389,11 @@ int main(int argc, char *argv[]) {
             ensure(valid_socket_path(endpoint), "invalid primary socket for column peers");
             distinct(column_peers, "duplicate column peer path");
         }
-        ensure(trusted && head && (endpoint.empty() ? files.size() >= 2 : files.size() == 1),
+        ensure(trusted && head && (remote ? files.size() == 1 : files.size() >= 2),
                "see range-sync --help");
         ensure(!collect_light || listener, "--archive-light requires --serve-fd");
-        ensure(column_dir.empty() || endpoint.empty(), "--archive-columns requires local ranges");
-        ensure(!endpoint.empty() || column_dir.empty() == setup.empty(),
+        ensure(column_dir.empty() || !remote, "--archive-columns requires local ranges");
+        ensure(remote || column_dir.empty() == setup.empty(),
                "local ranges require --archive-columns and --require-columns together");
         if (listener) {
             ensure(endpoint.empty(), "conflicting stream modes");
@@ -409,6 +428,8 @@ int main(int argc, char *argv[]) {
             protect(fs::canonical(range).parent_path());
         if (!column_dir.empty())
             protect(fs::canonical(column_dir));
+        if (!targets.cache.empty())
+            protect(fs::canonical(targets.cache));
         const auto genesis = state.genesis_validators_root;
         std::optional<Kzg> kzg;
         if (!setup.empty())
@@ -441,7 +462,7 @@ int main(int argc, char *argv[]) {
             }
             return 0;
         }
-        if (endpoint.empty()) {
+        if (!remote) {
             auto source_spec = spec;
             auto source_root = *trusted;
             if (!opts.post_block_state.empty())
@@ -452,14 +473,27 @@ int main(int argc, char *argv[]) {
             state = load_state(spec, initial);
         }
         Buffer{}.swap(initial);
-        auto exchange = [&](rpc::Protocol method, View request,
-                            const std::function<void(View)> &receive) {
+        RangeExchange exchange = [&](rpc::Protocol method, View request,
+                                     const std::function<void(View)> &receive) {
             if (peer)
                 transfer({*peer, genesis, nullptr, columns ? &*columns : nullptr}, method, request,
                          receive, spec.max_payload_size, timeout);
             else
                 stream_exchange(endpoint, timeout, spec, method, request, receive);
         };
+        std::vector<Enr> peers;
+        if (targets.enabled()) {
+            ensure(spec.slots_per_epoch, "invalid epoch length");
+            auto epoch = opts.current_slot.value_or(*slot) / spec.slots_per_epoch;
+            peers = targets.resolve(spec.at(spec.fork_at(epoch)), epoch, genesis);
+            for (usize i = 0; i < peers.size(); ++i) {
+                auto rpc = p2p::requester(peers[i], targets.loopback, timeout, spec.max_payload_size);
+                if (!i)
+                    exchange = std::move(rpc);
+                else
+                    opts.sync_peers.emplace_back(std::move(rpc));
+            }
+        }
         auto fallback = [&](const fs::path &path, std::optional<rpc::Protocol> allowed) {
             return [path, allowed, timeout, &spec](rpc::Protocol method, View request,
                                                    const std::function<void(View)> &receive) {
@@ -488,7 +522,9 @@ int main(int argc, char *argv[]) {
                   << result.envelopes << " engine " << (opts.execute ? "enabled" : "unchecked")
                   << "\nexchanges " << result.requests << " peak_buffered_bytes "
                   << result.peak_buffered_bytes << "\n";
-        if (!opts.sync_peers.empty())
+        if (!peers.empty())
+            std::cout << "libp2p_peer " << peers.at(result.selected_peer).peer_id() << "\n";
+        if (!opts.sync_peers.empty() || !peers.empty())
             std::cout << "status_requests " << result.status_requests << " selected_peer "
                       << result.selected_peer << "\n";
         if (opts.require_columns)
