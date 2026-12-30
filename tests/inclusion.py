@@ -54,6 +54,97 @@ def single_root(block, committee, validator, signature_index):
     return "0x" + tree(fields + vote + tree(signature)).hex()
 
 
+def observer_poll(binary, config, out, index, pubkey, duty, get, head, state, final_epoch):
+    # The C++ schedule and HTTP providers have separate tests. Substitute
+    # only those inputs, leaving the actual capture driver and C++ inclusion intact.
+    from contextlib import redirect_stdout
+    from io import StringIO
+    from unittest.mock import patch
+
+    script = Path(__file__).resolve().parents[1] / "tools/orb-observe.py"
+    spec = importlib.util.spec_from_file_location("observer", script)
+    observer = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(observer)
+    observer.proof.get = get
+    build = binary.parent
+    if binary.name != "inclusion":
+        build = out.parent / "observer-bin"
+        build.mkdir(exist_ok=True)
+        if not (build / "inclusion").exists():
+            (build / "inclusion").symlink_to(binary.resolve())
+
+    def schedule(cmd, timeout):
+        require(cmd == [build / "orb-validator", "schedule", config, str(index)], cmd)
+        rows = [dict(epoch=e, active=True, decision_root=GENESIS,
+                     attestation={"slot": duty} if duty // 32 == e else None)
+                for e in (head // 32, head // 32 + 1)]
+        return json.dumps(dict(validator_index=index, pubkey=pubkey, head_slot=head, state_root=state,
+                               finalized_epoch=final_epoch, epochs=rows)).encode()
+
+    with patch.object(subprocess, "check_output", schedule), redirect_stdout(StringIO()) as stream:
+        observer.main(["--once", "--build", str(build), "--config", str(config), "--index", str(index),
+                       "--pubkey", pubkey, "--out", str(out), "--slot", str(duty)])
+    row = json.loads((out / "observer.json").read_bytes())["slots"][str(duty)]
+    require(json.loads(stream.getvalue())["observation"] == row, "observer stored a different result")
+    return row
+
+
+def check_observer(binary, cache, tmp, header):
+    from branch_missed import field, root
+
+    # Recover each archived block root from its next signed child's parent.
+    slots = [s for s in SLOTS if s <= 63]
+    paths = {s: cache / f"blocks/{s}.ssz" for s in slots}
+    reverse = {root(field(paths[child].read_bytes()), 16): s for s, child in zip(slots, slots[1:])}
+    reverse[END] = 63
+    require(len(reverse) == len(slots) and reverse[TIP] == 3, "wrong observer ancestry")
+
+    def get(route, binary=False, missed=False):
+        if route.startswith("v1/beacon/headers/"):
+            name = route.rsplit("/", 1)[1]
+            response = header(63 if name == "finalized" else int(name))
+            response["finalized"] = finalized
+            return json.dumps(response).encode()
+        if route == "v2/debug/beacon/states/0":
+            require(not finalized, "refetched pruned genesis checkpoint")
+            return (cache / "cl/genesis.ssz").read_bytes()
+        require(binary and not missed and route.startswith("v2/beacon/blocks/0x"), route)
+        slot = reverse[route.rsplit("/", 1)[1]]
+        raw = paths[slot].read_bytes()
+        if fault and slot == 4:
+            if index == 12211:
+                raise OSError("simulated lost response")
+            return raw[:4] + bytes([raw[4] ^ 1]) + raw[5:]
+        return raw
+
+    for index, pubkey, result in ((4446, PRESENT, "true"), (12211, ABSENT, "false")):
+        out = tmp / f"observer-{index}"
+        args = binary, cache / "cl/config.yaml", out, index, pubkey, 0, get
+        fault = finalized = False
+        first = observer_poll(*args, 3, header(3)["data"]["header"]["message"]["state_root"], 0)
+        if result == "true":
+            require(first["status"] == "included_preliminary" and first["preliminary"]["result"] ==
+                    (tmp / "evidence/verified.txt").read_text().splitlines(), first)
+        else:
+            require(first["status"] == "pending" and "preliminary" not in first, first)
+        fault = finalized = True
+        try:
+            observer_poll(*args, 192, STATE, 2)
+        except (ValueError, OSError) as exc:
+            require(("invalid XMSS signature" if index == 4446 else "lost response") in str(exc), str(exc))
+        else:
+            raise ValueError("observer accepted a failed signed replay")
+        pending = json.loads((out / "observer.json").read_bytes())["slots"]["0"]
+        require(pending["status"] == first["status"] and "finalized" not in pending, pending)
+        fault = False
+        checked = observer_poll(*args, 192, STATE, 2)
+        expected = (tmp / f"window-{result}/window.txt").read_text().splitlines()
+        status = "included_finalized" if result == "true" else "absent_finalized"
+        require(checked["status"] == status and checked["finalized"]["result"] == expected and
+                checked["finalized"]["tip"] == END and checked["finalized"]["audit_window"], checked)
+    print("Observer matched two signed window audits after a corrupt signature and a lost response")
+
+
 def check_capture(binary, cache, tmp):
     # Enter through the public capture driver, with every response supplied
     # locally. Both headers come from Orb. Signatures are verified in SSZ.
@@ -223,6 +314,7 @@ def check_capture(binary, cache, tmp):
                 not (directory / "verified.txt").exists(), evidence)
         saved = json.loads((directory / "args.json").read_text())
         require("--audit-window" in saved and "--vote-head" not in saved, "filtered window audit")
+    check_observer(binary, cache, tmp, header)
     print("Complete slot-0 window confirmed one included and one absent duty through slot 63")
     print("Orb evidence matched the signed vote, rejected a different root and checked header errors")
 
@@ -390,6 +482,31 @@ def run(binary, cache, tmp):
     check(*audit, index="4446", slot="0", branch=[one, two, flip(three, 4)], error="invalid XMSS signature")
     check(*audit, "--committee-summary", index="4446", slot="0",
           branch=[one, two, flip(three, 4)], error="invalid XMSS signature")
+
+    # Audit signed duties across epochs. Never turn a short prefix into an absence.
+    def history(index, key, *extra, tip=TIP, **kwargs):
+        return check("--tip", tip, "--pubkey", key, "--genesis-root", GENESIS_VALIDATORS,
+                     *extra, index=str(index), slot="--history", **kwargs)
+
+    prefix = history(12211, ABSENT)
+    require(prefix.splitlines()[1:] == ["epoch 0 vote_slot 0 last_eligible_slot 63 pending"], prefix)
+    full = [cache / f"blocks/{s}.ssz" for s in SLOTS if s <= 63]
+    negative = history(12211, ABSENT, tip=END, branch=full)
+    require(negative.splitlines()[1] == "epoch 0 vote_slot 0 last_eligible_slot 63 absent", negative)
+    both = history(4446, PRESENT, tip=END, branch=full)
+    require(len(both.splitlines()) == 3 and
+            both.splitlines()[1].startswith(f"epoch 0 vote_slot 0 last_eligible_slot 63 included 3 block_root {TIP} ") and
+            both.splitlines()[2].startswith("epoch 1 vote_slot 49 last_eligible_slot 95 included 52 "), both)
+    from branch_missed import number
+    genesis = state.read_bytes()
+    key_start = number(genesis, 176 + 8192 * 64 + 4, 4) + 1
+    unassigned = history(0, "0x" + genesis[key_start:key_start + 40].hex())
+    require(unassigned.splitlines()[1:] == ["epoch 0 unassigned"], unassigned)
+    history(4446, ABSENT, error="validator key mismatch")
+    history(4446, PRESENT, tip=INCLUDED, error="terminal root mismatch")
+    history(4446, PRESENT, "--vote-head", VOTED, error="history requires")
+    check("--tip", TIP, "--pubkey", PRESENT, slot="--history", error="history requires")
+    history(38630, VALIDATOR_KEY, branch=[one, two, flip(three, 4)], error="invalid XMSS signature")
     print(f"Offline Izar inclusion passed, {checked} matches, {rejected} rejections")
 
 
@@ -562,7 +679,41 @@ def earlier_window(binary, beacon, cache, tmp, rest=None):
                 and saved[-2:] == ["--anchor-slot", "125"], result)
         return args, path
 
-    early, _ = window(126, 160, True, False)
+    early, early_dir = window(126, 160, True, False)
+
+    # The first observed child was 127, with no block at the duty 126.
+    # Only checkpoint 125 becomes available when the state service recovers.
+    def missed_get(route, binary=False, missed=False):
+        if route == "v1/beacon/headers/finalized":
+            return json.dumps(headers[160]).encode()
+        if route.startswith("v1/beacon/headers/") and route.rsplit("/", 1)[1] not in ("125", "160"):
+            if missed:
+                return None
+            raise ValueError("HTTP 404 for missed slot")
+        if route == "v2/debug/beacon/states/125" and not restored:
+            require(missed, "expected a checkpoint probe")
+            return None
+        return offline(route, binary, missed)
+
+    out = tmp / "observer-126"
+    args = binary, config, out, early.index, early.pubkey, 126, missed_get
+    restored = False
+    for at, final, reason in ((127, 2, "HTTP 404"), (192, 5, "checkpoint unavailable")):
+        try:
+            observer_poll(*args, at, states[at], final)
+        except ValueError as exc:
+            require(reason in str(exc), str(exc))
+        else:
+            raise ValueError("missing observer data unexpectedly accepted")
+        pending = json.loads((out / "observer.json").read_bytes())["slots"]["126"]
+        require(pending["status"] == "pending" and "finalized" not in pending, pending)
+    restored = True
+    observed = observer_poll(*args, 192, STATE, 5)
+    expected = (early_dir / "window.txt").read_text().splitlines()
+    require(observed["status"] == "included_finalized" and observed["finalized"]["anchor_slot"] == 125 and
+            observed["finalized"]["result"] == expected[:1] + expected[2:], observed)
+    print("Observer proved missed-duty 126 through 160 after checkpoint 125 became available")
+
     window(128, 192, True, False)
     window(132, 192, False, False)
     window(157, 192, True, False)  # exactly 32 slots after the checkpoint

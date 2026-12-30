@@ -239,6 +239,18 @@ void schedule(const Beacon &node, Spec s, u64 index) {
     const auto &v = state.validators.at(index);
     const auto epoch = step.current_epoch();
     auto known = [](u64 e) -> J { return e == FAR_FUTURE ? J(nullptr) : J(e); };
+    auto selection = [&](u64 e) {
+        const auto &set = step.attesting_set(e);
+        J member = nullptr;
+        if (std::ranges::find(set.core, index) != set.core.end())
+            member = "core";
+        else if (std::binary_search(set.orbit.begin(), set.orbit.end(), index))
+            member = "orbit";
+        return J{{"member", member},
+                 {"core_size", set.core.size()},
+                 {"orbit_size", set.orbit.size()},
+                 {"orbit_candidate_count", set.orbit_candidate_count}};
+    };
     J result{
         {"head_slot", state.slot},
         {"state_root", hex(step.state_root())},
@@ -258,6 +270,7 @@ void schedule(const Beacon &node, Spec s, u64 index) {
     auto participation = [&](u64 e, u8 flags) {
         result["participation"].push_back({
             {"epoch", e},
+            {"selection", selection(e)},
             {"flags", flags},
             {"timely_source", bool(flags & (1u << TIMELY_SOURCE))},
             {"timely_target", bool(flags & (1u << TIMELY_TARGET))},
@@ -273,6 +286,7 @@ void schedule(const Beacon &node, Spec s, u64 index) {
         const auto &cs = step.committees(e);
         J row{{"epoch", e},
               {"active", is_active(v, e)},
+              {"selection", selection(e)},
               {"decision_root", hex(cs.decision)},
               {"attestation", nullptr},
               {"proposer_slots", J::array()},
@@ -297,6 +311,8 @@ void schedule(const Beacon &node, Spec s, u64 index) {
                                       {"validator_committee_index", usize(at - committee.begin())}};
             }
         }
+        ensure(row["attestation"].is_null() == row["selection"]["member"].is_null(),
+               "attesting set and committee disagree");
         result["epochs"].push_back(std::move(row));
     }
     std::cout << result.dump() << '\n';

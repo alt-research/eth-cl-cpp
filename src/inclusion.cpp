@@ -9,6 +9,9 @@
 using namespace cl;
 namespace {
 constexpr auto usage = R"(inclusion CONFIG STATE STATE_ROOT VALIDATOR VOTE_SLOT BLOCK [BLOCK ...]
+inclusion CONFIG STATE STATE_ROOT VALIDATOR --history BLOCK [BLOCK ...]
+  --history           replace VOTE_SLOT to audit an epoch-aligned checkpoint
+                      through --tip, with --pubkey and --genesis-root
   --vote-head ROOT    match only votes for this beacon block root
   --single-root ROOT  require this signed SingleAttestation SSZ root
   --pubkey KEY        require this validator's 40-byte public key
@@ -137,10 +140,80 @@ void check_duty(Step &step, u64 slot, u64 id, const PqPubkey &pubkey, CommitteeS
     }
     throw Invalid("validator is not assigned at the attestation slot");
 }
+// Each Izar attesting set is fixed for the epoch. An authenticated descendant
+// can therefore establish a duty even if the first block of its epoch was late.
+// Do not infer a schedule if a whole epoch has no observed block.
+struct EpochRecord {
+    u64 epoch, last;
+    std::optional<u64> slot;
+    std::optional<Match> vote;
+};
+void history(Chain &chain, const std::vector<fs::path> &paths, u64 id, const PqPubkey &pubkey,
+             const Root &tip) {
+    auto &step = chain.step;
+    const auto &state = step.state;
+    const auto first = state.slot;
+    ensure(first == step.start_of(step.current_epoch()), "history requires an epoch boundary state");
+    std::vector<EpochRecord> rows;
+    auto schedule = [&] {
+        ensure(id < state.validators.size() && state.validators[id].pq().pq_pubkey == pubkey,
+               "validator key mismatch in history");
+        const auto epoch = step.current_epoch();
+        ensure(rows.empty() || epoch == add(rows.back().epoch, 1), "missing full epoch in history");
+        auto &row = rows.emplace_back(EpochRecord{epoch, step.start_of(add(epoch, 2)) - 1, {}, {}});
+        const auto &cs = step.committees(epoch);
+        for (u64 slot = step.start_of(epoch); slot < step.start_of(epoch + 1); ++slot) {
+            for (u64 i = 0; i < cs.per_slot; ++i) {
+                auto group = cs.get(step.s, slot, i);
+                if (std::ranges::find(group, id) == group.end())
+                    continue;
+                ensure(!row.slot, "duplicate attester duty in history");
+                row.slot = slot;
+            }
+        }
+    };
+    schedule();
+    for (const auto &path : paths) {
+        const auto bytes = read_file(path);
+        chain.apply(bytes);
+        if (step.current_epoch() != rows.back().epoch)
+            schedule();
+        // Only current and previous target epochs are eligible for inclusion.
+        for (auto it = rows.rbegin(); it != rows.rend() && it->last >= state.slot; ++it) {
+            if (it->slot && state.slot > *it->slot && !it->vote)
+                it->vote = find_vote(chain, bytes, id, *it->slot, {}, {}, nullptr);
+        }
+    }
+    chain.finish();
+    ensure(chain.head == tip, "terminal root mismatch");
+    ensure(state.validators.at(id).pq().pq_pubkey == pubkey, "validator key mismatch in history");
+    // No output until all signed transitions and the terminal commitment pass.
+    std::cout << "history validator " << id << " from " << first << " through " << state.slot << " tip "
+              << hex(chain.head) << " blocks " << chain.blocks << " envelopes "
+              << chain.verified_envelopes << '\n';
+    for (const auto &row : rows) {
+        std::cout << "epoch " << row.epoch;
+        if (!row.slot) {
+            std::cout << " unassigned\n";
+            continue;
+        }
+        std::cout << " vote_slot " << *row.slot << " last_eligible_slot " << row.last;
+        if (row.vote)
+            std::cout << " included " << row.vote->slot << " block_root " << hex(row.vote->included_in)
+                      << " data_root " << hex(row.vote->data_root);
+        else if (state.slot >= row.last)
+            std::cout << " absent";
+        else
+            std::cout << (state.slot < *row.slot ? " upcoming" : " pending");
+        std::cout << '\n';
+    }
+}
 void run(int argc, char **argv) {
     ensure(argc >= 7, usage);
     auto anchor = read_root(argv[3]);
-    auto id = decimal(argv[4]), slot = decimal(argv[5]);
+    const bool all_epochs = std::string_view(argv[5]) == "--history";
+    const auto id = decimal(argv[4]);
+    const u64 slot = all_epochs ? 0 : decimal(argv[5]);
     std::optional<Root> head, tip, genesis, single_root;
     std::optional<PqPubkey> pubkey;
     std::optional<u64> anchor_slot;
@@ -194,11 +267,17 @@ void run(int argc, char **argv) {
            "window audit requires --tip and --pubkey without vote filters");
     auto spec = read_network(text(argv[1]));
     auto state = load_state(spec, read_file(argv[2]));
-    ensure(spec.fork == Fork::Izar && spec.fork_at(slot / spec.slots_per_epoch) == Fork::Izar,
+    ensure(spec.fork == Fork::Izar &&
+               (all_epochs || spec.fork_at(slot / spec.slots_per_epoch) == Fork::Izar),
            "expected Izar parent and vote");
     Chain chain(spec, state, opts);
     ensure(chain.root == anchor, "trusted parent state root mismatch");
     ensure(!genesis || *genesis == state.genesis_validators_root, "genesis validators root mismatch");
+    if (all_epochs) {
+        ensure(tip && genesis && pubkey && !head && !single_root && !audit,
+               "history requires --tip, --genesis-root and --pubkey without filters or window audit");
+        return history(chain, paths, id, *pubkey, *tip);
+    }
     if (state.slot == slot && head)
         ensure(chain.head == *head, "voted head differs from checkpoint");
     u64 last = 0;

@@ -34,7 +34,24 @@ def participation(source):
             "Izar balances and participation lengths disagree")
     epoch = slot // 32
     rows = [(epoch - 1, state[previous:current])] if epoch else []
-    return slot, rows + [(epoch, state[current:inactivity])]
+    # The last variable-size field is a ring of three AttestingSet values.
+    # Its offset precedes the fixed core_entry_balance in the state prefix.
+    fixed, = unpack_from("<I", state, lists)
+    start, = unpack_from("<I", state, fixed - 12)
+    sets = state[start:]
+    offsets = [*unpack_from("<III", sets), len(sets)]
+    membership = {}
+    for i in range(3):
+        record = sets[offsets[i]:offsets[i + 1]]
+        e, core, orbit, candidates = unpack_from("<QIIQ", record)
+        require(e % 3 == i and core == 24 and core <= orbit <= len(record)
+                and orbit % 8 == len(record) % 8 == 0, "invalid attesting set")
+        a = set(unpack_from(f"<{(orbit - core) // 8}Q", record, core))
+        b = set(unpack_from(f"<{(len(record) - orbit) // 8}Q", record, orbit))
+        require(not a.intersection(b) and len(a) + len(b) == (len(record) - core) // 8
+                and len(b) <= candidates <= count, "invalid member lists")
+        membership[e] = a, b, candidates
+    return slot, rows + [(epoch, state[current:inactivity])], membership
 
 
 def run(args):
@@ -55,12 +72,18 @@ def run(args):
         epoch = int(header["slot"]) // 32
         require(data["head_slot"] == int(header["slot"]) and data["state_root"] == header["state_root"]
                 and data["validator_index"] == int(index), "wrong head or validator")
-        slot, rows = participation(source)
+        slot, rows, membership = participation(source)
         require(slot == int(header["slot"]), "SSZ slot differs from captured header")
+        def selection(e):
+            core, orbit, candidates = membership[e]
+            group = "core" if int(index) in core else "orbit" if int(index) in orbit else None
+            return dict(member=group, core_size=len(core), orbit_size=len(orbit),
+                        orbit_candidate_count=candidates)
+
         expected = []
         for at, values in rows:
             flags = values[int(index)]
-            expected.append(dict(epoch=at, flags=flags, timely_source=bool(flags & 1),
+            expected.append(dict(epoch=at, selection=selection(at), flags=flags, timely_source=bool(flags & 1),
                                  timely_target=bool(flags & 2), timely_head=bool(flags & 4)))
         actual = data.get("participation")
         # JSON booleans and integers can compare equal in Python.
@@ -68,6 +91,11 @@ def run(args):
                                            for k, v in want.items()),
                 f"wrong participation at slot {slot} for validator {index}: {actual} vs {expected}")
         require([x["epoch"] for x in data["epochs"]] == [epoch, epoch + 1], "wrong epochs")
+        for x in data["epochs"]:
+            selected = selection(x["epoch"])
+            require(x["selection"] == selected and
+                    (x["attestation"] is None) == (selected["member"] is None),
+                    "committee and raw attesting set disagree")
         require(data["activation_time"] == 1798466460 + data["activation_epoch"] * 384,
                 "incorrect activation time")
         return data
@@ -81,6 +109,12 @@ def run(args):
             require(epoch["active"] and result["pubkey"] == observed["pubkey"] and
                     epoch["attestation"] == expected and epoch["decision_root"] == duties["dependent_root"],
                     "unexpected attester schedule")
+
+    slot, rows, membership = participation(args.snapshot)
+    core, orbit, _ = membership[slot // 32]
+    unassigned = next(i for i in range(len(rows[-1][1])) if i not in core and i not in orbit)
+    for index in (min(core), min(orbit), unassigned):
+        check(args.snapshot, str(index))
 
     proposers = load(args.snapshot, "proposers")["data"]
     index = proposers[0]["validator_index"]
@@ -98,7 +132,7 @@ def run(args):
     require(member["epochs"][0]["ptc"] == seats, "unexpected PTC positions")
     for bad in ("-1", "00", "1e4", "18446744073709551616", "18446744073709551615"):
         check(args.ptc, bad, reject=True)
-    print("Matched Orb schedules, ordered PTC seats and raw SSZ participation, 5 rejections")
+    print("Matched Orb schedules, ordered PTC seats, raw SSZ selection and participation, 5 rejections")
 
 
 if __name__ == "__main__":

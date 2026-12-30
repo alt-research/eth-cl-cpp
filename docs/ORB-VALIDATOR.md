@@ -74,9 +74,24 @@ build/orb-validator schedule build/public-orb/config.yaml 10 --fixture build/pub
 
 Supply a registered validator index in canonical decimal. This command checks the Orb genesis, deposit network, sync status, canonical header and post-state before computing the schedule locally. It reads no keystore or journal. The JSON contains the validator public key, balance in gwei, eligibility and activation epochs, activation time in Unix seconds when known, and current and next epoch assignments. A null epoch is unscheduled. A null attestation means the validator has no assigned attestation that epoch. Each PTC seat is listed, including repeated assignments. These are predictions for a selected branch. A reorganization may change the schedule. No duties are submitted by this command.
 
+Both `epochs` and `participation` report the epoch's `selection` object. Its `member` field is `core`, `orbit` or null. In the last case the validator has no attestation assignment, even if active. The same object reports the actual sizes of both groups and the number of eligible rotating candidates. An individual validator's next selection time cannot be inferred from the pool size.
+
 The `participation` array reports raw SSZ flags and the timely source, target and head bits for the previous and current epochs. At genesis only the current epoch exists. A zero value can still change while attestations remain eligible for inclusion. Flags alone cannot prove that a particular vote appeared in a specific block.
 
+## Audit a validator across epochs
+
+```sh
+build/inclusion CONFIG STATE STATE_ROOT INDEX --history BLOCK1 BLOCK2 ... \
+  --genesis-root GENESIS_VALIDATORS_ROOT --pubkey PUBLIC_KEY --tip TERMINAL_BLOCK_ROOT
+```
+
+Start with a trusted Izar state at an epoch boundary. Supply every signed descendant in increasing order and an independently trusted terminal block root. The validator must already be in the registry. The verifier checks the public key, derives each epoch's assignment from its attesting set, and checks every signed transition. A gap spanning a whole unobserved epoch is rejected. If any transition or the tip check fails the command prints no history. Add `--payload-dir DIR` to verify signed envelopes. The offline command assumes execution validity and data availability.
+
+Each row reports an epoch and one of five outcomes. An `unassigned` epoch has no duty. An `upcoming` slot is later than the supplied tip. A `pending` duty can still appear in a future block. An `included` vote carries the first matching signed block and data root on this branch. An `absent` result requires the entire eligibility window through the end of the following epoch, including a signed descendant covering any skipped final slot. This does not show who signed a vote or whether a local submission reached the pool.
+
 ## Verify inclusion without a key
+
+The [public observer](ORB-OBSERVE.md) can follow one index without signing access. It reports preliminary inclusion and repeats the signed replay after finality. A missing API response leaves a duty unresolved.
 
 An accepted HTTP submission does not prove inclusion. For an attestation voting for the block at its own slot, supply the public validator index, its 40-byte key and the slot. The example uses an unrelated public validator recorded on Orb.
 
