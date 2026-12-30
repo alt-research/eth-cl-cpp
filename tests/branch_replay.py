@@ -141,6 +141,10 @@ def run(args, tmp):
             want = dict(expected[slot - 1], verified=slot == end, availability="assumed",
                         confirmed=confirmed, safe=safe,
                         execution_mode="engine" if "--engine" in flags else "assumed")
+            if "--consensus-only" in flags:
+                for field in ("execution", "safe", "finalized"):
+                    del want[field]
+                want["execution_mode"] = "consensus_only"
             require(row == want and all(type(row[k]) is type(v) for k, v in want.items()),
                     f"observation {slot} differs: {row!r}, expected {want!r}")
 
@@ -153,6 +157,13 @@ def run(args, tmp):
     invoke(two, 2, state=STATE, error="target state root mismatch")
     invoke(first, flags=("--assume-valid",), error="--assume-available is required")
     url, absent = "http://127.0.0.1:1", tmp / "absent"
+    consensus = ("--assume-available", "--consensus-only")
+    invoke(two, 2, flags=consensus)
+    invoke(two, 2, flags=consensus, block=HEAD, error="target block root mismatch")
+    invoke(two, 2, flags=consensus, state=STATE, error="target state root mismatch")
+    for mode in (("--assume-valid",), ("--engine", url), ("--jwt", absent),
+                 ("--engine", url, "--jwt", absent)):
+        invoke(first, flags=(*consensus, *mode), error="--consensus-only conflicts with")
     for mode in ((), ("--engine", url), ("--jwt", absent),
                  ("--assume-valid", "--engine", url, "--jwt", absent)):
         invoke(first, flags=("--assume-available", *mode),
@@ -200,6 +211,7 @@ def run(args, tmp):
         lines = first.copy()
         lines[i] = f"1 {i} {name} {bad}"
         invoke(lines, error="invalid XMSS signature")
+        invoke(lines, flags=consensus, error="invalid XMSS signature")
 
     invoke(events, 192)
     print("Matched 192 observations, 177 signed blocks, 176 envelopes, skipped bid 133 and 118 removals",

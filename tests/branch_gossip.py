@@ -283,7 +283,7 @@ def run(args, tmp):
     bad_block(block.replace(digest, digest.upper()), "invalid digest")
     bad_block(block.replace("/ssz_snappy ", "/ssz "), "invalid topic")
     bad_block(block.replace("beacon_block", "unknown"), "unknown gossip topic")
-    bad_block(block.replace("beacon_block", "execution_payload_bid"), "unsupported branch gossip topic")
+    bad_block(block.replace("beacon_block", "data_column_sidecar_0"), "unsupported branch gossip topic")
     bad_block(block.replace("beacon_block", "beacon_aggregate_and_proof"), "unavailable topic or subnet")
     bad_block(block.replace("beacon_block", "execution_payload"), "")
     bad_block(block.rsplit(" ", 1)[0], "expected gossip topic and Snappy file")

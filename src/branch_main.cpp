@@ -20,7 +20,8 @@ constexpr auto usage = R"(beacon-forks --config FILE --events FILE
              [--post-block-state FILE] [--hegota-devnet-0]
              --target-block-root ROOT --target-state-root ROOT
              (--assume-available | --require-columns SETUP --column-dir DIR)
-             (--assume-valid | --engine http://127.0.0.1:PORT --jwt FILE [--bogota-time SEC])
+             (--assume-valid | --consensus-only |
+              --engine http://127.0.0.1:PORT --jwt FILE [--bogota-time SEC])
              STATE.ssz
 
 Replay signed events in receipt order within one Fulu, Gloas, Heze or Izar fork.
@@ -30,9 +31,11 @@ Each line contains
   SLOT OFFSET_MS observe|observe_head
 Gossip requires a full /eth2/.../ssz_snappy topic and one raw Snappy block.
 Use beacon_block, execution_payload, beacon_attestation_<subnet>, beacon_aggregate_and_proof,
-attester_slashing, payload_attestation_message, proposer_slashing, bls_to_execution_change,
+attester_slashing, payload_attestation_message, proposer_preferences, execution_payload_bid,
+proposer_slashing, bls_to_execution_change,
 sync_committee_<subnet> or sync_committee_contribution_and_proof. Ignored messages fail replay.
-The last four topics only update gossip tracking. They can precede slot 1 at genesis.
+The last six topics only update gossip tracking and can precede slot 1 at genesis.
+Use execution_payload gossip to supply the signed parent gas limit for a bid.
 Current-slot attestation gossip counts from the next logged slot only.
 Use a raw envelope event for a missed boundary's earlier anchor.
 Start at slot 1 for Fulu or Izar genesis, or at a trusted epoch boundary
@@ -50,6 +53,8 @@ Paths are relative to the working directory or absolute. Use 0x-prefixed roots.
 For delivered envelopes with blobs, --require-columns checks columns 0..63 in
 DIR/0x<lowercase-block-root>.ssz as one uncompressed Beacon API SSZ list.
 --assume-valid skips Engine execution only. --bogota-time activates V6 by timestamp.
+--consensus-only skips the Engine and omits execution labels, including for a
+history where no ancestral envelope establishes the execution timestamp.
 Reports appear after both terminal roots and any final Engine update pass.
 )";
 
@@ -57,7 +62,7 @@ struct Args {
     fs::path config, state_file, anchor_block, post_block, events, setup, column_dir;
     Root anchor{}, block{}, state{};
     Options engine;
-    bool hegota = false;
+    bool hegota = false, consensus_only = false;
 };
 
 Root root(std::string_view value) {
@@ -92,6 +97,10 @@ Args parse(int argc, char **argv) {
         ensure(flags.insert(flag).second, "duplicate option");
         if (flag == "--hegota-devnet-0") {
             a.hegota = true;
+            continue;
+        }
+        if (flag == "--consensus-only") {
+            a.consensus_only = true;
             continue;
         }
         if (flag == "--assume-valid" || flag == "--assume-available")
@@ -141,8 +150,12 @@ Args parse(int argc, char **argv) {
            "supply --assume-available or both --require-columns and --column-dir");
     const bool engine = !a.engine.engine.empty();
     ensure(engine || !a.engine.bogota_time, "--bogota-time requires --engine");
-    ensure(engine == !a.engine.secret.empty() && engine != flags.contains("--assume-valid"),
-           "supply --assume-valid or both --engine and --jwt");
+    if (a.consensus_only)
+        ensure(!engine && a.engine.secret.empty() && !flags.contains("--assume-valid"),
+               "--consensus-only conflicts with --assume-valid, --engine or --jwt");
+    else
+        ensure(engine == !a.engine.secret.empty() && engine != flags.contains("--assume-valid"),
+               "supply --assume-valid or both --engine and --jwt, or use --consensus-only");
     a.engine.update_forkchoice = engine;
     return a;
 }
@@ -200,7 +213,7 @@ struct Event {
 bool auxiliary(wire::Kind kind) {
     using wire::Kind;
     return kind == Kind::SyncMessage || kind == Kind::Contribution || kind == Kind::Change ||
-           kind == Kind::ProposerSlashing;
+           kind == Kind::ProposerSlashing || kind == Kind::Preferences || kind == Kind::Bid;
 }
 bool observation(std::string_view op) {
     return op == "observe" || op == "observe_head";
@@ -544,7 +557,8 @@ void replay(const Args &a) {
             if (op == "observe")
                 vote = store.attestation_data();
             const auto confirmed = store.confirm_slot().confirmed;
-            update = store.confirmed_execution_update();
+            if (!a.consensus_only)
+                update = store.confirmed_execution_update();
             const auto head_slot = store.state(tip.root).slot;
             const auto post = hash_tree_root(s, store.state(tip.root));
             const bool last = &event == &events.back();
@@ -563,17 +577,19 @@ void replay(const Args &a) {
                 output << ",\"index\":" << vote->index << ",\"source_epoch\":" << vote->source.epoch
                        << ",\"target_epoch\":" << vote->target.epoch << ",\"target_root\":\""
                        << hex(vote->target.root) << "\"";
-            output << ",\"finalized_epoch\":" << store.finalized().epoch << ",\"execution\":\""
-                   << hex(update.head) << "\",\"safe\":\"" << hex(update.safe) << "\",\"finalized\":\""
-                   << hex(update.finalized) << "\",\"removed\":" << removed
-                   << ",\"retained\":" << store.size();
+            output << ",\"finalized_epoch\":" << store.finalized().epoch;
+            if (!a.consensus_only)
+                output << ",\"execution\":\"" << hex(update.head) << "\",\"safe\":\"" << hex(update.safe)
+                       << "\",\"finalized\":\"" << hex(update.finalized) << "\"";
+            output << ",\"removed\":" << removed << ",\"retained\":" << store.size();
             output << ",\"confirmed\":\"" << hex(confirmed) << "\"";
             if (kzg)
                 output << ",\"availability\":\"verified\",\"verified_columns\":" << verified_columns;
             else
                 output << ",\"availability\":\"assumed\"";
-            output << ",\"execution_mode\":\"" << (execute ? "engine" : "assumed")
-                   << "\",\"verified\":" << std::boolalpha << last << "}\n";
+            const char *mode = a.consensus_only ? "consensus_only" : execute ? "engine" : "assumed";
+            output << ",\"execution_mode\":\"" << mode << "\",\"verified\":" << std::boolalpha << last
+                   << "}\n";
             continue;
         }
 
@@ -634,6 +650,10 @@ void replay(const Args &a) {
             ensure(same_fork(evidence->signed_header_1.message.slot) &&
                        same_fork(evidence->signed_header_2.message.slot),
                    "proposer slashing outside fixed fork");
+        } else if (const auto *preferences = std::get_if<SignedProposerPreferences>(&object)) {
+            ensure(same_fork(preferences->message.proposal_slot), "proposal outside fixed fork");
+        } else if (const auto *bid = std::get_if<SignedExecutionPayloadBid>(&object)) {
+            ensure(same_fork(bid->message.slot), "bid outside fixed fork");
         } else if (!std::holds_alternative<SignedBlsToExecutionChange>(object))
             throw Invalid("unsupported branch gossip topic");
     }
