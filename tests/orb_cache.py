@@ -50,7 +50,7 @@ if name == "branch_column_gossip":
                            if (root / "missed/state-8416.ssz").is_file() else [])
 if name == "inclusion":
     assert sys.argv[1:] == [str(root / "bin/inclusion"), "--beacon", str(root / "bin/beacon"),
-                           "--cache", str(root / "capture")]
+                           "--rest", str(root / "bin/beacon-rest"), "--cache", str(root / "capture")]
 if name == "orb_probe_empty":
     assert sys.argv[1:5] == [str(root / "bin/orb-validator"), str(root / "bin/beacon"),
                              "--cache", str(root / "capture")]
@@ -577,7 +577,8 @@ class OrbCache(unittest.TestCase):
         for changed in (groups[0] / "packet", groups[1] / "packet", self.build / "beacon-forks"):
             changed.write_text("modified")
             self.invoke(*names, options=flags, executed=["branch_bids_gossip"])
-        for changed in (self.build / "inclusion", self.build / "beacon", self.root / "capture/blocks/132.ssz"):
+        for changed in (self.build / "inclusion", self.build / "beacon", self.build / "beacon-rest",
+                        self.root / "capture/blocks/132.ssz"):
             changed.write_text("modified")
             self.invoke(*names, options=flags, executed=["inclusion"])
 
@@ -651,6 +652,9 @@ class OrbCache(unittest.TestCase):
         folder.mkdir(parents=True)
         raw = folder / "update.ssz_snappy"
         raw.write_text("vector")
+        sync = self.root / "vectors/minimal/fulu/light_client/sync/pyspec_tests/light_client_sync/steps.yaml"
+        sync.parent.mkdir(parents=True)
+        sync.write_text("periods")
         config = self.root / "vectors/minimal/izar/sanity/slots/pyspec_tests/slots_1/config.yaml"
         config.parent.mkdir(parents=True)
         config.write_text("config")
@@ -658,7 +662,7 @@ class OrbCache(unittest.TestCase):
         self.invoke("range_light", options=flags, executed=["range_light"])
         (self.root / "vectors/unrelated").touch()
         self.invoke("range_light", options=flags, executed=[])
-        for path in (raw, config, self.build / "light", self.build / "libp2p-peer"):
+        for path in (raw, sync, config, self.build / "light", self.build / "libp2p-peer"):
             path.write_text("edited")
             self.invoke("range_light", options=flags, executed=["range_light"])
         (self.build / "orb-tests/.orb-passes-v1.json").write_text("{")

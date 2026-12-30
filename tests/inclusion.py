@@ -393,7 +393,57 @@ def run(binary, cache, tmp):
     print(f"Offline Izar inclusion passed, {checked} matches, {rejected} rejections")
 
 
-def earlier_window(binary, beacon, cache, tmp):
+def check_liveness(rest, config, snapshots, states, votes):
+    from http.client import HTTPConnection
+    from orb_probe_history import committee
+    from rest_block_rewards import serve
+    from rest_follow import get
+
+    def checkpoint(slot):
+        return serve([rest, "--config", config, "--state-root", states[slot],
+                      "--port", "0", snapshots[slot]])
+
+    # In this signed prefix the five aggregates earn participation flags.
+    # In general an included vote can be late and liveness alone cannot
+    # establish which aggregate included a particular validator.
+    anchor = snapshots[125].read_bytes()
+    assignments = {}
+    with checkpoint(125) as port:
+        for duty in votes:
+            rows = get(port, f"/eth/v1/beacon/states/head/committees?epoch={duty // 32}&slot={duty}")
+            members = [str(i) for i in committee(anchor, duty)]
+            require(rows == [dict(index=str(i), slot=str(duty), validators=members[i*128:(i+1)*128])
+                             for i in range(2)], f"wrong REST committees for {duty}")
+            assignments[duty] = members
+
+    checked = 0
+    for tip in (158, 160):
+        with checkpoint(tip) as port:
+            for duty, (included, _, _, seats) in votes.items():
+                epoch = duty // 32
+                if epoch + 1 != tip // 32:
+                    continue
+                require(included <= tip, "aggregate is later than the liveness checkpoint")
+                members = assignments[duty]
+                conn = HTTPConnection("127.0.0.1", port, timeout=15)
+                try:
+                    conn.request("POST", f"/eth/v1/validator/liveness/{epoch}",
+                                 body=json.dumps(members), headers={"Content-Type": "application/json"})
+                    res = conn.getresponse()
+                    require(res.status == 200, f"liveness query for {duty} returned {res.status}")
+                    result = json.loads(res.read())["data"]
+                finally:
+                    conn.close()
+                expected = {index: position in seats for position, index in enumerate(members)}
+                require(len(result) == len(expected) == 256 and
+                        all(row["is_live"] is expected[row["index"]] for row in result) and
+                        {row["index"] for row in result} == set(expected), f"liveness mismatch at {duty}")
+                checked += len(expected)
+    require(checked == 1280, "incomplete committee liveness check")
+    print("REST matched 1,280 seats to five signed aggregates including missed slots 126, 131 and 132")
+
+
+def earlier_window(binary, beacon, cache, tmp, rest=None):
     from branch_missed import field, number, root
     from orb_probe_history import committee, data_root
 
@@ -453,6 +503,8 @@ def earlier_window(binary, beacon, cache, tmp):
         headers[end] = dict(execution_optimistic=False, finalized=True,
                             data=dict(root=heads[end], canonical=True, header=dict(message=msg)))
     anchor = snapshots[125].read_bytes()
+    if rest:
+        check_liveness(rest, config, snapshots, states, votes)
     reverse = {r: s for s, r in heads.items()}
     requests, damaged = [], {}
 
@@ -599,9 +651,12 @@ if __name__ == "__main__":
     parser.add_argument("binary", type=Path)
     parser.add_argument("--cache", type=Path, default=Path("build/orb-devnet-1"))
     parser.add_argument("--beacon", type=Path, help="also test earlier window anchors from Orb genesis")
+    parser.add_argument("--rest", type=Path, help="check committee seats and liveness with beacon-rest")
     args = parser.parse_args()
+    if args.rest and not args.beacon:
+        parser.error("--rest requires --beacon")
     with tempfile.TemporaryDirectory() as tmp:
         run(args.binary, args.cache, Path(tmp))
         check_capture(args.binary, args.cache, Path(tmp))
         if args.beacon:
-            earlier_window(args.binary, args.beacon, args.cache, Path(tmp))
+            earlier_window(args.binary, args.beacon, args.cache, Path(tmp), args.rest)

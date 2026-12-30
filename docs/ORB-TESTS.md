@@ -50,7 +50,7 @@ The `branch_gossip` suite compares [gossip packet replay](BRANCH-REPLAY.md#repla
 - `izar_proposal` [reconstructs unsigned proposals](IZAR-PROPOSAL.md) and verifies their signing roots against 177 signed Orb blocks.
 - `proposal_cli` checks the [offline builder](PROPOSAL-CLI.md) with full and skipped parents. `self_build` checks the [payload to bid conversion](SELF-BUILD.md) on Orb and Gloas.
 - `izar_envelope` [assembles execution payload envelopes](IZAR-ENVELOPE.md) from checked blocks and execution requests and verifies the archived signatures.
-- `inclusion` checks signed Izar votes, participant bits and branch anchors. It repeats the audit from an earlier signed checkpoint across missed slots and checks that a signed descendant closes the inclusion window.
+- `inclusion` checks signed Izar votes, participant bits and branch anchors. It repeats the audit from an earlier signed checkpoint across missed slots, checks that a signed descendant closes the inclusion window and [compares 1,280 seats with REST committees and liveness](ORB-VALIDATOR.md#compare-the-rest-liveness-view).
 
 The full run has 78 suites. Add the following options to the command above with the extended column capture to enable all 37 optional suites.
 

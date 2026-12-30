@@ -128,6 +128,17 @@ committee_summary 0 position 1 assigned 128 included 93 absent 35
 
 The verifier fixes committee membership at the duty slot. It scans the complete eligible window, including blocks after the first matching vote. Overlapping aggregates count once per seat. A vote for a different head still counts. The summary measures inclusion on the supplied branch. It cannot tell whether any absent validator signed or sent a vote, or whether a vote earned participation rewards. No result is printed until the complete branch and terminal root pass verification.
 
+### Compare the REST liveness view
+
+Use the [offline inclusion test](../tests/inclusion.py) to compare the C++ REST server with the actual participation bits in signed Orb aggregates.
+
+```sh
+python3 -B tests/inclusion.py build/inclusion --beacon build/beacon \
+  --rest build/beacon-rest --cache ../eth-cl-refs/orb-devnet-1
+```
+
+From the checkpoint at 125, the test independently derives both committees at slots 126, 128, 131, 132 and 157. It compares all 1,280 assignments in order with the server and checks each seat against the previous epoch's liveness response at 158 or 160. The aggregates in this history earn participation flags. An included vote can miss a timeliness threshold on other histories. Liveness alone cannot identify an included vote or prove its absence.
+
 ### Reuse signed blocks from a local archive
 
 Pass `--archive-range DIR` for each published [range directory](ARCHIVE.md#published-layout) in ascending order, together with `--by-root` and `--state-ssz FILE`. For example, the following Bash fragment extends a window audit with local files.

@@ -87,7 +87,8 @@ def suites(args):
         ("rest", [args.build, args.devnet, args.snapshot, "--orb-next", args.next,
                   "--orb-ptc", args.ptc, "--replay-fork", "--archive-orb", args.cache,
                   "--light", args.build / "light", "--light-checkpoint"]),
-        ("inclusion", [args.build / "inclusion", "--beacon", beacon, "--cache", args.cache]),
+        ("inclusion", [args.build / "inclusion", "--beacon", beacon, "--rest", args.build / "beacon-rest",
+                       "--cache", args.cache]),
         ("ptc_prepare", [args.build / "ptc-prepare", "--cache", args.cache]),
         ("ptc_pool", [args.build / "ptc-pool-test", "--cache", args.cache]),
     ]
@@ -209,7 +210,7 @@ def suites(args):
         elif name == "deposit_check":
             bins = [beacon, argv[0]]
         elif name == "inclusion":
-            bins = [argv[0], beacon]
+            bins = [argv[0], beacon, args.build / "beacon-rest"]
         elif name in ("backfill_cli", "backfill_peer"):
             bins = [beacon, args.build / "backfill"]
             if name == "backfill_peer":
