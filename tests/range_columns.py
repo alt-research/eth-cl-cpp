@@ -3,19 +3,17 @@
 """Sync a public Orb block and both selected payloads with KZG checks on private streams."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager, ExitStack
 from hashlib import sha256
 from pathlib import Path
 import shutil
-from socketserver import StreamRequestHandler, UnixStreamServer
 from struct import pack
 import subprocess
 from tempfile import TemporaryDirectory
-from threading import Thread
 
 from orbit import require
 from orbit_availability import ANCHOR, BLOCK, POST, ROOTS, check_archived_columns, public_columns, trial
-from range_light import INVALID_REQUEST, PING, VERSION, frame, invalid_request, method, query, serve
+from range_light import (INVALID_REQUEST, PING, VERSION, frame, invalid_request, method, query,
+                         scripted_peers, serve)
 from range_peer import exchange, process
 
 BY_ROOT = method("data_column_sidecars_by_root")
@@ -66,60 +64,6 @@ def check_request_limits(peer, columns):
             "unknown column root returned data")
     require(query(peer, BY_ROOT, pack("<I32sIQ", 4, roots[0], 36, 0)) ==
             PREFIX + frame(columns[7813][0]), "wrong column after rejected requests")
-
-
-@contextmanager
-def scripted_peers(peer, extras, steps):
-    """Match ordered (peer number, exact request frame, reply) triples.
-
-    Peer zero forwards ordinary traffic to the archive. A None reply also
-    forwards the column request. Empty bytes represent an honest empty reply.
-    """
-    seen, failures = [], []
-
-    class Relay(StreamRequestHandler):
-        timeout = 15
-
-        def handle(self):
-            try:
-                self.request.sendall(VERSION)
-                require(self.rfile.read(len(VERSION)) == VERSION, "wrong greeting")
-                # All methods in this replay have one-byte multistream lengths.
-                lead = self.rfile.read(1)
-                require(lead and 0 < lead[0] < 128, "expected one method")
-                proto = lead + self.rfile.read(lead[0])
-                self.request.sendall(proto)
-                raw = self.rfile.read(65537)
-                require(len(raw) <= 65536, "oversized request")
-                number = self.server.number
-                require(not number or proto == BY_ROOT, "noncolumn request to fallback peer")
-                if proto == BY_ROOT:
-                    index = len(seen)
-                    seen.append((number, raw))
-                    require(index < len(steps) and steps[index][:2] == (number, raw),
-                            f"unexpected column peer, root or indices at request {index + 1}")
-                    reply = steps[index][2]
-                    if reply is not None:
-                        self.request.sendall(reply)
-                        return
-                data = exchange(peer, VERSION + proto + raw)
-                require(data.startswith(proto), "archive negotiation failed")
-                self.request.sendall(data[len(proto):])
-            except Exception as exc:
-                failures.append(exc)
-
-    with TemporaryDirectory(dir="/tmp") as tmp, ExitStack() as stack:
-        paths = [Path(tmp) / f"peer-{i}" for i in range(extras + 1)]
-        for number, path in enumerate(paths):
-            server = stack.enter_context(UnixStreamServer(str(path), Relay))
-            server.number = number
-            thread = Thread(target=server.serve_forever, args=(0.01,), daemon=True)
-            thread.start()
-            stack.callback(thread.join)
-            stack.callback(server.shutdown)
-        yield paths[0], paths[1:]
-    require(not failures, f"stream relay failed {failures}")
-    require(len(seen) == len(steps), f"received {len(seen)} of {len(steps)} column requests")
 
 
 def wire_cases(columns):
@@ -337,7 +281,7 @@ def run(args, tmp):
 
         def check(case):
             name, count, steps, options = case
-            with scripted_peers(peer, count, steps) as (primary, extras):
+            with scripted_peers(peer, BY_ROOT, count, steps) as (primary, extras):
                 sync(name, peer=primary, extras=extras, requests=len(steps),
                      fallbacks=sum(number != 0 for number, _, _ in steps), **options)
 

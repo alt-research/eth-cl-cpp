@@ -3,6 +3,7 @@
 #include "cl/range_sync.hpp"
 #include <cstdlib>
 #include <iostream>
+#include <set>
 #include <unistd.h>
 
 using namespace cl;
@@ -29,6 +30,7 @@ struct Peer {
     bool serving = false;
     usize status_calls = 0, head_calls = 0;
     std::vector<Root> missing{};
+    std::vector<rpc::Head> heads{};
     void operator()(rpc::Protocol method, View wire, const std::function<void(View)> &send) {
         ensure(!serving, "nested exchange");
         serving = true;
@@ -94,15 +96,17 @@ struct Peer {
         }
         if (method == BlocksByRange)
             ++block_calls;
-        else if (method == BlocksByHead)
+        else if (method == BlocksByHead) {
             ++head_calls;
-        else if (method == PayloadsByRange)
+            heads.push_back(std::get<rpc::Head>(q.params));
+        } else if (method == PayloadsByRange)
             ++range_calls;
         else {
             ensure(method == PayloadsByRoot, "unexpected sync method");
             ++root_calls;
         }
-        if (fault == "empty" || (fault == "terminal" && method == PayloadsByRoot) ||
+        if (fault == "empty" || (fault == "head empty" && method == BlocksByHead) ||
+            (fault == "terminal" && method == PayloadsByRoot) ||
             (fault == "fallback" && method == PayloadsByRange) ||
             (fault == "missing" && method != BlocksByRange))
             return;
@@ -123,8 +127,10 @@ struct Peer {
         rpc::Response in(network, genesis, q);
         usize i = 0;
         source.respond(method, wire, [&](View chunk) {
-            if (fault == "prefix" && i++)
+            if ((fault == "prefix" || (method == BlocksByHead && fault == "head prefix")) && i++)
                 return;
+            if (fault == "bad suffix" && method == BlocksByHead && i++)
+                return send(chunk.first(chunk.size() - 1));
             if (fault == "truncated")
                 return send(chunk.first(chunk.size() - 1));
             if (fault == "trailing" || fault == "context") {
@@ -305,6 +311,16 @@ void exercise(const fs::path &data, bool orb) {
     reject("", "too many range column peers", target, resume_root);
     config.column_peers.clear();
     ensure(peer.status_calls == status_before, "contacted peer with invalid column settings");
+    config.head_peers.emplace_back(std::ref(peer));
+    reject("", "head peers require by-head", target, resume_root);
+    config.by_head = true;
+    config.head_peers[0] = {};
+    reject("", "missing head exchange", target, resume_root);
+    config.head_peers.resize(RangeSyncOptions::max_head_peers + 1, std::ref(peer));
+    reject("", "too many range head peers", target, resume_root);
+    config.head_peers.clear();
+    config.by_head = false;
+    ensure(peer.status_calls == status_before, "contacted peer with invalid head settings");
     auto before = peer.block_calls;
     reject("no status", "missing response", target, resume_root);
     reject("digest", "fork digest", target, resume_root);
@@ -363,8 +379,73 @@ void exercise(const fs::path &data, bool orb) {
         reject("signature", "signature", near, resume_root);
         reject("broken stream", "reset before EOF", near, resume_root);
     }
+    Peer second{responder, source.step.s, genesis}, third{responder, source.step.s, genesis};
+    std::vector<Root> submitted;
+    config.execute = [&](const Spec &, const NewPayloadRequest &request) {
+        submitted.push_back(request.execution_payload.block_hash);
+    };
+    config.notify = [&](const Spec &, const ForkchoiceUpdate &choice) { updates.push_back(choice); };
+    config.head_peers = {std::ref(second), std::ref(third)};
+    reject("digest", "fork digest", near, resume_root);
+    reject("terminal", "envelope unavailable", near, resume_root);
+    ensure(second.head_calls == 0 && third.head_calls == 0, "retried primary Status or envelope");
+    second.fault = "bad suffix";
+    third.fault = "head reset";
+    // Even a provider that swallows a callback error cannot turn its
+    // preceding valid block into a clean partial response.
+    config.head_peers[0] = [&](rpc::Protocol method, View raw, const auto &send) {
+        try {
+            second(method, raw, send);
+        } catch (const Invalid &) {
+        }
+    };
+    before = peer.head_calls;
+    reject("empty", "ancestor unavailable", near, resume_root);
+    ensure(peer.head_calls == before + 1 && second.head_calls == 1 && third.head_calls == 1 &&
+               second.heads.back().root == near.block && third.heads.back().root == near.block,
+           "retried an exhausted peer or committed a failed prefix");
+    second.fault.clear();
+    third.fault.clear();
+    config.head_peers[0] = std::ref(second);
+    const auto tip = responder.block_at(near.slot).value();
+    const auto parent = decode<SignedBeaconBlock>(source.step.s, tip).message.parent_root;
+    config.max_buffered_bytes = tip.size();
+    reject("", "ancestor unavailable", near, resume_root);
+    config.max_buffered_bytes = 64u << 20;
+    ensure(second.head_calls == 2 && third.head_calls == 2 && third.heads.back().root == near.block,
+           "candidate exceeded byte budget or leaked a partial result");
+    reject("empty", "target mismatch", bad_state, resume_root);
+    if (!orb) {
+        second.fault = "signature";
+        reject("head empty", "signature", near, resume_root);
+    }
+    ensure(third.head_calls == 2, "retried a target or signed transition failure");
+    ensure(submitted.empty() && updates.empty(), "invalid ancestry reached execution");
     config.output.clear();
     config.archive_dir.clear();
+    // The primary supplies only the target. Discard a broken second stream
+    // and request exactly the missing suffix, including across missed slots.
+    peer.fault = "head prefix";
+    second.fault = "head reset";
+    const auto handshakes = peer.status_calls;
+    auto part = sync(middle, resume_root, near);
+    ensure(peer.status_calls == handshakes + 1 && peer.heads.back().root == near.block &&
+               peer.heads.back().count == 5 && second.heads.back().root == parent &&
+               second.heads.back().count == 4 && third.heads.back().root == parent &&
+               third.heads.back().count == 4 && part.head_requests == 3 && part.head_fallbacks == 2 &&
+               part.rejected_head_responses == 1 && part.blocks == (orb ? 3 : 5) &&
+               part.envelopes == part.blocks && part.peak_buffered_bytes <= config.max_buffered_bytes,
+           "wrong fallback ancestry or byte accounting");
+    ensure(!second.status_calls && !third.status_calls && !second.root_calls && !third.root_calls &&
+               !second.block_calls && !third.block_calls && !second.range_calls && !third.range_calls &&
+               submitted.size() == part.envelopes &&
+               std::set<Root>(submitted.begin(), submitted.end()).size() == submitted.size() &&
+               updates.size() == 1 && updates.front().head == submitted[submitted.size() - 2],
+           "fallback changed execution or primary peer routing");
+    updates.clear();
+    config.execute = {};
+    config.notify = {};
+    config.head_peers.clear();
     if (!orb) {
         // Status uses Gloas at slot 39, while the entire prefix through 15,
         // including the independent target root check, still uses Fulu.

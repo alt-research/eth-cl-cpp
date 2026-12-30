@@ -21,7 +21,24 @@ cmp build/received.ssz "$data/states/before.ssz"
 
 Provide independently trusted roots and a target slot containing a block. Supply the starting state followed by one or more contiguous published range directories in forward order. Select only one branch if ranges overlap. Keep output paths separate from the source archive. Both persistence options are optional.
 
-The peer replays the archive before serving. The client independently loads the same anchor, requests blocks and envelopes, verifies signed transitions and checks both final roots. Reported exchanges count request attempts, including any column requests. Peak buffered bytes count the client's queued SSZ data.
+The peer replays the archive before serving. The client independently loads the same anchor, requests blocks and envelopes, verifies signed transitions and checks both final roots. Reported exchanges count request attempts, including fallback and column requests. Peak buffered bytes count the client's queued SSZ data.
+
+## Additional ancestry peers
+
+With `--by-head`, a requester can add up to seven Unix sockets using repeated `--head-peer PATH` flags. Supply the trusted starting state root, target slot, target block root and target state root independently. The primary socket still handles Status and every execution payload envelope. An ancestry fallback only receives `BeaconBlocksByHead` requests. Forward sync, local range directories and `--serve-fd` cannot use this option.
+
+```sh
+build/range-sync --config "$config" --stream-socket "$primary" --by-head \
+  --head-peer "$history_a" --head-peer "$history_b" \
+  --state-root "$anchor" --target-slot "$slot" --target-root "$head" \
+  --target-state-root "$post" "$state"
+```
+
+Each block window starts on the primary socket. Every response must start at the requested root and follow parent links back through decreasing slots. On a clean short reply, the client keeps the linked prefix and asks the next peer for the remaining count starting at the oldest returned block's parent. An empty reply advances to the next peer without changing the root. An interrupted stream, protocol error or malformed response discards the entire attempt, including any complete chunks before the error. Peers rotate in command-line order, wrapping to the primary. Each gets at most one attempt per missing root. If none makes progress the sync fails.
+
+With fallbacks enabled, each candidate response must fit within `--max-buffered-bytes` in uncompressed SSZ before the client commits it to the private ancestry file. This includes overlapping ancestors across missed slots. The history limit remains 65,536 blocks and 4 GiB. Each socket attempt has its own `--timeout-ms` deadline. With seven fallback sockets the default deadline allows up to four minutes of socket I/O for one missing root. Only after reaching the trusted anchor does the client replay forward, verify signatures and transitions and submit payloads to the Engine. A transition, target or execution failure stops sync.
+
+The extra output line reports `head_requests` for all descending requests, `head_fallbacks` for attempts on additional sockets and `rejected_head_responses` for discarded exchanges. Clean short and empty replies do not count as rejections. Within each peer list, paths must differ from the primary and from each other after absolute path normalization. The same additional socket can serve both ancestry and columns if listed for both roles.
 
 ## Require data columns
 
@@ -43,7 +60,7 @@ On success the CLI reports `verified_columns` and `column_requests`. A smaller `
 
 ### Additional column peers
 
-A separate requester can add up to seven Unix sockets with repeated `--column-peer PATH` flags. These require both `--stream-socket` and `--require-columns` and cannot be used with local ranges or `--serve-fd`. All socket paths must be distinct after converting them to absolute paths and normalizing `.` and `..` components. The comparison leaves symlinks unresolved.
+A separate requester can add up to seven Unix sockets with repeated `--column-peer PATH` flags. These require both `--stream-socket` and `--require-columns` and cannot be used with local ranges or `--serve-fd`. The primary and column socket paths must be distinct after converting them to absolute paths and normalizing `.` and `..` components. The comparison leaves symlinks unresolved.
 
 For example, with the socket paths, starting state and trusted roots supplied through shell variables, a requester can use two fallback sockets.
 
@@ -55,7 +72,7 @@ build/range-sync --config "$config" --stream-socket "$primary" \
   --target-state-root "$post" "$state"
 ```
 
-Each batch starts at the primary socket. If columns are missing, the requester tries the additional sockets in command-line order, asking only for the remaining indices through `DataColumnSidecarsByRoot`. Status, block and envelope requests always use the primary socket. Valid partial replies contribute their verified columns. An invalid or interrupted stream contributes nothing. Sync fails if the batch remains incomplete after all peers have been tried.
+Each batch starts at the primary socket. If columns are missing, the requester tries the additional sockets in command-line order, asking only for the remaining indices through `DataColumnSidecarsByRoot`. The column list does not affect Status, block or envelope routing. Valid partial replies contribute their verified columns. An invalid or interrupted stream contributes nothing. Sync fails if the batch remains incomplete after all peers have been tried.
 
 Each socket gets at most one request per batch. All sockets use the same network payload limit. With seven fallbacks this allows eight sequential exchanges per batch, each with its own `--timeout-ms` deadline. At the default 30 seconds per exchange the socket I/O budget can reach four minutes per batch. More batches increase the total budget.
 

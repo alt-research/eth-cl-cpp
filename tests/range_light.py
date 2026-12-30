@@ -2,14 +2,16 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Negotiate archive control, historical light client and block requests on private Unix streams."""
 import argparse
-from contextlib import contextmanager
+from contextlib import contextmanager, ExitStack
 from hashlib import sha256
 import os
 from pathlib import Path
 from select import select
 import socket
+from socketserver import StreamRequestHandler, UnixStreamServer
 import subprocess
 import tempfile
+from threading import Thread
 
 from light_exchange import Exchange, VERSION, invoke
 from orbit import GENESIS, SLOTS, require
@@ -165,6 +167,60 @@ def unpack(wire, *contexts):
 
 
 @contextmanager
+def scripted_peers(peer, protocol, extras, steps):
+    """Match ordered (peer number, exact request frame, reply) triples.
+
+    Peer zero forwards ordinary traffic to the archive. A None reply also
+    forwards the selected request. Empty bytes represent an honest empty reply.
+    """
+    seen, failures = [], []
+
+    class Relay(StreamRequestHandler):
+        timeout = 15
+
+        def handle(self):
+            try:
+                self.request.sendall(VERSION)
+                require(self.rfile.read(len(VERSION)) == VERSION, "wrong greeting")
+                # All methods in this replay have one-byte multistream lengths.
+                lead = self.rfile.read(1)
+                require(lead and 0 < lead[0] < 128, "expected one method")
+                proto = lead + self.rfile.read(lead[0])
+                self.request.sendall(proto)
+                raw = self.rfile.read(65537)
+                require(len(raw) <= 65536, "oversized request")
+                number = self.server.number
+                require(not number or proto == protocol, "unexpected request to fallback peer")
+                if proto == protocol:
+                    index = len(seen)
+                    seen.append((number, raw))
+                    require(index < len(steps) and steps[index][:2] == (number, raw),
+                            f"unexpected provider or frame at request {index + 1}")
+                    reply = steps[index][2]
+                    if reply is not None:
+                        self.request.sendall(reply)
+                        return
+                data = exchange(peer, VERSION + proto + raw)
+                require(data.startswith(proto), "archive negotiation failed")
+                self.request.sendall(data[len(proto):])
+            except Exception as exc:
+                failures.append(exc)
+
+    with tempfile.TemporaryDirectory(dir="/tmp") as tmp, ExitStack() as stack:
+        paths = [Path(tmp) / f"peer-{i}" for i in range(extras + 1)]
+        for number, path in enumerate(paths):
+            server = stack.enter_context(UnixStreamServer(str(path), Relay))
+            server.number = number
+            thread = Thread(target=server.serve_forever, args=(0.01,), daemon=True)
+            thread.start()
+            stack.callback(thread.join)
+            stack.callback(server.shutdown)
+        yield paths[0], paths[1:]
+    require(not failures, f"stream relay failed {failures}")
+    require(len(seen) == len(steps), f"received {len(seen)} of {len(steps)} scripted requests")
+
+
+@contextmanager
 def serve(cli, state, source, *, light=True):
     with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNIX) as listener:
         path = Path(tmp) / "archive"
@@ -305,6 +361,64 @@ def gloas_prefix(client, peer, genesis, blocks, tmp):
     print("Gloas peer at 39 served Fulu checkpoint 15 and resumed through slot 20")
 
 
+def head_peers(client, peer, blocks, tmp, digest):
+    """A clean two-block prefix, a broken stream and an independently checked suffix."""
+    binary = client.build / "range-sync"
+    first, out = tmp / "prefix-15.ssz", tmp / "multiple.ssz"
+    root, post = client.roots[20]
+    base = [binary, "--config", client.config, "--threads", "2", "--current-slot", "39",
+            "--state-root", client.roots[15][1], "--target-slot", "20", "--by-head",
+            "--target-root", root, "--target-state-root", post, "--out", out]
+
+    def request(slot, count):
+        # Each signed child's parent field identifies the first missing block.
+        return frame(blocks[slot].read_bytes()[116:148] + u64(count))
+
+    def chunk(slot):
+        return b"\0" + bytes.fromhex(digest) + frame(blocks[slot - 1].read_bytes())
+
+    tip, suffix = request(20, 5), request(18, 3)
+    cases = [
+        ([(0, tip, None)], "head_requests 1 head_fallbacks 0 rejected_head_responses 0"),
+        ([(0, tip, chunk(20) + chunk(19)), (1, suffix, chunk(18) + chunk(17)[:-1]),
+          (2, suffix, None)], "head_requests 3 head_fallbacks 2 rejected_head_responses 1"),
+        ([(0, tip, b""), (1, tip, b""), (2, tip, chunk(19))], None),
+    ]
+    for steps, expected in cases:
+        out.write_bytes(b"existing checkpoint")
+        with scripted_peers(peer, HEAD, 2, steps) as (primary, extras):
+            command = [*base, "--stream-socket", primary]
+            for path in extras:
+                command += ["--head-peer", path]
+            result = subprocess.run([*command, first], text=True, capture_output=True, timeout=60)
+            require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, result)
+        if expected:
+            require(result.returncode == 0 and expected in result.stdout.splitlines() and
+                    out.read_bytes() == (tmp / "prefix-20.ssz").read_bytes(), result)
+        else:
+            require(result.returncode == 1 and not result.stdout and "ancestor unavailable" in result.stderr
+                    and out.read_bytes() == b"existing checkpoint", result)
+
+    def reject(flags, paths, reason):
+        cmd = [binary, *flags]
+        for path in paths:
+            cmd += ["--head-peer", path]
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
+        require(result.returncode == 1 and reason in result.stderr, result)
+
+    remote = ["--stream-socket", peer]
+    extra = peer.with_name("extra")
+    for flags in (remote, ["--by-head"], ["--by-head", "--serve-fd", "3", *remote]):
+        reject(flags, [extra], "--head-peer requires")
+    valid = [*remote, "--by-head"]
+    for paths in ([peer], [extra, extra / ".." / extra.name]):
+        reject(valid, paths, "duplicate head peer path")
+    for path in ("", ".", "--by-head", "x" * 128):
+        reject(valid, [path], "invalid head peer path")
+    reject(valid, [peer.with_name(f"extra-{i}") for i in range(8)], "too many head peers")
+    print("Checked exact ancestry fallback roots, discarded broken streams and bounded retries")
+
+
 def clocked_fulu(client, data, genesis, blocks, tmp, fulu, gloas, ahead):
     """The negotiation clock changes Status, never the signed tip or its block contexts."""
     tip, state = client.roots[15]
@@ -390,6 +504,7 @@ def devnet(build, data, tmp, libp2p):
             require(not query(path, HEAD, bytes(32) + u64(5)), "unknown head returned data")
             if enabled:
                 gloas_prefix(client, path, state, blocks, tmp)
+                head_peers(client, path, blocks, tmp, gloas)
                 invalid_request(path, BOOT, bytes(31))
                 invalid_request(path, PERIODS, bytes(16))
                 invalid_request(path, FINAL, b"bad")

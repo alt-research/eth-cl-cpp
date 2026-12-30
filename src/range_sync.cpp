@@ -42,6 +42,10 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         ensure(bool(peer), "missing column exchange");
     ensure(settings.column_peers.empty() || settings.require_columns,
            "column peers require a KZG setup");
+    ensure(settings.head_peers.size() <= RangeSyncOptions::max_head_peers, "too many range head peers");
+    ensure(settings.head_peers.empty() || settings.by_head, "head peers require by-head sync");
+    for (const auto &peer : settings.head_peers)
+        ensure(bool(peer), "missing head exchange");
     ensure(settings.output.extension() != ".ssz_snappy", "range checkpoint is uncompressed SSZ");
     // Negotiate under the trusted clock's fork and request bounds. Each
     // response still uses the fork digest and schema at its own slot.
@@ -79,19 +83,26 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
 
     usize calls = 0, peak = 0, buffered = 0, verified_columns = 0, column_requests = 0;
     usize fallbacks = 0, rejected = 0;
-    auto request = [&](rpc::Request q, auto consume, const RangeExchange *source = nullptr) {
+    usize head_requests = 0, head_fallbacks = 0, rejected_heads = 0;
+    auto request = [&](rpc::Request q, auto consume, const RangeExchange *source = nullptr,
+                       usize *remaining = nullptr) {
         auto bytes = q.write(network);
         rpc::Response response(network, state.genesis_validators_root, q);
         ++calls;
         const auto &peer = source ? *source : exchange;
+        bool complete = true;
         peer(q.method, bytes, [&](View packet) {
+            ensure(complete, "range exchange suppressed a response failure");
+            complete = false;
             auto max = network.max_payload_size;
             ensure(packet.size() <= max + max / 6 + 64, "oversize response frame");
             // Replay and the ancestry spool consume the original checked
             // SSZ. Status and column handlers need only the decoded object.
             constexpr bool keep = std::is_invocable_v<decltype(consume), rpc::Chunk &, Buffer>;
             Buffer raw;
-            auto reply = response.read(packet, {.ssz = keep ? &raw : nullptr});
+            auto reply = response.read(packet, {.remaining = remaining, .ssz = keep ? &raw : nullptr});
+            if (remaining)
+                peak = std::max(peak, settings.max_buffered_bytes - *remaining);
             ensure(packet.empty(), "trailing range response bytes");
             if (auto error = std::get_if<rpc::Error>(&reply))
                 throw Invalid("range peer returned error " + std::to_string(error->code));
@@ -99,7 +110,9 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 consume(reply, std::move(raw));
             else
                 consume(reply);
+            complete = true;
         });
+        ensure(complete, "range exchange suppressed a response failure");
         response.finish();
     };
     if (settings.require_columns) {
@@ -223,33 +236,74 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         ensure(batch && target.block != chain.head, "invalid ancestry target");
         Root next = target.block;
         u64 child = target.slot;
+        auto commit = [&](u64 slot, const Root &post, const Hint &hint, View raw) {
+            // The count is in blocks. Across missed slots a reply may
+            // include the known anchor and older wire-checked ancestors.
+            if (next == chain.head) {
+                ensure(slot <= state.latest_block_header.slot, "invalid anchor overlap");
+                return;
+            }
+            ensure(slot > std::max(state.slot, opts.resume_after) &&
+                       (history.empty() ? slot == target.slot : slot < child),
+                   "disconnected head response");
+            ensure(child - slot <= settings.max_gap, "range gap exceeds limit");
+            if (history.empty())
+                ensure(post == target.state, "range target mismatch");
+            ensure(raw.size() <= settings.max_buffered_bytes, "range sync buffer limit exceeded");
+            history.push(next, slot, raw);
+            hints.push_back(hint);
+            child = slot;
+            next = hint.parent;
+        };
+        struct Candidate {
+            u64 slot;
+            Root post;
+            Hint hint;
+            Buffer bytes;
+        };
+        const auto providers = settings.head_peers.size() + 1;
+        usize first = 0;
+        u64 left = batch;
         while (next != chain.head) {
-            auto before = history.size();
-            // The wire codec checks the requested root and every descending
-            // parent link. Use the last returned parent for a short response.
-            request({BlocksByHead, rpc::Head{next, std::min(batch, child - state.slot)}},
-                    [&](const rpc::Chunk &reply, Buffer raw) {
-                        auto &block = std::get<SignedBeaconBlock>(reply);
-                        auto &b = block.message;
-                        // The count is in blocks. Across missed slots the final
-                        // response can include the known anchor and older ancestors.
-                        if (next == chain.head) {
-                            ensure(b.slot <= state.latest_block_header.slot, "invalid anchor overlap");
-                            return;
-                        }
-                        ensure(b.slot > std::max(state.slot, opts.resume_after) &&
-                                   (history.empty() ? b.slot == target.slot : b.slot < child),
-                               "disconnected head response");
-                        ensure(child - b.slot <= settings.max_gap, "range gap exceeds limit");
-                        if (history.empty())
-                            ensure(b.state_root == target.state, "range target mismatch");
-                        ensure(raw.size() <= settings.max_buffered_bytes,
-                               "range sync buffer limit exceeded");
-                        history.push(next, b.slot, raw);
-                        hints.emplace_back(b);
-                        child = b.slot;
-                        next = b.parent_root;
-                    });
+            const auto before = history.size();
+            const auto count = std::min(left, child - state.slot);
+            const rpc::Request q{BlocksByHead, rpc::Head{next, count}};
+            for (usize attempt = 0; attempt < providers; ++attempt) {
+                const auto peer = (first + attempt) % providers;
+                ++head_requests;
+                head_fallbacks += peer != 0;
+                std::vector<Candidate> fresh;
+                auto remaining = settings.max_buffered_bytes;
+                auto receive = [&](const rpc::Chunk &reply, Buffer raw) {
+                    const auto &b = std::get<SignedBeaconBlock>(reply).message;
+                    if (providers == 1)
+                        commit(b.slot, b.state_root, Hint(b), raw);
+                    else
+                        fresh.push_back({b.slot, b.state_root, Hint(b), std::move(raw)});
+                };
+                // Without retries any failure discards the entire private
+                // spool. Keep streaming directly to disk in that case.
+                if (providers == 1) {
+                    request(q, receive);
+                    break;
+                }
+                try {
+                    request(q, receive, peer ? &settings.head_peers[peer - 1] : nullptr, &remaining);
+                } catch (const Invalid &) {
+                    ++rejected_heads;
+                    continue;
+                }
+                if (fresh.empty())
+                    continue;
+                // Only clean EOF commits a prefix. The codec checked the
+                // requested root, fork context and every descending link.
+                // Local limits, target checks and spool failures are fatal.
+                for (const auto &b : fresh)
+                    commit(b.slot, b.post, b.hint, b.bytes);
+                left = fresh.size() < count ? count - fresh.size() : batch;
+                first = fresh.size() < count ? (peer + 1) % providers : 0;
+                break;
+            }
             ensure(before != history.size(), "required head ancestor unavailable");
         }
         ensure(child - state.slot <= settings.max_gap, "range gap exceeds limit");
@@ -396,6 +450,9 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             verified_columns,
             column_requests,
             fallbacks,
-            rejected};
+            rejected,
+            head_requests,
+            head_fallbacks,
+            rejected_heads};
 }
 } // namespace cl

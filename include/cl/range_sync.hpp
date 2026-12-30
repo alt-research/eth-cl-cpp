@@ -34,12 +34,17 @@ struct RangeSyncOptions {
     // An independent clock enables Status even if check_status is false.
     // A peer may be ahead of the target, up to this absolute slot.
     std::optional<u64> current_slot;
+    // Ordered BlocksByHead fallbacks. The primary still negotiates Status
+    // and supplies envelopes. Each provider gets one attempt per missing root.
+    static constexpr usize max_head_peers = 7;
+    std::vector<RangeExchange> head_peers;
 };
 struct RangeSyncResult {
     BeaconState state;
     usize blocks, envelopes, requests, peak_buffered_bytes;
     usize verified_columns = 0, column_requests = 0;
     usize column_fallbacks = 0, rejected_column_responses = 0;
+    usize head_requests = 0, head_fallbacks = 0, rejected_head_responses = 0;
 };
 // Replay a branch into a private state. Publish only after checking the
 // requested slot and both independently supplied target roots.

@@ -178,6 +178,8 @@ void usage() {
 range-sync [options] --stream-socket PATH STATE
 range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --stream-socket PATH     primary Unix socket for negotiated streams
+  --head-peer PATH         extra ancestry socket (repeat up to 7 times with
+                           --stream-socket and --by-head)
   --column-peer PATH       extra column socket (repeat up to 7 times with
                            --stream-socket and --require-columns)
   --serve-fd FD            serve a checked branch on an inherited Unix listener
@@ -218,7 +220,7 @@ int main(int argc, char *argv[]) {
         fs::path config, endpoint, column_dir, setup;
         std::optional<int> listener;
         bool collect_light = false;
-        std::vector<fs::path> files, column_peers;
+        std::vector<fs::path> files, column_peers, head_peers;
         std::optional<Root> trusted, head, state_root;
         std::optional<u64> slot;
         u64 timeout = 30000;
@@ -229,22 +231,26 @@ int main(int argc, char *argv[]) {
                 files.emplace_back(flag);
                 continue;
             }
-            ensure(seen.insert(flag).second || flag == "--column-peer", "duplicate option");
+            const bool head_peer = flag == "--head-peer", column_peer = flag == "--column-peer";
+            ensure(seen.insert(flag).second || column_peer || head_peer, "duplicate option");
+            auto bad_path = head_peer ? "invalid head peer path" : "invalid column peer path";
             auto value = [&] {
                 ensure(++i < argc && argv[i][0],
-                       flag == "--column-peer" ? "invalid column peer path" : "missing option value");
+                       column_peer || head_peer ? bad_path : "missing option value");
                 return argv[i];
             };
             if (flag == "--config")
                 config = value();
             else if (flag == "--stream-socket")
                 endpoint = value();
-            else if (flag == "--column-peer") {
-                ensure(column_peers.size() < RangeSyncOptions::max_column_peers,
-                       "too many column peers");
-                auto &path = column_peers.emplace_back(value());
-                ensure(valid_socket_path(path) && !path.native().starts_with("--"),
-                       "invalid column peer path");
+            else if (column_peer || head_peer) {
+                auto &peers = head_peer ? head_peers : column_peers;
+                auto limit =
+                    head_peer ? RangeSyncOptions::max_head_peers : RangeSyncOptions::max_column_peers;
+                ensure(peers.size() < limit,
+                       head_peer ? "too many head peers" : "too many column peers");
+                auto &path = peers.emplace_back(value());
+                ensure(valid_socket_path(path) && !path.native().starts_with("--"), bad_path);
             } else if (flag == "--archive-light")
                 collect_light = true;
             else if (flag == "--archive-columns")
@@ -301,14 +307,22 @@ int main(int argc, char *argv[]) {
                    "--current-slot requires --stream-socket or --serve-fd");
             ensure(!slot || *opts.current_slot >= *slot, "current slot precedes target");
         }
+        auto distinct = [&](const auto &peers, const char *error) {
+            std::set<fs::path> paths{fs::absolute(endpoint).lexically_normal()};
+            for (const auto &path : peers)
+                ensure(paths.insert(fs::absolute(path).lexically_normal()).second, error);
+        };
+        if (!head_peers.empty()) {
+            ensure(!listener && !endpoint.empty() && opts.by_head,
+                   "--head-peer requires --stream-socket and --by-head in requester mode");
+            ensure(valid_socket_path(endpoint), "invalid primary socket for head peers");
+            distinct(head_peers, "duplicate head peer path");
+        }
         if (!column_peers.empty()) {
             ensure(!listener && !endpoint.empty() && !setup.empty(),
                    "--column-peer requires --stream-socket and --require-columns in requester mode");
             ensure(valid_socket_path(endpoint), "invalid primary socket for column peers");
-            std::set<fs::path> paths{fs::absolute(endpoint).lexically_normal()};
-            for (const auto &path : column_peers)
-                ensure(paths.insert(fs::absolute(path).lexically_normal()).second,
-                       "duplicate column peer path");
+            distinct(column_peers, "duplicate column peer path");
         }
         ensure(trusted && head && (endpoint.empty() ? files.size() >= 2 : files.size() == 1),
                "see range-sync --help");
@@ -400,13 +414,17 @@ int main(int argc, char *argv[]) {
             else
                 stream_exchange(endpoint, timeout, spec, method, request, receive);
         };
+        auto fallback = [&](const fs::path &path, rpc::Protocol allowed) {
+            return [path, allowed, timeout, &spec](rpc::Protocol method, View request,
+                                                   const std::function<void(View)> &receive) {
+                ensure(method == allowed, "unexpected fallback peer protocol");
+                stream_exchange(path, timeout, spec, method, request, receive);
+            };
+        };
         for (const auto &path : column_peers)
-            opts.column_peers.emplace_back(
-                [path, timeout, &spec](rpc::Protocol method, View request,
-                                       const std::function<void(View)> &receive) {
-                    ensure(method == rpc::Protocol::ColumnsByRoot, "unexpected column peer protocol");
-                    stream_exchange(path, timeout, spec, method, request, receive);
-                });
+            opts.column_peers.emplace_back(fallback(path, rpc::Protocol::ColumnsByRoot));
+        for (const auto &path : head_peers)
+            opts.head_peers.emplace_back(fallback(path, rpc::Protocol::BlocksByHead));
         RangeTarget target{*slot, *head, *state_root};
         opts.check_status = true;
         if (!engine.engine.empty())
@@ -424,6 +442,10 @@ int main(int argc, char *argv[]) {
         if (!opts.column_peers.empty())
             std::cout << "column_fallbacks " << result.column_fallbacks << " rejected_column_responses "
                       << result.rejected_column_responses << "\n";
+        if (!opts.head_peers.empty())
+            std::cout << "head_requests " << result.head_requests << " head_fallbacks "
+                      << result.head_fallbacks << " rejected_head_responses "
+                      << result.rejected_head_responses << "\n";
     } catch (const std::exception &e) {
         std::cerr << "range-sync " << e.what() << "\n";
         return 1;
