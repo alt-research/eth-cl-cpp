@@ -43,10 +43,11 @@ A missing terminal envelope can leave the signed block visible with HTTP
 case. If the next poll confirms the same block and state roots, the server
 tries the pending envelope again using the configured [sources](FOLLOW-PEERS.md).
 An invalid late envelope or column response leaves the tip pending. A valid
-delivery replaces the snapshot atomically without emitting another head or
-finality event. If a child arrives first, its bid determines whether the
-parent envelope is required. An available terminal envelope does not imply
-the next child will select it.
+delivery replaces the snapshot atomically and sends a `head_v2` update.
+It leaves the legacy `head` and `finalized_checkpoint` streams unchanged.
+If a child arrives first, its bid determines whether the parent envelope
+is required. An available terminal envelope does not imply the next child
+will select it.
 
 Only the current head is retained. Replacing it removes the previous
 slot and root from these routes, including when the new envelope is pending.
@@ -59,6 +60,47 @@ for a payload or its columns reflects the block's own payload. Without a
 local Engine verdict these responses remain execution-optimistic. The
 `finalized` flag follows the local consensus checkpoint. An upstream claim
 of finality cannot set it.
+
+## Versioned head events
+
+Subscribe to the [pinned `head_v2` topic](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/eventstream/index.yaml#L63-L75)
+to follow the local payload view as well as the block root.
+
+```sh
+curl -N -H 'Accept: text/event-stream' \
+  'http://127.0.0.1:5052/eth/v1/events?topics=head_v2,finalized_checkpoint'
+```
+
+Each update wraps the signed head's fork name in `version` and the event
+fields in `data`. Before Gloas, `payload_status` is always `full`. From
+Gloas onward, including Orb Izar, it describes the local payload view of
+the checkpoint selected by the primary source.
+
+* `empty` means the local head lacks its signed terminal envelope. A
+  missing response leaves the bid unresolved. It cannot prove a later
+  child will skip the payload.
+* `full` means the local follower has authenticated the envelope and its
+  execution hash and passed any configured column and Engine checks.
+  Without local execution validation the post-Merge event still reports
+  `execution_optimistic: true`.
+
+The follower does not run independent peer fork choice. An event provides
+no assurance of network-wide availability or eventual payload inclusion.
+
+If a pending envelope arrives late, a second `head_v2` record reports
+`full` at the same slot, block root and state root. A rejected signature,
+proof, execution result or conflicting header produces no update. A poll
+covering several blocks publishes only its checked terminal head. Mixed
+subscriptions receive `head`, `head_v2` and `finalized_checkpoint` in that
+order when each applies.
+
+`epoch_transition` records whether the head moved into a later epoch
+since the previous snapshot. It is false on same-slot completion.
+`current_epoch_dependent_root` is the block root immediately before the
+previous epoch and `next_epoch_dependent_root` is the one immediately
+before the head's epoch. These come from the verified state's block-root
+history, with the genesis block root used on underflow. Missing history
+suppresses the record.
 
 ## Data bounds
 
@@ -78,17 +120,21 @@ exclude the checkpoint, signed block, working memory and active readers.
 ## Offline regression
 
 ```sh
+python3 -B tests/rest_events.py build --devnet ../eth-cl-refs/devnet
 python3 -B tests/rest_follow_data.py build --cache ../eth-cl-refs/orb-devnet-1 \
   --columns build/public-columns-orb --vectors ../eth-cl-refs/vectors/tests \
   --setup .deps/c-kzg/src/trusted_setup.txt
 ```
 
-The [loopback test](../tests/rest_follow_data.py) uses Orb slots 1 and 2,
-the signed 7813 to 7814 transition and two Fulu PeerDAS blocks. It checks
+The [event test](../tests/rest_events.py) checks Fulu and Gloas versioned
+heads, late completion at the slot 16 upgrade and one local finality event
+with eight subscribers. The [data test](../tests/rest_follow_data.py)
+uses Orb slots 1 and 2, the signed 7813 to 7814 transition and two Fulu
+PeerDAS blocks. It checks
 signature and proof failures, a delayed envelope after a 404, alternate
 source downloads, retention after a failed advance, eviction after
-replacement, exact SSZ and JSON
-responses, and the absence of duplicate head events. It exercises both
-halves of the Orb matrix against eight public blobs and compares four
+replacement, exact SSZ and JSON responses and Izar `head_v2` updates.
+It exercises both halves of the Orb matrix against eight public blobs
+and compares four
 Fulu blobs recovered from parity cells with the original systematic cells.
 It runs without an execution client.

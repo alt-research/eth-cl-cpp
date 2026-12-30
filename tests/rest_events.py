@@ -21,6 +21,7 @@ from rest_follow import ROOT, get
 
 ROUTE = "/eth/v1/events"
 HEAD = "?topics=head"
+HEAD_V2 = "?topics=head_v2"
 FINAL = "?topics=finalized_checkpoint"
 SSE = "text/event-stream"
 
@@ -74,6 +75,14 @@ def expect(stream, name, data):
             f"{name} {raw} != {data}")
 
 
+def expect_v2(stream, version, head, status="full"):
+    data = dict(head)
+    data["current_epoch_dependent_root"] = data.pop("previous_duty_dependent_root")
+    data["next_epoch_dependent_root"] = data.pop("current_duty_dependent_root")
+    data["payload_status"] = status
+    expect(stream, "head_v2", {"version": version, "data": data})
+
+
 def quiet(*streams):
     for stream in select(streams, [], [], 0.05)[0]:
         line = stream.readline(128)
@@ -94,14 +103,17 @@ def run(build, data):
            "--state-root", GLOAS_GENESIS, data / "states/start.ssz"]
     with serve(cmd) as port:
         reject(port, HEAD, 503)
+        reject(port, HEAD_V2, 503)
 
     # Wait at each upstream request so that checks at a published head cannot race
     # a subsequent poll. No source header alone constitutes local finality.
-    stages = [(8, "signature"), (8, None), (9, None), (39, "envelope"),
+    stages = [(8, "signature"), (8, None), (9, None),
+              (16, "pending"), (16, "pending"), (16, None), (39, "envelope"),
               (39, None), (39, None), (8, None), (39, None)]
     waiting = Queue()
     gates = [Event() for _ in stages]
     faults = []
+    withheld = []
 
     class Source(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -133,6 +145,9 @@ def run(build, data):
                     raw = blocks[slot]
                     corrupt = fault == "signature"
                 elif self.path == ENVELOPES + roots[slot] and slot >= 16:
+                    if slot == tip and fault == "pending":
+                        withheld.append(slot)
+                        return self.send_error(404)
                     raw = (data / f"envelopes/{slot}.ssz").read_bytes()
                     corrupt = fault == "envelope"
                 else:
@@ -156,7 +171,8 @@ def run(build, data):
         try:
             with serve([*cmd, "--follow-source", source, "--poll-seconds", "1"]) as port, ExitStack() as stack:
                 require(waiting.get(timeout=30) == 0, "first header not requested")
-                for query in ("", "?topics=", "?topics=block", "?topics=head_v2", "?topics=chain_reorg",
+                for query in ("", "?topics=", "?topics=block", "?topics=chain_reorg",
+                              HEAD_V2 + ",head_v2", HEAD_V2 + "&topics=head_v2", HEAD_V2 + ",block",
                               "?topics=head,", HEAD + "&topics=head", HEAD + "&other=head",
                               HEAD + "&", "?topics=,head", "?topics=head,,finalized_checkpoint"):
                     reject(port, query, 400)
@@ -169,40 +185,51 @@ def run(build, data):
                 comma = stack.enter_context(events(port, FINAL + ",head", accept="text/*"))
                 head = stack.enter_context(events(port, HEAD))
                 final = stack.enter_context(events(port, FINAL, accept="*/*"))
-                for _ in range(3):
-                    stack.enter_context(events(port, HEAD))
+                v2 = stack.enter_context(events(port, HEAD_V2))
+                combined = stack.enter_context(events(port, FINAL + ",head_v2&topics=head"))
+                stack.enter_context(events(port, HEAD))
                 with events(port, HEAD):
                     reject(port, HEAD, 503)
+                    reject(port, HEAD_V2, 503)
                     require(get(port, ROOT)["root"] == states[0], "streams blocked snapshot reads")
                 stack.enter_context(events(port, HEAD, retry=True))
-                quiet(head, final, both, comma)
+                quiet(head, final, both, comma, v2, combined)
                 previous = 0
+                pending = False
                 for i, (slot, fault) in enumerate(stages[:-1]):
                     gates[i].set()
                     require(waiting.get(timeout=45) == i + 1, "missed source poll")
-                    if not fault and slot > previous:
+                    changed = slot > previous and fault in (None, "pending")
+                    completed = slot == previous and pending and not fault
+                    if changed or completed:
                         epoch = slot // 8
                         row = dict(slot=str(slot), block=roots[slot], state=states[slot],
                                    epoch_transition=previous // 8 < epoch,
                                    previous_duty_dependent_root=roots[max(0, (epoch - 1) * 8 - 1)],
                                    current_duty_dependent_root=roots[epoch * 8 - 1],
                                    execution_optimistic=True)
-                        for stream in (head, both, comma):
-                            expect(stream, "head", row)
+                        if changed:
+                            for stream in (head, both, comma, combined):
+                                expect(stream, "head", row)
+                        pending = fault == "pending"
+                        for stream in (v2, combined):
+                            expect_v2(stream, "fulu" if slot < 16 else "gloas", row,
+                                      "empty" if pending else "full")
                         if slot == 39:
                             cp = dict(block=GLOAS_16, state=states[16], epoch="2", execution_optimistic=True)
-                            for stream in (final, both, comma):
+                            for stream in (final, both, comma, combined):
                                 expect(stream, "finalized_checkpoint", cp)
                         previous = slot
-                    quiet(head, final, both, comma)
+                    quiet(head, final, both, comma, v2, combined)
                     require(get(port, ROOT)["root"] == states[previous], "changed or stale snapshot")
-                require(faults == ["signature", "envelope"], "corruption checks were bypassed")
+                require(faults == ["signature", "envelope"] and withheld == [16, 16],
+                        "corruption or late-envelope checks were bypassed")
         finally:
             for gate in gates:
                 gate.set()
             server.shutdown()
             thread.join()
-    print("Matched three signed Fulu/Gloas head changes and one local finalized checkpoint. "
+    print("Matched four signed Fulu/Gloas heads, five head_v2 events and one finalized checkpoint. "
           "Rejected invalid, stale and duplicate events with eight streams open.")
 
 

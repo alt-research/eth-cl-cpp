@@ -21,7 +21,7 @@ from orbit import CONFIG_SHA, GENESIS, GENESIS_SHA, PAYLOADS, SLOTS, require
 from orbit_availability import BLOCKS, ENVELOPES, FINALIZED
 from rest_blobs import reject
 from rest_block_rewards import serve
-from rest_events import events, expect, quiet
+from rest_events import events, expect, expect_v2, quiet
 from rest_follow import ROOT, STATE, get
 
 
@@ -157,13 +157,18 @@ def run(build, data, tmp, cache):
                               payload["blockHash"], params[2])
                     require(actual == expected, f"wrong execution ancestry at {slot}")
                     calls.append(slot)
+                    if self.server.hold:
+                        arrived, verdict = self.server.hold
+                        arrived.set()
+                        require(verdict.wait(30), "late payload verdict did not resume")
                     if fault == "offline":
                         return self.reply(b"", 503)
                     status = fault.upper() if fault in ("invalid", "syncing") else "VALID"
-                    latest = None if status == "SYNCING" else ZERO if fault == "hash" else expected[2]
+                    latest = {"syncing": None, "invalid": expected[1], "hash": ZERO}.get(fault, expected[2])
                     result = dict(status=status, latestValidHash=latest, validationError=None)
                     if version == 6:
-                        result["inclusionListSatisfied"] = fault != "inclusion"
+                        satisfied = fault != "inclusion"
+                        result["inclusionListSatisfied"] = satisfied if status == "VALID" else None
                 rid = req["id"] + int(fault == "handshake")
                 self.reply(json.dumps(dict(jsonrpc="2.0", id=rid, result=result)).encode())
             except Exception as error:
@@ -191,6 +196,7 @@ def run(build, data, tmp, cache):
                 if not slot:
                     return self.reply(b"", 404)
                 if self.path == BLOCKS + replay.heads[slot]:
+                    self.server.blocks.append(slot)
                     raw = replay.blocks[slot].read_bytes()
                 elif self.path == ENVELOPES + replay.heads[slot]:
                     self.server.envelopes.append(slot)
@@ -206,6 +212,11 @@ def run(build, data, tmp, cache):
     start = fixture_data.anchors[0]
     anchor = ["--state-root", fixture_data.states[0], start]
 
+    def version(replay, slot):
+        if replay is fixture_data:
+            return "fulu" if slot < 16 else "gloas"
+        return "izar"
+
     def observe(port, replay, slot, block_opt, head_opt, offline, signed):
         state = request(port, ROOT)
         require(state["data"]["root"] == replay.states[slot] and state["execution_optimistic"] is block_opt,
@@ -217,13 +228,32 @@ def run(build, data, tmp, cache):
         if signed:
             for path in ("/eth/v1/beacon/headers/head", "/eth/v1/beacon/blocks/head/root",
                          BLOCKS + "head", BLOCKS + "head/attestations"):
-                require(request(port, path)["execution_optimistic"] is block_opt, f"bad flag for {path}")
+                response = request(port, path)
+                require(response["execution_optimistic"] is block_opt, f"bad flag for {path}")
+                if path.endswith("/root"):
+                    require(response["data"]["root"] == replay.heads[slot], f"changed block at {slot}")
             duties = request(port, "/eth/v2/validator/duties/proposer/" + str(slot // replay.epoch_length))
             require(duties["execution_optimistic"] is head_opt, f"wrong duties optimism at {slot}")
             request(port, "/eth/v1/validator/attestation_data?slot=" + str(slot), 503 if head_opt else 200)
 
+    def envelope(port, replay, slot, pending, optimistic):
+        path = ENVELOPES + replay.heads[slot]
+        if pending:
+            request(port, ENVELOPES + "head", 404)
+            request(port, path, 404)
+            return
+        raw = replay.envelopes[slot].read_bytes()
+        require(get(port, path, True) == raw, f"wrong signed envelope at {slot}")
+        response = request(port, ENVELOPES + "head")
+        msg = response["data"]["message"]
+        require(response["version"] == version(replay, slot)
+                and response["execution_optimistic"] is optimistic and response["finalized"] is False
+                and msg["beacon_block_root"] == replay.heads[slot]
+                and msg["payload"]["block_hash"] == replay.payloads[slot][2]
+                and msg["payload"]["slot_number"] == str(slot), f"wrong envelope metadata at {slot}")
+
     with mock(Engine) as engine:
-        engine.fault, engine.negotiations = None, 0
+        engine.fault, engine.negotiations, engine.hold = None, 0, None
         endpoint = ["--execution-endpoint", engine.url]
         auth = ["--execution-jwt-secret", jwt]
         options = [*endpoint, *auth, "--bogota-time", str(bogota)]
@@ -255,20 +285,39 @@ def run(build, data, tmp, cache):
             validation = options if replay is fixture_data else endpoint + auth
             with mock(Source) as api:
                 api.waiting, api.advance = Queue(), Queue()
-                api.replay, api.envelopes = replay, []
+                api.replay, api.blocks, api.envelopes = replay, [], []
                 api.lookup = {value: slot for slot, value in heads.items()}
                 cmd = [*control, "--config", replay.config, "--follow-source", api.url,
                        *(validation if enabled else []), "--state-root", states[first], replay.anchors[first]]
                 try:
-                    with serve(cmd) as port, events(port, "?topics=head,finalized_checkpoint") as stream:
+                    topics = "?topics=head,head_v2,finalized_checkpoint"
+                    with serve(cmd) as port, events(port, topics) as stream:
                         require(api.waiting.get(timeout=30), "missing first poll")
                         observe(port, replay, first, True, True, not enabled, False)
                         previous = first
+                        pending, validated = False, False
                         for slot, fault, published, expected in stages:
                             before = len(calls)
+                            api.blocks.clear()
                             api.envelopes.clear()
                             engine.fault = fault
+                            late = pending and slot == previous and bool(expected)
+                            if late:
+                                # Stop after authenticating the late envelope but before
+                                # the Engine can return any verdict, including VALID.
+                                arrived, verdict = Event(), Event()
+                                engine.hold = (arrived, verdict)
+                                checkpoint = sha256(get(port, STATE, True)).digest()
                             api.advance.put((slot, fault))
+                            if late:
+                                try:
+                                    require(arrived.wait(30), "no delayed payload submission")
+                                    observe(port, replay, slot, not validated, True, False, True)
+                                    envelope(port, replay, slot, True, True)
+                                    quiet(stream)
+                                finally:
+                                    verdict.set()
+                                    engine.hold = None
                             if fault == "offline":
                                 require(reconnecting.wait(30), "no Engine reconnect")
                                 observe(port, replay, previous, False, False, True, True)
@@ -276,26 +325,42 @@ def run(build, data, tmp, cache):
                             require(api.waiting.get(timeout=45), "missing next poll")
                             require(not errors and calls[before:] == list(expected),
                                     f"{fault} {slot} unexpected Engine calls {calls[before:]} {errors}")
-                            envelope_slots = [s for s in expected if s >= 16]
+                            if slot == previous:
+                                require(not api.blocks, f"refetched signed tip at {slot}")
+                            envelope_slots = [s for s in expected if version(replay, s) != "fulu"]
                             if fault == "pending":
                                 envelope_slots.append(slot)
                             require(api.envelopes == envelope_slots,
                                     f"wrong envelope queries {api.envelopes} for {slot}")
-                            # At 16 the terminal envelope is deferred. Its parent is known
-                            # only in the continuous session, which already validated 15.
-                            pending = published in (16, 133, 134)
-                            block_opt = not enabled or published == first or (pending and first == 15)
+                            if late:
+                                require(sha256(get(port, STATE, True)).digest() == checkpoint,
+                                        f"late envelope changed checkpoint at {slot}")
+                            changed = published > previous
+                            completed = late and fault is None
+                            if changed or completed:
+                                pending = fault == "pending"
+                                # A successful submission covers the execution parent
+                                # on these linear branches, including Orb's skipped bid.
+                                validated |= bool(expected)
+                            block_opt = not validated
                             head_opt = block_opt or pending
                             observe(port, replay, published, block_opt, head_opt, not enabled,
                                     published != first)
-                            if published > previous:
+                            fork = version(replay, published)
+                            if published != first and fork != "fulu":
+                                envelope(port, replay, published, pending, head_opt)
+                            if changed or completed:
                                 epoch = published // width
-                                expect(stream, "head", dict(
+                                row = dict(
                                     slot=str(published), block=heads[published], state=states[published],
                                     previous_duty_dependent_root=heads[max(0, (epoch - 1) * width - 1)],
                                     current_duty_dependent_root=heads[max(0, epoch * width - 1)],
-                                    epoch_transition=previous // width < epoch, execution_optimistic=head_opt))
-                                if published == 39:
+                                    epoch_transition=previous // width < epoch,
+                                    execution_optimistic=head_opt)
+                                if changed:
+                                    expect(stream, "head", row)
+                                expect_v2(stream, fork, row, "empty" if pending else "full")
+                                if changed and published == 39:
                                     expect(stream, "finalized_checkpoint", dict(
                                         block=heads[16], state=states[16], epoch="2",
                                         execution_optimistic=False))
@@ -311,7 +376,14 @@ def run(build, data, tmp, cache):
 
         check(0, False, [(1, None, 1, [])])
         require(engine.negotiations == 1 and not calls, "passive control contacted the Engine")
-        check(15, True, [(16, "pending", 16, [])])
+        check(15, True, [
+            (16, "pending", 16, []),
+            (16, "syncing", 16, [16]),
+            (16, "invalid", 16, [16]),
+            (16, None, 16, [16]),
+            (16, None, 16, []),
+            (17, None, 17, [17]),
+        ])
         check(0, True, [
             (1, "invalid", 0, [1]),
             (15, None, 15, range(1, 16)),
@@ -326,15 +398,25 @@ def run(build, data, tmp, cache):
             (39, None, 39, range(17, 40)),
         ])
         if cache:
+            izar = orb(build, cache, tmp)
             check(130, True, [
                 (133, "pending", 133, [130]),
                 (134, "pending", 134, []),
                 (135, "syncing", 134, [134]),
                 (135, None, 135, [134, 135]),
-            ], orb(build, cache, tmp))
-            print("Verified Orb 130–135 with deferred 133 and 134, skipped bid 133 and retried selected 134.")
+            ], izar)
+            check(130, True, [
+                (134, "pending", 134, [130]),
+                (134, "syncing", 134, [134]),
+                (134, "invalid", 134, [134]),
+                (134, "inclusion", 134, [134]),
+                (134, None, 134, [134]),
+                (134, None, 134, []),
+                (135, None, 135, [135]),
+            ], izar)
+            print("Verified Orb 130–135 with skipped 133 and delayed 134 at the tip and as a parent.")
     print("Verified authenticated newPayload V4/V5/V6, retained snapshots on failures, "
-          "distinguished pending bids from validated parents and matched the signed slot-39 state.")
+          "late head_v2 completion, pending bids versus validated parents and the signed slot-39 state.")
 
 
 if __name__ == "__main__":

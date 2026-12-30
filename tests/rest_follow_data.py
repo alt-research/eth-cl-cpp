@@ -19,7 +19,7 @@ from orbit_availability import (BLOCKS, COLUMNS, ENVELOPES, FINALIZED, FIRST, FI
                                 response, sidecars)
 from rest_blobs import (FILTER, JSON, SSZ, both, columns, fixture as orb_fixture, request)
 from rest_block_rewards import serve
-from rest_events import HEAD, events, expect, quiet
+from rest_events import HEAD, HEAD_V2, events, expect, expect_v2, quiet
 from rest_follow import ROOT, get
 from rest_fulu_columns import ANCHOR as FULU_START, POST as FULU_END, sidecars as fulu_sidecars
 
@@ -123,7 +123,8 @@ def orb(args, cfg):
         pos = 176 + (slot % 8192) * 32
         return root(initial[pos:pos+32])
 
-    with follow(args, cfg, start, ANCHOR, files, checked=True) as (port, step), events(port, HEAD) as stream:
+    query = HEAD + ",head_v2,finalized_checkpoint"
+    with follow(args, cfg, start, ANCHOR, files, checked=True) as (port, step), events(port, query) as stream:
         # A trusted post-state alone cannot supply the signed block or its payload.
         require(not step(7813, PARENT, ANCHOR), "downloaded data for an unsigned checkpoint")
         unavailable(port, "head", PARENT)
@@ -136,9 +137,11 @@ def orb(args, cfg):
         seen = step(7814, BLOCK, POST, {envelope: 404})
         require(seen == Counter(files.keys()) and get(port, ROOT)["root"] == POST and
                 get(port, block, True) == files[block], "wrong pending terminal observation")
-        expect(stream, "head", dict(slot="7814", block=BLOCK, state=POST, epoch_transition=False,
-                                    previous_duty_dependent_root=history(7775),
-                                    current_duty_dependent_root=history(7807), execution_optimistic=True))
+        row = dict(slot="7814", block=BLOCK, state=POST, epoch_transition=False,
+                   previous_duty_dependent_root=history(7775),
+                   current_duty_dependent_root=history(7807), execution_optimistic=True)
+        expect(stream, "head", row)
+        expect_v2(stream, "izar", row, "empty")
         unavailable(port, "head", 7814, BLOCK, PARENT)
         # Retry a missing terminal envelope once per unchanged, rechecked header.
         require(not step(7814, BLOCK, ANCHOR), "looked up a mismatched state")
@@ -150,6 +153,7 @@ def orb(args, cfg):
             unavailable(port, "head", BLOCK)
             quiet(stream)
         require(step(7814, BLOCK, POST) == Counter([envelope, selected]), "missing late column check")
+        expect_v2(stream, "izar", row)
         check_envelope(port, 7814, BLOCK, files[envelope])
         columns(port, "head", rows[64:])
         columns(port, BLOCK + "?indices=127,1,65", [rows[65], rows[127]])
@@ -193,21 +197,32 @@ def replacement(args, cfg):
     files = {BLOCKS + FIRST: a, BLOCKS + second: b,
              first_env: (args.cache / "envelopes/1.ssz").read_bytes(),
              second_env: (args.cache / "envelopes/2.ssz").read_bytes()}
-    with follow(args, cfg, initial, GENESIS, files, checked=False) as (port, step):
+    # In epoch zero both dependency lookups use the genesis block root.
+    genesis_block = root(field(a)[16:48])
+    row = dict(slot="1", block=FIRST, state=FIRST_POST, epoch_transition=False,
+               previous_duty_dependent_root=genesis_block, current_duty_dependent_root=genesis_block,
+               execution_optimistic=True)
+    with follow(args, cfg, initial, GENESIS, files, checked=False) as (port, step), events(port, HEAD_V2) as stream:
         step(1, FIRST, FIRST_POST)
+        expect_v2(stream, "izar", row)
         check_envelope(port, 1, FIRST, files[first_env])
         request(port, "head", 404)
         request(port, "head", 404, route=COLUMNS)
         # A valid signature for another block must not replace the first view.
         step(2, second, post, {second_env: files[first_env]})
+        quiet(stream)
         check_envelope(port, 1, FIRST, files[first_env])
         env(port, second, 404)
         step(2, second, post, {second_env: 404})
+        row.update(slot="2", block=second, state=post)
+        expect_v2(stream, "izar", row, "empty")
         require(get(port, ROOT)["root"] == post, "missing second head")
         unavailable(port, "head", second, 1, FIRST)
         step(2, second, post)
+        expect_v2(stream, "izar", row)
         check_envelope(port, 2, second, files[second_env])
         env(port, FIRST, 404)
+        quiet(stream)
     with follow(args, cfg, initial, GENESIS, files, checked=True) as (port, step):
         require(step(1, FIRST, FIRST_POST) == Counter([BLOCKS + FIRST, first_env]),
                 "requested columns for an empty bid")
@@ -255,4 +270,4 @@ if __name__ == "__main__":
     systematic(args, cfg)
     replacement(args, cfg)
     fulu(args)
-    print("Verified late Orb envelopes, replacements, both column selections and 12 distinct blobs.")
+    print("Verified late Orb envelopes, Izar head_v2 updates, both column selections and 12 distinct blobs.")

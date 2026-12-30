@@ -20,7 +20,7 @@ from range_column_capture import ANCHOR, FIRST, HEAD, POST, POST_SHA, RANGE, SLO
 from range_column_engine import trace
 from rest_block_rewards import serve
 from rest_blobs import JSON, ROUTE as BLOBS, SSZ, request
-from rest_events import HEAD as HEAD_QUERY, events, expect, quiet
+from rest_events import HEAD as HEAD_QUERY, events, expect, expect_v2, quiet
 from rest_follow import ROOT, STATE, get
 from rest_follow_data import env
 
@@ -102,7 +102,7 @@ def exercise(args, rpc, check):
         cmd = [args.client, "--config", args.config, "--port", "0", "--state-root", ANCHOR,
                "--follow-source", *endpoints, "--poll-seconds", "1", "--require-columns", args.setup,
                "--prefetch-envelopes", "4", "--prefetch-columns", "4", *rpc, args.state]
-        with serve(cmd) as port, events(port, HEAD_QUERY) as stream:
+        with serve(cmd) as port, events(port, HEAD_QUERY + ",head_v2") as stream:
             require(ready[0].wait(60), "first header timeout")
             for i in range(2):
                 require(get(port, ROOT)["root"] == ANCHOR and get(port, STATE, True) == anchor,
@@ -125,14 +125,16 @@ def exercise(args, rpc, check):
             require(status["head_slot"] == "8415" and status["is_optimistic"] is optimistic,
                     f"wrong execution status {status}")
             check_tip_data(port, bodies, optimistic)
-            expect(stream, "head", dict(slot="8415", block=HEAD, state=POST, epoch_transition=False,
-                                        previous_duty_dependent_root=historical(8351),
-                                        current_duty_dependent_root=historical(8383),
-                                        execution_optimistic=optimistic))
+            head = dict(slot="8415", block=HEAD, state=POST, epoch_transition=False,
+                        previous_duty_dependent_root=historical(8351),
+                        current_duty_dependent_root=historical(8383),
+                        execution_optimistic=optimistic)
+            expect(stream, "head", head)
+            expect_v2(stream, "izar", head)
             quiet(stream)
             if args.fallback:
                 print("Recovered the terminal block, envelope and columns from the alternate source.")
-            print("Withheld terminal columns retained 8384. Retry published 8415 and one matching head event.")
+            print("Withheld terminal columns retained 8384. Retry published 8415 with one head and one full head_v2.")
 
 
 def with_engine(args, tmp):

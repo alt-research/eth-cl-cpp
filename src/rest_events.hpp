@@ -2,7 +2,7 @@
 // Private to rest_main.cpp, after the immutable checkpoint and socket types.
 #pragma once
 
-enum EventTopic : unsigned { HeadEvent = 1, FinalizedEvent = 2 };
+enum EventTopic : unsigned { HeadEvent = 1, FinalizedEvent = 2, HeadV2Event = 4 };
 
 Response event_request(const Request &req) {
     if (!req.accepts("text/event-stream"))
@@ -17,6 +17,7 @@ Response event_request(const Request &req) {
         while (!list.empty()) {
             auto name = split(list, ",");
             unsigned topic = name == "head"                   ? HeadEvent
+                             : name == "head_v2"              ? HeadV2Event
                              : name == "finalized_checkpoint" ? FinalizedEvent
                                                               : 0u;
             ensure(topic && !(response.event_topics & topic), "unsupported or repeated topic");
@@ -27,22 +28,49 @@ Response event_request(const Request &req) {
 }
 
 struct EventRecords {
-    string head, finalized;
+    string head, head_v2, finalized;
 
     EventRecords(const Snapshot &previous, const Snapshot &next, const BeaconState &state) {
         const auto slots = next.spec.slots_per_epoch;
-        // Legacy head has no payload_status. A verified terminal envelope
-        // alone does not establish the ePBS branch required by head_v2.
-        if (next.block_root != previous.block_root && next.attester_anchor != Root{} &&
-            next.proposer_anchor != Root{}) {
+        const bool changed = next.block_root != previous.block_root;
+        const auto epoch = next.header.slot / slots;
+        const bool epoch_transition = previous.header.slot / slots < epoch;
+        if (changed && next.attester_anchor != Root{} && next.proposer_anchor != Root{}) {
             Json data = {{"slot", to_string(next.header.slot)},
                          {"block", hex(next.block_root)},
                          {"state", hex(next.state_root)},
-                         {"epoch_transition", previous.header.slot / slots < next.header.slot / slots},
+                         {"epoch_transition", epoch_transition},
                          {"previous_duty_dependent_root", hex(next.attester_anchor)},
                          {"current_duty_dependent_root", hex(next.proposer_anchor)},
                          {"execution_optimistic", next.head_optimistic}};
             head = "event: head\ndata: " + data.dump() + "\n\n";
+        }
+
+        const auto span = next.spec.slots_per_historical_root;
+        const auto earliest = saturating_sub(next.slot, span);
+        auto block = [&](u64 at) { return state.block_roots.at(at % span); };
+        // The local view has the empty branch until the terminal envelope
+        // passes every configured check. A subsequent child may still skip it.
+        const bool completed = previous.pending_tip() && !next.head_envelope.empty();
+        if (next.followed && (changed || completed)) {
+            auto dependent = [&](u64 e) {
+                const auto at = e ? e * slots - 1 : 0;
+                return at < earliest || at >= next.slot ? Root{} : block(at);
+            };
+            const auto current = dependent(saturating_sub(epoch, 1));
+            const auto next_epoch = dependent(epoch);
+            if (current != Root{} && next_epoch != Root{}) {
+                Json data = {{"slot", to_string(next.header.slot)},
+                             {"block", hex(next.block_root)},
+                             {"state", hex(next.state_root)},
+                             {"payload_status", next.pending_tip() ? "empty" : "full"},
+                             {"epoch_transition", epoch_transition},
+                             {"current_epoch_dependent_root", hex(current)},
+                             {"next_epoch_dependent_root", hex(next_epoch)},
+                             {"execution_optimistic", next.head_optimistic}};
+                Json wrapper = {{"version", names[usize(next.spec.fork)]}, {"data", std::move(data)}};
+                head_v2 = "event: head_v2\ndata: " + wrapper.dump() + "\n\n";
+            }
         }
 
         // This is the checkpoint of the replayed consensus state. The
@@ -50,10 +78,7 @@ struct EventRecords {
         const auto &cp = next.finalized;
         if (cp.epoch <= previous.finalized.epoch || cp.epoch > next.slot / slots || cp.root == Root{})
             return;
-        const auto span = next.spec.slots_per_historical_root;
-        const auto earliest = saturating_sub(next.slot, span);
         auto slot = cp.epoch * slots;
-        auto block = [&](u64 at) { return state.block_roots.at(at % span); };
         if (slot >= next.slot || slot < earliest || block(slot) != cp.root)
             return;
         // For skipped epoch boundaries, the finalized *block* post-state
@@ -132,6 +157,8 @@ class EventStreams {
         for (usize i = 0; i < count; ++i) {
             const auto &record = *batch[i];
             if ((r.topics & HeadEvent) && !send_frame(fd, record.head))
+                return false;
+            if ((r.topics & HeadV2Event) && !send_frame(fd, record.head_v2))
                 return false;
             if ((r.topics & FinalizedEvent) && !send_frame(fd, record.finalized))
                 return false;

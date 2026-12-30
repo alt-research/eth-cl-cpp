@@ -71,6 +71,8 @@ to enable separate column checks.
 
 ## Offline regression
 
+The loopback Engine also holds responses for a late Gloas envelope at slot 16 and an Izar envelope at 134. During `SYNCING`, `INVALID` and a failed V6 inclusion check, the signed tip stays visible with its original SSZ state and the pending envelope stays unavailable. After `VALID`, the follower exposes the checked envelope and sends one `head_v2` completion. Repeating that poll causes neither another event nor another payload submission.
+
 ```sh
 python3 -B tests/rest_engine.py build --devnet ../eth-cl-refs/devnet \
   --cache ../eth-cl-refs/orb-devnet-1
@@ -101,4 +103,4 @@ python3 -B tests/rest_engine_orb.py --client build/beacon-rest \
   --execution "$el" --genesis "$genesis" --seed build/orb-seed/chain.sqlite
 ```
 
-Withholding the final column list allowed 29 V6 submissions before the server retained slot 8384. Readers continued to see the original checkpoint with no head event. Restoring the list produced 30 V6 submissions on retry, the exact slot 8415 state bytes, a matching signed block and one head event. The local execution client remained at canonical height 7946, including after restart. The test checks every submitted slot and execution hash and rejects any fork choice update.
+Withholding the final column list allowed 29 V6 submissions before the server retained slot 8384. Readers continued to see the original checkpoint with no head event. Restoring the list produced 30 V6 submissions on retry, the exact slot 8415 state bytes, a matching signed block, one `head` and one `head_v2` with a full payload. Both events reported the same execution optimism. The local execution client remained at canonical height 7946, including after restart. The test checks every submitted slot and execution hash and rejects any fork choice update.

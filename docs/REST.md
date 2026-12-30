@@ -44,13 +44,14 @@ With `--follow-source`, the [Beacon event stream](https://github.com/ethereum/be
 
 ```sh
 curl -N -H 'Accept: text/event-stream' \
-  'http://127.0.0.1:5052/eth/v1/events?topics=head&topics=finalized_checkpoint'
+  'http://127.0.0.1:5052/eth/v1/events?topics=head_v2&topics=finalized_checkpoint'
 ```
 
 * `head` is the legacy event for a newly published signed tip. Each event gives the slot, block and state roots, epoch transition since the previous published head, previous and current duty dependent roots and local execution optimism. A multi-block poll publishes only its verified terminal head. Missing duty anchors suppress this event.
+* `head_v2` wraps the head data with its fork version. The same two roots appear as `current_epoch_dependent_root` and `next_epoch_dependent_root`. The [local payload view](REST-FOLLOW-DATA.md) reports `full` before Gloas. From Gloas onward a pending envelope gives `empty`, and a locally verified envelope gives `full`. Late completion can emit a second `head_v2` at the same root with `epoch_transition` false. Execution optimism is a separate field. The follower cannot determine which bid a future child will select.
 * `finalized_checkpoint` follows an increase in the finalized epoch in the locally replayed consensus state. It reports the epoch, block root, that block's post-state root and local execution optimism. For a missed boundary slot the server walks the authenticated block-root history to the actual block and reads its corresponding state root. It omits the event when history is insufficient or a Bellatrix block's Merge status is unknown. An upstream `finalized` header by itself never produces a finality event.
 
-The stream begins with a comment and reports future changes only, with `head` first when both topics change. It skips failed updates, repeated targets and stale headers. The follower cannot establish a fork-choice payload status, so it does not offer `head_v2`, reorg, gossip or other topics. Invalid or duplicate topics return 400. A static checkpoint or a full stream pool returns 503. HEAD and POST return 405. An incompatible `Accept` header returns 406.
+The stream begins with a comment and reports future changes only. Simultaneous updates arrive in the order `head`, `head_v2`, `finalized_checkpoint`. It skips failed updates, unchanged data and stale headers. Reorg and gossip topics are unavailable. Invalid or duplicate topics return 400. A static checkpoint or a full stream pool returns 503. HEAD and POST return 405. An incompatible `Accept` header returns 406.
 
 Eight streams share one dispatcher and eight recent publications. A stream retains no checkpoint bytes. The server sends a comment every ten seconds and closes each stream after five minutes, on excess lag or when a frame would block. Reconnect and query the latest checkpoint after a disconnect. There are no event IDs, resume tokens or historical playback. The [loopback event test](../tests/rest_events.py) uses signed Fulu and Gloas data.
 
@@ -62,7 +63,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 
 | Path under `/eth/` | Behavior |
 | --- | --- |
-| `v1/events` | GET only. Subscribe to `head` and `finalized_checkpoint` in follow mode. |
+| `v1/events` | GET only. Subscribe to `head`, `head_v2` and `finalized_checkpoint` in follow mode. |
 | `v1/node/version`, `v1/node/syncing` | Reports local block slot, distance to the wall-clock slot, optimistic status and execution client connectivity. The [contact window](REST-ENGINE.md#interpreting-the-flags) is 60 seconds. A positive distance sets `is_syncing`. The static checkpoint cannot catch up. |
 | `v1/node/health` | Degraded HTTP 206 by default. `syncing_status` accepts a final HTTP response code from 200 to 599. |
 | `v1/config/spec` | Effective numeric settings, fork versions and epochs, constants, domains, blob and gas schedules as JSON. |

@@ -2531,21 +2531,17 @@ class Views {
         // The single follower prepares small event records off the read path.
         auto previous = get();
         if (next->slot == previous->slot) {
-            // A late payload enriches the same signed checkpoint. There is
-            // no head change or finality event to announce.
+            // A late payload changes only the local head_v2 payload status.
             ensure(previous->pending_tip() && !next->head_envelope.empty() &&
                        next->block_root == previous->block_root &&
                        next->state_root == previous->state_root &&
                        next->block_bytes == previous->block_bytes,
                    "late envelope changed checkpoint");
-            std::lock_guard guard(mutex);
-            ensure(current == previous, "stale envelope");
-            current.swap(next);
-            return;
-        }
+        } else
+            ensure(next->slot > previous->slot, "snapshot did not advance");
         auto records = std::make_shared<const EventRecords>(*previous, *next, state);
         std::lock_guard guard(mutex);
-        ensure(current == previous && next->slot > current->slot, "snapshot did not advance");
+        ensure(current == previous, "stale snapshot");
         current.swap(next);
         events->publish(std::move(records));
     }
