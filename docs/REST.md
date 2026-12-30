@@ -1,6 +1,6 @@
 # Local Beacon API for a verified checkpoint
 
-`beacon-rest` serves an immutable view of one SSZ checkpoint on IPv4 loopback. It validates the state schema, fork, internal constraints and expected hash tree root before listening. Obtain the root independently from a trusted source. The server has no peer network, execution engine, signing duties or credentials. Other users on the same machine can read the snapshot. The checkpoint stays fixed by default.
+`beacon-rest` serves an immutable view of one SSZ checkpoint on IPv4 loopback. It validates the state schema, fork, internal constraints and expected hash tree root before listening. Obtain the root independently from a trusted source. The server has no peer network or validator credentials. In follow mode it can ask a [local execution client](REST-ENGINE.md) to validate payloads. Other users on the same machine can read the snapshot. The checkpoint stays fixed by default.
 
 ```sh
 make -j6 build/beacon-rest
@@ -28,19 +28,38 @@ build/beacon-rest --config config.yaml --state-root "$TRUSTED_ROOT" --port 5052 
   --prefetch-columns 4 state.ssz
 ```
 
-The source selects a finalized, canonical, non-optimistic header. The C++ follower resolves its ancestry, verifies signed transitions, checks selected envelopes and compares both target roots. If requested, it verifies 64 data columns per blob-bearing Fulu block or delivered later bid. It then constructs a new view from the local post-state and signed tip. A request retains its original view through the last socket write. Separate requests can observe different checkpoints. Pin by root for related reads and handle a 404 if the view has moved on.
+The source selects a finalized, canonical, non-optimistic header. The C++ follower resolves its ancestry, verifies signed transitions, checks selected envelopes and compares both target roots. If requested, it verifies 64 data columns per blob-bearing Fulu block or delivered later bid. With `--require-columns`, pass [`--column-indices LIST`](COLUMN-SYNC.md#check-columns-during-follow) to override the default indices 0 through 63. It then constructs a new view from the local post-state and signed tip. A request retains its original view through the last socket write. Separate requests can observe different checkpoints. Pin by root for related reads and handle a 404 if the view has moved on.
 
 The default poll interval is 12 seconds, with a range of 1 through 3600. The [ancestry window](ORB-SIBLINGS.md#parallel-ancestry-requests) accepts 1 through 8. The envelope and column windows each accept 1 through 4. All default to 1. A failed replay retains the old view and restarts from its verified bytes after one interval. Behind or unchanged headers cannot roll back the published view. The listener keeps this state in memory. A restart uses the supplied anchor. Static archive flags cannot be combined with follow mode.
 
-The upstream header selects the chain. This mode does not establish finality independently, execute transactions, collect gossip or sign duties. Post-merge data remains execution-optimistic locally. An upstream outage can leave the served checkpoint behind the network. Monitor the head slot and sync distance. The [loopback regression](../tests/rest_follow.py) covers simultaneous readers, invalid signatures and KZG proofs, a wrong post-state root, optimistic responses and stale targets.
+The upstream header selects the chain. The server does not establish finality independently, collect gossip or sign duties. Post-Merge data remains execution-optimistic by default. [Engine validation](REST-ENGINE.md) checks new payloads before publication and leaves the execution client’s canonical head unchanged. An upstream outage can leave the served checkpoint behind the network. Monitor the head slot and sync distance. The [loopback regression](../tests/rest_follow.py) covers simultaneous readers, invalid signatures and KZG proofs, a wrong post-state root, optimistic responses and stale targets.
+
+## Follow events
+
+With `--follow-source`, the [Beacon event stream](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/eventstream/index.yaml) publishes local checkpoint changes. Subscribe with GET and a nonempty list of distinct topics. Repeated `topics` parameters and a comma-separated list are both accepted.
+
+```sh
+curl -N -H 'Accept: text/event-stream' \
+  'http://127.0.0.1:5052/eth/v1/events?topics=head&topics=finalized_checkpoint'
+```
+
+* `head` is the legacy event for a newly published signed tip. Each event gives the slot, block and state roots, epoch transition since the previous published head, previous and current duty dependent roots and local execution optimism. A multi-block poll publishes only its verified terminal head. Missing duty anchors suppress this event.
+* `finalized_checkpoint` follows an increase in the finalized epoch in the locally replayed consensus state. It reports the epoch, block root, that block's post-state root and local execution optimism. For a missed boundary slot the server walks the authenticated block-root history to the actual block and reads its corresponding state root. It omits the event when history is insufficient or a Bellatrix block's Merge status is unknown. An upstream `finalized` header by itself never produces a finality event.
+
+The stream begins with a comment and reports future changes only, with `head` first when both topics change. It skips failed updates, repeated targets and stale headers. The follower cannot establish a fork-choice payload status, so it does not offer `head_v2`, reorg, gossip or other topics. Invalid or duplicate topics return 400. A static checkpoint or a full stream pool returns 503. HEAD and POST return 405. An incompatible `Accept` header returns 406.
+
+Eight streams share one dispatcher and eight recent publications. A stream retains no checkpoint bytes. The server sends a comment every ten seconds and closes each stream after five minutes, on excess lag or when a frame would block. Reconnect and query the latest checkpoint after a disconnect. There are no event IDs, resume tokens or historical playback. The [loopback event test](../tests/rest_events.py) uses signed Fulu and Gloas data.
+
+On [Orb slots 10,304 to 10,336](results/orb-events-10336.jsonl), the follower checked 1,984 odd-index sidecars covering 233 blobs. Its head event matched the signed tip and both duty roots. Epoch 321 began with a missed slot at 10,272. The finalized event returned the post-state of block 10,271, which differs from the boundary state. Both roots matched the history in the final checkpoint. The complete checkpoint matched the public Beacon API and the independent C++ consensus and execution pair byte for byte. Only the independent pair used an execution engine in this run.
 
 ## Operations
 
-The supported operations follow the [pinned Beacon APIs](https://github.com/ethereum/beacon-APIs/tree/21bc2c853978ec286b85a98e0eaf07546048d4d5). Requests use one HTTP/1.1 connection per response. The server supports four concurrent requests with a 16 KiB request-header limit. Routes support GET and HEAD except for attester, sync and PTC duties, validator liveness, sync committee and attestation rewards, validator identities and builders, which require POST. Validator and balance collections also support POST. It does not enable CORS.
+The supported operations follow the [pinned Beacon APIs](https://github.com/ethereum/beacon-APIs/tree/21bc2c853978ec286b85a98e0eaf07546048d4d5). Requests use one HTTP/1.1 connection per response. The server supports four concurrent requests with a 16 KiB request-header limit, in addition to active event streams. Most routes support GET and HEAD. Events require GET. Attester, sync and PTC duties, validator liveness, sync committee and attestation rewards, validator identities and builders require POST. Validator and balance collections also support POST. It does not enable CORS.
 
 | Path under `/eth/` | Behavior |
 | --- | --- |
-| `v1/node/version`, `v1/node/syncing` | Reports local block slot, distance to the wall-clock slot, optimistic status and offline EL. A positive distance sets `is_syncing`. The static checkpoint cannot catch up. |
+| `v1/events` | GET only. Subscribe to `head` and `finalized_checkpoint` in follow mode. |
+| `v1/node/version`, `v1/node/syncing` | Reports local block slot, distance to the wall-clock slot, optimistic status and execution client connectivity. The [contact window](REST-ENGINE.md#interpreting-the-flags) is 60 seconds. A positive distance sets `is_syncing`. The static checkpoint cannot catch up. |
 | `v1/node/health` | Degraded HTTP 206 by default. `syncing_status` accepts a final HTTP response code from 200 to 599. |
 | `v1/config/spec` | Effective numeric settings, fork versions and epochs, constants, domains, blob and gas schedules as JSON. |
 | `v1/config/fork_schedule`, `v1/config/deposit_contract`, `v1/beacon/genesis` | Scheduled forks, deposit contract and genesis metadata from the supplied configuration and state. |
@@ -79,7 +98,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/light_client/optimistic_update`, `.../finality_update` | Latest valid archive update for the requested type. |
 | `v2/debug/beacon/states/{state_id}` | Binary SSZ with `Eth-Consensus-Version`. With `--archive-light`, this can include the finalized block’s post-state. Requests requiring JSON receive 406. |
 
-Identifiers accept `head`, the exact slot or the matching 32-byte root. The aliases `genesis`, `finalized` and state-only `justified` resolve only when the snapshot establishes the requested identity. Unavailable objects return 404. Invalid identifiers return 400. The server reports execution optimism when Bellatrix has transitioned to execution payloads and for every Capella or later state. A trusted state root alone does not establish local execution validity or data availability. Izar SSZ and its `pq_signature` header field extend the pinned API, which specifies forks through Heze.
+Identifiers accept `head`, the exact slot or the matching 32-byte root. The aliases `genesis`, `finalized` and state-only `justified` resolve only when the snapshot establishes the requested identity. Unavailable objects return 404. Invalid identifiers return 400. The starting checkpoint reports execution optimism after the Bellatrix transition and on every later fork. In follow mode, [responses can refer to different execution payloads](REST-ENGINE.md#interpreting-the-flags). A trusted state root alone does not establish local execution validity or data availability. Izar SSZ and its `pq_signature` header field extend the pinned API, which specifies forks through Heze.
 
 ## Effective network configuration
 
@@ -226,7 +245,7 @@ curl -fsS -H 'Accept: application/octet-stream' \
     http://127.0.0.1:5052/eth/v1/beacon/execution_payload_envelopes/16 -o envelope-16.ssz
 ```
 
-Both formats include `Eth-Consensus-Version` for the selected slot. JSON uses `signature` for both BLS and Orb's 2,264-byte Izar signature. The `finalized` flag refers to the beacon block. The server always reports `execution_optimistic: true` for envelopes because it has no connected execution engine. Missed slots, skipped bids without stored envelopes, pending tips and pre-Gloas blocks return 404. A changed or removed verified envelope returns 503.
+Both formats include `Eth-Consensus-Version` for the selected slot. JSON uses `signature` for both BLS and Orb's 2,264-byte Izar signature. The `finalized` flag refers to the beacon block. Only static archives serve stored envelopes. These responses always report `execution_optimistic: true` because the archive has no attached Engine. Missed slots, skipped bids without stored envelopes, pending tips and pre-Gloas blocks return 404. A changed or removed verified envelope returns 503.
 
 ## Validator records, balances and identities
 
@@ -367,7 +386,7 @@ The [attestation data endpoint](https://github.com/ethereum/beacon-APIs/blob/21b
 curl -fsS 'http://127.0.0.1:5052/eth/v1/validator/attestation_data?slot=8&committee_index=0'
 ```
 
-The pinned API requires 503 on optimistic heads. This checkpoint server has no connected execution engine, so that includes post-merge Bellatrix and every later fork, including Orb. A supplied signed block does not establish execution validity. The server does not infer a Gloas payload availability vote from a bid. Inconsistent checkpoint head or target information also returns 503. This endpoint is for historical testing only. The node always reports its execution engine offline and does not follow fork choice or monitor head changes.
+The pinned API requires 503 on optimistic heads. This includes post-Merge anchors, consensus-only replay and an ePBS head with an unresolved terminal bid, even if its parent passed local execution checks. A supplied signed block does not establish execution validity. The server does not infer a Gloas payload availability vote from a bid. Inconsistent checkpoint head or target information also returns 503. This endpoint is for historical testing only. The optional follower tracks verified checkpoint changes without running live fork choice.
 
 ### Payload timeliness committees
 

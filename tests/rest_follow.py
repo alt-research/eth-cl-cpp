@@ -15,7 +15,7 @@ from threading import Event, Thread
 from branch_slashing_gossip import uncompressed
 from follow_fulu_columns import ROOTS, fixture, reply
 from orbit import require
-from orbit_availability import BLOCKS, COLUMNS, FINALIZED, INDICES
+from orbit_availability import BLOCKS, COLUMNS, FINALIZED
 from rest_blobs import reject
 from rest_block_rewards import serve
 from rest_fulu_columns import ANCHOR, POST
@@ -40,6 +40,10 @@ def get(port, route, binary=False):
 
 def run(args):
     data = fixture(args)
+    indices = list(range(64, 128))
+    query = "?indices=" + ",".join(map(str, indices))
+    flag = ["--column-indices", ",".join(map(str, reversed(indices)))]
+    parity = {s: rows[64:] for s, rows in data.columns.items()}
     first = "0x" + data.blocks[1][148:180].hex()
     roots = [ANCHOR, first, POST]
     with tempfile.TemporaryDirectory() as work:
@@ -84,8 +88,8 @@ def run(args):
                 raw = data.blocks[slot]
                 if fault == "signature":
                     raw = raw[:4] + bytes([raw[4] ^ 1]) + raw[5:]
-            elif self.path == COLUMNS + ROOTS[slot] + INDICES:
-                raw = reply(data.columns, slot, fault)
+            elif self.path == COLUMNS + ROOTS[slot] + query:
+                raw = reply(parity, slot, fault)
             else:
                 return self.send_error(404)
             self.send_response(200)
@@ -102,12 +106,14 @@ def run(args):
         reject([*cmd, *source, "--poll-seconds", "0"], "--poll-seconds")
         reject([*cmd, *source, "--prefetch-ancestry", "9"], "invalid follow prefetch")
         reject([*cmd, *source, "--prefetch-columns", "2"], "invalid follow prefetch")
+        reject([*cmd, *source, *flag], "--column-indices requires")
+        reject([*cmd, *source, *flag, *flag], "unknown argument")
         reject([*cmd, *source, "--archive-light"], "conflict with --follow-source")
         worker = Thread(target=upstream.serve_forever, args=(0.01,), daemon=True)
         worker.start()
         try:
             with serve([*cmd, *source, "--poll-seconds", "1", "--require-columns", args.setup,
-                        "--prefetch-columns", "2", "--prefetch-ancestry", "3"]) as port:
+                        "--prefetch-columns", "2", "--prefetch-ancestry", "3", *flag]) as port:
                 with ThreadPoolExecutor(4) as pool:
                     for i, (_, _, previous) in enumerate(stages):
                         require(waiting.get(timeout=50) == i, "missing or concurrent poll")
@@ -121,7 +127,7 @@ def run(args):
                             gates[i].set()
                     require([i for i, path in fetched if path.startswith(BLOCKS)] == [0, 1, 2, 3, 5],
                             f"advanced past invalid or old head: {fetched}")
-                    require((2, COLUMNS + ROOTS[2] + INDICES) in fetched, "bad proof not exercised")
+                    require((2, COLUMNS + ROOTS[2] + query) in fetched, "bad proof not exercised")
         finally:
             for gate in gates:
                 gate.set()

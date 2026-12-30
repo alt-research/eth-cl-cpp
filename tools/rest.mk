@@ -1,4 +1,4 @@
-# The checkpoint API is a separate process with no JWT or private keys.
+# The checkpoint API uses a local Engine JWT only for optional follow validation.
 include tools/light_req.mk
 all: $(BUILD)/beacon-rest
 $(BUILD)/src/rest_main.o: CPPFLAGS += -I.deps

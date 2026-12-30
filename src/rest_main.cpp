@@ -19,6 +19,8 @@
 #include <charconv>
 #include <chrono>
 #include <csignal>
+#include <condition_variable>
+#include <cstdlib>
 #include <iostream>
 #include <map>
 #include <mutex>
@@ -79,6 +81,7 @@ constexpr string_view sync_route = "/eth/v1/validator/duties/sync/";
 constexpr string_view ptc_route = "/eth/v1/validator/duties/ptc/";
 constexpr string_view proposer_route = "/eth/v1/validator/duties/proposer/";
 constexpr string_view proposer_v2_route = "/eth/v2/validator/duties/proposer/";
+constexpr string_view events_route = "/eth/v1/events";
 
 struct Request {
     string_view path, query;
@@ -92,7 +95,9 @@ struct Request {
         while (!list.empty()) {
             auto item = split(list, ",");
             auto type = trim(split(item, ";"));
-            int rank = type == mime ? 3 : type == "application/*" ? 2 : type == "*/*" ? 1 : 0;
+            const bool wildcard = type.ends_with("/*") &&
+                                  type.substr(0, type.size() - 1) == mime.substr(0, mime.find('/') + 1);
+            int rank = type == mime ? 3 : wildcard ? 2 : type == "*/*" ? 1 : 0;
             if (rank <= best)
                 continue;
             best = rank;
@@ -129,6 +134,7 @@ struct Response {
     string_view allow = "GET, HEAD";
     std::function<void(int)> stream;
     bool octet_stream = false;
+    unsigned event_topics = 0;
     static Response json(const Json &value, unsigned code = 200) {
         Response r;
         r.status = code;
@@ -392,6 +398,14 @@ struct BlobRecovery {
     }
 };
 
+// Evidence is local to a replay and only survives a successful publication.
+// A VALID payload also verifies the hash it builds on. Keep that parent when
+// the next signed beacon block skips the latest bid.
+struct EngineReceipt {
+    u64 first_slot, slot;
+    Root hash, parent;
+};
+
 struct Snapshot {
     struct ArchivedState {
         Root root;
@@ -427,7 +441,8 @@ struct Snapshot {
     BeaconBlockHeader header;
     u64 slot, genesis_time;
     Checkpoint finalized, justified;
-    bool optimistic = false;
+    std::optional<EngineReceipt> execution;
+    bool merged = false, optimistic = false, head_optimistic = false;
     std::optional<Checkpoint> attestation_target;
     Json genesis, fork, finality, header_data;
     struct Assignments {
@@ -448,8 +463,10 @@ struct Snapshot {
     Json proposers;
     std::optional<Json> next_proposers;
     Snapshot(const Spec &s, const NetworkIdentity &identity, Buffer bytes, const Root &expected,
-             std::optional<Buffer> signed_block, const std::optional<ArchiveInput> &history)
-        : spec(s), spec_json(render_spec(s, identity)), state_bytes(std::move(bytes)) {
+             std::optional<Buffer> signed_block, const std::optional<ArchiveInput> &history,
+             std::optional<EngineReceipt> receipt = {})
+        : spec(s), spec_json(render_spec(s, identity)), state_bytes(std::move(bytes)),
+          execution(receipt) {
         auto state = load_state(spec, state_bytes);
         state_root = hash_tree_root(spec, state);
         ensure(state_root == expected, "trusted state root mismatch");
@@ -623,10 +640,29 @@ struct Snapshot {
         const auto epoch = step.current_epoch(), start = step.start_of(epoch);
         if (spec.has(Fork::Altair) && !spec.has(Fork::Izar))
             sync_reward = step.sync_rewards().first;
-        // A trusted consensus checkpoint alone cannot establish execution validity.
-        // The transition handles Bellatrix's pre-merge states and all later forks.
-        optimistic = spec.has(Fork::Bellatrix) && step.is_merge_complete();
-        if (!optimistic && justified.epoch <= epoch) {
+        // A trusted checkpoint and a capabilities exchange are not payload
+        // validation. For ePBS a block/header/state resolves to PENDING, which
+        // references the execution parent, even if the terminal bid is missing.
+        merged = spec.has(Fork::Bellatrix) && step.is_merge_complete();
+        optimistic = head_optimistic = merged;
+        if (merged && execution) {
+            const auto &bid = state.latest_execution_payload_bid;
+            const bool split = spec.has(Fork::Gloas);
+            const auto &own = split ? bid.block_hash : state.latest_execution_payload_header.block_hash;
+            const bool checked = execution->slot == slot && execution->hash == own;
+            if (split) {
+                ensure(bid.parent_block_hash == state.latest_block_hash,
+                       "inconsistent execution parent");
+                optimistic = execution->hash != bid.parent_block_hash &&
+                             execution->parent != bid.parent_block_hash;
+            } else
+                optimistic = !checked;
+            // The finalized-source follower has no live payload fork choice.
+            // Remain conservative for head-derived responses until both possible
+            // references have been validated for this exact tip.
+            head_optimistic = optimistic || !checked;
+        }
+        if (!head_optimistic && justified.epoch <= epoch) {
             const bool consistent = header.slot == slot ? header.state_root == state_root
                                                         : step.block_root_at(slot - 1) == block_root;
             const auto target = slot == start ? block_root : step.block_root(epoch);
@@ -760,8 +796,9 @@ struct Snapshot {
         return view({{"slot", to_string(selected)}, {"validators", data}}, true);
     }
     Response duties(const Root &anchor, const Json &rows) const {
-        return Response::json(
-            {{"dependent_root", hex(anchor)}, {"execution_optimistic", optimistic}, {"data", rows}});
+        return Response::json({{"dependent_root", hex(anchor)},
+                               {"execution_optimistic", head_optimistic},
+                               {"data", rows}});
     }
     Response proposer_duties(const Request &req, string_view route) const {
         ensure(req.query.empty(), "unexpected proposer duties query");
@@ -886,7 +923,7 @@ struct Snapshot {
                "empty attestation committee");
         // The Beacon API forbids serving either encoding for an optimistic head.
         // In particular the server cannot infer a Gloas payload vote from a bid.
-        if (optimistic)
+        if (head_optimistic)
             return Response::error(503, "Execution-optimistic checkpoint");
         if (!attestation_target)
             return Response::error(503, "Checkpoint lacks a consistent head or target");
@@ -1077,7 +1114,7 @@ struct Snapshot {
                             {"validator_sync_committee_indices", entry->second}});
             positions.erase(entry);
         }
-        return Response::json({{"execution_optimistic", optimistic}, {"data", rows}});
+        return Response::json({{"execution_optimistic", head_optimistic}, {"data", rows}});
     }
     static bool block_optimistic(const Spec &network, const BeaconBlock &block) {
         // A manifest's Engine marker is not execution validation by this server.
@@ -1946,12 +1983,13 @@ struct Snapshot {
         r.version = names[usize(spec.fork)];
         return r;
     }
-    Response get(const Request &req, std::optional<string_view> body = {}) const {
+    Response get(const Request &req, std::optional<string_view> body = {},
+                 bool el_offline = true) const {
         auto path = req.path, query = req.query;
         if (path == "/eth/v1/validator/attestation_data")
             return attestation_data(req);
         if (path == "/eth/v1/node/health") {
-            u64 status = 206; // Offline EL and no live chain tracking.
+            u64 status = 206; // A checkpoint follower is not a live fork-choice node.
             if (!query.empty()) {
                 ensure(split(query, "=") == "syncing_status", "unknown health query");
                 status = decimal(query);
@@ -2102,8 +2140,8 @@ struct Snapshot {
                                     {{"head_slot", to_string(header.slot)},
                                      {"sync_distance", to_string(distance)},
                                      {"is_syncing", distance > 0},
-                                     {"is_optimistic", optimistic},
-                                     {"el_offline", true}}}});
+                                     {"is_optimistic", head_optimistic},
+                                     {"el_offline", el_offline}}}});
         }
         if (path == "/eth/v1/config/spec") {
             ensure(req.query.empty(), "unexpected spec query");
@@ -2170,6 +2208,8 @@ struct Socket {
             close(fd);
     }
 };
+#include "rest_events.hpp"
+
 bool send_all(int fd, View bytes) {
     auto end = Clock::now() + std::chrono::minutes(2);
     while (!bytes.empty() && Clock::now() < end) {
@@ -2252,7 +2292,7 @@ void reply(int fd, const Response &r, bool head) {
     } else
         send_all(fd, body);
 }
-Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
+Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bool el_offline) {
     // Read one bounded request. There is no keepalive or pipelining.
     std::array<char, 16384> input{};
     string_view raw;
@@ -2283,6 +2323,11 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
     req.path = split(target, "?");
     req.query = target;
     ensure(req.path.find("//") == req.path.npos, "empty path component");
+    if (req.path == events_route && method != "GET") {
+        auto error = Response::error(405, "Method not allowed");
+        error.allow = "GET";
+        return error;
+    }
     const bool attesters = req.path.starts_with(attester_route);
     const bool liveness = req.path.starts_with(liveness_route);
     const bool ptc = req.path.starts_with(ptc_route);
@@ -2337,7 +2382,9 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
     ensure(host || first == "HTTP/1.0", "missing host");
     if (!post) {
         ensure(!length.value_or(0) && initial.empty(), "unexpected body");
-        return snapshot.get(req);
+        if (req.path == events_route)
+            return event_request(req);
+        return snapshot.get(req, {}, el_offline);
     }
     if ((ids_only || rewards || route == "builders") && !length.value_or(0)) {
         ensure(initial.empty(), "unexpected body");
@@ -2375,22 +2422,83 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port) {
 class Views {
     mutable std::mutex mutex;
     std::shared_ptr<const Snapshot> current;
+    Clock::time_point last_engine_contact{};
 
   public:
-    explicit Views(std::shared_ptr<const Snapshot> start) : current(std::move(start)) {}
+    std::optional<EventStreams> events;
+    Views(std::shared_ptr<const Snapshot> start, bool follow) : current(std::move(start)) {
+        if (follow)
+            events.emplace();
+    }
     std::shared_ptr<const Snapshot> get() const {
         std::lock_guard guard(mutex);
         return current;
     }
-    void advance(std::shared_ptr<const Snapshot> next) {
+    // Connectivity is sampled with the request, independently of immutable
+    // execution verdicts. A stalled source may go a long time without an RPC.
+    void engine_contact(bool ok) {
         std::lock_guard guard(mutex);
-        ensure(next->slot > current->slot, "snapshot did not advance");
+        last_engine_contact = ok ? Clock::now() : Clock::time_point{};
+    }
+    std::pair<std::shared_ptr<const Snapshot>, bool> request_view() const {
+        std::lock_guard guard(mutex);
+        return {current, last_engine_contact == Clock::time_point{} ||
+                             Clock::now() - last_engine_contact >= std::chrono::seconds(60)};
+    }
+    void advance(std::shared_ptr<const Snapshot> next, const BeaconState &state) {
+        // The single follower prepares small event records off the read path.
+        auto previous = get();
+        auto records = std::make_shared<const EventRecords>(*previous, *next, state);
+        std::lock_guard guard(mutex);
+        ensure(current == previous && next->slot > current->slot, "snapshot did not advance");
         current.swap(next);
+        events->publish(std::move(records));
     }
 };
 
+void configure_engine(const Options &opts) {
+    ensure(opts.engine.empty() == opts.secret.empty(), "supply both Engine endpoint and JWT file");
+    ensure(!opts.bogota_time || !opts.engine.empty(), "--bogota-time requires an Engine endpoint");
+    if (opts.engine.empty())
+        return;
+    ensure(opts.watch, "Engine validation requires --follow-source");
+    constexpr string_view prefix = "http://127.0.0.1:";
+    constexpr auto error = "expected loopback Engine http://127.0.0.1:PORT";
+    string_view url = opts.engine;
+    ensure(url.starts_with(prefix), error);
+    const auto port = url.substr(prefix.size());
+    ensure(!port.empty() && port.size() <= 5 && port.front() != '0' &&
+               port.find_first_not_of("0123456789") == port.npos && decimal(port) <= 65535,
+           error);
+    // Do this once before starting threads. Preserve existing proxy exclusions
+    // for the independent Beacon source, and keep authenticated calls local.
+    auto prior = std::getenv("no_proxy");
+    if (!prior || !*prior)
+        prior = std::getenv("NO_PROXY");
+    string bypass = prior ? prior : "";
+    if (bypass != "*")
+        bypass = bypass.empty() ? "127.0.0.1" : "127.0.0.1," + bypass;
+    ensure(setenv("no_proxy", bypass.c_str(), 1) == 0 && setenv("NO_PROXY", bypass.c_str(), 1) == 0,
+           "cannot disable proxy for loopback Engine");
+}
+
+Execution connect_engine(Views &views, const Options &opts) {
+    std::error_code error;
+    ensure(fs::is_regular_file(opts.secret, error) && opts.secret.extension() != ".ssz_snappy" &&
+               fs::file_size(opts.secret, error) <= 4096 && !error,
+           "invalid Engine JWT file");
+    try {
+        auto execute = engine_client(opts);
+        views.engine_contact(true);
+        return execute;
+    } catch (const std::exception &) {
+        views.engine_contact(false);
+        throw Invalid("Engine authentication or capability exchange failed");
+    }
+}
+
 void refresh(Views &views, const NetworkIdentity &identity, const Options &opts,
-             std::shared_ptr<Kzg> setup) {
+             std::shared_ptr<Kzg> setup, Execution execute) {
     for (;;) {
         try {
             // Any rejected transition invalidates its Chain. Rebuild only
@@ -2401,15 +2509,37 @@ void refresh(Views &views, const NetworkIdentity &identity, const Options &opts,
             Chain chain(spec, state, opts);
             ensure(chain.root == anchor->state_root && chain.head == anchor->block_root,
                    "snapshot anchor mismatch");
+            auto receipt = anchor->execution;
             anchor.reset();
+            if (!opts.engine.empty()) {
+                if (!execute)
+                    execute = connect_engine(views, opts);
+                chain.execute = [&](const Spec &network, const NewPayloadRequest &req) {
+                    try {
+                        execute(network, req);
+                    } catch (const Invalid &) {
+                        // An Engine rejection is distinct from a lost connection.
+                        execute = {};
+                        throw Invalid("Engine did not validate payload");
+                    } catch (const std::exception &) {
+                        execute = {};
+                        views.engine_contact(false);
+                        throw Invalid("Engine unavailable or malformed response");
+                    }
+                    views.engine_contact(true);
+                    const auto &payload = req.execution_payload;
+                    receipt = EngineReceipt{receipt ? receipt->first_slot : state.slot, state.slot,
+                                            payload.block_hash, payload.parent_hash};
+                };
+            }
             if (setup)
-                chain.check_columns = require_columns(chain.fetch_columns, setup);
+                chain.check_columns = require_columns(chain.fetch_columns, setup, opts.column_indices);
             follow(chain, opts, [&](Buffer tip) {
                 const auto &s = chain.step.s;
                 auto next = std::make_shared<const Snapshot>(s, identity, encode(s, state), chain.root,
-                                                             std::move(tip), std::nullopt);
+                                                             std::move(tip), std::nullopt, receipt);
                 ensure(next->block_root == chain.head, "snapshot head mismatch");
-                views.advance(std::move(next));
+                views.advance(std::move(next), state);
             });
         } catch (const std::exception &e) {
             std::cerr << "checkpoint retained at " << views.get()->slot << ": " << e.what() << "\n";
@@ -2418,7 +2548,7 @@ void refresh(Views &views, const NetworkIdentity &identity, const Options &opts,
     }
 }
 
-void worker(int server, const Views &views, u16 port) {
+void worker(int server, Views &views, u16 port) {
     for (;;) {
         Socket peer(accept(server, nullptr, nullptr));
         if (peer.fd < 0) {
@@ -2432,8 +2562,14 @@ void worker(int server, const Views &views, u16 port) {
             continue;
         bool head = false;
         try {
-            auto snapshot = views.get();
-            auto response = read_request(peer.fd, *snapshot, head, port);
+            auto [snapshot, el_offline] = views.request_view();
+            auto response = read_request(peer.fd, *snapshot, head, port, el_offline);
+            if (response.event_topics) {
+                snapshot.reset();
+                if (views.events && views.events->subscribe(peer, response.event_topics))
+                    continue;
+                response = Response::error(503, "No event stream available");
+            }
             reply(peer.fd, response, head);
         } catch (const Invalid &) {
             reply(peer.fd, Response::error(400, "Invalid request"), head);
@@ -2445,6 +2581,9 @@ void worker(int server, const Views &views, u16 port) {
 
 void listen_local(Views &views, u16 port, const NetworkIdentity &identity, const Options &opts,
                   std::shared_ptr<Kzg> setup) {
+    Execution execute;
+    if (!opts.engine.empty())
+        execute = connect_engine(views, opts);
     Socket server(socket(AF_INET, SOCK_STREAM, 0));
     ensure(server.fd >= 0, "socket failed");
     int enable = 1;
@@ -2462,11 +2601,13 @@ void listen_local(Views &views, u16 port, const NetworkIdentity &identity, const
     port = ntohs(addr.sin_port);
     std::cout << "http://127.0.0.1:" << port << std::endl;
     std::vector<std::thread> workers;
-    if (opts.watch)
+    if (opts.watch) {
+        workers.emplace_back(&EventStreams::run, &*views.events);
         workers.emplace_back(refresh, std::ref(views), std::cref(identity), std::cref(opts),
-                             std::move(setup));
+                             std::move(setup), std::move(execute));
+    }
     for (int i = 0; i < 3; ++i)
-        workers.emplace_back(worker, server.fd, std::cref(views), port);
+        workers.emplace_back(worker, server.fd, std::ref(views), port);
     worker(server.fd, views, port);
 }
 } // namespace
@@ -2480,6 +2621,7 @@ int main(int argc, char *argv[]) {
         bool collect_light = false;
         Options opts;
         std::optional<u64> poll;
+        bool selected_columns = false;
         u64 port = 5052;
         for (int i = 1; i < argc; ++i) {
             string_view arg = argv[i];
@@ -2493,7 +2635,9 @@ int main(int argc, char *argv[]) {
                              "--archive-head-root HASH --archive-range DIR ... [--archive-light] "
                              "[--archive-columns DIR --require-columns KZG_SETUP]] STATE\n"
                              "Or replace the archive flags with --follow-source URL "
-                             "[--poll-seconds N] [--require-columns KZG_SETUP] "
+                             "[--poll-seconds N] [--require-columns KZG_SETUP [--column-indices LIST]] "
+                             "[--execution-endpoint http://127.0.0.1:PORT --execution-jwt-secret FILE "
+                             "[--bogota-time SEC]] "
                              "[--prefetch-ancestry N] [--prefetch-envelopes N] [--prefetch-columns N]\n";
                 return 0;
             }
@@ -2502,6 +2646,14 @@ int main(int argc, char *argv[]) {
                 ensure(opts.source.starts_with("http://") || opts.source.starts_with("https://"),
                        "expected HTTP(S) follow source");
                 opts.watch = opts.by_root = opts.quiet = true;
+            } else if (arg == "--execution-endpoint" && opts.engine.empty()) {
+                opts.engine = value();
+                ensure(!opts.engine.empty(), "empty Engine endpoint");
+            } else if (arg == "--execution-jwt-secret" && opts.secret.empty()) {
+                opts.secret = value();
+                ensure(!opts.secret.empty(), "empty Engine JWT file");
+            } else if (arg == "--bogota-time" && !opts.bogota_time) {
+                opts.bogota_time = decimal(value());
             } else if (arg == "--poll-seconds" && !poll)
                 poll = decimal(value());
             else if (arg == "--prefetch-ancestry" && !opts.ancestry_prefetch)
@@ -2510,7 +2662,10 @@ int main(int argc, char *argv[]) {
                 opts.envelope_prefetch = decimal(value());
             else if (arg == "--prefetch-columns" && !opts.column_prefetch)
                 opts.column_prefetch = decimal(value());
-            else if (arg == "--archive-state" && archive_state.empty())
+            else if (arg == "--column-indices" && !selected_columns) {
+                opts.column_indices = parse_column_indices(value());
+                selected_columns = true;
+            } else if (arg == "--archive-state" && archive_state.empty())
                 archive_state = value();
             else if (arg == "--archive-state-root" && !archive_root)
                 archive_root = parse_root(value());
@@ -2544,6 +2699,9 @@ int main(int argc, char *argv[]) {
         const bool history = collect_light || !archive_state.empty() || archive_root || terminal ||
                              !ranges.empty() || !columns.empty();
         ensure(!history || !opts.watch, "archive flags conflict with --follow-source");
+        configure_engine(opts);
+        ensure(!selected_columns || (opts.watch && !setup.empty()),
+               "--column-indices requires --follow-source and --require-columns");
         ensure(opts.watch || columns.empty() == setup.empty(),
                "--archive-columns and --require-columns must be used together");
         ensure(opts.watch || (!poll && !opts.ancestry_prefetch && !opts.envelope_prefetch &&
@@ -2569,7 +2727,8 @@ int main(int argc, char *argv[]) {
         if (!block.empty())
             signed_block = read_file(block);
         Views views(std::make_shared<const Snapshot>(spec, identity, read_file(path), *expected,
-                                                     std::move(signed_block), source));
+                                                     std::move(signed_block), source),
+                    opts.watch);
         std::shared_ptr<Kzg> kzg;
         if (opts.watch && !setup.empty()) {
             const auto &s = views.get()->spec;
