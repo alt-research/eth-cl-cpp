@@ -21,6 +21,14 @@ select a different network. With `--watch`, each successful advance replaces
 the output file atomically. To restart, use that output as the next input,
 its verified state root as the new trust anchor and a distinct output path.
 
+During `--watch`, a temporary failure fetching the proof leaves the
+checkpoint untouched. The CLI polls the same proof provider again after
+`--poll-seconds N` (1 to 3600 seconds, default 12). A `retry_finality`
+line identifies the retained slot and cause. This applies to HTTP 408,
+429, 502, 503 and 504 and to connection, DNS or timeout failures before
+any response. A 404, malformed proof, bad signature or failed replay stops
+the CLI. A one-shot invocation always reports the first failure.
+
 The proof endpoint defaults to the block provider. An independent provider
 can serve just the proof.
 
@@ -77,7 +85,7 @@ The [loopback regression](../tests/follow_finality.py) uses a genuine Fulu to
 Gloas transition from slot 15 to 16, with an update signed at slot 39. It
 compares the published state with direct replay. It checks combined and
 separate providers, failed proofs before and after publication, corrupt
-blocks and envelopes, clock errors, malformed HTTP metadata and retained
-archive bytes. The [native tests](../tests/light_req.cpp) include minority
+blocks and envelopes, clock errors, malformed HTTP metadata, temporary
+outages and retained archive bytes. The [native tests](../tests/light_req.cpp) include minority
 updates and a synthetic rotation of the trusted committee period. See the
 [mainnet restart results](RESULTS.md#signed-finality-on-fulu-mainnet).

@@ -26,6 +26,14 @@ blob-bearing blocks with 626 blobs. The execution Engine was disabled.
 These checks establish the signed finalized targets under the trusted
 committee assumptions. They do not cover live head selection.
 
+The continuous follower then started from the checked state at 15,982,688.
+It verified 508 participants for slot 15,982,720 and 507 for 15,982,752,
+with signature slots 15,982,785 and 15,982,817 respectively. The two
+advances added 3,520 sidecars and 27,648 cell proofs. The saved state at
+15,982,752 matched a fresh SigP download byte for byte. Both files had
+SHA-256 `fd67e6562d56eccc58f294b5db9a904d9675c0f156d2727f879eca0fe7dc7a3d`.
+Their state root was `0x6000519dae18fb025b25190662d1ba0c15764aa7853ed1c6c60be8f8463a66b2`.
+
 ## Fulu mainnet with verified columns
 
 On December 30, 2026 the Linux x86-64 follower at `40a2fa5` resumed from

@@ -23,6 +23,7 @@ beacon engine --execution-endpoint URL --execution-jwt-secret FILE [--state-root
   --by-root             follow finalized ancestry by block root, then replay forward
   --verify-finality     require a signed sync committee finality proof (--by-root, --state-root)
   --finality-source URL  fetch proofs separately from blocks (requires --verify-finality)
+  --poll-seconds N      interval between --watch polls (1..3600, default 12)
   --fallback-source URL  additional root-only source for unavailable SSZ (up to 3, --by-root)
   --prefetch-ancestry N  overlap slot hints checked against parent roots (1..8, --by-root)
   --prefetch-envelopes N  concurrent bid envelope reads with --by-root (1..4)
@@ -68,6 +69,7 @@ int main(int argc, char *argv[]) {
         bool hegota = false;
         bool selected_columns = false;
         bool verify_finality = false;
+        bool selected_poll = false;
         std::string proof_source;
         fs::path config, post_block, column_setup;
         std::vector<std::string> files;
@@ -165,7 +167,12 @@ int main(int argc, char *argv[]) {
                 opts.fallback_sources.push_back(value());
             } else if (flag == "--watch")
                 opts.watch = true;
-            else if (flag == "--execution-endpoint")
+            else if (flag == "--poll-seconds") {
+                ensure(mode == "follow" && !selected_poll, "expected one --poll-seconds in follow");
+                selected_poll = true;
+                opts.poll_seconds = decimal(value());
+                ensure(opts.poll_seconds && opts.poll_seconds <= 3600, "poll-seconds must be 1..3600");
+            } else if (flag == "--execution-endpoint")
                 opts.engine = value();
             else if (flag == "--execution-jwt-secret")
                 opts.secret = value();
@@ -191,6 +198,7 @@ int main(int argc, char *argv[]) {
         ensure(opts.fallback_sources.empty() || primary_sources == 1,
                "--fallback-source requires one --source");
         ensure(proof_source.empty() || verify_finality, "--finality-source requires --verify-finality");
+        ensure(!selected_poll || opts.watch, "--poll-seconds requires --watch");
         ensure(!verify_finality || (expected && opts.by_root && primary_sources == 1 && post_block.empty()),
                "--verify-finality requires --by-root, --state-root, one --source and a post-block anchor");
         ensure(!opts.payload_retries || ((mode == "blocks" || mode == "follow") &&

@@ -747,9 +747,22 @@ struct FollowTarget {
 };
 FollowTarget next_target(const Chain &chain, const Options &opts, Http &http, const std::string &url) {
     if (opts.read_finality) {
-        auto cert = opts.read_finality(chain.step.s, chain.step.state, chain.root);
-        const auto &header = cert.header;
-        return {header.slot, hex(hash_tree_root(chain.step.s, header)), hex(header.state_root), cert};
+        // Only this read precedes all changes to the chain and archive.
+        // Never retry a failed verification or a partially applied range.
+        for (;;) {
+            try {
+                auto cert = opts.read_finality(chain.step.s, chain.step.state, chain.root);
+                const auto &header = cert.header;
+                return {header.slot, hex(hash_tree_root(chain.step.s, header)), hex(header.state_root),
+                        cert};
+            } catch (const Http::Unavailable &e) {
+                if (!opts.watch)
+                    throw;
+                std::cerr << "retry_finality " << chain.step.state.slot << " after "
+                          << opts.poll_seconds << "s: " << e.what() << '\n';
+                std::this_thread::sleep_for(std::chrono::seconds(opts.poll_seconds));
+            }
+        }
     }
     auto response = Json::parse(http.request(url + "/eth/v1/beacon/headers/finalized"));
     ensure(response.at("finalized").get<bool>(), "source target is not finalized");

@@ -118,7 +118,9 @@ class Http {
         auto status = curl_easy_perform(h);
         long code = 0;
         curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &code);
-        const bool binary_get = binary && !capture && body.empty() && auth.empty();
+        // Capturing consensus headers for a proof does not change whether
+        // this is a read-only request. Keep its 404 fatal below.
+        const bool binary_get = binary && !attestation && body.empty() && auth.empty();
         if (status != CURLE_OK) {
             if (binary_get && code == 0 && result.bytes.empty() &&
                 (status == CURLE_COULDNT_CONNECT || status == CURLE_COULDNT_RESOLVE_HOST ||

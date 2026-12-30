@@ -121,6 +121,43 @@ def snapshot(directory):
     return {p.relative_to(directory): p.read_bytes() for p in directory.rglob("*") if p.is_file()}
 
 
+def watch(build, config, states, roots, valid, corrupt, block_reply, envelope_reply, env, out):
+    # Only a transient transport or HTTP status may defer a proof poll. End
+    # the watch with a bad signature to check that real verification remains
+    # fatal after both a successful publication and a retry.
+    replies = [Reply(b"", 503), valid, Reply(b"", 429), corrupt]
+    retained = []
+
+    class ProofServer(Beacon):
+        def do_GET(self):
+            i = len(self.server.trace) - 1
+            retained.append(out.read_bytes())
+            self.server.responses[PROOF] = replies[i] if i < len(replies) else Reply(b"", 400)
+            super().do_GET()
+
+    with replay_server() as primary, replay_server(ProofServer) as proof_node:
+        primary.responses = {BLOCK: block_reply, ENVELOPE: envelope_reply}
+        out.write_bytes(states[15].read_bytes())
+        cmd = [build / "beacon", "follow", "--config", config, "--quiet", "--threads", "2",
+               "--by-root", "--verify-finality", "--source", primary.url,
+               "--finality-source", proof_node.url, "--state-root", roots[15],
+               "--out", out, "--watch", "--poll-seconds", "1", states[15]]
+        result = subprocess.run(cmd, text=True, capture_output=True, env=env, timeout=30)
+        require(result.returncode == 1 and "bad sync committee signature" in result.stderr and
+                "Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, result)
+        retries = [line for line in result.stderr.splitlines() if line.startswith("retry_finality ")]
+        require(retries == ["retry_finality 15 after 1s: HTTP 503",
+                            "retry_finality 16 after 1s: HTTP 429"], result)
+        require(proof_node.trace == [("GET", PROOF, [OCTETS])] * 4 and
+                primary.trace == [("GET", path, [OCTETS]) for path in (BLOCK, ENVELOPE)],
+                (primary.trace, proof_node.trace))
+        require(retained == [states[s].read_bytes() for s in (15, 15, 16, 16)] and
+                out.read_bytes() == states[16].read_bytes(), "watch changed unverified state")
+        require(result.stdout.count("source_finalized ") == 1 and
+                f"source_finalized 16 {FINAL}" in result.stdout.splitlines(), result)
+    print("Watch retried unavailable proofs at slots 15 and 16 and stopped on a bad signature")
+
+
 def follow_rest(build, config, states, roots, valid, corrupt, block_reply, envelope_reply):
     # Pause before each reply, so every read sees the outcome of the
     # preceding poll. Only one successful proof should trigger a data read.
@@ -278,13 +315,23 @@ def exercise(build, data, tmp):
         for flag in ("--state-root", "--by-root", "--verify-finality"):
             run(f"missing {flag}", omit=flag, allow_local=True)
         run("wrong anchor", trusted=POST16, allow_local=True)
+        run("one-shot unavailable", update=Reply(b"", 503))
+        run("missing proof during watch", update=Reply(b"", 404), extra=("--watch",))
+        run("unexpected HTTP error during watch", update=Reply(b"", 500), extra=("--watch",))
+        run("invalid metadata during watch", update=replace(valid, versions=()), extra=("--watch",))
+        run("no watch", extra=("--poll-seconds", "1"), allow_local=True)
+        for interval in ("0", "3601", "-1", "3s"):
+            run(f"poll {interval}", extra=("--watch", "--poll-seconds", interval), allow_local=True)
+        run("repeated interval", extra=("--watch", "--poll-seconds", "1", "--poll-seconds", "2"),
+            allow_local=True)
         run("post-block conflict", extra=("--post-block-state", states[15]), allow_local=True)
         run("duplicate flag", extra=("--verify-finality",), allow_local=True)
         run("duplicate proof source", extra=("--finality-source", alternate.url), allow_local=True)
         run("invalid proof URL", separate=False, extra=("--finality-source", alternate.url + "/?x"),
             allow_local=True)
-    follow_rest(build, config, states, roots, valid, changed("sync_aggregate", "sync_committee_signature"),
-                block_reply, envelope_reply)
+    corrupt = changed("sync_aggregate", "sync_committee_signature")
+    watch(build, config, states, roots, valid, corrupt, block_reply, envelope_reply, env, out)
+    follow_rest(build, config, states, roots, valid, corrupt, block_reply, envelope_reply)
     print("Verified signed finality 15→16 across Fulu/Gloas, separate sources, stale proofs and rollback")
 
 

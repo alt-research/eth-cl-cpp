@@ -16,6 +16,25 @@ tools/check-orb.py \
 
 Use only public fixture directories. Paths are relative to the directory where you invoke the command.
 
+## Verified coverage on December 30, 2026
+
+On a Linux x86-64 GCP guest, revision `1c36639` passed the 41 core suites
+and 26 additional suites in two disjoint runs (27 and 40, zero cached).
+Across the two runs, inputs included the files above, consensus v1.7.3
+vectors, the trusted setup, the Hegota devnet 0 capture and native Bogota
+`eth-cpp` at `7e02472` with its blob fixture. The execution binary had
+SHA-256 `56a89af5e67b7c92c030cedc293f14c53587edb014dd988a229f7e2678814678`.
+The follower checked both restarts and reached Orb slot 192 with canonical
+execution block 175 and pending block 176.
+
+The extra suites covered column construction, recovery, retrieval and
+serving, gossip, alternate peers, REST follow, light requests, Hegota
+fork choice, payload construction and blob handling. All duties and
+inclusions here used historical inputs. Live validator participation
+requires separate evidence.
+
+## Required inputs
+
 | Input | Required contents |
 | --- | --- |
 | `--build` | Directory containing the executables from `make orb-tests`. Defaults to `build`. |
