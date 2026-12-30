@@ -5,13 +5,12 @@ import argparse
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
-import json
 from pathlib import Path
 import re
 from struct import unpack_from
-import subprocess
 import tempfile
 
+from branch_batch import execute, replays
 from branch_bids_gossip import chunks, fields, pair, sequence, tree
 from branch_gossip import fork_digest, raw_snappy, topic
 from branch_slashing_gossip import message, number, pinned, root, uncompressed
@@ -120,19 +119,6 @@ def diagnostic(case, fork):
     return errors.get(case, "invalid column proof" if fulu else "invalid block column")
 
 
-def execute(cmd, path, lines, error=None):
-    path.write_text("\n".join(lines) + "\n")
-    result = subprocess.run(cmd, text=True, capture_output=True, timeout=45)
-    if error:
-        require(result.returncode == 1 and not result.stdout
-                and result.stderr.strip() == "beacon-forks: " + error,
-                f"{lines} expected {error}, got {result.returncode}, "
-                f"out={result.stdout[:150]!r} err={result.stderr[:400]!r}")
-        return None
-    require(result.returncode == 0 and not result.stderr, f"{lines}: {result.stderr}")
-    return [json.loads(line) for line in result.stdout.splitlines()]
-
-
 def replay(args, tmp, fork, case, folder, genesis):
     path = column_path(folder)
     raw, _, proofs, _, included = sidecar(path, fork)
@@ -188,7 +174,7 @@ def replay(args, tmp, fork, case, folder, genesis):
         cmd = [args.binary, "--config", folder / "config.yaml", "--events", log,
                "--genesis-state-root", trusted, "--target-block-root", head,
                "--target-state-root", post, "--consensus-only", *flags, state]
-        return execute(cmd, log, lines, error)
+        return args.execute(cmd, log, lines, error)
 
     # Failed-block caches and synthetic finality cannot be populated with
     # signed inputs. Check the actual producer-facing result separately.
@@ -281,7 +267,7 @@ def orb(args, tmp):
                "--anchor-state-root", BOUNDARY, "--anchor-block", block_file,
                "--post-block-state", post, "--target-block-root", PRIOR,
                "--target-state-root", POST, *flags, boundary]
-        return execute(cmd, log, [*prefix, f"8416 1 envelope {envelope}", "8416 2 observe"], error)
+        return args.execute(cmd, log, [*prefix, f"8416 1 envelope {envelope}", "8416 2 observe"], error)
 
     control, = invoke(["--assume-available"], [])
     require(control["availability"] == "assumed" and "verified_columns" not in control
@@ -304,6 +290,7 @@ def main():
     parser.add_argument("--vectors", type=Path, required=True)
     parser.add_argument("--setup", type=Path, default=Path(".deps/c-kzg/src/trusted_setup.txt"))
     parser.add_argument("--jobs", type=int, choices=range(1, 5), default=3)
+    parser.add_argument("--single", action="store_true", help="launch a fresh CLI for each command")
     parser.add_argument("--orb-fixture", type=Path)
     parser.add_argument("--orb-config", type=Path)
     args = parser.parse_args()
@@ -322,16 +309,15 @@ def main():
         tasks.extend((fork, case, fixture, genesis) for case, fixture in cases.items())
 
     def check(task):
-        # Every invocation initializes the trusted setup. Run a bounded
-        # number of independent replays, each with its own input files.
         with tempfile.TemporaryDirectory() as folder:
             return replay(args, Path(folder), *task)
 
-    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        counts = Counter(pool.map(check, tasks))
-    if args.orb_fixture:
-        with tempfile.TemporaryDirectory() as folder:
-            orb(args, Path(folder))
+    with replays(args.binary, args.single) as args.execute:
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            counts = Counter(pool.map(check, tasks))
+        if args.orb_fixture:
+            with tempfile.TemporaryDirectory() as folder:
+                orb(args, Path(folder))
     require(counts == dict(valid=3, ignore=6, reject=17, control=5), f"unexpected outcomes {counts}")
     print("Fulu and Izar column gossip passed: 26 upstream cases and 5 signed-history controls, "
           "matching 1-blob and 15-blob columns across forks, KZG and availability checks")

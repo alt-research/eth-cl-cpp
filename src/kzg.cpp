@@ -7,9 +7,9 @@ namespace cl {
 struct Kzg::Data {
     KZGSettings settings{};
 };
-Kzg::Kzg(const std::filesystem::path &path) : data(std::make_unique<Data>()) {
+Kzg::Kzg(const std::filesystem::path &path) : Kzg(read_file(path)) {}
+Kzg::Kzg(Buffer bytes) : data(std::make_unique<Data>()) {
     // Use the same pinned Ethereum ceremony transcript on all networks.
-    const auto bytes = read_file(path);
     ensure(hex(sha256(bytes)) == "0xd39b9f2d047cc9dca2de58f264b6a09448ccd34db967881a6713eacacf0f26b7",
            "wrong KZG trusted setup");
     auto close = [](FILE *file) { std::fclose(file); };

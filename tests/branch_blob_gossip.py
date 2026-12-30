@@ -10,8 +10,9 @@ import re
 from struct import unpack_from
 import tempfile
 
+from branch_batch import check_framing, replays
 from branch_bids_gossip import ZERO, chunks, fields, pair, tree
-from branch_column_gossip import block, execute
+from branch_column_gossip import block
 from branch_gossip import raw_snappy, topic
 from branch_slashing_gossip import number, pinned, root, uncompressed
 from orbit import require
@@ -126,14 +127,14 @@ def replay(args, tmp, fork, case, folder, genesis):
                 for slot in range(1, end + 1)]
     assumed = ["--assume-available", "--kzg-setup", args.setup]
 
-    def invoke(ops, error=None, flags=assumed):
+    def invoke(ops, error=None, flags=assumed, compare=False):
         log = tmp / "events"
         events = sorted(prefix + ops + observations, key=lambda item: item[0])
         lines = [f"{ms // 6000} {ms % 6000} {event}" for ms, event in events]
         cmd = [args.binary, "--config", folder / "config.yaml", "--events", log,
                "--genesis-state-root", trusted, "--target-block-root", head,
                "--target-state-root", post, "--consensus-only", *flags, state]
-        return execute(cmd, log, lines, error)
+        return args.execute(cmd, log, lines, error, compare=compare)
 
     # Failed validation and synthetic finality in the vector harness cannot
     # be installed via signed events. Test the actual CLI policy separately.
@@ -151,6 +152,26 @@ def replay(args, tmp, fork, case, folder, genesis):
         require(error.startswith("gossip ignored: ") == (verdicts[-1] == "ignore"), case)
         invoke(packets, error)
         return verdicts[-1]
+
+    if fork == "deneb" and case == "valid":
+        # The first transcript fails authentication. Then change the bytes
+        # at the same path after a successful load. Both rejection and
+        # acceptance must agree byte-for-byte with the standalone CLI.
+        staged = tmp / "staged setup"
+        flags = ["--assume-available", "--kzg-setup", staged]
+        setup = args.setup.read_bytes()
+        wrong = setup[:-1] + bytes([setup[-1] ^ 1])
+        staged.write_bytes(wrong)
+        invoke(packets, "wrong KZG trusted setup", flags, compare=True)
+        staged.write_bytes(setup)
+        require(invoke(packets, flags=flags, compare=True) == expected, "bad setup poisoned next replay")
+        staged.write_bytes(wrong)
+        invoke(packets, "wrong KZG trusted setup", flags)
+        staged.unlink()
+        invoke(packets, "invalid KZG trusted setup file", flags)
+        # Reject after the first successful receipt. The next commands must
+        # see neither this rejection nor any of the prior seen sets.
+        invoke(packets * 2, DIAGNOSTICS["ignore_already_seen"])
 
     control = invoke([], flags=["--assume-available"])
     require(invoke(packets) == control == expected, f"{case} changed fork choice")
@@ -261,27 +282,32 @@ def full_sidecars(fork, path, blob, proof, head, count=1):
     return result, root(p[472:504])
 
 
-def check_availability(args, tmp, fork, folder):
-    path = folder / "steps.yaml"
-    state = folder / "anchor_state.ssz_snappy"
-    digest = digest_of(state, fork)
-    steps = path.read_text()
-    trusted = root(uncompressed((folder / "anchor_block.ssz_snappy").read_bytes())[48:80])
-    genesis = re.search(r"head:\s+slot: 0\s+root: '(0x\w+)'", steps).group(1)
+def simple_blocks(fork, folder):
+    steps = (folder / "steps.yaml").read_text()
     rows = re.findall(r"block:\s+(block_0x\w+)\s+blobs:\s+(blobs_0x\w+)\s+"
                       r"proofs:\s+- '0x(\w+)'\s+valid: true", steps)
     require(len(rows) == 2, "unexpected signed fork-choice history")
-    direct, gossip, expected, saved = [], [], [], []
-    previous = genesis
-    op = "observe_head" if fork == "deneb" else "observe"
-    for slot, (block_name, blob_name, proof) in enumerate(rows, 1):
+    for block_name, blob_name, proof in rows:
         block_path = folder / (block_name + ".ssz_snappy")
         blob = uncompressed((folder / (blob_name + ".ssz_snappy")).read_bytes())
         require(blob_name == "blobs_" + root(list_root([chunks(blob)], 12, 1)),
                 "wrong official blob list root")
         (raw,), execution = full_sidecars(fork, block_path, blob, bytes.fromhex(proof), block_name[6:])
+        yield block_path, raw, execution
+
+
+def check_availability(args, tmp, fork, folder):
+    state = folder / "anchor_state.ssz_snappy"
+    digest = digest_of(state, fork)
+    steps = (folder / "steps.yaml").read_text()
+    trusted = root(uncompressed((folder / "anchor_block.ssz_snappy").read_bytes())[48:80])
+    genesis = re.search(r"head:\s+slot: 0\s+root: '(0x\w+)'", steps).group(1)
+    direct, gossip, expected, saved = [], [], [], []
+    previous = genesis
+    op = "observe_head" if fork == "deneb" else "observe"
+    for slot, (block_path, raw, execution) in enumerate(simple_blocks(fork, folder), 1):
         h = raw[HEADER:HEADER + 112]
-        head, post = block_name[6:], root(h[48:80])
+        head, post = block_path.stem[6:], root(h[48:80])
         require(number(h[:8]) == slot and root(h[16:48]) == previous, "broken signed ancestry")
         previous = head
         sidecar_path, packet = tmp / (head + ".ssz"), tmp / (head + ".ssz_snappy")
@@ -306,7 +332,7 @@ def check_availability(args, tmp, fork, folder):
         cmd = [args.binary, "--config", folder / "config.yaml", "--events", log,
                "--genesis-state-root", trusted, "--target-block-root", head,
                "--target-state-root", post, mode, *flags, state]
-        return execute(cmd, log, lines, error)
+        return args.execute(cmd, log, lines, error)
 
     # Local gossip success never exempts a signed block from the full list.
     require(invoke(direct, flags=["--assume-available"]) == expected, "wrong signed block labels")
@@ -356,6 +382,7 @@ def check_availability(args, tmp, fork, folder):
 
 
 def check_positions(args, tmp, fork, simple, networking):
+    execute = args.execute
     # Pair two additional signed sanity cases with the same genesis. Recover
     # the signed message root from each published post-state's latest header.
     suite = args.vectors / "minimal" / fork / "sanity/blocks/pyspec_tests"
@@ -422,6 +449,22 @@ def check_positions(args, tmp, fork, simple, networking):
         response = tmp / (head + ".ssz")
         response.write_bytes(b"".join(reversed(items)))
         require(execute(cmd, log, packets + lines) == [checked], "failed reversed list or subnet")
+
+        # The other signed block is for the same parent, proposer and slot.
+        # The first block keeps its proposer boost. Even the unselected
+        # sibling needs its own sidecar, despite sharing the gossip tuple.
+        sibling, side, _ = next(simple_blocks(fork, simple))
+        require(side[HEADER:HEADER + 48] == items[0][HEADER:HEADER + 48] and
+                side[HEADER + 48:HEADER + 112] != items[0][HEADER + 48:HEADER + 112],
+                "expected competing signed blocks")
+        sibling_log = [*packets, lines[0], f"1 300 block {sibling}", lines[1]]
+        sibling_file = tmp / (sibling.stem[6:] + ".ssz")
+        sibling_file.write_bytes(items[0])
+        execute(cmd, log, sibling_log, "wrong signed blob header")
+        sibling_file.write_bytes(side)
+        require(execute(cmd, log, sibling_log) == [dict(checked, retained=3, verified_blobs=count + 1)],
+                "wrong labels for competing branch")
+
         response.write_bytes(b"".join(items[:-1] + [items[0]]))
         execute(cmd, log, lines, "wrong or duplicate blob index")
         response.write_bytes(b"".join(items[:-1]))
@@ -434,6 +477,7 @@ def main():
     parser.add_argument("--vectors", type=Path, required=True)
     parser.add_argument("--setup", type=Path, default=Path(".deps/c-kzg/src/trusted_setup.txt"))
     parser.add_argument("--jobs", type=int, choices=(1, 2), default=2)
+    parser.add_argument("--single", action="store_true", help="launch a fresh CLI for each command")
     args = parser.parse_args()
 
     def run(job):
@@ -462,13 +506,20 @@ def main():
         require(pinned(paths, simple) == SIMPLE[fork], f"changed {fork} fork-choice fixtures")
         jobs.append((fork, "simple_blob_data", simple, None))
         jobs.append((fork, "positions", simple, cases["valid"]))
-    with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        results = Counter(pool.map(run, jobs))
+    if not args.single:
+        check_framing(args.binary)
+    with replays(args.binary, args.single) as args.execute:
+        # Exercise setup failure and recovery before any other command.
+        first = next(job for job in jobs if job[:2] == ("deneb", "valid"))
+        jobs.remove(first)
+        results = Counter([run(first)])
+        with ThreadPoolExecutor(max_workers=args.jobs) as pool:
+            results.update(pool.map(run, jobs))
     require(results == Counter(valid=4, ignore=6, reject=20, control=6, strict=2, positions=2),
             str(results))
     print("Deneb and Electra blob gossip passed 4 valid, 6 ignore, 20 reject, "
           "6 signed-history controls, 2 strict two-block replays, 6 and 9 sidecars, "
-          "and 2 signed epoch checkpoints")
+          "2 competing branch checks and 2 signed epoch checkpoints")
 
 
 if __name__ == "__main__":

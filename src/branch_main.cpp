@@ -62,6 +62,13 @@ DIR/0x<lowercase-block-root>.ssz as one uncompressed Beacon API SSZ list.
 --consensus-only skips the Engine and omits execution labels, including for a
 history where no ancestral envelope establishes the execution timestamp.
 Reports appear after both terminal roots and any final Engine update pass.
+
+beacon-forks --batch
+Replay up to 1024 independent offline commands from stdin. Each request has a
+decimal byte count, LF and that many NUL-separated argument bytes (64 KiB,
+64 arguments, no trailing NUL). Omit the program name. Engine access is disabled.
+Each response has a status, space, decimal byte count, LF and the corresponding
+stdout (0) or stderr (1) bytes. Only the authenticated KZG setup is shared.
 )";
 
 struct Args {
@@ -491,7 +498,26 @@ usize check_blobs(const Spec &s, const Root &id, const SignedBeaconBlockHeader &
     return keys.size();
 }
 
-void replay(const Args &a) {
+// Compare the actual bytes on every request, even for a repeated filename.
+// Only retain a transcript once the pinned digest and c-kzg load have passed.
+struct BatchSetup {
+    Buffer transcript;
+    std::optional<Kzg> setup;
+
+    const Kzg &get(const fs::path &path) {
+        ensure(fs::file_size(path), "wrong KZG trusted setup");
+        auto bytes = read_limited(path, 2u << 20);
+        if (setup)
+            ensure(bytes == transcript, "wrong KZG trusted setup");
+        else {
+            setup.emplace(bytes);
+            transcript = std::move(bytes);
+        }
+        return *setup;
+    }
+};
+
+std::string replay(const Args &a, BatchSetup *batch) {
     auto config = read_limited(a.config, 1u << 20);
     auto s = read_network(std::string(config.begin(), config.end()));
     ensure(s.checks_signatures && s.slots_per_epoch && s.slot_duration_ms && s.max_payload_size &&
@@ -553,7 +579,8 @@ void replay(const Args &a) {
         schedule(a.events, s, genesis, store.genesis_ms(), slot ? slot : 1, !a.setup.empty());
     Gossip gossip(store);
 
-    std::optional<Kzg> kzg;
+    std::optional<Kzg> local;
+    const Kzg *kzg = nullptr;
     if (columns)
         ensure(fs::is_directory(a.column_dir), "expected column directory");
     if (blobs)
@@ -562,7 +589,7 @@ void replay(const Args &a) {
         ensure(fs::is_regular_file(a.setup) && a.setup.extension() != ".ssz_snappy" &&
                    fs::file_size(a.setup) <= (2u << 20),
                "invalid KZG trusted setup file");
-        kzg.emplace(a.setup);
+        kzg = batch ? &batch->get(a.setup) : &local.emplace(a.setup);
     }
     Execution execute;
     NotifyForkchoice notify;
@@ -672,7 +699,7 @@ void replay(const Args &a) {
         // Gossip validates the packet. Only this common path mutates fork
         // choice and submits payloads. Preserve the object's own fork and
         // slot bounds even within the gossip clock disparity allowance.
-        const auto object = read_event(s, event, gossip, kzg ? &*kzg : nullptr, remaining);
+        const auto object = read_event(s, event, gossip, kzg, remaining);
         auto same_fork = [&](u64 at) { return s.fork_at(at / s.slots_per_epoch) == s.fork; };
         if (const auto *block = std::get_if<SignedBeaconBlock>(&object)) {
             ensure(same_fork(block->message.slot), "block outside fixed fork");
@@ -746,24 +773,76 @@ void replay(const Args &a) {
         } else if (!std::holds_alternative<SignedBlsToExecutionChange>(object))
             throw Invalid("unsupported branch gossip topic");
     }
-    const auto report = std::move(output).str();
+    auto report = std::move(output).str();
     if (notify)
         notify(s, update);
-    std::cout << report;
+    return report;
+}
+
+std::string command(int argc, char **argv, BatchSetup *batch) {
+    if (argc == 2 && std::string_view(argv[1]) == "--help")
+        return usage;
+    auto args = parse(argc, argv);
+    ensure(!batch || args.engine.engine.empty(), "Engine access is disabled in batch mode");
+    return replay(args, batch);
+}
+
+std::string diagnostic(const std::exception &e) {
+    return std::string("beacon-forks: ") + e.what() + "\n";
+}
+
+// The stream is lockstep. A malformed length or truncated frame loses framing
+// and terminates the stream. A rejected command never publishes partial output
+// and leaves the next command at a known byte boundary.
+void run_batch(char *program) {
+    BatchSetup setup;
+    for (usize i = 0;; ++i) {
+        constexpr auto invalid = "invalid batch frame";
+        char header[7];
+        if (!std::cin.getline(header, sizeof(header))) {
+            ensure(std::cin.eof() && !std::cin.bad() && !std::cin.gcount(), invalid);
+            return;
+        }
+        ensure(i < 1024, "too many batch commands");
+        ensure(!std::cin.eof(), invalid);
+        const std::string_view length(header, static_cast<usize>(std::cin.gcount()) - 1);
+        const auto size = number(length, invalid);
+        ensure(size && size <= (64u << 10), invalid);
+        std::string bytes(size, '\0');
+        ensure(bool(std::cin.read(bytes.data(), size)), "truncated batch frame");
+        std::string reply;
+        int status = 0;
+        try {
+            std::array<char *, 65> argv{program, bytes.data()};
+            int argc = 2;
+            for (auto &c : bytes)
+                if (!c) {
+                    ensure(argc < int(argv.size()), "too many batch arguments");
+                    argv[argc++] = &c + 1;
+                }
+            reply = command(argc, argv.data(), &setup);
+        } catch (const std::exception &e) {
+            status = 1;
+            reply = diagnostic(e);
+        }
+        // At most 8192 observations with fixed-width hashes and bounded
+        // decimal fields. No other history's observations are buffered.
+        ensure(reply.size() <= (16u << 20), "oversized batch response");
+        std::cout << status << ' ' << reply.size() << '\n' << reply << std::flush;
+        ensure(bool(std::cout), "cannot write batch response");
+    }
 }
 } // namespace
 
 int main(int argc, char **argv) {
     try {
-        if (argc == 2 && std::string_view(argv[1]) == "--help") {
-            std::cout << usage;
-            return 0;
-        }
-        auto args = parse(argc, argv);
         set_threads(4);
-        replay(args);
+        if (argc == 2 && std::string_view(argv[1]) == "--batch")
+            run_batch(argv[0]);
+        else
+            std::cout << command(argc, argv, nullptr);
     } catch (const std::exception &e) {
-        std::cerr << "beacon-forks: " << e.what() << '\n';
+        std::cerr << diagnostic(e);
         return 1;
     }
 }

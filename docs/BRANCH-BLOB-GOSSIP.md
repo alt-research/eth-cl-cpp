@@ -39,6 +39,8 @@ Checked observations report `availability` as `verified` and a cumulative `verif
 
 ## Reproduce the checks
 
+The driver uses [offline batches](BRANCH-BATCH.md) by default. Add `--single` to launch a fresh process per replay. Both modes check competing signed children in each fork. A sibling with the same slot, proposer and parent still needs its own authenticated sidecar. The replacement test rejects a list copied from the other child and accepts the list with the correct signed header.
+
 ```sh
 make -j2 build/beacon-forks build/branches
 vectors=../eth-cl-refs/vectors/tests

@@ -1,5 +1,7 @@
 # Replaying competing signed branches
 
+To check multiple independent offline histories with one KZG initialization, use [batch replay](BRANCH-BATCH.md). Each command starts a fresh fork-choice store.
+
 `beacon-forks` reads a local event log in receipt order. It checks signed inputs, runs fork choice with an observation at the end of each recorded slot and [prunes finalized history](PRUNING.md). It starts no signer. The log supplies all event times and filenames. Use a local schedule you trust.
 
 Build with `make -j6 build/beacon-forks`. The following one-slot example uses the [Orb sibling capture](ORB-SIBLINGS.md) including its signed anchor block.

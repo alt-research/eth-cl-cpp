@@ -10,6 +10,7 @@ class Kzg {
 
   public:
     explicit Kzg(const std::filesystem::path &);
+    explicit Kzg(Buffer trusted_setup);
     ~Kzg();
     struct Extension {
         Pubkey commitment;
