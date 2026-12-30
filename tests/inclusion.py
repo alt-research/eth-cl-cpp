@@ -683,7 +683,10 @@ def earlier_window(binary, beacon, cache, tmp, rest=None):
 
     # The first observed child was 127, with no block at the duty 126.
     # Only checkpoint 125 becomes available when the state service recovers.
+    probes = []
+
     def missed_get(route, binary=False, missed=False):
+        probes.append(route)
         if route == "v1/beacon/headers/finalized":
             return json.dumps(headers[160]).encode()
         if route.startswith("v1/beacon/headers/") and route.rsplit("/", 1)[1] not in ("125", "160"):
@@ -698,21 +701,47 @@ def earlier_window(binary, beacon, cache, tmp, rest=None):
     out = tmp / "observer-126"
     args = binary, config, out, early.index, early.pubkey, 126, missed_get
     restored = False
-    for at, final, reason in ((127, 2, "HTTP 404"), (192, 5, "checkpoint unavailable")):
+    for at, final, reason in ((127, 2, "nearby checkpoint unavailable"),
+                              (192, 5, "finalized checkpoint unavailable")):
+        probes.clear()
         try:
             observer_poll(*args, at, states[at], final)
         except ValueError as exc:
-            require(reason in str(exc), str(exc))
+            require(reason == str(exc), str(exc))
         else:
             raise ValueError("missing observer data unexpectedly accepted")
+        if at == 127:
+            require(probes == ["v1/beacon/headers/126", "v1/beacon/headers/125",
+                               "v2/debug/beacon/states/125", "v1/beacon/headers/124"], probes)
         pending = json.loads((out / "observer.json").read_bytes())["slots"]["126"]
-        require(pending["status"] == "pending" and "finalized" not in pending, pending)
+        require(pending["status"] == "pending" and "finalized" not in pending and
+                "provisional_anchor" not in pending, pending)
     restored = True
     observed = observer_poll(*args, 192, STATE, 5)
     expected = (early_dir / "window.txt").read_text().splitlines()
     require(observed["status"] == "included_finalized" and observed["finalized"]["anchor_slot"] == 125 and
             observed["finalized"]["result"] == expected[:1] + expected[2:], observed)
     print("Observer proved missed-duty 126 through 160 after checkpoint 125 became available")
+
+    # The alternative recovery path retains the real signed branch's post-state
+    # before pruning. It still needs fresh finalized headers and signed replay.
+    cached = tmp / "observer-cached-126"
+    args = binary, config, cached, early.index, early.pubkey, 126, missed_get
+    provisional = observer_poll(*args, 127, states[127], 2)
+    staged = cached / "provisional-anchor-126.ssz"
+    require(provisional["status"] == "pending" and "finalized" not in provisional and
+            provisional["provisional_anchor"]["slot"] == 125 and staged.read_bytes() == anchor,
+            provisional)
+    restored = False
+    probes.clear()
+    recovered = observer_poll(*args, 192, STATE, 5)
+    require(recovered["status"] == "included_finalized" and
+            recovered["finalized"] == observed["finalized"] and not staged.exists() and
+            "provisional_anchor" not in recovered, recovered)
+    require("v1/beacon/headers/125" in probes and "v2/debug/beacon/states/125" not in probes and
+            [p.split("/")[-1] for p in probes if p.startswith("v2/beacon/blocks/")] ==
+            [heads[s] for s in reversed(blocks) if 125 < s <= 160], probes)
+    print("Observer verified the same signed inclusion from the cached state after pruning")
 
     window(128, 192, True, False)
     window(132, 192, False, False)

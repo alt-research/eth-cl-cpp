@@ -29,4 +29,4 @@ Each poll runs at most one inclusion replay. Older finalized lookups resume afte
 
 The public service supplies canonicality and finality. The verifier assumes execution validity and data availability. Results concern an on-chain vote for this public validator and slot. They cannot establish who submitted it, whether a local process signed, or whether the validator earned a reward.
 
-Run `python3 -B tests/orb_observe.py` for offline tests using synthetic HTTP and C++ replies with the real Python capture driver. The [signed inclusion suite](../tests/inclusion.py) separately exercises the C++ verifier.
+Run `python3 -B tests/orb_observe.py` for offline tests using synthetic HTTP and C++ replies with the real Python capture driver. The [signed inclusion suite](../tests/inclusion.py) separately exercises the C++ verifier. For the missed block at slot 126 it compares the signed evidence through slot 160 when the state at 125 first becomes available at finality and when the observer cached it before pruning. Both paths require fresh finalized headers.
