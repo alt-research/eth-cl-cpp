@@ -34,7 +34,8 @@ def committee(state, slot):
     active = field(sets, epoch % 3 * 4)
     require(unpack_from("<QII", active) == (epoch, 24, 24 + 7168 * 8), "wrong attesting set")
     validators = sorted(unpack_from("<8192Q", active, 24))
-    at = history_end + 12 + (epoch - 2) * 32
+    # Early duties wrap to the end of the RANDAO vector, including epoch zero.
+    at = history_end + 12 + ((epoch - 2) % 65536) * 32
     seed = sha256(b"\x01\0\0\0" + epoch.to_bytes(8, "little") + state[at:at + 32]).digest()
 
     def member(index):

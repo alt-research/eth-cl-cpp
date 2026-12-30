@@ -17,6 +17,8 @@ constexpr auto usage = R"(inclusion CONFIG STATE STATE_ROOT VALIDATOR VOTE_SLOT 
   --payload-dir DIR   also verify signed execution envelopes from DIR/SLOT.ssz
   --audit-window      report inclusion or absence on the entire eligible branch
                       require --tip and --pubkey and omit vote filters
+  --committee-summary count distinct included seats in this validator's
+                      committee over the same verified window
   --anchor-slot N     audit from a post-block state up to one epoch before
                       VOTE_SLOT (default: start at VOTE_SLOT)
 )";
@@ -34,6 +36,24 @@ Root read_root(std::string_view value) {
 struct Match {
     u64 slot, committee, position, signature_index;
     Root included_in, voted_head, data_root;
+};
+// Fix the seat order at the duty slot. Later aggregations can overlap,
+// cover several committees, or vote for different heads. Count each
+// assigned validator once regardless of the block in which it appears.
+struct CommitteeSummary {
+    u64 committee{};
+    usize position{}, included{};
+    std::vector<u64> members;
+    std::vector<u8> seen;
+
+    void observe(std::span<const u64> signers) {
+        for (usize i = 0; i < members.size(); ++i) {
+            if (!seen[i] && std::ranges::binary_search(signers, members[i])) {
+                seen[i] = 1;
+                ++included;
+            }
+        }
+    }
 };
 std::pair<u64, usize> membership(Step &step, const Attestation &att, u64 validator) {
     // Committee bits select concatenated ranges. A committee assignment
@@ -55,15 +75,21 @@ std::pair<u64, usize> membership(Step &step, const Attestation &att, u64 validat
     throw Invalid("signer outside selected committees");
 }
 std::optional<Match> find_vote(Chain &chain, View bytes, u64 validator, u64 slot,
-                               const std::optional<Root> &head, const std::optional<Root> &single_root) {
+                               const std::optional<Root> &head, const std::optional<Root> &single_root,
+                               CommitteeSummary *summary) {
     auto &step = chain.step;
     // Chain::apply has already checked the complete transition, including
     // every XMSS signature in sorted validator-index order and the post-root.
     const auto block = decode<SignedBeaconBlock>(step.s, bytes);
+    std::optional<Match> first;
     for (const auto &att : block.message.body.attestations) {
         if (att.data.slot != slot || (head && att.data.beacon_block_root != *head))
             continue;
         const auto signers = step.attesters(att);
+        if (summary)
+            summary->observe(signers);
+        if (first)
+            continue;
         auto signer = std::lower_bound(signers.begin(), signers.end(), validator);
         if (signer == signers.end() || *signer != validator)
             continue;
@@ -78,17 +104,19 @@ std::optional<Match> find_vote(Chain &chain, View bytes, u64 validator, u64 slot
             if (hash_tree_root(step.s, single) != *single_root)
                 continue;
         }
-        return Match{step.state.slot,
-                     committee,
-                     position,
-                     signature_index,
-                     chain.head,
-                     att.data.beacon_block_root,
-                     hash_tree_root(step.s, att.data)};
+        first = Match{step.state.slot,
+                      committee,
+                      position,
+                      signature_index,
+                      chain.head,
+                      att.data.beacon_block_root,
+                      hash_tree_root(step.s, att.data)};
+        if (!summary)
+            break;
     }
-    return {};
+    return first;
 }
-void check_duty(Step &step, u64 slot, u64 id, const PqPubkey &pubkey) {
+void check_duty(Step &step, u64 slot, u64 id, const PqPubkey &pubkey, CommitteeSummary *summary) {
     const auto &state = step.state;
     ensure(state.slot == slot, "wrong attestation state slot");
     ensure(id < state.validators.size() && pubkey == state.validators[id].pq().pq_pubkey,
@@ -96,8 +124,16 @@ void check_duty(Step &step, u64 slot, u64 id, const PqPubkey &pubkey) {
     const auto &committees = step.committees(step.epoch_of(slot));
     for (u64 i = 0; i < committees.per_slot; ++i) {
         const auto members = committees.get(step.s, slot, i);
-        if (std::ranges::find(members, id) != members.end())
+        auto at = std::ranges::find(members, id);
+        if (at != members.end()) {
+            if (summary) {
+                summary->committee = i;
+                summary->position = usize(at - members.begin());
+                summary->members.assign(members.begin(), members.end());
+                summary->seen.resize(members.size());
+            }
             return;
+        }
     }
     throw Invalid("validator is not assigned at the attestation slot");
 }
@@ -108,6 +144,7 @@ void run(int argc, char **argv) {
     std::optional<Root> head, tip, genesis, single_root;
     std::optional<PqPubkey> pubkey;
     std::optional<u64> anchor_slot;
+    std::optional<CommitteeSummary> summary;
     bool audit = false;
     Options opts;
     opts.quiet = true;
@@ -121,6 +158,9 @@ void run(int argc, char **argv) {
         if (arg == "--audit-window") {
             ensure(!audit, "repeated --audit-window");
             audit = true;
+        } else if (arg == "--committee-summary") {
+            ensure(!summary, "repeated --committee-summary");
+            summary.emplace();
         } else if (arg == "--anchor-slot") {
             ensure(!anchor_slot && ++i < argc, "missing or repeated --anchor-slot");
             anchor_slot = decimal(argv[i]);
@@ -148,6 +188,8 @@ void run(int argc, char **argv) {
     }
     ensure(!paths.empty(), "expected at least one signed block");
     ensure(!anchor_slot || audit, "--anchor-slot requires --audit-window");
+    ensure(!summary || audit, "--committee-summary requires --audit-window");
+    auto *coverage = summary ? &*summary : nullptr;
     ensure(!audit || (tip && pubkey && !head && !single_root),
            "window audit requires --tip and --pubkey without vote filters");
     auto spec = read_network(text(argv[1]));
@@ -171,7 +213,7 @@ void run(int argc, char **argv) {
         } else
             ensure(state.slot == slot, "window audit must start at the attestation slot");
         if (state.slot == slot) {
-            check_duty(chain.step, slot, id, *pubkey);
+            check_duty(chain.step, slot, id, *pubkey, coverage);
             checked_duty = true;
         }
         const auto epoch = slot / spec.slots_per_epoch;
@@ -190,7 +232,7 @@ void run(int argc, char **argv) {
         chain.apply(bytes);
         if (audit && !checked_duty && state.slot >= slot) {
             if (state.slot == slot)
-                check_duty(chain.step, slot, id, *pubkey);
+                check_duty(chain.step, slot, id, *pubkey, coverage);
             else {
                 // The signed child authenticates the gap and commits to each
                 // intervening state root. Recreate the exact duty snapshot,
@@ -202,12 +244,15 @@ void run(int argc, char **argv) {
                 duty.process_slots(slot);
                 ensure(duty.state_root() == state.state_roots[slot % spec.slots_per_historical_root],
                        "missed attestation state root mismatch");
-                check_duty(duty, slot, id, *pubkey);
+                check_duty(duty, slot, id, *pubkey, coverage);
             }
             checked_duty = true;
         }
-        if (!match && state.slot > slot)
-            match = find_vote(chain, bytes, id, slot, head, single_root);
+        if (state.slot > slot && (!audit || state.slot <= last) && (!match || coverage)) {
+            auto found = find_vote(chain, bytes, id, slot, head, single_root, coverage);
+            if (!match)
+                match = found;
+        }
     }
     // A later failure must suppress evidence from an unverified prefix.
     chain.finish();
@@ -216,9 +261,17 @@ void run(int argc, char **argv) {
     ensure(!pubkey || *pubkey == state.validators[id].pq().pq_pubkey, "validator key mismatch");
     if (audit) {
         ensure(checked_duty && state.slot >= last, "incomplete attestation window");
+        if (summary)
+            ensure(summary->position < summary->seen.size() &&
+                       bool(summary->seen[summary->position]) == bool(match),
+                   "committee summary disagrees with vote evidence");
         std::cout << "window_included " << (match ? "true" : "false") << " validator " << id
                   << " vote_slot " << slot << " last_eligible_slot " << last << " through " << state.slot
                   << " tip " << hex(chain.head) << " blocks " << chain.blocks << '\n';
+        if (summary)
+            std::cout << "committee_summary " << summary->committee << " position " << summary->position
+                      << " assigned " << summary->members.size() << " included " << summary->included
+                      << " absent " << summary->members.size() - summary->included << '\n';
         if (!match)
             return;
     }

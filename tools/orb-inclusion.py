@@ -77,6 +77,38 @@ def check_anchor(raw, slot, head, state):
     require(digest == root(head), "anchor header differs from checkpoint")
 
 
+def signed_slot(raw):
+    prefix = 4 + 2264
+    require(len(raw) >= prefix + 48 and int.from_bytes(raw[:4], "little") == prefix,
+            "invalid signed Izar block prefix")
+    return int.from_bytes(raw[prefix:prefix + 8], "little")
+
+
+def archived_blocks(ranges, start, end):
+    # Limit lookup to the exact requested interval. Directory names select
+    # files only. The signed branch and both public headers are authoritative.
+    require(len(ranges) <= end - start, "too many archive ranges")
+    blocks = {}
+    previous = 0
+    for path in ranges:
+        match = re.fullmatch(r"([0-9]{20})-([0-9]{20})-0x[0-9a-f]{64}", path.name)
+        require(match and path.parent.name == "ranges" and
+                all(p.is_dir() and not p.is_symlink() for p in (path.parent, path, path / "blocks")) and
+                (path / "manifest.tsv").is_file() and not (path / "manifest.tsv").is_symlink(),
+                "expected a published archive range")
+        first, last = map(int, match.groups())
+        require(previous < first <= last < 2**64 and start < last and first <= end,
+                "unordered, overlapping or unrelated archive ranges")
+        for slot in range(max(first, start + 1), min(last, end) + 1):
+            file = path / "blocks" / f"{slot:020d}.ssz"
+            require(not file.is_symlink(), "unexpected archive block link")
+            if file.exists():
+                blocks[slot] = file
+        previous = last
+    require(end in blocks, "missing saved branch tip")
+    return blocks
+
+
 def by_root(folder, anchor_head, tip, start, end):
     # The Orb configuration uses Izar from genesis. These fixed fields are
     # retrieval hints. The C++ verifier authenticates every link and signature.
@@ -86,9 +118,7 @@ def by_root(folder, anchor_head, tip, start, end):
     while expected != anchor_head:
         require(len(slots) < end - start, "branch does not reach vote")
         raw = get(f"v2/beacon/blocks/{expected}", binary=True)
-        require(len(raw) >= prefix + 48 and int.from_bytes(raw[:4], "little") == prefix,
-                "invalid signed Izar block prefix")
-        slot = int.from_bytes(raw[prefix:prefix + 8], "little")
+        slot = signed_slot(raw)
         require(start < slot < ceiling and (slots or slot == end), "unexpected ancestor slot")
         parent = "0x" + raw[prefix + 16:prefix + 48].hex()
         require(parent != expected, "self-linked ancestor")
@@ -102,11 +132,13 @@ def by_root(folder, anchor_head, tip, start, end):
 def capture(args, folder):
     single = getattr(args, "single_root", None)
     audit = getattr(args, "audit_window", False)
+    summary = getattr(args, "committee_summary", False)
     anchor = getattr(args, "anchor_slot", None)
     start = args.slot if anchor is None else anchor
     require(0 <= args.slot < args.through < 2**64 and args.through - args.slot <= 64,
             "request between one and 64 child slots")
     require(anchor is None or audit, "--anchor-slot requires --audit-window")
+    require(not summary or audit, "--committee-summary requires --audit-window")
     require(0 <= start <= args.slot and args.slot - start <= 32,
             "window anchor must be within one epoch before the attestation slot")
     if audit:
@@ -116,6 +148,11 @@ def capture(args, folder):
         require(re.fullmatch("0x[0-9a-fA-F]{64}", single), "expected a signed single root")
     config = args.config.read_bytes()
     require(sha256(config).hexdigest() == CONFIG_SHA, "wrong Orb config")
+    ranges = getattr(args, "archive_range", None)
+    if ranges:
+        require(args.state_ssz and args.from_capture is None and args.by_root,
+                "--archive-range requires --state-ssz and --by-root")
+    archived = archived_blocks(ranges, start, args.through) if ranges else None
     (folder / "config.yaml").write_bytes(config)
 
     def header(slot, name):
@@ -129,6 +166,10 @@ def capture(args, folder):
     def ssz(route, name, missed=False):
         if name == "state.ssz" and args.state_ssz is not None:
             file = args.state_ssz
+        elif archived is not None:
+            file = archived.get(int(Path(name).stem))
+            if file is None:
+                return None
         elif args.from_capture is None:
             return get(route, binary=True, missed=missed)
         else:
@@ -141,12 +182,13 @@ def capture(args, folder):
     def block(slot):
         raw = ssz(f"v2/beacon/blocks/{slot}", f"{slot}.ssz", missed=True)
         if raw is not None:
+            require(signed_slot(raw) == slot, "unexpected block slot")
             (folder / f"{slot}.ssz").write_bytes(raw)
             return slot
 
     with ThreadPoolExecutor(4) as pool:
         state = pool.submit(ssz, f"v2/debug/beacon/states/{start}", "state.ssz")
-        if args.by_root and args.from_capture is None:
+        if args.by_root and args.from_capture is None and archived is None:
             tip, _ = header(args.through, "tip.json")
             slots = by_root(folder, anchor_head, tip, start, args.through)
         else:
@@ -163,6 +205,8 @@ def capture(args, folder):
             *[f"{s}.ssz" for s in slots], *(["--audit-window"] if audit else ["--vote-head", anchor_head]),
             "--tip", tip,
             "--pubkey", args.pubkey, "--genesis-root", GENESIS]
+    if summary:
+        argv.append("--committee-summary")
     if anchor is not None:
         argv.extend(["--anchor-slot", str(anchor)])
     if single is not None:
@@ -174,6 +218,8 @@ def capture(args, folder):
     if audit:
         require(result.stdout.startswith(("window_included true ", "window_included false ")),
                 "missing window audit result")
+        if summary:
+            require("\ncommittee_summary " in result.stdout, "missing committee summary")
     (folder / ("window.txt" if audit else "verified.txt")).write_text(result.stdout)
     return result.stdout
 
@@ -194,11 +240,15 @@ def main():
                        help="reuse saved SSZ while fetching both current canonical headers")
     saved.add_argument("--state-ssz", type=Path,
                        help="use a saved public checkpoint and fetch fresh headers and child blocks")
+    parser.add_argument("--archive-range", type=Path, action="append",
+                        help="read signed blocks from a local range with --state-ssz --by-root (repeatable)")
     parser.add_argument("--by-root", action="store_true",
                         help="require a block at --through and follow its parent roots to the checkpoint")
     parser.add_argument("--finalized", action="store_true", help="require finalized API headers")
     parser.add_argument("--audit-window", action="store_true",
                         help="check for any included vote through the end of the following epoch")
+    parser.add_argument("--committee-summary", action="store_true",
+                        help="count distinct included committee seats with --audit-window")
     parser.add_argument("--anchor-slot", action="append", metavar="SLOT",
                         help="audit from a post-block checkpoint up to 32 slots before --slot")
     args = parser.parse_args()

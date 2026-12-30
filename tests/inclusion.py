@@ -226,6 +226,48 @@ def check_capture(binary, cache, tmp):
     print("Complete slot-0 window confirmed one included and one absent duty through slot 63")
     print("Orb evidence matched the signed vote, rejected a different root and checked header errors")
 
+    # Count the two signed slot-zero aggregation bitlists independently.
+    # The first person tested in each committee voted in block 1. Stopping
+    # at the target's first match would miss the additional seats in block 3.
+    from branch_missed import field, number
+    from orb_probe_history import committee
+    genesis = (cache / "cl/genesis.ssz").read_bytes()
+    seats = committee(genesis, 0)
+    require(seats[1] == 12211 and seats[14] == 4446, "wrong genesis committee")
+    registry = number(genesis, 176 + 8192 * 64 + 4, 4)
+    masks = [0, 0]
+    for slot in (1, 3):
+        body = field(field((cache / f"blocks/{slot}.ssz").read_bytes()), 80)
+        items = body[number(body, 1360, 4):number(body, 1364, 4)]
+        offsets = [number(items, i, 4) for i in range(0, number(items, 0, 4), 4)] + [len(items)]
+        for a, b in zip(offsets, offsets[1:]):
+            att = items[a:b]
+            if number(att, 4):
+                continue
+            bits = att[number(att, 0, 4):number(att, 132, 4)]
+            require(number(att, 136) == 3 and len(bits) == 33 and bits[-1] == 1,
+                    "unexpected signed genesis vote layout")
+            for group in (0, 1):
+                masks[group] |= int.from_bytes(bits[group * 16:group * 16 + 16], "little")
+    counts = [bin(value).count("1") for value in masks]
+    require(counts == [93, 103], "unexpected slot-zero participation")
+    args.committee_summary = True
+    for group, position in ((0, 0), (1, 0), (0, 1)):
+        args.index = seats[128 * group + position]
+        at = registry + args.index * 150 + 1
+        args.pubkey = "0x" + genesis[at:at + 40].hex()
+        args.from_capture = directory
+        where = tmp / f"committee-{group}-{position}"
+        where.mkdir()
+        lines = tool.capture(args, where).splitlines()
+        count = counts[group]
+        require(lines[1] == f"committee_summary {group} position {position} assigned 128 "
+                f"included {count} absent {128 - count}", lines)
+        present = bool(masks[group] & (1 << position))
+        require(lines[0].startswith(f"window_included {str(present).lower()} ") and
+                (not present or lines[-1].startswith("inclusion_slot 1 ")), lines)
+    print("Counted 93 and 103 distinct committee seats across two signed blocks")
+
 
 def run(binary, cache, tmp):
     config, state = (cache / "cl" / name for name in ("config.yaml", "genesis.ssz"))
@@ -317,6 +359,9 @@ def run(binary, cache, tmp):
     audit = ("--audit-window", "--tip", TIP, "--pubkey", PRESENT)
     check(*audit, index="4446", slot="0", error="incomplete attestation window")
     check(*audit, "--audit-window", error="repeated --audit-window")
+    check("--committee-summary", error="--committee-summary requires --audit-window")
+    check(*audit, "--committee-summary", "--committee-summary", error="repeated --committee-summary")
+    check(*audit, "--committee-summary", index="4446", slot="0", error="incomplete attestation window")
     check(*audit, error="must start at the attestation slot")
     check("--anchor-slot", "0", error="--anchor-slot requires --audit-window")
     check(*audit, "--anchor-slot", error="missing or repeated --anchor-slot")
@@ -343,6 +388,8 @@ def run(binary, cache, tmp):
     # Reject a corrupted block after the matching vote, with no partial output.
     check(branch=[one, two, flip(three, 4)], error="invalid XMSS signature")
     check(*audit, index="4446", slot="0", branch=[one, two, flip(three, 4)], error="invalid XMSS signature")
+    check(*audit, "--committee-summary", index="4446", slot="0",
+          branch=[one, two, flip(three, 4)], error="invalid XMSS signature")
     print(f"Offline Izar inclusion passed, {checked} matches, {rejected} rejections")
 
 
@@ -388,12 +435,15 @@ def earlier_window(binary, beacon, cache, tmp):
     # Produce genuine headers from checked post-block states, including the
     # blocks immediately before and after the missed window end at 159.
     snapshots, headers = {0: cache / "cl/genesis.ssz"}, {}
+    archive = tmp / "archive"
     for start, end in ((0, 125), (125, 158), (158, 160), (160, 192)):
         snapshots[end] = tmp / f"state-{end}.ssz"
         paths = [file for s, file in blocks.items() if start < s <= end]
         cmd = [beacon, "blocks", "--config", config, "--threads", "3", "--quiet",
                "--state-root", states[start], "--target-root", heads[end],
                "--out", snapshots[end], snapshots[start], *paths]
+        if start:
+            cmd.extend(["--archive-dir", archive, "--payload-dir", cache / "envelopes"])
         report = subprocess.check_output(cmd, text=True, timeout=180)
         raw = snapshots[end].read_bytes()
         require("state_root " + states[end] in report and number(raw, 40) == number(raw, 64) == end,
@@ -432,7 +482,7 @@ def earlier_window(binary, beacon, cache, tmp):
         seat = next(i for i in range(128, 256) if (i in selected) == present)
         index = members[seat]
         args = SimpleNamespace(binary=binary, config=config, slot=duty, index=index, pubkey=key(index),
-                               audit_window=True, anchor_slot=125, through=through, by_root=by_root,
+                               audit_window=True, committee_summary=True, anchor_slot=125, through=through, by_root=by_root,
                                finalized=True, from_capture=None, state_ssz=None)
         path = tmp / f"duty-{duty}"
         path.mkdir()
@@ -445,6 +495,9 @@ def earlier_window(binary, beacon, cache, tmp):
         last = (duty // 32 + 2) * 32 - 1
         expected = (f"window_included {str(present).lower()} validator {index} vote_slot {duty} "
                     f"last_eligible_slot {last} through {through} tip {heads[through]} blocks {len(slots)}\n")
+        count = sum(i >= 128 for i in selected)
+        expected += (f"committee_summary 1 position {seat - 128} assigned 128 "
+                     f"included {count} absent {128 - count}\n")
         if present:
             sig = sorted(members[i] for i in selected).index(index)
             expected += (f"validator {index} vote_slot {duty} voted_head {voted} data_root {digest} "
@@ -480,6 +533,35 @@ def earlier_window(binary, beacon, cache, tmp):
         raise ValueError("accepted invalid audit " + reason)
 
     reject("requires --audit-window", audit_window=False)
+    reject("--committee-summary requires --audit-window", audit_window=False, anchor_slot=None)
+    ranges = sorted((archive / "ranges").iterdir())
+    require(len(ranges) == 3, "expected three disjoint ranges")
+    local = SimpleNamespace(**{**vars(audit), "archive_range": ranges, "state_ssz": snapshots[125]})
+    recovered = tmp / "local"
+    recovered.mkdir()
+    requests.clear()
+    require(tool.capture(local, recovered) == result and
+            requests == ["v1/beacon/headers/125", "v1/beacon/headers/192"],
+            "archived votes or request set changed")
+    reject("requires --state-ssz", local, state_ssz=None)
+    reject("requires --state-ssz", local, by_root=False)
+    reject("unordered", local, archive_range=ranges[::-1])
+    reject("overlapping", local, archive_range=[ranges[0], *ranges])
+    reject("missing saved branch tip", local, archive_range=ranges[:-1])
+    reject("block does not extend", local, archive_range=ranges[::2])
+    # Corrupt only the temporary public archive, never the fixture.
+    old = ranges[0] / "blocks" / f"{127:020d}.ssz"
+    raw = old.read_bytes()
+    old.unlink()
+    old.symlink_to(blocks[127].resolve())
+    reject("unexpected archive block link", local)
+    old.unlink()
+    old.write_bytes(blocks[128].read_bytes())
+    reject("unexpected block slot", local)
+    old.write_bytes(raw[:4] + bytes([raw[4] ^ 1]) + raw[5:])
+    reject("invalid XMSS signature", local)
+    old.write_bytes(raw)
+    print("Verified three published archive ranges with two header requests and nine invalid inputs")
     reject("within one epoch", anchor_slot=98)
     reject("within one epoch", anchor_slot=132)
     reject("64 child slots", through=196)

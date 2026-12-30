@@ -118,6 +118,29 @@ The C++ verifier checks the public key and committee assignment at the duty slot
 
 The example finds no included vote for position 1. The same fixture includes position 14 in block 3. A negative result applies only to this branch and duty. It cannot tell whether a validator signed or broadcast anything. The helper trusts the endpoint for canonical roots and finality and assumes execution validity and data availability.
 
+### Compare participation in the same committee
+
+Add `--committee-summary` to an `--audit-window` command to count distinct included seats in the validator's own committee. Both `tools/orb-inclusion.py` and `build/inclusion` accept this option. The example above produces the following additional line.
+
+```text
+committee_summary 0 position 1 assigned 128 included 93 absent 35
+```
+
+The verifier fixes committee membership at the duty slot. It scans the complete eligible window, including blocks after the first matching vote. Overlapping aggregates count once per seat. A vote for a different head still counts. The summary measures inclusion on the supplied branch. It cannot tell whether any absent validator signed or sent a vote, or whether a vote earned participation rewards. No result is printed until the complete branch and terminal root pass verification.
+
+### Reuse signed blocks from a local archive
+
+Pass `--archive-range DIR` for each published [range directory](ARCHIVE.md#published-layout) in ascending order, together with `--by-root` and `--state-ssz FILE`. For example, the following Bash fragment extends a window audit with local files.
+
+```sh
+tools/orb-inclusion.py --config "$config" --index "$index" --pubkey "$pubkey" \
+  --slot "$duty" --anchor-slot "$anchor" --through "$tip" --out "$evidence" \
+  --by-root --finalized --audit-window --committee-summary \
+  --state-ssz "$state" --archive-range "$first" --archive-range "$second"
+```
+
+The only network reads are the anchor and tip headers. The tip must have a signed block. Ranges must intersect the requested interval and cannot overlap. Use a new evidence directory for every attempt. The helper reads the relevant block files and the C++ client authenticates their signatures, transitions, parent links and terminal root. Range names select files. The audit makes no claim about the local archive's manifests, envelopes, execution status or data availability.
+
 ### Start an audit before the duty
 
 If the duty block was missed or its debug state has been pruned, add `--anchor-slot N` to `--audit-window`. Choose a slot with a block and post-state at most 32 slots before the duty. The helper checks the canonical header at N, records it in `anchor.json` and downloads the state there. With `--state-ssz`, supply that checkpoint's saved state. For `--from-capture`, repeat the same anchor. The 64-slot limit on `--through` still counts from the duty. With `--finalized`, both the anchor and the terminal header must be finalized.
