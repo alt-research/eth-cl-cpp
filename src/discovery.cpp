@@ -104,6 +104,15 @@ struct Datagram {
 };
 } // namespace
 
+bool allowed_seed(const Enr &e, bool loopback) {
+    try {
+        check_endpoint(e, loopback);
+        return true;
+    } catch (const Invalid &) {
+        return false;
+    }
+}
+
 bool contains_endpoint(std::span<const Enr> contacts, const Enr &candidate) {
     // Match Datagram::bind_peer, including the IPv6 port fallback.
     return std::ranges::any_of(contacts, [&](const Enr &e) {

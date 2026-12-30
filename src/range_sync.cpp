@@ -651,7 +651,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                     settings.rejected_peer(i, method, 0, 0, failure.what());
                 if (proof_only) {
                     only_unavailable &= !received_status &&
-                        (dynamic_cast<const RangeDisconnected *>(&failure) ||
+                        (dynamic_cast<const RangeConnectUnavailable *>(&failure) ||
+                         dynamic_cast<const RangeDisconnected *>(&failure) ||
                          dynamic_cast<const rpc::multistream::Unsupported *>(&failure));
                     if (last_candidate && only_unavailable)
                         throw ProofPeersExhausted(failure.what());

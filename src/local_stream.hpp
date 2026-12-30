@@ -32,16 +32,16 @@ struct LocalSocket {
 class Stream {
     int fd;
     Clock::time_point deadline;
-    void ready(short events) const {
+    template <class Timeout = Invalid> void ready(short events) const {
         pollfd p{fd, events, 0};
         for (;;) {
             auto left = std::chrono::ceil<std::chrono::milliseconds>(deadline - Clock::now()).count();
-            ensure(left > 0, "range stream timed out");
-            int n = poll(&p, 1, int(left));
+            int n = left > 0 ? poll(&p, 1, int(left)) : 0;
             if (n < 0 && errno == EINTR)
                 continue;
             ensure(n >= 0 && !(p.revents & POLLNVAL), "range stream poll failed");
-            ensure(n, "range stream timed out");
+            if (!n)
+                throw Timeout("range stream timed out");
             return;
         }
     }
@@ -100,15 +100,22 @@ class Stream {
         std::memcpy(address.sun_path, path.c_str(), path.native().size() + 1);
         connect_to(reinterpret_cast<sockaddr *>(&address), sizeof(address));
     }
+    // Only a TCP caller opts into distinguishing a refused or timed-out
+    // dial. The steady-state read/write paths always use ordinary Invalid.
+    template <class Unavailable = Invalid>
     void connect_to(const sockaddr *address, socklen_t size) const {
         if (connect(fd, address, size) == 0)
             return;
+        if (errno == ECONNREFUSED || errno == ETIMEDOUT)
+            throw Unavailable("cannot connect to stream socket");
         ensure(errno == EINPROGRESS, "cannot connect to stream socket");
-        ready(POLLOUT);
+        ready<Unavailable>(POLLOUT);
         int error = 0;
         size = sizeof(error);
-        ensure(getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) == 0 && !error,
-               "cannot establish stream");
+        ensure(getsockopt(fd, SOL_SOCKET, SO_ERROR, &error, &size) == 0, "cannot establish stream");
+        if (error == ECONNREFUSED || error == ETIMEDOUT)
+            throw Unavailable("cannot establish stream");
+        ensure(!error, "cannot establish stream");
     }
     void send_request(rpc::Protocol method, View request) const {
         rpc::multistream::select(*this, std::span(&method, 1));

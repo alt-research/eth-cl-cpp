@@ -169,29 +169,42 @@ def proof_batches(binary, peer, common, start, tmp, expected, verified):
             "unexpected proof batch dials")
     print("Native automatic proof rotation exhausted two disjoint pools without publishing")
 
-    # Rank eight unsupported hosts ahead of two healthy ones by advertising
-    # the correct next fork digest only on the first eight. No random key
-    # order can place either healthy service in the first selection.
-    cache, log = tmp / "recovery-cache", tmp / "recovery.log"
-    with ExitStack() as stack:
-        hosts = [stack.enter_context(service([*cmd, "--custody-groups", "4"])) for _ in range(8)]
+    # Rank the eight hosts advertising custody ahead of two healthy peers.
+    # Keep the latter listening while the preferred hosts shut down so
+    # their ports cannot be reassigned to the second batch.
+    cache = tmp / "recovery-cache"
+    with ExitStack() as stack, ExitStack() as preferred:
+        hosts = [preferred.enter_context(service([*cmd, "--custody-groups", "4"])) for _ in range(8)]
         healthy = [stack.enter_context(service(cmd[:-1])) for _ in range(2)]
         records.write_text("".join(h.split()[2] + "\n" for h, _ in hosts + healthy))
         subprocess.run([common[0].parent / "beacon-peers", "--cache", cache, records],
                        check=True, timeout=30, stdout=subprocess.PIPE)
-        result = subprocess.run([*common, "--peer-cache", cache, "--allow-loopback", "--split-finality",
-                                 "--peer-attempt-log", log, "--proof-batches", "2", "--out", out, start],
-                                text=True, capture_output=True, timeout=60)
-        require(result.returncode == 0 and result.stderr.count("exhausted_proof_batch") == 1
-                and verified in result.stdout.splitlines() and out.read_bytes() == expected
-                and len(set(log.read_text().splitlines())) == 10, result)
-        selected = {line.split()[1] for line in result.stdout.splitlines()
-                    if line.startswith(("libp2p_peer ", "libp2p_finality_peer "))}
-        require(selected == {h.split()[1] for h, _ in healthy}, result)
+        for mode, reason in (("unsupported", "no mutual multistream protocol"),
+                             ("closed", "libp2p TCP connect /eth2/beacon_chain/req/status/2/")):
+            if mode == "closed":
+                preferred.close()
+            log, out = tmp / f"{mode}.log", tmp / f"{mode}.ssz"
+            result = subprocess.run([*common, "--peer-cache", cache, "--allow-loopback", "--split-finality",
+                                     "--peer-attempt-log", log, "--proof-batches", "2", "--out", out, start],
+                                    text=True, capture_output=True, timeout=60)
+            lines = result.stdout.splitlines()
+            exhausted = [s for s in result.stderr.splitlines() if s.startswith("exhausted_proof_batch ")]
+            require(result.returncode == 0 and len(exhausted) == 1 and reason in exhausted[0]
+                    and "accepted chunks 0" in exhausted[0] and verified in lines
+                    and out.read_bytes() == expected, result)
+            rows = log.read_text().splitlines()
+            # IDs are sorted within each fork compatibility tier.
+            require(len(rows) == len(set(rows)) == 10 and
+                    rows == sorted(rows[:8]) + sorted(rows[8:]), rows)
+            if mode == "closed":
+                require(log.read_bytes() == (tmp / "unsupported.log").read_bytes(), rows)
+            selected = {line.split()[1] for line in lines
+                        if line.startswith(("libp2p_peer ", "libp2p_finality_peer "))}
+            require(selected == {h.split()[1] for h, _ in healthy}, result)
     require(sum(len(trace.result()) for _, trace in hosts) == 1
-            and sorted(len(trace.result()) for _, trace in healthy) == [2, 3],
+            and sorted(len(trace.result()) for _, trace in healthy) == [4, 6],
             "unexpected successful proof batch trace")
-    print("Native second batch verified signed finality and the expected checkpoint")
+    print("Native second batch recovered signed finality after unsupported proof and closed TCP hosts")
 
 
 def exercise(build, data, tmp, native=None):

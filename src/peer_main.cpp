@@ -151,10 +151,26 @@ std::set<Root> skip_ids(const string &path) {
     return ids;
 }
 
-Json discover(Imports &inputs, const std::vector<string> &seeds, const discovery::Query &query,
-              usize rounds, const std::set<Root> &skip, const string &log_path) {
-    auto contacts = discovery::checked_seeds(seeds, query);
+Json discover(Imports &inputs, std::vector<string> seeds, const discovery::Query &query,
+              usize rounds, const std::set<Root> &skip, const string &log_path, usize cached) {
     const auto &entries = inputs.dir.entries();
+    peer_cache::AttemptLog log;
+    log.load(log_path);
+    if (cached) {
+        std::vector<Enr> selected;
+        for (const auto &[id, entry] : entries) {
+            if (entry.conflicted || skip.contains(id) || log.ids.contains(id) ||
+                !discovery::allowed_seed(entry.enr, query.loopback_only) ||
+                discovery::contains_endpoint(selected, entry.enr))
+                continue;
+            selected.push_back(entry.enr);
+            seeds.push_back(entry.text);
+            if (seeds.size() == cached)
+                break;
+        }
+        ensure(!seeds.empty(), "no eligible cached discovery seeds");
+    }
+    auto contacts = discovery::checked_seeds(seeds, query);
     for (usize i = 0; i < contacts.size(); ++i) {
         const auto &remote = contacts[i];
         ensure(!skip.contains(remote.node_id), "discovery seed is on skip list");
@@ -164,10 +180,8 @@ Json discover(Imports &inputs, const std::vector<string> &seeds, const discovery
                    "stale or conflicting discovery seed");
         }
     }
-    peer_cache::AttemptLog log;
-    log.load(log_path);
     log.reserve(contacts);
-    if (seeds.size() == 1 && rounds == 1)
+    if (!cached && seeds.size() == 1 && rounds == 1)
         return import_lookup(inputs, seeds.front(), discovery::lookup(seeds.front(), query));
 
     // Keep all attempted identities and sockets, even on timeout. Only
@@ -238,6 +252,7 @@ int main(int argc, char **argv) {
                          "  [--capacity N] [--limit N] [--role bootnode|consensus|custody]\n"
                          "  [--discover ENR ... (up to 8) [--distances 0,255,256] [--timeout-ms N] [--allow-loopback]]\n"
                          "  [--discovery-rounds 1..3] [--discovery-skip FILE] [--discovery-log FILE]\n"
+                         "  [--discover-cache 1..8]  use unused seeds from --cache with --discovery-log\n"
                          "  [--config YAML] [--epoch N --genesis-root ROOT]\n";
             return 0;
         }
@@ -246,7 +261,7 @@ int main(int argc, char **argv) {
         discovery::Query query;
         std::optional<Root> genesis;
         std::optional<u64> epoch;
-        usize capacity = 1024, limit = PeerDirectory::max_capacity, rounds = 1;
+        usize capacity = 1024, limit = PeerDirectory::max_capacity, rounds = 1, cached = 0;
         std::set<string> seen;
         for (int i = 1; i < argc; ++i) {
             string key = argv[i];
@@ -269,6 +284,9 @@ int main(int argc, char **argv) {
             } else if (key == "--discover") {
                 ensure(seeds.size() < discovery::max_seeds, "too many discovery seeds");
                 seeds.push_back(value);
+            } else if (key == "--discover-cache") {
+                cached = decimal(value);
+                ensure(cached && cached <= discovery::max_seeds, "--discover-cache must be 1..8");
             } else if (key == "--discovery-rounds")
                 rounds = decimal(value);
             else if (key == "--discovery-skip")
@@ -301,7 +319,10 @@ int main(int argc, char **argv) {
                 throw Invalid("unknown peer option");
         }
         ensure(limit && limit <= PeerDirectory::max_capacity, "invalid result limit");
-        ensure(!seeds.empty() || (!query.loopback_only && !seen.contains("--distances") &&
+        ensure(!cached || (!cache_path.empty() && !log_path.empty() && seeds.empty() &&
+                           files.empty() && sources.empty()),
+               "--discover-cache requires --cache and --discovery-log without input sources");
+        ensure(cached || !seeds.empty() || (!query.loopback_only && !seen.contains("--distances") &&
                                   !seen.contains("--timeout-ms") && !seen.contains("--discovery-rounds") &&
                                   skip_path.empty() && log_path.empty()),
                "discovery options require --discover ENR");
@@ -343,8 +364,8 @@ int main(int argc, char **argv) {
         for (const auto &source : sources)
             inputs.beacon(source);
         Json discovery_result;
-        if (!seeds.empty())
-            discovery_result = discover(inputs, seeds, query, rounds, skip_ids(skip_path), log_path);
+        if (cached || !seeds.empty())
+            discovery_result = discover(inputs, seeds, query, rounds, skip_ids(skip_path), log_path, cached);
         ensure(directory.size(), "no signed records");
         usize quarantined = 0;
         for (const auto &[id, entry] : directory.entries())
@@ -361,7 +382,7 @@ int main(int argc, char **argv) {
                     {"duplicates", inputs.duplicates}, {"stale", inputs.stale},
                     {"replaced", inputs.replaced}, {"conflicts", inputs.conflicts},
                     {"peers", std::move(peers)}};
-        if (!seeds.empty())
+        if (cached || !seeds.empty())
             report["discovery"] = std::move(discovery_result);
         auto output = report.dump();
         if (!cache_path.empty() && inputs.total)

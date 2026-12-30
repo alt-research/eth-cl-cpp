@@ -21,7 +21,12 @@ using RangeExchange = std::function<void(rpc::Protocol, View, const std::functio
 struct RangeDisconnected : Invalid {
     using Invalid::Invalid;
 };
-// Every dedicated proof service declined or disconnected before a reply.
+// TCP connect was refused or timed out before protocol negotiation.
+// Never classify socket setup, Noise, or later stream I/O as a failed dial.
+struct RangeConnectUnavailable : Invalid {
+    using Invalid::Invalid;
+};
+// Every dedicated proof service was unreachable, declined or disconnected.
 // Never emitted for a failed proof validation or unclassified I/O error.
 struct ProofPeersExhausted : Invalid {
     using Invalid::Invalid;

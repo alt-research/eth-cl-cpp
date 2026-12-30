@@ -20,6 +20,7 @@ struct Result {
 // Validate the whole operator-specified batch before sending any datagram.
 // The returned records are for checking sequence numbers against a snapshot.
 inline constexpr usize max_seeds = 8;
+bool allowed_seed(const Enr &, bool loopback);
 std::vector<Enr> checked_seeds(std::span<const std::string> seeds, const Query &query);
 // Compare the actual UDP destinations chosen for validated records.
 bool contains_endpoint(std::span<const Enr> contacts, const Enr &candidate);

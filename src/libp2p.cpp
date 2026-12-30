@@ -53,9 +53,9 @@ struct Endpoint {
                    setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on)) == 0,
                "libp2p socket setup failed");
         if (ipv4)
-            stream.connect_to(reinterpret_cast<const sockaddr *>(&v4), sizeof(v4));
+            stream.connect_to<RangeConnectUnavailable>(reinterpret_cast<const sockaddr *>(&v4), sizeof(v4));
         else
-            stream.connect_to(reinterpret_cast<const sockaddr *>(&v6), sizeof(v6));
+            stream.connect_to<RangeConnectUnavailable>(reinterpret_cast<const sockaddr *>(&v6), sizeof(v6));
     }
 };
 
@@ -177,6 +177,8 @@ struct Session {
             active.reset();
             auto message = std::string("libp2p ") + stage + " " + std::string(rpc::id(method)) + " " +
                            error.what() + " (accepted chunks " + std::to_string(replies) + ")";
+            if (!started && dynamic_cast<const RangeConnectUnavailable *>(&error))
+                throw RangeConnectUnavailable(message);
             if (!started && dynamic_cast<const MuxDisconnect *>(&error))
                 throw RangeDisconnected(message);
             if (!started && dynamic_cast<const rpc::multistream::Unsupported *>(&error))

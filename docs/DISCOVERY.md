@@ -34,6 +34,25 @@ UDP ports above 1024. For local tests `--allow-loopback` restricts the
 exchange and returned ENRs to 127.0.0.1 or ::1. The option cannot be
 combined with public seeds. Run HTTP identity imports separately.
 
+## Refresh a cache without hand-picking seeds
+
+With a previously populated cache, select up to three unused discovery
+identities and query at most three rounds of neighbors.
+
+```sh
+build/beacon-peers --cache "$DIR" --discover-cache 3 \
+  --discovery-log "$WORK/udp.log" --discovery-rounds 3 --distances 0,255,256
+```
+
+`--discover-cache` accepts 1 through 8. It requires a discovery log
+and cannot be combined with file, Beacon API or explicit seed imports.
+The first round follows node ID order. It skips conflicts, previously
+logged or explicitly skipped IDs, records without an allowed UDP
+address and duplicate destinations in the batch. An empty selection
+fails before any network request. A single selected seed still uses
+the batch report format. Later rounds use records announced during
+this invocation. Keep the UDP log across refreshes.
+
 ## Query independent seeds
 
 Repeat `--discover` once per seed. For example, to refresh a directory

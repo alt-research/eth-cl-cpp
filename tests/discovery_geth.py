@@ -97,6 +97,30 @@ def successful(binary, oracle, cache):
     return loaded["peers"]
 
 
+def refill(binary, oracle, work):
+    cache, log = work / "refill", work / "refill.log"
+    flags = ["--discover-cache", "1", "--discovery-log", log, "--allow-loopback"]
+    with fixture(oracle) as (first, x), fixture(oracle) as (second, y):
+        source = work / "refill.enr"
+        source.write_text(first + "\n" + second + "\n")
+        peers = run(binary, cache, source)["peers"]
+        ids = sorted(p["node_id"] for p in peers)
+        for args in (["--discover-cache", "1"], [*flags, source], [*flags, "--discover", first],
+                     ["--discover-cache", "9", "--discovery-log", log]):
+            run(binary, cache, *args, reject="bad cache discovery inputs")
+        run(binary, cache, *flags[:-1], reject="unapproved loopback")
+        skip = work / "refill.skip"
+        skip.write_text(ids[0] + "\n")
+        for extra, expected in ((["--discovery-skip", skip], ids[1]), ([], ids[0])):
+            info = run(binary, cache, *flags, *extra)["discovery"]
+            require(info["succeeded"] == 1 and info["failed"] == 0 and
+                    [a["node_id"] for a in info["attempts"]] == [expected], info)
+        error = run(binary, cache, *flags, reject="exhausted directory")
+        require("no eligible cached discovery seeds" in error and
+                log.read_text().splitlines() == ids[::-1], error)
+    require(x["events"] == y["events"] == EXCHANGE, "cache seed reuse")
+
+
 def policy(binary, oracle, work):
     cache = work / "import-only"
     with fixture(oracle, silent=True) as (enr, summary):
@@ -238,6 +262,7 @@ if __name__ == "__main__":
         work = Path(tmp)
         cache = work / "verified"
         peers = successful(args.binary, args.oracle, cache)
+        refill(args.binary, args.oracle, work)
         policy(args.binary, args.oracle, work)
         timeout(args.binary, args.oracle, cache, peers)
         multiple(args.binary, args.oracle, work)

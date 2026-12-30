@@ -71,7 +71,8 @@ data candidates, up to eight identities in total. The log excludes
 the entire previous selection, including unused data peers.
 
 The requester rotates only when the proof pool ends in a recognized
-pre-response disconnect or unsupported protocol and all previous
+pre-response disconnect, refused or timed-out TCP connection attempt,
+or unsupported protocol and all previous
 proof candidates were unavailable. It closes the sessions, reloads
 the input and checks the same trusted state root. A malformed proof,
 stale target, generic I/O error or data transfer failure cannot trigger
