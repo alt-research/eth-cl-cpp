@@ -348,7 +348,7 @@ struct ArchiveInput {
 
 struct ArchivedData {
     std::vector<Buffer> blobs;
-    // Entries are empty unless the local archive supplied that column.
+    // Keep only supplied columns, never publish regenerated columns.
     std::array<Buffer, 128> columns;
 };
 
@@ -380,14 +380,62 @@ struct BlobRecovery {
                            : recover_columns(s, block->message, root, columns.items(), setup);
         const auto &keys = fulu ? block->message.body.blob_kzg_commitments
                                 : post.latest_execution_payload_bid.blob_kzg_commitments;
-        ensure(result.blobs.size() == keys.size(), "recovered blob count mismatch");
-        for (const auto &blob : result.blobs)
-            ensure(blob.size() == width, "wrong recovered blob length");
         remaining -= result.blobs.size();
+        return retain(s, root, post.slot, keys.items(), columns.items(), std::move(result.blobs));
+    }
+    // Only Chain's verified column sink can supply these cells. The follower
+    // needs the original blobs and selected wire rows, not a second full matrix.
+    static ArchivedData checked_tip(const Spec &s, const Root &root, u64 slot,
+                                    std::span<const Pubkey> keys, std::span<DataColumnSidecar> columns,
+                                    const Kzg &setup) {
+        ColumnSelection indices;
+        ensure(columns.size() == indices.size() && keys.size() <= (64u << 20) / width,
+               "invalid terminal column dimensions");
+        std::ranges::sort(columns, {}, &DataColumnSidecar::index);
+        for (usize i = 0; i < columns.size(); ++i) {
+            const auto &col = columns[i];
+            indices[i] = col.index;
+            ensure((s.fork == Fork::Fulu ? hash_tree_root(s, col.signed_block_header.message)
+                                         : col.beacon_block_root) == root,
+                   "stale terminal column");
+        }
+        check_column_indices(indices);
+        std::vector<Buffer> blobs(keys.size());
+        parallel_for(keys.size(), [&](usize lo, usize hi) {
+            std::array<View, follow_column_count> cells;
+            for (usize row = lo; row < hi; ++row) {
+                for (usize i = 0; i < columns.size(); ++i)
+                    cells[i] = columns[i].column.at(row).items();
+                auto &blob = blobs[row];
+                if (indices == default_column_indices) {
+                    // Systematic cells already contain the original bytes.
+                    blob.reserve(width);
+                    for (auto cell : cells)
+                        blob.insert(blob.end(), cell.begin(), cell.end());
+                    ensure(setup.extend_blob(blob, false).commitment == keys[row],
+                           "wrong systematic blob commitment");
+                } else {
+                    auto recovered = setup.recover_cells(indices, cells);
+                    ensure(recovered.row.commitment == keys[row], "wrong recovered blob commitment");
+                    for (const auto &col : columns)
+                        ensure(recovered.row.cells.at(col.index) == col.column.at(row) &&
+                                   recovered.row.proofs.at(col.index) == col.kzg_proofs.at(row),
+                               "recovery changed a verified column");
+                    blob = std::move(recovered.blob);
+                }
+            }
+        });
+        return retain(s, root, slot, keys, columns, std::move(blobs));
+    }
+    static ArchivedData retain(const Spec &s, const Root &root, u64 slot, std::span<const Pubkey> keys,
+                               std::span<const DataColumnSidecar> columns, std::vector<Buffer> blobs) {
+        ensure(blobs.size() == keys.size(), "recovered blob count mismatch");
+        for (const auto &blob : blobs)
+            ensure(blob.size() == width, "wrong recovered blob length");
         ArchivedData retained;
-        retained.blobs = std::move(result.blobs);
-        const auto size = fulu ? fulu_column_sidecar_width(s, root, post.slot, keys.size())
-                               : column_sidecar_width(s, root, post.slot, keys.items());
+        retained.blobs = std::move(blobs);
+        const auto size = s.fork == Fork::Fulu ? fulu_column_sidecar_width(s, root, slot, keys.size())
+                                               : column_sidecar_width(s, root, slot, keys);
         for (const auto &column : columns) {
             auto &bytes = retained.columns.at(column.index);
             bytes.reserve(size);
@@ -416,6 +464,8 @@ struct Snapshot {
     std::optional<ArchivedState> finalized_state;
     std::optional<ArchiveResponder> archive;
     std::map<u64, ArchivedData> archive_data;
+    Buffer head_envelope;
+    bool followed = false, head_columns = false;
     std::optional<LightResponder> light;
     std::optional<u64> finalized_slot;
     Spec spec;
@@ -542,6 +592,28 @@ struct Snapshot {
             builder_withdrawal_bytes = encode(spec, state.builder_pending_withdrawals);
         }
         mixes = std::move(state.randao_mixes);
+    }
+    bool pending_tip() const { return followed && spec.has(Fork::Gloas) && head_envelope.empty(); }
+    void retain_tip(FollowTip &&tip, const Kzg *setup) {
+        ensure(!archive && !block_bytes.empty() && tip.slot == slot && slot == header.slot,
+               "wrong follow data checkpoint");
+        followed = true;
+        head_envelope = std::move(tip.envelope);
+        if (!setup || pending_tip()) {
+            ensure(tip.columns.empty(), "unexpected terminal columns");
+            return;
+        }
+        auto block = decode<SignedBeaconBlock>(spec, block_bytes);
+        const auto &body = block.message.body;
+        const auto &keys = spec.has(Fork::Gloas)
+                               ? body.signed_execution_payload_bid.message.blob_kzg_commitments
+                               : body.blob_kzg_commitments;
+        ensure(tip.columns.size() == (keys.empty() ? 0 : follow_column_count),
+               "incomplete follow column set");
+        if (!keys.empty())
+            archive_data.emplace(slot, BlobRecovery::checked_tip(spec, block_root, slot, keys.items(),
+                                                                 tip.columns, *setup));
+        head_columns = true;
     }
     void open_archive(const ArchiveInput &input) {
         const auto &[path, trusted, terminal, ranges, collect_light, columns, setup] = input;
@@ -1703,13 +1775,14 @@ struct Snapshot {
             response.body += ']';
         return response;
     }
-    static Response column_list(const Spec &network, std::vector<View> data, bool binary, bool final) {
+    static Response column_list(const Spec &network, std::vector<View> data, bool binary, bool final,
+                                bool execution_optimistic) {
         Response result;
         result.version = names[usize(network.fork)];
         result.octet_stream = binary;
         // Stream one immutable sidecar at a time. A full response can be
         // much larger than a block, especially as JSON.
-        result.stream = [network, data = std::move(data), binary, final](int fd) {
+        result.stream = [network, data = std::move(data), binary, final, execution_optimistic](int fd) {
             ChunkWriter out(fd);
             if (binary) {
                 // A filtered SSZ list needs a new offset table.
@@ -1722,10 +1795,11 @@ struct Snapshot {
                 if (!offsets.empty())
                     out.append(offsets);
             } else {
-                // No local execution client has validated these archived blocks.
                 out.data = R"({"version":")";
                 out.data += names[usize(network.fork)];
-                out.data += R"(","execution_optimistic":true,"finalized":)";
+                out.data += R"(","execution_optimistic":)";
+                out.data += execution_optimistic ? "true" : "false";
+                out.data += R"(,"finalized":)";
                 out.data += final ? "true" : "false";
                 out.data += R"(,"data":[)";
             }
@@ -1781,8 +1855,11 @@ struct Snapshot {
         } catch (const std::exception &) {
             return Response::error(503, "Verified archive block unavailable");
         }
-        if (!raw)
+        const bool live = head_columns && selected == header.slot;
+        if (!live && !raw)
             return Response::error(404, "Block unavailable");
+        const bool final =
+            live ? at_checkpoint(finalized, false) : finalized_slot && *selected <= *finalized_slot;
         const auto network = spec.at(spec.fork_at(*selected / spec.slots_per_epoch));
         const auto stored = archive_data.find(*selected);
         std::vector<View> data;
@@ -1795,12 +1872,11 @@ struct Snapshot {
                     if (indices[i] && !held[i].empty())
                         data.emplace_back(held[i]);
             }
-            return column_list(network, std::move(data), binary,
-                               finalized_slot && *selected <= *finalized_slot);
+            return column_list(network, std::move(data), binary, final, !live || head_optimistic);
         }
         if (!network.has(Fork::Deneb))
             return Response::error(400, "Blobs require Deneb or later");
-        const auto block = decode<SignedBeaconBlock>(network, *raw);
+        const auto block = decode<SignedBeaconBlock>(network, live ? block_bytes : *raw);
         const auto &body = block.message.body;
         const auto &keys = network.has(Fork::Gloas)
                                ? body.signed_execution_payload_bid.message.blob_kzg_commitments
@@ -1826,9 +1902,10 @@ struct Snapshot {
             auto &out = result.body;
             out.reserve(80 + data.size() * (2 * BlobRecovery::width + 5));
             out = R"({"execution_optimistic":)";
-            out += block_optimistic(network, block.message) ? "true" : "false";
+            out +=
+                (live ? head_optimistic : block_optimistic(network, block.message)) ? "true" : "false";
             out += R"(,"finalized":)";
-            out += finalized_slot && *selected <= *finalized_slot ? "true" : "false";
+            out += final ? "true" : "false";
             out += R"(,"data":[)";
             for (usize i = 0; i < data.size(); ++i) {
                 if (i)
@@ -1850,24 +1927,29 @@ struct Snapshot {
         } catch (const std::exception &) {
             return Response::error(503, "Verified archive envelope unavailable");
         }
-        if (!raw)
+        const bool live = !head_envelope.empty() && selected == header.slot;
+        if (!live && !raw)
             return Response::error(404, "Execution payload envelope unavailable");
         const auto network = spec.at(spec.fork_at(*selected / spec.slots_per_epoch));
         Response result;
         result.version = names[usize(network.fork)];
         const auto weight = req.quality("application/json");
         if (req.quality("application/octet-stream") > weight) {
-            result.octet_stream = true;
-            result.body.assign(reinterpret_cast<const char *>(raw->data()), raw->size());
+            if (live)
+                result.ssz = &head_envelope;
+            else {
+                result.octet_stream = true;
+                result.body.assign(reinterpret_cast<const char *>(raw->data()), raw->size());
+            }
         } else if (weight) {
-            auto value = decode<SignedExecutionPayloadEnvelope>(network, *raw);
+            auto value = decode<SignedExecutionPayloadEnvelope>(network, live ? head_envelope : *raw);
             // The Orb envelope API retains the name "signature" for the Izar signature.
             Json data = {
                 {"message", BlockJson(network).field(value.message)},
                 {"signature", network.has(Fork::Izar) ? hex(value.pq_signature) : hex(value.signature)}};
-            // No local EL has validated the payload, even for a finalized block.
-            result.body = block_response(network, true, finalized_slot && *selected <= *finalized_slot,
-                                         std::move(data));
+            const bool final =
+                live ? at_checkpoint(finalized, false) : finalized_slot && *selected <= *finalized_slot;
+            result.body = block_response(network, !live || head_optimistic, final, std::move(data));
         } else
             return Response::error(406, "Request application/json or application/octet-stream");
         return result;
@@ -2448,6 +2530,19 @@ class Views {
     void advance(std::shared_ptr<const Snapshot> next, const BeaconState &state) {
         // The single follower prepares small event records off the read path.
         auto previous = get();
+        if (next->slot == previous->slot) {
+            // A late payload enriches the same signed checkpoint. There is
+            // no head change or finality event to announce.
+            ensure(previous->pending_tip() && !next->head_envelope.empty() &&
+                       next->block_root == previous->block_root &&
+                       next->state_root == previous->state_root &&
+                       next->block_bytes == previous->block_bytes,
+                   "late envelope changed checkpoint");
+            std::lock_guard guard(mutex);
+            ensure(current == previous, "stale envelope");
+            current.swap(next);
+            return;
+        }
         auto records = std::make_shared<const EventRecords>(*previous, *next, state);
         std::lock_guard guard(mutex);
         ensure(current == previous && next->slot > current->slot, "snapshot did not advance");
@@ -2510,6 +2605,7 @@ void refresh(Views &views, const NetworkIdentity &identity, const Options &opts,
             ensure(chain.root == anchor->state_root && chain.head == anchor->block_root,
                    "snapshot anchor mismatch");
             auto receipt = anchor->execution;
+            const bool pending_tip = anchor->pending_tip();
             anchor.reset();
             if (!opts.engine.empty()) {
                 if (!execute)
@@ -2534,13 +2630,24 @@ void refresh(Views &views, const NetworkIdentity &identity, const Options &opts,
             }
             if (setup)
                 chain.check_columns = require_columns(chain.fetch_columns, setup, opts.column_indices);
-            follow(chain, opts, [&](Buffer tip) {
-                const auto &s = chain.step.s;
-                auto next = std::make_shared<const Snapshot>(s, identity, encode(s, state), chain.root,
-                                                             std::move(tip), std::nullopt, receipt);
-                ensure(next->block_root == chain.head, "snapshot head mismatch");
-                views.advance(std::move(next), state);
-            });
+            follow(
+                chain, opts,
+                [&](FollowTip tip) {
+                    const auto &s = chain.step.s;
+                    if (tip.block.empty()) {
+                        auto prior = views.get();
+                        ensure(prior->pending_tip() && prior->block_root == chain.head &&
+                                   prior->state_root == chain.root && !tip.envelope.empty(),
+                               "unexpected late envelope");
+                        tip.block = prior->block_bytes;
+                    }
+                    auto next = std::make_shared<Snapshot>(s, identity, encode(s, state), chain.root,
+                                                           std::move(tip.block), std::nullopt, receipt);
+                    ensure(next->block_root == chain.head, "snapshot head mismatch");
+                    next->retain_tip(std::move(tip), setup.get());
+                    views.advance(std::move(next), state);
+                },
+                pending_tip);
         } catch (const std::exception &e) {
             std::cerr << "checkpoint retained at " << views.get()->slot << ": " << e.what() << "\n";
         }
@@ -2635,6 +2742,7 @@ int main(int argc, char *argv[]) {
                              "--archive-head-root HASH --archive-range DIR ... [--archive-light] "
                              "[--archive-columns DIR --require-columns KZG_SETUP]] STATE\n"
                              "Or replace the archive flags with --follow-source URL "
+                             "[--fallback-source URL]... "
                              "[--poll-seconds N] [--require-columns KZG_SETUP [--column-indices LIST]] "
                              "[--execution-endpoint http://127.0.0.1:PORT --execution-jwt-secret FILE "
                              "[--bogota-time SEC]] "
@@ -2646,6 +2754,10 @@ int main(int argc, char *argv[]) {
                 ensure(opts.source.starts_with("http://") || opts.source.starts_with("https://"),
                        "expected HTTP(S) follow source");
                 opts.watch = opts.by_root = opts.quiet = true;
+            } else if (arg == "--fallback-source") {
+                ensure(opts.fallback_sources.size() < Options::max_fallback_sources,
+                       "expected up to three --fallback-source URLs");
+                opts.fallback_sources.emplace_back(value());
             } else if (arg == "--execution-endpoint" && opts.engine.empty()) {
                 opts.engine = value();
                 ensure(!opts.engine.empty(), "empty Engine endpoint");
@@ -2699,6 +2811,8 @@ int main(int argc, char *argv[]) {
         const bool history = collect_light || !archive_state.empty() || archive_root || terminal ||
                              !ranges.empty() || !columns.empty();
         ensure(!history || !opts.watch, "archive flags conflict with --follow-source");
+        if (!opts.fallback_sources.empty())
+            checked_follow_sources(opts);
         configure_engine(opts);
         ensure(!selected_columns || (opts.watch && !setup.empty()),
                "--column-indices requires --follow-source and --require-columns");

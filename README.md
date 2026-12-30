@@ -49,6 +49,7 @@ build/beacon follow --config config.yaml --source http://127.0.0.1:5052 \
 - `state` computes the state and latest block roots. A trusted **state** root differs from a trusted **block** root.
 - `blocks` consumes files in argument order. Use zero-padded slot names for glob expansion. Empty slots advance automatically. A gap above 8,192 slots requires an explicit `--max-gap`.
 - `slots` assumes every intervening slot is empty. This is a state-transition tool.
+- For `follow --by-root` or `beacon-rest --follow-source`, add up to three [alternate sources](docs/FOLLOW-PEERS.md) with `--fallback-source URL`. Only the primary selects the finalized checkpoint.
 - If a trusted checkpoint advanced through missed slots with a pending bid, use [`--post-block-state`](docs/MISSED-ANCHOR.md) to supply the latest signed block's post-state. Both follow and range sync reproduce the trusted checkpoint before accepting the next block.
 - `follow --by-root` requests the finalized block by root, walks its parent roots back to the trusted checkpoint, then checks the signed transitions in ascending order. Use this when numeric lookups return competing branches. This mode requires block-by-root support. Its anonymous temporary file is capped at 4 GiB and 65,536 blocks per finalized range. Use [`--prefetch-ancestry 4`](docs/ORB-SIBLINGS.md#parallel-ancestry-requests) to overlap numeric hints while checking each expected parent root. Plain `--prefetch` selects the other, forward-only block download mode.
 - With `--by-root`, use `--prefetch-envelopes 2` through `4` to overlap selected payload reads. Blocks and execution payloads are still checked in order. The default is serial. See [the signed Orb test](docs/RESULTS.md#fetching-signed-orb-envelopes).
@@ -117,6 +118,8 @@ Use the [parallel offline checks](docs/ORB-TESTS.md) for repeated testing with s
 The [signed sibling regression](docs/ORB-SIBLINGS.md) exercises both lookup modes on a real Orb fork. The [range peer](docs/RANGE-CLI.md) serves blocks by head and can serve [light client updates](docs/LIGHT-REQ.md) from a checked branch. Data availability tests cover [Engine blob retrieval](docs/GET-BLOBS.md), [column recovery from peer responses](docs/COLUMN-SYNC.md) and [recovery from mixed sources](docs/AVAILABILITY.md). The [deposit checker](docs/DEPOSIT-CHECK.md) replays a signed parent and child to verify the pending queue.
 
 Use [`backfill`](docs/BACKFILL.md) to check historical payload envelopes before a trusted checkpoint. It reads saved files or [fetches a branch from a peer](docs/BACKFILL.md#fetch-a-historical-branch), follows canonical parent links in reverse, distinguishes skipped bids and reports which historical signatures the later registry can verify.
+
+When fetching history, configure [additional backfill providers](docs/BACKFILL.md#use-additional-providers) separately for ancestry and envelopes. All attempts share the SSZ byte allowance.
 
 ## Verify light-client updates
 

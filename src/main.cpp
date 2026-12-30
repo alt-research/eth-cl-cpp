@@ -21,6 +21,7 @@ beacon engine --execution-endpoint URL --execution-jwt-secret FILE
   --threads N           cryptography and state hashing workers
   --max-gap N           maximum slots per advance (default 8192)
   --by-root             follow finalized ancestry by block root, then replay forward
+  --fallback-source URL  additional root-only source for unavailable SSZ (up to 3, --by-root)
   --prefetch-ancestry N  overlap slot hints checked against parent roots (1..8, --by-root)
   --prefetch-envelopes N  concurrent bid envelope reads with --by-root (1..4)
   --prefetch N          concurrent block downloads in follow (1..8, default 1)
@@ -60,6 +61,7 @@ int main(int argc, char *argv[]) {
             return 0;
         }
         Options opts;
+        unsigned primary_sources = 0;
         bool hegota = false;
         bool selected_columns = false;
         fs::path config, post_block, column_setup;
@@ -142,9 +144,14 @@ int main(int argc, char *argv[]) {
                 ensure(!opts.archive_dir.empty(), "empty archive directory");
             } else if (flag == "--payload-dir")
                 opts.envelopes = value();
-            else if (flag == "--source")
+            else if (flag == "--source") {
+                ++primary_sources;
                 opts.source = value();
-            else if (flag == "--watch")
+            } else if (flag == "--fallback-source") {
+                ensure(mode == "follow" && opts.fallback_sources.size() < Options::max_fallback_sources,
+                       "expected up to three --fallback-source URLs in follow");
+                opts.fallback_sources.push_back(value());
+            } else if (flag == "--watch")
                 opts.watch = true;
             else if (flag == "--execution-endpoint")
                 opts.engine = value();
@@ -164,7 +171,11 @@ int main(int argc, char *argv[]) {
             else
                 files.push_back(flag);
         }
+        ensure(opts.fallback_sources.empty() || primary_sources == 1,
+               "--fallback-source requires one --source");
 #ifdef CL_NETWORK
+        if (!opts.fallback_sources.empty())
+            checked_follow_sources(opts);
         ensure(!opts.bogota_time || ((mode == "blocks" || mode == "follow") && !opts.engine.empty()),
                "Bogota activation requires an execution endpoint and replay");
         ensure(!opts.update_forkchoice || ((mode == "blocks" || mode == "follow") &&

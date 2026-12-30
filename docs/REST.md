@@ -34,6 +34,10 @@ The default poll interval is 12 seconds, with a range of 1 through 3600. The [an
 
 The upstream header selects the chain. The server does not establish finality independently, collect gossip or sign duties. Post-Merge data remains execution-optimistic by default. [Engine validation](REST-ENGINE.md) checks new payloads before publication and leaves the execution client’s canonical head unchanged. An upstream outage can leave the served checkpoint behind the network. Monitor the head slot and sync distance. The [loopback regression](../tests/rest_follow.py) covers simultaneous readers, invalid signatures and KZG proofs, a wrong post-state root, optimistic responses and stale targets.
 
+Add [alternate Beacon APIs](FOLLOW-PEERS.md) with `--fallback-source URL` to retry requests for a specific root. An alternate cannot change the finalized target. The [paired Orb test](REST-ENGINE.md#signed-orb-replay-with-eth-cpp) checks publication after recovering missing data with execution validation enabled.
+
+After the head advances, request its [signed envelope, data columns and blobs](REST-FOLLOW-DATA.md). A late delivery can fill in a pending envelope at the same head without a second head event.
+
 ## Follow events
 
 With `--follow-source`, the [Beacon event stream](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/eventstream/index.yaml) publishes local checkpoint changes. Subscribe with GET and a nonempty list of distinct topics. Repeated `topics` parameters and a comma-separated list are both accepted.

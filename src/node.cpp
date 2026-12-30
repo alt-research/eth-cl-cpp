@@ -214,11 +214,21 @@ void Chain::verify_columns(std::span<const Pubkey> keys, const SignedBeaconBlock
     if (archive)
         archive->capture_columns(step.s, head, step.state.slot, keys, fulu, opts.column_indices,
                                  check_columns);
-    else
+    else if (collecting && collecting->slot == step.state.slot) {
+        auto &held = collecting->columns;
+        check_columns(step.s, head, step.state.slot, keys, fulu,
+                      [&](std::span<const DataColumnSidecar> batch) {
+                          ensure(batch.size() <= opts.column_indices.size() - held.size(),
+                                 "excess terminal columns");
+                          held.insert(held.end(), batch.begin(), batch.end());
+                      });
+        ensure(held.size() == opts.column_indices.size(), "missing terminal columns");
+    } else
         check_columns(step.s, head, step.state.slot, keys, fulu, {});
 }
 void Chain::check_parent_payload(const BeaconBlock *next) {
-    if (envelope == Envelope::None || (!next && envelope == Envelope::Deferred))
+    const bool terminal = !next && collecting && collecting->slot == step.state.slot;
+    if (envelope == Envelope::None || (!next && envelope == Envelope::Deferred && !terminal))
         return;
     const auto &bid = step.state.latest_execution_payload_bid;
     if (next && next->body.signed_execution_payload_bid.message.parent_block_hash != bid.block_hash) {
@@ -233,8 +243,9 @@ void Chain::check_parent_payload(const BeaconBlock *next) {
         // Only HTTP 404 at a terminal block may leave a bid undecided.
         // An included parent needs its signed envelope before we advance.
         if (data.empty() && !next && !opts.source.empty()) {
+            if (envelope != Envelope::Deferred)
+                std::cout << "pending_envelope " << step.state.slot << " " << hex(head) << std::endl;
             envelope = Envelope::Deferred;
-            std::cout << "pending_envelope " << step.state.slot << " " << hex(head) << std::endl;
             return;
         }
         ensure(!data.empty(), "required payload envelope unavailable");
@@ -246,6 +257,8 @@ void Chain::check_parent_payload(const BeaconBlock *next) {
         validate_execution(req);
         if (archive)
             archive->resolve(step.state.slot, data);
+        if (terminal)
+            collecting->envelope = std::move(data);
         ++verified_envelopes;
     }
     envelope = Envelope::None;

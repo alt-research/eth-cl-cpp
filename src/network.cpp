@@ -9,10 +9,12 @@
 #include <openssl/evp.h>
 #include <openssl/hmac.h>
 #include <json.hpp>
+#include <atomic>
 #include <charconv>
 #include <chrono>
 #include <ctime>
 #include <cstdio>
+#include <exception>
 #include <future>
 #include <iostream>
 #include <memory>
@@ -297,6 +299,58 @@ Execution engine_client(const Options &opts, bool report, NotifyForkchoice *noti
         ensure(valid_hash(status, req.execution_payload.block_hash), "engine hash mismatch");
     };
 }
+std::vector<std::string> checked_follow_sources(const Options &opts) {
+    auto strip = [](std::string base) {
+        while (!base.empty() && base.back() == '/')
+            base.pop_back();
+        return base;
+    };
+    if (opts.fallback_sources.empty())
+        return {strip(opts.source)};
+    ensure(opts.by_root && !opts.source.empty(),
+           "--fallback-source requires by-root follow with a primary source");
+    ensure(opts.fallback_sources.size() <= Options::max_fallback_sources,
+           "too many --fallback-source URLs");
+    std::vector<std::string> bases;
+    auto add = [&](const std::string &url) {
+        constexpr auto error = "invalid HTTP(S) base URL for --fallback-source";
+        ensure((url.starts_with("http://") || url.starts_with("https://")) && url.size() <= 2048 &&
+                   url.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
+                                         "0123456789-._~:/[]") == std::string::npos,
+               error);
+        auto first = url.find("://") + 3;
+        auto end = url.find('/', first);
+        auto authority = std::string_view(url).substr(first, end - first);
+        ensure(!authority.empty() && !authority.ends_with(':'), error);
+        ensure(!url.ends_with("/.") && !url.ends_with("/..") && url.find("/./") == url.npos &&
+                   url.find("/../") == url.npos,
+               error);
+        // Parse with the same URL implementation as the transfer. Disallow
+        // credentials, query/fragment, and path normalization surprises.
+        std::unique_ptr<CURLU, decltype(&curl_url_cleanup)> parsed(curl_url(), curl_url_cleanup);
+        ensure(parsed && curl_url_set(parsed.get(), CURLUPART_URL, url.c_str(), CURLU_DISALLOW_USER) ==
+                             CURLUE_OK,
+               error);
+        char *raw = nullptr;
+        ensure(curl_url_get(parsed.get(), CURLUPART_URL, &raw, CURLU_NO_DEFAULT_PORT) == CURLUE_OK,
+               error);
+        std::unique_ptr<char, decltype(&curl_free)> guard(raw, curl_free);
+        auto base = strip(raw);
+        auto slash = base.find('/', first);
+        ensure(!std::string_view(base).substr(first, slash - first).ends_with(":0"), error);
+        for (auto i = first; i < std::min(slash, base.size()); ++i)
+            if (base[i] >= 'A' && base[i] <= 'Z')
+                base[i] += 'a' - 'A';
+        ensure(!opts.source.starts_with("https://") || base.starts_with("https://"),
+               "--fallback-source cannot downgrade HTTPS");
+        ensure(std::ranges::find(bases, base) == bases.end(), "duplicate --fallback-source");
+        bases.push_back(std::move(base));
+    };
+    add(opts.source);
+    for (const auto &peer : opts.fallback_sources)
+        add(peer);
+    return bases;
+}
 namespace {
 // Only the fixed slot and parent fields are inspected during retrieval.
 // The ordinary signed transition authenticates the full SSZ before persistence.
@@ -393,9 +447,56 @@ class AncestryHints {
             std::cout << "ancestry_hits " << hits << " ancestry_fallbacks " << fallbacks << "\n";
     }
 };
+// Workers may finish during error unwinding. Hold these counters through
+// their last read and report once per advance, including a failed attempt.
+struct FallbackStats {
+    std::atomic<usize> attempts{}, downloads{};
+    void report() {
+        if (auto count = attempts.exchange(0))
+            std::fprintf(stderr, "fallback_attempts %zu fallback_downloads %zu\n", count,
+                         downloads.exchange(0));
+    }
+    ~FallbackStats() { report(); }
+};
 struct RootEndpoint {
-    std::string path, query;
-    std::string operator()(const Root &root) const { return path + hex(root) + query; }
+    std::shared_ptr<FallbackStats> stats;
+    std::vector<std::string> paths;
+    std::string query;
+    RootEndpoint(const std::vector<std::string> &bases, const char *route,
+                 const std::shared_ptr<FallbackStats> &stats)
+        : stats(stats) {
+        for (const auto &base : bases)
+            paths.push_back(base + route);
+    }
+    const std::string &primary() const { return paths.front(); }
+    // A peer may supply bytes for this root, never a header or a slot hint.
+    // Return the first 200 *unchanged*. Decoding or verification failures
+    // propagate to the caller without trying another peer.
+    Buffer read(Http &http, const Root &root) const {
+        const auto suffix = hex(root) + query;
+        if (paths.size() == 1)
+            return http.request(primary() + suffix, true);
+        std::exception_ptr unavailable;
+        for (usize i = 0; i < paths.size(); ++i) {
+            if (i)
+                ++stats->attempts;
+            try {
+                auto raw =
+                    http.request(paths[i] + suffix, true, {}, {}, false, 45000L / long(paths.size()));
+                if (!raw.empty()) {
+                    if (i)
+                        ++stats->downloads;
+                    return raw;
+                }
+            } catch (const Http::Unavailable &) {
+                unavailable = std::current_exception();
+            }
+        }
+        // Only unanimous 404 can defer an unselected terminal envelope.
+        if (unavailable)
+            std::rethrow_exception(unavailable);
+        return {};
+    }
 };
 struct PlannedRead {
     u64 slot;
@@ -412,9 +513,9 @@ class OrderedDownloads {
         if (index >= jobs.size())
             return;
         auto &worker = workers[index % workers.size()];
-        auto url = endpoint(jobs[index].root);
         worker.result = std::async(std::launch::async,
-                                   [&client = worker.client, url] { return client.request(url, true); });
+                                   [&client = worker.client, source = endpoint,
+                                    root = jobs[index].root] { return source.read(client, root); });
     }
 
   public:
@@ -443,31 +544,32 @@ struct Prefetch {
 // Chain asks for a nonterminal envelope only after the child selected that
 // bid. At the target itself a 404 must still defer the decision to a later
 // child. Only binary HTTP 404 returns an empty buffer; every other error throws.
-FetchEnvelope envelope_reader(FetchEnvelope direct, bool watch, u64 end,
-                              std::shared_ptr<OrderedDownloads> queue = {}) {
-    return
-        [direct = std::move(direct), watch, end, queue = std::move(queue)](u64 slot, const Root &root) {
-            // Consume each planned read once. Its worker may already be handling
-            // the next ring entry, so use the synchronous handle for all retries.
-            auto data = queue ? queue->receive(slot, root) : direct(slot, root);
-            if (watch && slot < end && data.empty()) {
-                for (auto delay : {250, 750, 2000}) {
-                    std::cerr << "retry_envelope " << slot << " " << hex(root) << " after " << delay
-                              << "ms\n";
-                    std::this_thread::sleep_for(std::chrono::milliseconds(delay));
-                    data = direct(slot, root);
-                    if (!data.empty())
-                        break;
-                }
+FetchEnvelope envelope_reader(std::shared_ptr<Http> http, const RootEndpoint &endpoint, bool watch,
+                              u64 end, std::shared_ptr<OrderedDownloads> queue = {}) {
+    return [http = std::move(http), endpoint, watch, end, queue = std::move(queue)](u64 slot,
+                                                                                    const Root &root) {
+        // Consume each planned read once. Its worker may already be handling
+        // the next ring entry, so use the synchronous handle for all retries.
+        auto data = queue ? queue->receive(slot, root) : endpoint.read(*http, root);
+        if (watch && slot < end && data.empty()) {
+            for (auto delay : {250, 750, 2000}) {
+                std::cerr << "retry_envelope " << slot << " " << hex(root) << " after " << delay
+                          << "ms\n";
+                std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+                // Keep the watch retry budget independent of peer count.
+                data = http->request(endpoint.primary() + hex(root), true);
+                if (!data.empty())
+                    break;
             }
-            return data;
-        };
+        }
+        return data;
+    };
 }
 // Resolve the advertised root's ancestry before applying any blocks. Spool
 // transient bytes to an anonymous file so a long range has bounded memory.
-Prefetch follow_roots(Chain &chain, const Options &opts, Http &http, const std::string &blocks, u64 end,
-                      const std::string &target, const RootEndpoint &envelopes,
-                      const RootEndpoint &columns, Buffer *tip) {
+Prefetch follow_roots(Chain &chain, const Options &opts, const std::shared_ptr<Http> &http,
+                      const RootEndpoint &blocks, u64 end, const std::string &target,
+                      const RootEndpoint &envelopes, const RootEndpoint &columns, Buffer *tip) {
     const auto anchor = chain.step.state.slot;
     if (end == anchor)
         return {};
@@ -485,28 +587,30 @@ Prefetch follow_roots(Chain &chain, const Options &opts, Http &http, const std::
         if (column_window > 1 && !bid.blob_kzg_commitments.empty())
             column_plan.push_back({slot, root});
     };
-    AncestryHints hints(blocks, std::max(anchor, opts.resume_after), opts.ancestry_prefetch.value_or(1));
+    AncestryHints hints(blocks.primary(), std::max(anchor, opts.resume_after),
+                        opts.ancestry_prefetch.value_or(1));
     u64 child = end;
     while (root != chain.head) {
         ensure(history.size() < 65536 && child > anchor, "finalized ancestry does not reach checkpoint");
         std::optional<SignedBeaconBlock> decoded;
         auto raw = hints.read(chain.step.s, child, history.empty(), root, decoded);
         if (raw.empty())
-            raw = http.request(blocks + hex(root), true);
+            raw = blocks.read(*http, root);
         ensure(!raw.empty(), "missing block by root");
         auto [slot, parent] = block_link(chain.step.s, raw);
         ensure(slot > std::max(anchor, opts.resume_after) &&
                    (history.empty() ? slot == end : slot < child) && child - slot <= opts.max_gap &&
                    parent != root,
                "invalid finalized ancestry");
-        if (envelope_window > 1 || column_window > 1) {
+        if (envelope_window > 1 || column_window > 1 || !opts.fallback_sources.empty()) {
             auto fork = chain.step.s.at(chain.step.s.fork_at(slot / chain.step.s.slots_per_epoch));
-            if (fork.has(Fork::Gloas) || (fork.fork == Fork::Fulu && column_window > 1)) {
-                if (!decoded) {
-                    decoded.emplace(decode<SignedBeaconBlock>(fork, raw));
-                    ensure(hash_tree_root(fork, decoded->message) == root,
-                           "fetched block root mismatch");
-                }
+            auto planning = fork.has(Fork::Gloas) || (fork.fork == Fork::Fulu && column_window > 1);
+            // Authenticate every parent pointer before another source sees it.
+            if (!decoded && (planning || !opts.fallback_sources.empty())) {
+                decoded.emplace(decode<SignedBeaconBlock>(fork, raw));
+                ensure(hash_tree_root(fork, decoded->message) == root, "fetched block root mismatch");
+            }
+            if (planning) {
                 const auto &block = *decoded;
                 if (fork.fork == Fork::Fulu) {
                     // Fulu carries the payload in the block. It has no
@@ -534,7 +638,7 @@ Prefetch follow_roots(Chain &chain, const Options &opts, Http &http, const std::
     if (envelope_window > 1)
         downloads.envelopes =
             std::make_shared<OrderedDownloads>(std::move(envelope_plan), envelope_window, envelopes);
-    chain.fetch = envelope_reader(chain.fetch, opts.watch, end, downloads.envelopes);
+    chain.fetch = envelope_reader(http, envelopes, opts.watch, end, downloads.envelopes);
     if (column_window > 1) {
         downloads.columns =
             std::make_shared<OrderedDownloads>(std::move(column_plan), column_window, columns);
@@ -553,15 +657,17 @@ Prefetch follow_roots(Chain &chain, const Options &opts, Http &http, const std::
     return downloads;
 }
 } // namespace
-void follow(Chain &chain, const Options &opts, const PublishTip &publish) {
-    ensure(!publish || opts.by_root, "signed tip publication requires by-root follow");
+void follow(Chain &chain, const Options &opts, const PublishTip &publish, bool pending_tip) {
+    ensure(!publish || (opts.by_root && opts.archive_dir.empty()),
+           "signed tip publication requires in-memory by-root follow");
+    ensure(!pending_tip || publish, "pending tip requires a publisher");
     ensure(opts.poll_seconds && opts.poll_seconds <= 3600, "invalid follow poll interval");
+    const auto bases = checked_follow_sources(opts);
+    auto stats = bases.size() > 1 ? std::make_shared<FallbackStats>() : nullptr;
     auto http = std::make_shared<Http>();
-    std::string url = opts.source;
-    while (!url.empty() && url.back() == '/')
-        url.pop_back();
-    const RootEndpoint envelopes{url + "/eth/v1/beacon/execution_payload_envelopes/", {}};
-    RootEndpoint columns{url + "/eth/v1/debug/beacon/data_column_sidecars/", {}};
+    const auto &url = bases.front();
+    const RootEndpoint envelopes(bases, "/eth/v1/beacon/execution_payload_envelopes/", stats);
+    RootEndpoint columns(bases, "/eth/v1/debug/beacon/data_column_sidecars/", stats);
     if (chain.check_columns) {
         check_column_indices(opts.column_indices);
         for (auto index : opts.column_indices) {
@@ -569,12 +675,8 @@ void follow(Chain &chain, const Options &opts, const PublishTip &publish) {
             columns.query += std::to_string(index);
         }
     }
-    auto direct = [http, envelopes](u64, const Root &root) {
-        return http->request(envelopes(root), true);
-    };
-    auto direct_columns = [http, columns](u64, const Root &root) {
-        return http->request(columns(root), true);
-    };
+    auto direct = envelope_reader(http, envelopes, false, 0);
+    auto direct_columns = [http, columns](u64, const Root &root) { return columns.read(*http, root); };
     chain.fetch = direct;
     if (chain.check_columns)
         chain.fetch_columns = direct_columns;
@@ -589,7 +691,7 @@ void follow(Chain &chain, const Options &opts, const PublishTip &publish) {
            "invalid prefetch-columns window");
     const auto window = opts.prefetch.value_or(1);
     ensure(window && window <= Options::max_prefetch, "invalid prefetch window");
-    const auto blocks = url + "/eth/v2/beacon/blocks/";
+    const RootEndpoint blocks(bases, "/eth/v2/beacon/blocks/", stats);
     std::vector<Download> pending(window == 1 ? 0 : window);
     std::optional<u64> saved;
     do {
@@ -607,13 +709,19 @@ void follow(Chain &chain, const Options &opts, const PublishTip &publish) {
         if (end >= state.slot && (!opts.resume_after || end > opts.resume_after)) {
             u64 consumed = std::max(state.slot, opts.resume_after), requested = consumed;
             Prefetch downloads;
-            Buffer tip;
+            // Only retry an unchanged tip that this follower previously
+            // published without an envelope. A startup state is not evidence
+            // of a signed block. Chain::finish still verifies any late bytes.
+            if (publish && (end > state.slot || (pending_tip && chain.needs_envelope()))) {
+                chain.collecting.emplace();
+                chain.collecting->slot = end;
+            }
             if (opts.by_root)
-                downloads =
-                    follow_roots(chain, opts, *http, blocks, end, target.at("root").get<std::string>(),
-                                 envelopes, columns, publish ? &tip : nullptr);
+                downloads = follow_roots(chain, opts, http, blocks, end,
+                                         target.at("root").get<std::string>(), envelopes, columns,
+                                         chain.collecting ? &chain.collecting->block : nullptr);
             else if (opts.watch)
-                chain.fetch = envelope_reader(direct, true, end);
+                chain.fetch = envelope_reader(http, envelopes, true, end);
             while (!opts.by_root && consumed < end) {
                 ensure(consumed - state.slot < opts.max_gap, "gap exceeds limit");
                 // Workers only download SSZ. Never speculate past this target
@@ -622,14 +730,15 @@ void follow(Chain &chain, const Options &opts, const PublishTip &publish) {
                        requested - state.slot < opts.max_gap) {
                     ++requested;
                     auto &job = pending[requested % window];
-                    auto uri = blocks + std::to_string(requested);
+                    auto uri = blocks.primary() + std::to_string(requested);
                     job.result = std::async(std::launch::async, [&client = job.client, uri] {
                         return client.request(uri, true);
                     });
                 }
                 ++consumed;
-                auto raw = pending.empty() ? http->request(blocks + std::to_string(consumed), true)
-                                           : pending[consumed % window].result.get();
+                auto raw = pending.empty()
+                               ? http->request(blocks.primary() + std::to_string(consumed), true)
+                               : pending[consumed % window].result.get();
                 // A 404 may be a skipped slot. The next block must still
                 // link to the last verified header. Apply strictly in order.
                 if (raw.empty())
@@ -664,10 +773,18 @@ void follow(Chain &chain, const Options &opts, const PublishTip &publish) {
                 chain.fetch_columns = direct_columns;
             }
             downloads = {};
-            if (saved != end) {
+            if (stats)
+                stats->report();
+            if (saved != end)
                 chain.persist();
-                if (publish && !tip.empty())
+            if (chain.collecting) {
+                auto &tip = *chain.collecting;
+                pending_tip = chain.needs_envelope();
+                if (!tip.block.empty() || !tip.envelope.empty())
                     publish(std::move(tip));
+                chain.collecting.reset();
+            }
+            if (saved != end) {
                 saved = end;
                 std::cout << "source_finalized " << end << " " << hex(chain.head) << std::endl;
             }

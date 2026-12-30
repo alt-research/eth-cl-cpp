@@ -30,6 +30,11 @@ class Http {
     std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> handle{curl_easy_init(), curl_easy_cleanup};
 
   public:
+    // Only an unavailable binary GET can be tried on another Beacon endpoint.
+    // Protocol, TLS, partial response and body validation failures stay fatal.
+    struct Unavailable : std::runtime_error {
+        using std::runtime_error::runtime_error;
+    };
     struct Headers {
         std::optional<std::string> content_type, consensus_version;
         static size_t receive(char *data, size_t size, size_t n, void *context) noexcept {
@@ -111,12 +116,20 @@ class Http {
             set(CURLOPT_POSTFIELDSIZE, long(body.size()));
         }
         auto status = curl_easy_perform(h);
-        if (status != CURLE_OK)
-            throw std::runtime_error(curl_easy_strerror(status));
         long code = 0;
         curl_easy_getinfo(h, CURLINFO_RESPONSE_CODE, &code);
+        const bool binary_get = binary && !capture && body.empty() && auth.empty();
+        if (status != CURLE_OK) {
+            if (binary_get && code == 0 && result.bytes.empty() &&
+                (status == CURLE_COULDNT_CONNECT || status == CURLE_COULDNT_RESOLVE_HOST ||
+                 status == CURLE_OPERATION_TIMEDOUT))
+                throw Unavailable(curl_easy_strerror(status));
+            throw std::runtime_error(curl_easy_strerror(status));
+        }
         if (code == 404 && binary && !capture)
             return {};
+        if (binary_get && (code == 408 || code == 429 || code == 502 || code == 503 || code == 504))
+            throw Unavailable("HTTP " + std::to_string(code));
         if (code != 200)
             throw std::runtime_error("HTTP " + std::to_string(code));
         ensure(attestation || !result.bytes.empty(), "empty response");

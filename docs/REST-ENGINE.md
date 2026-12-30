@@ -89,6 +89,10 @@ and response handling without executing transactions.
 
 ## Signed Orb replay with eth-cpp
 
+The test requests the target envelope, columns and blobs before publication and expects 404. After the successful retry, it compares [the served tip data](REST-FOLLOW-DATA.md) with the saved envelope and all 64 columns and reconstructs the seven expected blobs independently from their systematic cells. The three JSON responses must agree on execution optimism and local finality.
+
+Add `--fallback` to the following command to test [alternate sources](FOLLOW-PEERS.md). The primary returns HTTP 503 for the last block and 404 for its envelope and column list. The alternate serves the block and envelope on both attempts. Its column list is available only on the second attempt. The test checks that these are the only three requests to the alternate per attempt and that the same execution and publication checks pass.
+
 The [paired REST regression](../tests/rest_engine_orb.py) uses the [8384 to 8415 capture and closed seed database](ORBIT.md#checking-orb-columns-from-slot-8384-through-8415). Run in the same shell as the capture. Omit all three execution arguments to exercise consensus-only behavior.
 
 ```sh

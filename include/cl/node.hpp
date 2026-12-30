@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <vector>
 namespace cl {
 // Legacy registrations use 36 bytes per key instead of 40. Require an
 // explicit opt-in and the matching network before decoding a checkpoint.
@@ -32,6 +33,8 @@ struct Options {
     // still exclude all slots known to be empty in the trusted checkpoint.
     u64 resume_after = 0;
     ColumnSelection column_indices = default_column_indices;
+    static constexpr usize max_fallback_sources = 3;
+    std::vector<std::string> fallback_sources;
 };
 using FetchByRoot = std::function<Buffer(u64, const Root &)>;
 using FetchEnvelope = FetchByRoot;
@@ -55,9 +58,21 @@ void save_state(const fs::path &, const Spec &, const BeaconState &);
 Root latest_root(const Spec &, const BeaconState &, const Root &);
 NewPayloadRequest verify_envelope(Step &, const SignedExecutionPayloadEnvelope &, const Root &);
 class ArchiveStore;
+// One staged terminal observation for the in-memory REST follower. An empty
+// block is only meaningful when completing a previously published signed tip.
+struct FollowTip {
+    u64 slot = 0;
+    Buffer block, envelope;
+    std::vector<DataColumnSidecar> columns;
+};
+// Publish only after checking both target roots, the signed transition,
+// payloads and any required columns. The callback owns its immutable bytes.
+using PublishTip = std::function<void(FollowTip)>;
 // A single branch, starting at a trusted state. Failed transitions invalidate
 // this session. Persistence only occurs at successfully checked boundaries.
 class Chain {
+    friend void follow(Chain &, const Options &, const PublishTip &, bool);
+    std::optional<FollowTip> collecting;
     Shared cache;
     const Options &opts;
     std::unique_ptr<ArchiveStore> archive;
@@ -96,9 +111,8 @@ class Chain {
     void finish();
     void persist();
 };
-// Delivers the signed terminal block of each nonempty by-root advance, only
-// after checking the selected roots, payloads and any required data columns.
-using PublishTip = std::function<void(Buffer)>;
-void follow(Chain &, const Options &, const PublishTip &publish = {});
+// Validate the optional peer list before Engine setup or listener startup.
+std::vector<std::string> checked_follow_sources(const Options &);
+void follow(Chain &, const Options &, const PublishTip &publish = {}, bool pending_tip = false);
 Execution engine_client(const Options &, bool report = false, NotifyForkchoice *notify = nullptr);
 } // namespace cl
