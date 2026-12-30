@@ -219,6 +219,8 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --peer-finality          verify a sync committee proof from the selected peer
   --split-finality         separate proof service from block and column peers
   --proof-peers N          reserve first N split proof candidates (1..7, default 1)
+  --proof-batches N        try up to N automatic selections on proof service exhaustion
+                           (1..3, default 1, requires --peer-attempt-log)
   --finality-source URL    instead verify the proof from a separate Beacon API
                            (all require a clock and replace all --target-* flags)
   --target-slot N          required final block slot
@@ -263,6 +265,7 @@ int main(int argc, char *argv[]) {
         std::optional<Root> trusted, head, state_root;
         std::optional<u64> slot;
         u64 timeout = 30000;
+        u64 proof_batches = 1;
         std::set<std::string_view> seen;
         for (int i = 1; i < argc; ++i) {
             std::string_view flag = argv[i];
@@ -308,6 +311,9 @@ int main(int argc, char *argv[]) {
                 ensure(count && count <= RangeSyncOptions::max_sync_peers,
                        "--proof-peers must be 1..7");
                 opts.proof_peers = count;
+            } else if (flag == "--proof-batches") {
+                proof_batches = number(value());
+                ensure(proof_batches && proof_batches <= 3, "--proof-batches must be 1..3");
             } else if (flag == "--finality-source")
                 proof_source = value();
             else if (flag == "--sync-peer")
@@ -409,6 +415,9 @@ int main(int argc, char *argv[]) {
         const bool prove = opts.peer_finality || opts.split_finality || !proof_source.empty();
         ensure(opts.split_finality || !seen.contains("--proof-peers"),
                "--proof-peers requires --split-finality");
+        ensure(!seen.contains("--proof-batches") ||
+                   (opts.split_finality && targets.automatic() && !attempt_path.empty()),
+               "--proof-batches requires --split-finality, automatic --peer-cache and --peer-attempt-log");
         if (opts.split_finality)
             ensure(!opts.peer_finality && proof_source.empty() &&
                        (targets.automatic() || targets.records.size() + targets.ids.size() > opts.proof_peers ||
@@ -595,7 +604,7 @@ int main(int argc, char *argv[]) {
         std::vector<Enr> peers;
         peer_cache::AttemptLog attempt_log;
         std::vector<std::shared_ptr<p2p::gossipsub::RemoteSubscriptions>> subscriptions;
-        if (targets.enabled()) {
+        auto select_batch = [&] {
             ensure(spec.slots_per_epoch, "invalid epoch length");
             auto now = opts.slot_clock ? opts.slot_clock() : opts.current_slot.value_or(slot.value_or(0));
             auto epoch = now / spec.slots_per_epoch;
@@ -604,7 +613,6 @@ int main(int argc, char *argv[]) {
             auto policy = !custody ? Selection::Consensus
                           : opts.split_finality ? Selection::ProofThenCustody
                                                 : Selection::Custody;
-            attempt_log.load(attempt_path);
             peers = targets.resolve(network, epoch, genesis, policy, opts.proof_peers, attempt_log.ids);
             if (custody) {
                 const auto usable = targets.automatic() ? enr_custody_eligible : enr_explicit_custody_hint;
@@ -641,6 +649,10 @@ int main(int argc, char *argv[]) {
                 else
                     opts.sync_peers.emplace_back(std::move(rpc));
             }
+        };
+        if (targets.enabled()) {
+            attempt_log.load(attempt_path);
+            select_batch();
         }
         auto fallback = [&](const fs::path &path, std::optional<rpc::Protocol> allowed) {
             return [path, allowed, timeout, &spec, genesis](rpc::Protocol method, View request,
@@ -677,8 +689,28 @@ int main(int argc, char *argv[]) {
                 engine_client(engine, false, engine.update_forkchoice ? &opts.notify : nullptr);
         // Native requesters are lazy. Reserve the entire selection before
         // sync_range can start Status, including deferred fallback peers.
-        attempt_log.reserve(peers);
-        auto result = sync_range(spec, std::move(state), *trusted, target, exchange, opts);
+        auto result = [&] {
+            for (u64 batch = 1;; ++batch) {
+                attempt_log.reserve(peers);
+                try {
+                    return sync_range(spec, std::move(state), *trusted, target, exchange, opts);
+                } catch (const ProofPeersExhausted &failure) {
+                    if (batch == proof_batches)
+                        throw;
+                    std::cerr << "exhausted_proof_batch " << batch << " reason "
+                              << std::string_view(failure.what()).substr(0, 512) << "\n";
+                    // No block or Engine work has started. Drop all sessions
+                    // before resolving a disjoint batch. The next sync checks
+                    // the checkpoint against the same trusted root again.
+                    exchange = {};
+                    opts.sync_peers.clear();
+                    opts.peer_custody.clear();
+                    subscriptions.clear();
+                    state = load_state(spec, read_file(files.front()));
+                    select_batch();
+                }
+            }
+        }();
         if (prove) {
             ensure(result.finality.has_value(), "missing verified range finality");
             const auto &cert = *result.finality;

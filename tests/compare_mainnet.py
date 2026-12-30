@@ -18,7 +18,83 @@ def check(ok, why):
         raise ValueError(why)
 
 
+def verify_native_ranges():
+    # Kind, missed slot, lists, cell proofs, native (peer, signature slot),
+    # HTTP participants and attributed (peer index, blocks, columns).
+    ranges = [
+        ("split", None, 29, 16320, (1, 15986023), None, []),
+        ("resume", 15985975, 26, 13824, None, 499, [(1, 31, 0), (2, 0, 1664)]),
+        ("resume", 15985995, 28, 15104, None, 506, [(0, 31, 1792)]),
+        ("native", None, 28, 14208, (0, 15986130), 501, [(5, 32, 1664), (7, 0, 128)]),
+        ("automatic", None, 27, 15232, (2, 15986172), 508, [(3, 32, 1216), (4, 0, 512)]),
+        ("rotation", 15986092, 29, 15488, (0, 15986192), 506, [(3, 31, 192), (4, 0, 1664)]),
+        ("custody", 15986132, 24, 14976, (1, 15986219), 508, [(4, 31, 1536)]),
+    ]
+    previous = None
+    for i, (kind, missed, lists, cells, native, http, roles) in enumerate(ranges):
+        slot = 15985952 + 32 * i
+        row = json.loads(LOG.with_name(f"mainnet-{slot}-{kind}.json").read_bytes())
+        anchor, end, result, peers = (row[k] for k in ("anchor", "end", "result", "peer_order"))
+        check(row["network"] == "mainnet" and anchor["slot"] == slot - 32 and end["slot"] == slot
+              and (previous is None or previous == anchor), f"broken mainnet link at {slot}")
+        previous = end
+        check(all(result[k] == [str(end[k])] for k in ("slot", "state_root", "block_root"))
+              and row["independent_http_follower_match"] is True and row["sigma_prime_ssz_match"] is True,
+              f"unconfirmed checkpoint at {slot}")
+        blocks = 31 if missed else 32
+        check(row.get("missed", []) == ([missed] if missed else []) and row["engine_synced"] is False
+              and result["blocks"] == [str(blocks), "envelopes", "0", "engine", "unchecked"],
+              f"incorrect block coverage at {slot}")
+        indices = range(64)
+        if kind == "custody":
+            node = int(row["selected_node_id"], 16)
+            check(row["selected_custody_groups"] == 79, "wrong custody count")
+            groups = set()
+            while len(groups) < 79:
+                digest = hashlib.sha256(node.to_bytes(32, "little")).digest()
+                groups.add(int.from_bytes(digest[:8], "little") % 128)
+                node = (node + 1) % (1 << 256)
+            indices = sorted(groups)[:64]
+        check((row["lists"], row["columns_per_list"], row["cell_proofs"]) == (lists, 64, cells)
+              and result["custody_indices"] == [",".join(map(str, indices))]
+              and int(result["verified_columns"][0]) == 64 * lists, f"wrong columns at {slot}")
+        target = [str(slot), end["block_root"], "signature_slot"]
+        if native:
+            index, signature = native
+            check(row["proof_candidates"] == 3 and result["libp2p_finality_peer"] == [peers[index]]
+                  and result["verified_finality"] == target + [str(signature), "participants", "508"],
+                  f"incorrect native proof at {slot}")
+        else:
+            check("verified_finality" not in result and "libp2p_finality_peer" not in result,
+                  "HTTP target counted as native proof")
+        if http:
+            proof = row["independent_http_proof" if native else "target_proof"].split()
+            check(proof == ["verified_finality", *target, str(slot + 65), "participants", str(http)],
+                  f"incorrect HTTP proof at {slot}")
+        selected = roles[-1][0] if roles else 4
+        check(len(set(peers)) == len(peers) and result["libp2p_peer"] == [peers[selected]]
+              and result["status_requests"][1:] == ["selected_peer", str(selected)], "wrong final peer")
+        if roles:
+            providers = {peers[j]: dict(index=j, blocks=b, columns=c) for j, b, c in roles}
+            check(row["providers"] == providers and sum(b for _, b, _ in roles) == blocks
+                  and sum(c for _, _, c in roles) == lists * 64, f"wrong peer contributions at {slot}")
+        else:
+            # This older log records a block provider and a replacement, but no column split.
+            check(row["initial_block_peer"] == peers[3] and "providers" not in row, "wrong split roles")
+        if kind in ("automatic", "rotation", "custody"):
+            before = {"automatic": 650, "rotation": 757, "custody": 870}[kind]
+            check(row["automatic_cache_selection"] is True and len(peers) == 8
+                  and (row["excluded_before"], row["reserved_after"]) == (before, before + 8)
+                  and row["initial_log_sha256"] != row["reserved_log_sha256"], "wrong reservation log")
+        if kind == "rotation":
+            check(len(set(row["prior_reserved_ids"])) == len(row["prior_reserved_ids"]) == 8 and
+                  [e.split()[:2] for e in row["previous_batch_failures"][:3]] ==
+                  [["rejected_peer", str(j)] for j in range(3)], "missing exhausted proof batch")
+    print("Seven linked mainnet ranges checked, 220 blocks, 12,224 columns and 105,152 cell proofs")
+
+
 def main():
+    verify_native_ranges()
     tool = runpy.run_path(str(TOOL))
     reject = tool["rejected_signature"]
     for diagnostic in ("invalid BLS signature", "signature verification failed",

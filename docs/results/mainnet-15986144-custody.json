@@ -1,0 +1,216 @@
+{
+  "selected_custody_groups": 79,
+  "automatic_cache_selection": true,
+  "excluded_before": 870,
+  "reserved_after": 878,
+  "initial_log_sha256": "a48a279e3d30b307a8ed8cbe6c26f71e09e7da59db07172f389c3b66d36f53c1",
+  "reserved_log_sha256": "0ab6b76a10ab6514f8c2534a50b4d1d1275a4e77a38f03a85e907d13361e27db",
+  "network": "mainnet",
+  "date_utc": "2026-12-30",
+  "platform": "GCP Linux x86-64",
+  "beacon_peers_sha256": "afd6194802dbe1892991998f8835012fdd4f17fca5d7362e16883d690d38304e",
+  "range_sync_sha256": "f5949bdf365ca785cfc1b8dbaa008b13354823a0e82067528a72c49574c4a30c",
+  "config_sha256": "018d5589e77de9732a03aa82f52ad8a62d19032c4cc7e134fc28b2cd604f3ed5",
+  "setup_sha256": "d39b9f2d047cc9dca2de58f264b6a09448ccd34db967881a6713eacacf0f26b7",
+  "anchor": {
+    "slot": 15986112,
+    "state_root": "0x93a0283d89aa334b7a993bb1cf19a3839288b1d4f4ba663a8fe6524ab4da2b41",
+    "block_root": "0x85702d95397b908dcc688a4772ebe340f813e5932f7a4521a541a6438a8cec03",
+    "ssz_sha256": "5f13bb40d8fd4d0486d1d6263623ffcd8fc317eeeec33942b567e8d4943e61dd"
+  },
+  "end": {
+    "slot": 15986144,
+    "state_root": "0x3998a6d14399a2006dac6eb43ddb11a58b8f6166e2b9d580a17aa2dd85ef0720",
+    "block_root": "0x2a35175c33de71c43e38cde28a9d16e5f0013be121e20d60d9792f6a6fbb406c",
+    "ssz_sha256": "ddc2700db62e9ca6d486c9f0eb02ef659b60eb573b7256ab00f22d8b06f47a20"
+  },
+  "discovery": {
+    "attempts": [
+      {
+        "node_id": "0x0b5ffe72ae92ea6ea5442cd2eef4293b7fb95fd934e3b49422651ad69876fb51",
+        "packets": 3,
+        "records": 16,
+        "round": 1,
+        "sequence": "1798256033734"
+      },
+      {
+        "node_id": "0x0e554f1726941754c823bddb5a38caa9a56fe254f96b628b1c4130e091e1b4f7",
+        "packets": 3,
+        "records": 17,
+        "round": 1,
+        "sequence": "1"
+      },
+      {
+        "node_id": "0x112c580e61e7dc4fddd47d24aa46d5eedd1774f9261c2aa7860ddc8f7af27ffd",
+        "packets": 3,
+        "records": 16,
+        "round": 1,
+        "sequence": "1798625448688"
+      },
+      {
+        "node_id": "0x44c7ae1e3e5b5988f0bf7c8ca6037888092d50a48e426fda8b5004b2623efd4a",
+        "packets": 4,
+        "records": 16,
+        "round": 2,
+        "sequence": "1790054168288"
+      },
+      {
+        "node_id": "0x46b115fe01389f9af24d13a23cb77c0f63b05c53f19815e4855f1618e6cfa9ed",
+        "packets": 3,
+        "records": 17,
+        "round": 2,
+        "sequence": "1"
+      },
+      {
+        "node_id": "0x48764e7120caa16e6e1de9d57690af22477cda4aa228ebf9e85f2e68fd9d5e07",
+        "packets": 4,
+        "records": 16,
+        "round": 2,
+        "sequence": "1797571471577"
+      },
+      {
+        "node_id": "0x012dc1825d8e001fd198f2a6b79748b412e63a79e5953d1e1652aa9c8f695227",
+        "packets": 3,
+        "records": 17,
+        "round": 3,
+        "sequence": "1027"
+      },
+      {
+        "node_id": "0x041a26e195fdf4947b079fc126cd01e2803efc3907b5ea56fac5a846ee512074",
+        "packets": 4,
+        "records": 16,
+        "round": 3,
+        "sequence": "1777373616321"
+      },
+      {
+        "node_id": "0x047be1cfd96db347b97bd235f6fe94ea57979bb6d238d4f9ea007e2957272a68",
+        "packets": 3,
+        "records": 16,
+        "round": 3,
+        "sequence": "1642283195518"
+      }
+    ],
+    "failed": 0,
+    "rounds": 3,
+    "succeeded": 9,
+    "distances": [
+      0,
+      255,
+      256
+    ],
+    "timeout_ms": 5500,
+    "skip_count": 861,
+    "skip_sha256": "8373877458c9ed62babcaa876775876de411cfd0b59fd2574e3e12b13fecaa14",
+    "seed_list_sha256": "757fe94450e0d823f5737bf5019260d3c9669b0a5880e71e89dbecd2f509fc4b",
+    "signed_cache_sha256": "c01d51042ed075d76050c55ef3a7e4b69e3733ae09d264808bff652e4a5fee60",
+    "identities": 138,
+    "quarantined": 0,
+    "fresh_ipv4_tcp_consensus": 15,
+    "fresh_ipv4_tcp_custody": 15
+  },
+  "source": "native libp2p finality, blocks and columns",
+  "proof_candidates": 3,
+  "independent_http_proof": "verified_finality 15986144 0x2a35175c33de71c43e38cde28a9d16e5f0013be121e20d60d9792f6a6fbb406c signature_slot 15986209 participants 508",
+  "missed": [
+    15986132
+  ],
+  "peer_order": [
+    "16Uiu2HAm1LTQcrZSJbVMs6cshyzfbWJmSwgvQX7PK5ZiXtycgYXJ",
+    "16Uiu2HAmQR2UbFqiu9DwnVWnFpU3SaxtcEbR7VP1tTCjiXcxsM6f",
+    "16Uiu2HAkytrvPrJa85rZNh5NFrTHXYkLs8UrvRBQkrtKwGKQx5sV",
+    "16Uiu2HAmKyEwpF6RfHYNKEoEzHa21qz9zzhcAUGmUsz91FRoo4gp",
+    "16Uiu2HAm8cxrHZwbJDCJsQWaN5WuzBC4YMcYRN6YcjGsWgFmXYAB",
+    "16Uiu2HAmTvgVVK1SjPs11JjRiaqaQyVUexkjJwxopoziHP1BLMnw",
+    "16Uiu2HAmViYPD9x5VG9cPck8KSYnXNL1kiBw4YvcCp9YVwrZVjZq",
+    "16Uiu2HAmTGsEYbg8dbUo96mx22X6fPTZDCyGG9eUGcxUW3PQaJs8"
+  ],
+  "providers": {
+    "16Uiu2HAm8cxrHZwbJDCJsQWaN5WuzBC4YMcYRN6YcjGsWgFmXYAB": {
+      "index": 4,
+      "blocks": 31,
+      "columns": 1536
+    }
+  },
+  "events": [
+    "rejected_peer 0 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p RPC negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream send failed (accepted chunks 0)",
+    "rejected_peer 3 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p Noise negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)"
+  ],
+  "result": {
+    "verified_finality": [
+      "15986144",
+      "0x2a35175c33de71c43e38cde28a9d16e5f0013be121e20d60d9792f6a6fbb406c",
+      "signature_slot",
+      "15986219",
+      "participants",
+      "508"
+    ],
+    "slot": [
+      "15986144"
+    ],
+    "block_root": [
+      "0x2a35175c33de71c43e38cde28a9d16e5f0013be121e20d60d9792f6a6fbb406c"
+    ],
+    "state_root": [
+      "0x3998a6d14399a2006dac6eb43ddb11a58b8f6166e2b9d580a17aa2dd85ef0720"
+    ],
+    "blocks": [
+      "31",
+      "envelopes",
+      "0",
+      "engine",
+      "unchecked"
+    ],
+    "exchanges": [
+      "14",
+      "peak_buffered_bytes",
+      "12267861"
+    ],
+    "libp2p_finality_peer": [
+      "16Uiu2HAmQR2UbFqiu9DwnVWnFpU3SaxtcEbR7VP1tTCjiXcxsM6f"
+    ],
+    "libp2p_peer": [
+      "16Uiu2HAm8cxrHZwbJDCJsQWaN5WuzBC4YMcYRN6YcjGsWgFmXYAB"
+    ],
+    "libp2p_remote_topics": [
+      "89",
+      "frames",
+      "2"
+    ],
+    "status_requests": [
+      "4",
+      "selected_peer",
+      "4"
+    ],
+    "custody_indices": [
+      "0,1,3,4,7,8,9,10,11,13,14,17,18,20,22,25,26,27,28,30,31,33,35,36,38,39,40,42,45,46,47,48,49,51,53,56,57,59,60,62,63,65,66,70,71,73,75,79,82,84,85,86,87,88,89,90,91,92,93,94,96,97,98,100"
+    ],
+    "custody_providers": [
+      "1"
+    ],
+    "verified_columns": [
+      "1536",
+      "column_requests",
+      "8"
+    ],
+    "column_fallbacks": [
+      "0",
+      "rejected_column_responses",
+      "0"
+    ],
+    "range_requests": [
+      "1",
+      "range_fallbacks",
+      "0",
+      "rejected_range_responses",
+      "0"
+    ]
+  },
+  "engine_synced": false,
+  "columns_per_list": 64,
+  "lists": 24,
+  "cell_proofs": 14976,
+  "manifest_sha256": "49bac55f568e317cfc48e29392977131e2c57ce450cabd43007548062799b9c0",
+  "independent_http_follower_match": true,
+  "sigma_prime_ssz_match": true,
+  "selected_node_id": "0x53e9700539b06c373dd23fd400f1e6bbc9d6369ebd7e587754841ea27ed0516c"
+}

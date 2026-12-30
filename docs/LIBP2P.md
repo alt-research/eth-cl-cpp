@@ -146,6 +146,24 @@ columns before sending Goodbye. Another supplied 1,664 columns. Slot
 matched both independent states. These were separate process launches.
 Continuous head tracking and execution sync remain open.
 
+### Nonconsecutive custody columns
+
+The [next native replay](results/mainnet-15986144-custody.json)
+verified a finality update for 15,986,144 with 508 participants.
+The first data candidate failed during Noise negotiation. Its
+replacement advertised 79 custody groups. The requester selected
+64 indices from that assignment, spanning columns 0 through 100.
+It verified 1,536 columns and 14,976 cell proofs over 24 blob-bearing
+blocks. The range contained 31 blocks and missed slot 15,986,132.
+The resulting state matched both the HTTP follower and Sigma Prime.
+Execution was unchecked.
+
+The [offline test](../tests/compare_mainnet.py) derives the indices
+from the discovery node ID and checks the seven linked reports from
+15,985,920. This run succeeded in its first batch. The
+[loopback test](../tests/range_finality.py) covers automatic second-batch
+recovery and exhaustion without checkpoint publication.
+
 ## Connection behavior
 
 The [TCP implementation](../src/libp2p.cpp) follows the [consensus networking specification](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#encryption-and-identification).

@@ -600,6 +600,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         }
         CustodyMask covered;
         bool ready = reserve_only;
+        bool only_unavailable = true;
         for (usize i = first; i <= settings.sync_peers.size(); ++i) {
             const auto &peer = candidate_peer(i);
             const bool proof_only = i < proof_count;
@@ -623,6 +624,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 continue;
             wire::Status candidate{};
             std::optional<u64> pending;
+            bool received_status = false;
             const bool reused = attempted[i];
             if (reused && !accepted[i])
                 continue;
@@ -638,6 +640,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                     request(
                         {method, local},
                         [&](const rpc::Chunk &chunk) {
+                            received_status = true;
                             candidate = std::get<wire::Status>(chunk);
                             pending = validate(candidate, proof_only);
                         },
@@ -646,6 +649,13 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             } catch (const Invalid &failure) {
                 if (settings.rejected_peer)
                     settings.rejected_peer(i, method, 0, 0, failure.what());
+                if (proof_only) {
+                    only_unavailable &= !received_status &&
+                        (dynamic_cast<const RangeDisconnected *>(&failure) ||
+                         dynamic_cast<const rpc::multistream::Unsupported *>(&failure));
+                    if (last_candidate && only_unavailable)
+                        throw ProofPeersExhausted(failure.what());
+                }
                 if (!ready && last_candidate)
                     throw;
                 continue;
@@ -679,9 +689,15 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 } catch (const rpc::multistream::Unsupported &failure) {
                     if (settings.rejected_peer)
                         settings.rejected_peer(i, LightFinality, 0, 0, failure.what());
+                    if (!reply && proof_only && last_candidate && only_unavailable)
+                        throw ProofPeersExhausted(failure.what());
                     if (reply || last_candidate)
                         throw;
                     continue;
+                } catch (const RangeDisconnected &failure) {
+                    if (!reply && proof_only && last_candidate && only_unavailable)
+                        throw ProofPeersExhausted(failure.what());
+                    throw;
                 }
                 ensure(reply.has_value(), "missing range finality update");
                 auto schema = spec.fork_at(reply->attested_header.beacon.slot / spec.slots_per_epoch);

@@ -2,6 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Verify a proof-selected range against the signed 39-block Fulu/Gloas archive."""
 import argparse
+from contextlib import ExitStack
 from hashlib import sha256
 from pathlib import Path
 import subprocess
@@ -140,6 +141,59 @@ def native_pool(binary, peer, common, start, out, expected, verified, mux):
     print(f"Native {mux} used the second proof service and a separate data peer")
 
 
+def proof_batches(binary, peer, common, start, tmp, expected, verified):
+    from libp2p_replay import service
+
+    cache, records, out = tmp / "pool-cache", tmp / "pool.enr", tmp / "pool.ssz"
+    cmd = [binary, peer, "637c25d280000038ffffffffffffffff", "--both", "--no-finality"]
+    with ExitStack() as stack:
+        hosts = [stack.enter_context(service(cmd)) for _ in range(10)]
+        records.write_text("".join(h.split()[2] + "\n" for h, _ in hosts))
+        subprocess.run([common[0].parent / "beacon-peers", "--cache", cache, records],
+                       check=True, timeout=30, stdout=subprocess.PIPE)
+        args = [*common, "--peer-cache", cache, "--allow-loopback", "--split-finality", "--out", out]
+        for limit, total in ((1, 8), (2, 10)):
+            log = tmp / f"batch-{limit}.log"
+            result = subprocess.run([*args, "--peer-attempt-log", log, "--proof-batches", str(limit), start],
+                                    text=True, capture_output=True, timeout=60)
+            require(result.returncode == 1 and not result.stdout and not out.exists()
+                    and "no mutual multistream protocol" in result.stderr
+                    and result.stderr.count("exhausted_proof_batch") == limit - 1, result)
+            rows = log.read_text().splitlines()
+            require(len(rows) == len(set(rows)) == total and rows == sorted(rows), rows)
+        for flags, error in ((["--proof-batches", "2"], "requires --split-finality"),
+                             (["--proof-batches", "4"], "must be 1..3")):
+            result = subprocess.run([*args, *flags, start], text=True, capture_output=True, timeout=30)
+            require(result.returncode == 1 and error in result.stderr and not out.exists(), result)
+    require(sorted(len(trace.result()) for _, trace in hosts) == [0] * 8 + [1, 2],
+            "unexpected proof batch dials")
+    print("Native automatic proof rotation exhausted two disjoint pools without publishing")
+
+    # Rank eight unsupported hosts ahead of two healthy ones by advertising
+    # the correct next fork digest only on the first eight. No random key
+    # order can place either healthy service in the first selection.
+    cache, log = tmp / "recovery-cache", tmp / "recovery.log"
+    with ExitStack() as stack:
+        hosts = [stack.enter_context(service([*cmd, "--custody-groups", "4"])) for _ in range(8)]
+        healthy = [stack.enter_context(service(cmd[:-1])) for _ in range(2)]
+        records.write_text("".join(h.split()[2] + "\n" for h, _ in hosts + healthy))
+        subprocess.run([common[0].parent / "beacon-peers", "--cache", cache, records],
+                       check=True, timeout=30, stdout=subprocess.PIPE)
+        result = subprocess.run([*common, "--peer-cache", cache, "--allow-loopback", "--split-finality",
+                                 "--peer-attempt-log", log, "--proof-batches", "2", "--out", out, start],
+                                text=True, capture_output=True, timeout=60)
+        require(result.returncode == 0 and result.stderr.count("exhausted_proof_batch") == 1
+                and verified in result.stdout.splitlines() and out.read_bytes() == expected
+                and len(set(log.read_text().splitlines())) == 10, result)
+        selected = {line.split()[1] for line in result.stdout.splitlines()
+                    if line.startswith(("libp2p_peer ", "libp2p_finality_peer "))}
+        require(selected == {h.split()[1] for h, _ in healthy}, result)
+    require(sum(len(trace.result()) for _, trace in hosts) == 1
+            and sorted(len(trace.result()) for _, trace in healthy) == [2, 3],
+            "unexpected successful proof batch trace")
+    print("Native second batch verified signed finality and the expected checkpoint")
+
+
 def exercise(build, data, tmp, native=None):
     config = data / "config.yaml"
     states, trusted = {0: data / "states/start.ssz"}, {0: GENESIS}
@@ -176,6 +230,7 @@ def exercise(build, data, tmp, native=None):
             common = [build / "range-sync", "--config", config, "--threads", "2",
                       "--current-slot", "39", "--state-root", trusted[15]]
             native_split(native, peer, common, states[15], tmp / "native.ssz", expected, verified)
+            proof_batches(native, peer, common, states[15], tmp, expected, verified)
             for mux in ("--both", "--mplex"):
                 for fault in ("--reset-range", "--goodbye-range", "--partial-range", "--no-finality"):
                     native_split(native, peer, common, states[15], tmp / f"{fault}{mux}.ssz",

@@ -61,6 +61,24 @@ fail the run. The log shares the
 Use separate files to keep UDP discovery attempts independent of TCP
 selection. This option is unavailable with raw ENRs or Unix sockets.
 
+### Rotate unavailable proof services
+
+With automatic cache selection, `--split-finality` and a dedicated
+`--peer-attempt-log`, pass `--proof-batches 2` to permit one new
+selection when the proof pool is unavailable. The default is one
+batch and the maximum is three. Each batch includes both proof and
+data candidates, up to eight identities in total. The log excludes
+the entire previous selection, including unused data peers.
+
+The requester rotates only when the proof pool ends in a recognized
+pre-response disconnect or unsupported protocol and all previous
+proof candidates were unavailable. It closes the sessions, reloads
+the input and checks the same trusted state root. A malformed proof,
+stale target, generic I/O error or data transfer failure cannot trigger
+another batch. An `exhausted_proof_batch` diagnostic precedes each
+new selection. Successful peer indices and counters describe the
+last batch. Keep the log and stderr for earlier attempts.
+
 ## Run a capture
 
 Build the CLI and create the example archive from the [archive guide](ARCHIVE.md). With the single Gloas range from slots 1 through 39, run
