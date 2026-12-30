@@ -169,7 +169,7 @@ Enr Enr::read(View raw) {
             result.attnets = fixed<8>(item(data));
         else if (key == "syncnets") {
             result.syncnets = fixed<1>(item(data))[0];
-            ensure(result.syncnets < 16, "invalid ENR syncnets");
+            ensure(*result.syncnets < 16, "invalid ENR syncnets");
         } else if (key == "cgc")
             result.custody_group_count = number(item(data));
         else if (key == "nfd")
@@ -280,11 +280,32 @@ EnrMatch enr_match(const Enr &record, const Spec &s, u64 epoch, const Root &gene
     if (record.eth2->next_epoch != next ||
         record.eth2->next_version != s.version(s.fork_at(next == FAR_FUTURE ? epoch : next)))
         return EnrMatch::Current;
-    if (s.start_of(Fork::Fulu) != FAR_FUTURE || record.next_fork_digest) {
+    if (s.start_of(Fork::Fulu) != FAR_FUTURE) {
         auto expected = next == FAR_FUTURE ? Bytes<4>{} : fork_digest(s, next, genesis);
         if (record.next_fork_digest != expected)
             return EnrMatch::Current;
     }
     return EnrMatch::CurrentAndNext;
+}
+
+bool enr_metadata_valid(const Enr &record, const Spec &s, u64 epoch) {
+    if (!record.eth2)
+        return false;
+    if (s.fork_at(epoch) >= Fork::Izar && (record.syncnets || record.attnets != Bytes<8>{1}))
+        return false;
+    if (s.start_of(Fork::Fulu) == FAR_FUTURE)
+        return true;
+    // Check advertised capacity against the peer minimum, not the larger
+    // minimum for validators. A mismatching nfd remains advisory.
+    const auto groups = s.number_of_custody_groups;
+    return record.next_fork_digest && record.custody_group_count && s.custody_requirement &&
+           *record.custody_group_count >= s.custody_requirement &&
+           *record.custody_group_count <= groups && groups && groups <= s.number_of_columns &&
+           s.number_of_columns % groups == 0;
+}
+
+bool enr_custody_eligible(const Enr &record, const Spec &s, u64 epoch, const Root &genesis) {
+    return epoch >= s.start_of(Fork::Fulu) && enr_metadata_valid(record, s, epoch) &&
+           enr_match(record, s, epoch, genesis) != EnrMatch::Incompatible;
 }
 } // namespace cl

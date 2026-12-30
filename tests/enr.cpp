@@ -35,6 +35,7 @@ void signed_records() {
     auto node = Enr::parse(tcp);
     auto addresses = node.multiaddrs();
     ensure(node.eth2 && node.eth2->next_epoch == FAR_FUTURE && node.attnets == Bytes<8>{} &&
+               !node.syncnets && !node.custody_group_count && !node.next_fork_digest &&
                addresses.size() == 1 &&
                addresses.front() ==
                    "/ip4/18.141.3.138/tcp/9000/p2p/16Uiu2HAm5rokhpCBU7yBJHhMKXZ1xSVWwUcPMrzGKvU5Y7iBkmuK",
@@ -45,7 +46,8 @@ void signed_records() {
            "discovery port used for libp2p or wrong fork epoch");
     auto both = Enr::parse(quic);
     auto addrs = both.multiaddrs();
-    ensure(both.sequence == 20 && both.udp == 9000 && both.quic == 9001 && addrs.size() == 2 &&
+    ensure(both.sequence == 20 && both.udp == 9000 && both.quic == 9001 && both.syncnets == 0 &&
+               addrs.size() == 2 &&
                addrs[0] == "/ip4/136.243.170.178/tcp/9000/p2p/" + both.peer_id() &&
                addrs[1] == "/ip4/136.243.170.178/udp/9001/quic-v1/p2p/" + both.peer_id(),
            "wrong TCP/QUIC addresses");
@@ -108,6 +110,67 @@ void schedule() {
     ensure(enr_match(candidate, s, next, genesis) == EnrMatch::Incompatible, "stale BPO digest");
     ensure(enr_match(candidate, s, now, Root{1}) == EnrMatch::Incompatible, "wrong genesis");
 }
+
+void discovery_policy() {
+    // Synthetic metadata scenarios, separate from the signed reader controls.
+    Spec s;
+    s.epochs.fill(FAR_FUTURE);
+    s.epochs[0] = 0;
+    s.blob_schedule.clear();
+    Root genesis{7};
+    Enr peer;
+    peer.eth2 = EnrForkId{fork_digest(s, 0, genesis), s.version(Fork::Phase0), FAR_FUTURE};
+    peer.next_fork_digest = Bytes<4>{1};
+    ensure(enr_match(peer, s, 0, genesis) == EnrMatch::CurrentAndNext &&
+               enr_metadata_valid(peer, s, 0) && !enr_custody_eligible(peer, s, 0, genesis),
+           "unscheduled Fulu changed Phase 0 discovery");
+    for (auto fork : FORKS)
+        if (fork != Fork::Phase0 && fork <= Fork::Fulu)
+            s.epochs[usize(fork)] = 10;
+    peer.eth2->next_epoch = 10;
+    peer.eth2->next_version = s.version(Fork::Fulu);
+    peer.next_fork_digest = fork_digest(s, 10, genesis);
+    ensure(enr_match(peer, s, 9, genesis) == EnrMatch::CurrentAndNext &&
+               !enr_metadata_valid(peer, s, 9),
+           "missing cgc before scheduled Fulu");
+    peer.custody_group_count = s.custody_requirement;
+    ensure(enr_metadata_valid(peer, s, 9) && !enr_custody_eligible(peer, s, 9, genesis),
+           "premature custody eligibility");
+    peer.next_fork_digest.reset();
+    ensure(!enr_metadata_valid(peer, s, 9) && enr_match(peer, s, 9, genesis) == EnrMatch::Current,
+           "missing scheduled nfd");
+    peer.eth2 = EnrForkId{fork_digest(s, 10, genesis), s.version(Fork::Fulu), FAR_FUTURE};
+    peer.next_fork_digest = Bytes<4>{};
+    ensure(enr_match(peer, s, 10, genesis) == EnrMatch::CurrentAndNext &&
+               enr_custody_eligible(peer, s, 10, genesis) &&
+               !enr_custody_eligible(peer, s, 10, Root{8}),
+           "terminal fork or custody network mismatch");
+    peer.next_fork_digest = Bytes<4>{1};
+    ensure(enr_match(peer, s, 10, genesis) == EnrMatch::Current &&
+               enr_custody_eligible(peer, s, 10, genesis),
+           "future disagreement blocked current custody");
+    s.custody_requirement = 2;
+    s.number_of_custody_groups = 16;
+    for (u64 count : {0, 1, 2, 16, 17}) {
+        peer.custody_group_count = count;
+        ensure(enr_custody_eligible(peer, s, 10, genesis) == (count == 2 || count == 16),
+               "wrong network-specific custody bounds");
+    }
+    peer.custody_group_count = 2;
+    for (auto fork : FORKS)
+        if (fork > Fork::Fulu)
+            s.epochs[usize(fork)] = 20;
+    peer.eth2 = EnrForkId{fork_digest(s, 20, genesis), s.version(Fork::Izar), FAR_FUTURE};
+    peer.next_fork_digest = Bytes<4>{};
+    ensure(!enr_metadata_valid(peer, s, 20), "Izar requires attestation subnet 0");
+    peer.attnets[0] = 1;
+    peer.syncnets = 0;
+    ensure(!enr_metadata_valid(peer, s, 20), "Izar retained zero syncnets");
+    peer.syncnets.reset();
+    ensure(enr_custody_eligible(peer, s, 20, genesis), "valid Izar custody rejected");
+    peer.attnets[7] = 1;
+    ensure(!enr_metadata_valid(peer, s, 20), "Izar extra subnet");
+}
 } // namespace
 
 int main() {
@@ -115,6 +178,7 @@ int main() {
         signed_records();
         malformed();
         schedule();
+        discovery_policy();
         std::cout << "Verified 4 signed ENRs, discovery identity, libp2p addresses and BPO policy\n";
     } catch (const std::exception &e) {
         std::cerr << e.what() << '\n';

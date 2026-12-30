@@ -17,7 +17,8 @@ struct Enr {
     u16 tcp{}, tcp6{}, udp{}, udp6{}, quic{}, quic6{};
     std::optional<EnrForkId> eth2;
     Bytes<8> attnets{};
-    u8 syncnets{};
+    // Izar removes the field, including an explicitly encoded zero.
+    std::optional<u8> syncnets;
     std::optional<u64> custody_group_count;
     std::optional<Bytes<4>> next_fork_digest;
 
@@ -32,4 +33,8 @@ struct Enr {
 // records without eth2 (e.g. UDP bootnodes) are not consensus candidates.
 enum class EnrMatch { Incompatible, Current, CurrentAndNext };
 EnrMatch enr_match(const Enr &, const Spec &, u64 epoch, const Root &genesis);
+// Metadata checks are independent of fork preference and address policy.
+// Scheduled Fulu requires custody metadata even before columns go live.
+bool enr_metadata_valid(const Enr &, const Spec &, u64 epoch);
+bool enr_custody_eligible(const Enr &, const Spec &, u64 epoch, const Root &genesis);
 } // namespace cl
