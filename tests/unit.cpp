@@ -447,6 +447,97 @@ void check_attesting_set_cache() {
     compare(sets[0].core);
     compare(sibling[0].orbit);
 }
+void check_randao_snapshots() {
+    using Mixes = decltype(BeaconState::randao_mixes);
+    using PlainMixes = Seq<Root, Shape::RandaoMixes>;
+    set_threads(2);
+    for (usize count : {1, 63, 64, 65, 129, 8193}) {
+        Spec s(true, Fork::Izar);
+        s.epochs_per_historical_vector = count;
+        const auto last = count - 1;
+        PlainMixes expected;
+        for (usize i = 0; i < count; ++i)
+            expected.push_back(number_chunk(i));
+        auto check = [&](const Mixes &x, const PlainMixes &ref) {
+            ensure(hash_tree_root(s, x) == hash_tree_root(s, ref), "stale RANDAO root");
+            Buffer bytes{5, 6, 7};
+            Codec<Mixes>::write(s, bytes, x);
+            auto plain = encode(s, ref);
+            ensure(bytes.size() == plain.size() + 3 && bytes[0] == 5 && bytes[1] == 6 && bytes[2] == 7 &&
+                       std::equal(plain.begin(), plain.end(), bytes.begin() + 3),
+                   "RANDAO encoding changed");
+            ensure(x.items() == ref.items() && x == decode<Mixes>(s, plain), "RANDAO values differ");
+        };
+        auto parent = decode<Mixes>(s, encode(s, expected));
+        check(parent, expected);
+        auto a = parent;
+        ensure(a.data() == parent.data(), "unmodified RANDAO history was copied");
+        a.set(last, number_chunk(9001));
+        auto child = expected;
+        child.set(last, number_chunk(9001));
+        ensure(a.value_at(last) == child[last] && parent.value_at(last) == expected[last],
+               "RANDAO replacement leaked");
+        auto b = a;
+        parallel_for(2, [&](usize lo, usize hi) {
+            for (auto i = lo; i < hi; ++i)
+                ensure((i ? a : b).items() == child.items(), "concurrent RANDAO read");
+        });
+        ensure(&a.at(last) == a.data() + last && &a[0] == a.data(), "non-contiguous RANDAO reference");
+        auto reloaded = b;
+        reloaded.set(last, reloaded[last]);
+        View input{reinterpret_cast<const u8 *>(reloaded.data()), reloaded.size() * sizeof(Root)};
+        Codec<Mixes>::read(s, input, reloaded);
+        check(reloaded, child);
+        a.set(last, number_chunk(9002));
+        check(b, child);
+        child.set(last, number_chunk(9002));
+        check(a, child);
+        // At the epoch change the new index can wrap to zero. Use a
+        // reference into the history itself as the input to the setter.
+        a.set(0, a[last]);
+        child.set(0, child[last]);
+        check(a, child);
+        check(parent, expected);
+        rejects([&] { a.set(count, Root{}); });
+        rejects([&] { a.value_at(count); });
+        auto &held = b.edit(0);
+        const auto prior = hash_tree_root(s, b);
+        auto c = b;
+        held = number_chunk(9003);
+        ensure(hash_tree_root(s, b) != prior && hash_tree_root(s, c) == prior,
+               "RANDAO edit leaked into a snapshot");
+        auto imported = expected.to_vec();
+        auto &alias = imported[last];
+        c.replace(std::move(imported));
+        check(c, expected);
+        auto independent = c;
+        alias = number_chunk(9004);
+        check(independent, expected);
+        ensure(hash_tree_root(s, c) != hash_tree_root(s, independent), "stale moved RANDAO vector");
+        Codec<Mixes>::read(s, encode(s, expected), a);
+        check(a, expected);
+        Codec<Mixes>::init(s, a);
+        check(a, zero<PlainMixes>(s));
+    }
+    for (auto fork : {Fork::Phase0, Fork::Fulu, Fork::Izar}) {
+        Spec s(true, fork);
+        auto parent = zero<BeaconState>(s);
+        const auto original = hash_tree_root(s, parent);
+        auto branch = parent;
+        auto flat = decode<BeaconState>(s, encode(s, parent));
+        for (auto i : {0, 0, 1}) {
+            const auto value = number_chunk(branch.slot + 1);
+            ++branch.slot;
+            ++flat.slot;
+            branch.randao_mixes.set(i, value);
+            flat.randao_mixes.set(i, value);
+            ensure(hash_tree_root(s, branch) == hash_tree_root(s, flat) &&
+                       encode(s, branch) == encode(s, flat) && branch == flat &&
+                       hash_tree_root(s, parent) == original,
+                   "RANDAO snapshot changed beacon state");
+        }
+    }
+}
 void check_workers() {
     for (unsigned threads : {1, 4, 7}) {
         set_threads(threads);
@@ -739,6 +830,7 @@ int main() {
         check_validator_leaves();
         check_pages();
         check_attesting_set_cache();
+        check_randao_snapshots();
         check_signer_cache();
         check_signer_reduction();
         std::cout << "Execution headers, SSZ, hashing, workers, shuffle and rejection checks passed\n";

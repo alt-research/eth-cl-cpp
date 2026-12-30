@@ -48,7 +48,7 @@ Root Step::block_root(u64 epoch) {
 
 Root Step::randao_mix(u64 epoch) {
     auto place = remainder(epoch, this->s.epochs_per_historical_vector);
-    return this->state.randao_mixes.at(static_cast<usize>(place));
+    return this->state.randao_mixes.value_at(static_cast<usize>(place));
 }
 
 Root Step::seed(u64 epoch, std::array<u8, 4> purpose) {
