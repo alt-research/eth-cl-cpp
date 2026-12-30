@@ -120,7 +120,7 @@ void Step::process_pending_consolidations() {
     }
     if (done > 0) {
         auto queue = this->state.pending_consolidations.to_vec();
-        this->state.pending_consolidations.replace(rest(queue, done));
+        this->state.pending_consolidations.replace_in_step(rest(queue, done));
     }
 }
 

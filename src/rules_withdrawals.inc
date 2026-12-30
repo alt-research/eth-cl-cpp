@@ -143,7 +143,7 @@ void Step::apply_withdrawals(const Expected &expected) {
         if (this->s.has(Fork::Gloas) && ((index & BUILDER_INDEX_FLAG) != 0)) {
             index &= ~BUILDER_INDEX_FLAG;
             auto balance = saturating_sub(this->builder(index).balance, amount);
-            this->state.builders.edit(static_cast<usize>(index)).balance = balance;
+            this->state.builders.edit_in_step(static_cast<usize>(index)).balance = balance;
         } else {
             auto place = this->place(index);
             this->decrease_balance(place, amount);
@@ -152,11 +152,11 @@ void Step::apply_withdrawals(const Expected &expected) {
     this->state.next_withdrawal_index = expected.next_index;
     if (expected.builder_payments > 0) {
         auto queue = this->state.builder_pending_withdrawals.to_vec();
-        this->state.builder_pending_withdrawals.replace(rest(queue, expected.builder_payments));
+        this->state.builder_pending_withdrawals.replace_in_step(rest(queue, expected.builder_payments));
     }
     if (expected.partials > 0) {
         auto queue = this->state.pending_partial_withdrawals.to_vec();
-        this->state.pending_partial_withdrawals.replace(rest(queue, expected.partials));
+        this->state.pending_partial_withdrawals.replace_in_step(rest(queue, expected.partials));
     }
     auto builders = static_cast<u64>(this->state.builders.size());
     if (this->s.has(Fork::Gloas) && (builders > 0)) {

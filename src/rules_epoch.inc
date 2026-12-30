@@ -90,8 +90,9 @@ void Step::process_participation_record_updates() {
 
 void Step::process_participation_flag_updates() {
     auto &state = this->state;
-    auto none = std::vector<u8>(state.current_epoch_participation.size(), 0);
-    state.previous_epoch_participation = std::exchange(state.current_epoch_participation, none);
+    using Flags = decltype(state.current_epoch_participation);
+    state.previous_epoch_participation = std::exchange(
+        state.current_epoch_participation, Flags::zeros(state.current_epoch_participation.size()));
 }
 
 void Step::process_sync_committee_updates() {
@@ -119,7 +120,7 @@ void Step::process_ptc_window() {
     auto slots = static_cast<usize>(this->s.slots_per_epoch);
     auto window = rest(this->state.ptc_window.to_vec(), slots);
     extend(window, this->find_ptcs(epoch));
-    this->state.ptc_window.replace(window);
+    this->state.ptc_window.replace_in_step(window);
 }
 
 void Step::process_builder_pending_payments() {
@@ -142,5 +143,5 @@ void Step::process_builder_pending_payments() {
     for (u64 iteration = 0; iteration < slots; ++iteration) {
         payments.push_back(zero<BuilderPendingPayment>(this->s));
     }
-    this->state.builder_pending_payments.replace(payments);
+    this->state.builder_pending_payments.replace_in_step(payments);
 }

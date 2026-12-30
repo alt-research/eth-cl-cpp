@@ -145,6 +145,6 @@ void Step::process_pending_deposits() {
     }
     auto left = rest(deposits, next);
     extend(left, postponed);
-    this->state.pending_deposits.replace(left);
+    this->state.pending_deposits.replace_in_step(left);
     this->state.deposit_balance_to_consume = (is_full ? saturating_sub(available, processed) : 0);
 }

@@ -272,18 +272,40 @@ template <class T, Shape S, bool Track> class Sequence {
             return data_;
     }
     struct Empty {};
-    [[no_unique_address]] mutable std::conditional_t<Track, Pages, Empty> pages_;
+    // Privately owned vectors can have outstanding references too. A
+    // conservative copy of the marker is safe until the next replacement.
+    struct PrivatePages : Pages {
+        bool exposed = false;
+    };
+    using Cache = std::conditional_t<shared, Pages, PrivatePages>;
+    [[no_unique_address]] mutable std::conditional_t<Track, Cache, Empty> pages_;
+    bool has_aliases() const
+        requires Track
+    {
+        if constexpr (shared)
+            return data_.has_aliases();
+        else
+            return pages_.exposed;
+    }
     static constexpr bool basic = std::is_same_v<T, u64> || std::is_same_v<T, u32> ||
                                   std::is_same_v<T, u16> || std::is_same_v<T, u8>;
-    // Transition code holds a validator reference only for the local mutation.
+    // Transition code holds a reference only for the local mutation.
     // Public edit() must also handle a caller keeping that reference across hashes.
     friend struct Step;
     T &edit_in_step(usize i)
-        requires(Track && S == Shape::Registry && std::is_same_v<T, Validator>)
+        requires(Track && !history)
     {
         ensure(i < size(), "sequence edit out of range");
         touch(i);
         return write()[i];
+    }
+    // Only for a newly constructed vector with no surviving aliases.
+    void replace_in_step(std::vector<T> v)
+        requires(Track && !shared)
+    {
+        pages_.reset();
+        data_ = std::move(v);
+        pages_.exposed = false;
     }
     void touch(usize i) {
         if constexpr (Track)
@@ -292,10 +314,13 @@ template <class T, Shape S, bool Track> class Sequence {
 
   public:
     Sequence() = default;
-    Sequence(std::vector<T> v) : data_(std::move(v)) {}
+    Sequence(std::vector<T> v) : data_(std::move(v)) {
+        if constexpr (Track && !shared)
+            pages_.exposed = !data_.empty();
+    }
     // Allocate internally so no mutable reference escapes from an imported vector.
     static Sequence zeros(usize n)
-        requires shared_numbers
+        requires(Track && basic)
     {
         Sequence result;
         result.write().resize(n);
@@ -333,10 +358,10 @@ template <class T, Shape S, bool Track> class Sequence {
     const T *data() const { return items().data(); }
     T &edit(usize i) {
         ensure(i < size(), "sequence edit out of range");
-        if constexpr (shared)
+        if constexpr (Track)
             pages_.reset();
-        else
-            touch(i);
+        if constexpr (Track && !shared)
+            pages_.exposed = true;
         return write(true)[i];
     }
     void set(usize i, const T &val) {
@@ -362,6 +387,8 @@ template <class T, Shape S, bool Track> class Sequence {
     void replace(std::vector<T> v) {
         if constexpr (Track)
             pages_.reset();
+        if constexpr (Track && !shared)
+            pages_.exposed = !v.empty();
         data_ = std::move(v);
     }
 };
@@ -493,13 +520,11 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
         Root r;
         if constexpr (Track) {
             // A caller can retain a reference from edit() or a vector passed
-            // by move. Recompute those sequences until an isolated copy
-            // owns the rows. Never reuse or propagate a stale page.
-            if constexpr (L::shared)
-                if (x.data_.has_aliases() || x.empty()) {
-                    r = tree_root(n, ceil_div(b.limit, pack), b.progressive, leaf);
-                    return b.fixed ? r : pair_hash(r, number_chunk(x.size()));
-                }
+            // by move. Never reuse or propagate a stale page.
+            if (x.has_aliases() || x.empty()) {
+                r = tree_root(n, ceil_div(b.limit, pack), b.progressive, leaf);
+                return b.fixed ? r : pair_hash(r, number_chunk(x.size()));
+            }
             auto batch = [&](Page &page, usize first, usize len) {
                 if constexpr (std::is_same_v<T, Validator>) {
                     if (s.has(Fork::Izar)) {

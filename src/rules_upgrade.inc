@@ -56,7 +56,7 @@ void Step::upgrade(Fork fork) {
 
 void Step::upgrade_to_altair() {
     auto count = this->state.validators.size();
-    this->state.current_epoch_participation = std::vector<u8>(count, 0);
+    this->state.current_epoch_participation = decltype(state.current_epoch_participation)::zeros(count);
     this->state.inactivity_scores = decltype(this->state.inactivity_scores)::zeros(count);
     this->state.current_epoch_attestations.replace({});
     auto pending = this->state.previous_epoch_attestations.to_vec();
@@ -76,7 +76,7 @@ void Step::upgrade_to_altair() {
             k += 1;
         }
     }
-    this->state.previous_epoch_participation.replace(participation);
+    this->state.previous_epoch_participation.replace_in_step(participation);
     auto committee = this->next_sync_committee();
     this->state.current_sync_committee = committee;
     this->state.next_sync_committee = committee;
@@ -167,7 +167,7 @@ void Step::upgrade_to_gloas() {
         extend(window, this->find_ptcs(add(this->current_epoch(), i)));
         i += 1;
     }
-    this->state.ptc_window.replace(window);
+    this->state.ptc_window.replace_in_step(window);
     this->onboard_builders();
 }
 
@@ -181,7 +181,7 @@ void Step::onboard_builders() {
         }
         if (auto opt = this->find_builder(deposit.pubkey); opt.has_value()) {
             auto place = *opt;
-            auto &builder = this->state.builders.edit(place);
+            auto &builder = this->state.builders.edit_in_step(place);
             builder.balance = add(builder.balance, deposit.amount);
         } else if (this->is_pending_deposit_signed(deposit)) {
             auto address = address_of(deposit.withdrawal_credentials);
@@ -190,7 +190,7 @@ void Step::onboard_builders() {
             kept.push_back(deposit);
         }
     }
-    this->state.pending_deposits.replace(kept);
+    this->state.pending_deposits.replace_in_step(kept);
 }
 
 bool Step::is_pending_deposit_signed(const PendingDeposit &deposit) {

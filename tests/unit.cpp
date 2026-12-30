@@ -563,6 +563,47 @@ void check_randao_snapshots() {
         }
     }
 }
+void check_plain_edits() {
+    for (auto fork : {Fork::Altair, Fork::Fulu, Fork::Gloas, Fork::Izar}) {
+        Spec s(true, fork);
+        auto verify = [&]<class T>() {
+            using Rows = Tracked<T, Shape::Registry>;
+            auto check = [&](const Rows &rows) {
+                auto expected = hash_tree_root(s, Seq<T, Shape::Registry>(rows.to_vec()));
+                ensure(hash_tree_root(s, rows) == expected, "stale packed list root");
+                auto copy = rows;
+                ensure(hash_tree_root(s, copy) == expected, "stale packed list copy");
+            };
+            Rows original;
+            for (usize i = 0; i < 3073; ++i)
+                original.push_back(T(i));
+            auto &ref = original.edit(2752);
+            check(original);
+            auto snapshot = original;
+            ++ref;
+            check(original);
+            check(snapshot);
+            ensure(snapshot[2752] != original[2752], "packed list edit leaked to copy");
+            auto vector = original.to_vec();
+            auto &external = vector.back();
+            original.replace(std::move(vector));
+            check(original);
+            ++external;
+            check(original);
+            auto moved = std::move(original);
+            ++external;
+            check(moved);
+            auto imported = moved.to_vec();
+            auto &last = imported.back();
+            Rows rows(std::move(imported));
+            check(rows);
+            ++last;
+            check(rows);
+        };
+        verify.template operator()<u64>();
+        verify.template operator()<u8>();
+    }
+}
 void check_epoch_snapshots() {
     for (auto fork : {Fork::Altair, Fork::Fulu, Fork::Gloas, Fork::Izar}) {
         Spec s(true, fork);
@@ -969,6 +1010,7 @@ int main() {
         check_attesting_set_cache();
         check_randao_snapshots();
         check_root_history();
+        check_plain_edits();
         check_epoch_snapshots();
         check_signer_cache();
         check_signer_reduction();

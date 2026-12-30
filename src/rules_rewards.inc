@@ -398,7 +398,7 @@ void Step::reward(const Brief &brief) {
             balances[i] = saturating_sub(balances[i], penalty);
         }
     }
-    this->state.balances.replace(std::move(balances));
+    this->state.balances.replace_in_step(std::move(balances));
 }
 
 void Step::process_inactivity_updates() {

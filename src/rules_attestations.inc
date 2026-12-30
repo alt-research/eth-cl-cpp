@@ -181,7 +181,7 @@ void Step::count_attestation(const AttestationData &data, std::span<const u64> a
     if (pending_rewards)
         pending_rewards->attestations = add(pending_rewards->attestations, paid);
     if (counts_for_builder && (builder_weight > 0)) {
-        auto &payment = this->state.builder_pending_payments.edit(payment_place);
+        auto &payment = this->state.builder_pending_payments.edit_in_step(payment_place);
         payment.weight = add(payment.weight, builder_weight);
     }
 }

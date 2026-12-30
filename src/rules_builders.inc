@@ -83,7 +83,7 @@ void Step::process_builder_deposit_request(const BuilderDepositRequest &request)
             return;
         auto place = *opt;
         auto epoch = add(this->current_epoch(), this->s.min_builder_withdrawability_delay);
-        auto &builder = this->state.builders.edit(place);
+        auto &builder = this->state.builders.edit_in_step(place);
         if ((builder.withdrawable_epoch != FAR_FUTURE) && (builder.balance == 0)) {
             builder.withdrawable_epoch = epoch;
         }
@@ -93,7 +93,7 @@ void Step::process_builder_deposit_request(const BuilderDepositRequest &request)
     if (pq) {
         auto index = add_builder({}, address, request.amount, state.slot, key);
         if (legacy)
-            state.builders.edit(index).withdrawable_epoch =
+            state.builders.edit_in_step(index).withdrawable_epoch =
                 add(current_epoch(), s.min_builder_withdrawability_delay);
         return;
     }
@@ -115,7 +115,7 @@ void Step::process_builder_exit_request(const BuilderExitRequest &request) {
         return;
     }
     auto epoch = add(this->current_epoch(), this->s.min_builder_withdrawability_delay);
-    this->state.builders.edit(place).withdrawable_epoch = epoch;
+    this->state.builders.edit_in_step(place).withdrawable_epoch = epoch;
     if (s.hegota_devnet_0 && s.has(Fork::Heze)) {
         if (auto found = builder_registration(request.pubkey)) {
             auto &registrations = state.builder_pq_registrations;

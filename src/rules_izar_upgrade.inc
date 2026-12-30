@@ -11,7 +11,7 @@ void Step::upgrade_to_izar(u64 quorum) {
         builder_keys[r.builder_pubkey] = r.pq_data;
     std::vector<u8> registered_builder(state.builders.size());
     for (usize i = 0; i < state.builders.size(); ++i) {
-        auto &b = state.builders.edit(i);
+        auto &b = state.builders.edit_in_step(i);
         auto it = builder_keys.find(b.pubkey);
         if (it != builder_keys.end() && b.withdrawable_epoch == FAR_FUTURE) {
             b.pq_pubkey = it->second;
@@ -23,7 +23,7 @@ void Step::upgrade_to_izar(u64 quorum) {
         b.pubkey = {};
     }
     for (usize i = 0; i < state.builder_pending_payments.size(); ++i) {
-        auto &p = state.builder_pending_payments.edit(i);
+        auto &p = state.builder_pending_payments.edit_in_step(i);
         if (!p.withdrawal.amount || at(registered_builder, p.withdrawal.builder_index))
             continue;
         if (p.weight >= quorum)
@@ -98,7 +98,7 @@ void Step::upgrade_to_izar(u64 quorum) {
         state.pending_deposits.push_back(d);
     }
     std::erase_if(withdrawals, [&](const auto &w) { return !at(registered, w.validator_index); });
-    state.pending_partial_withdrawals.replace(withdrawals);
+    state.pending_partial_withdrawals.replace_in_step(withdrawals);
     auto delay = add(epoch, s.unregistered_validator_withdrawability_delay);
     for (usize i = 0; i < registered.size(); ++i) {
         if (registered[i])
@@ -138,5 +138,5 @@ void Step::upgrade_to_izar(u64 quorum) {
         extend(window, find_ptcs(next));
     }
     state.proposer_lookahead = std::move(proposers);
-    state.ptc_window.replace(window);
+    state.ptc_window.replace_in_step(window);
 }
