@@ -31,7 +31,7 @@ tools/dev.py unit journal
 make -j6 test-changed
 ```
 
-The [development build](docs/DEVELOPMENT.md) uses a separate directory, splits the transition rules and uses sccache when available. The default smoke test runs 118 Izar cases. Set `CL_VECTORS` or pass `--vectors` for a different path to the extracted tests. Run the full release checks before shipping.
+Both build profiles use sccache when available. The [development build](docs/DEVELOPMENT.md) uses a separate directory and splits the transition rules. The default smoke test runs 118 Izar cases. Set `CL_VECTORS` or pass `--vectors` for a different path to the extracted tests. Run the full release checks before shipping.
 
 ## Run
 

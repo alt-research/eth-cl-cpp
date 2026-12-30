@@ -2,10 +2,11 @@ CXX ?= c++
 ifeq ($(DEV),1)
 BUILD ?= build-dev
 CXXFLAGS ?= -O0 -g0
-# Speed up repeated development builds. Keep link steps and PCH use direct.
+endif
+# Cache ordinary compilations for both build profiles. Link and PCH steps
+# stay direct. An explicit COMPILER_CACHE= disables automatic discovery.
 ifeq ($(origin COMPILER_CACHE),undefined)
 COMPILER_CACHE := $(firstword $(wildcard .deps/sccache/bin/sccache) $(shell command -v sccache))
-endif
 endif
 BUILD ?= build
 BLST := .deps/blst

@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SMOKE = ("minimal/izar/operations/block_header", "minimal/izar/operations/attestation",
          "minimal/izar/networking/gossip_beacon_block")
 GROUPS = {"unit", "journal", "attestation", "orb-watch", "xmss", "keystore", "deposit", "reqresp", "peers",
-          "changed", "signing", "ptc-sign", "orb-observe", "api-inventory"}
+          "changed", "signing", "ptc-sign", "orb-observe", "api-inventory", "enr", "engine",
+          "rest-preferences"}
 BRANCH = {"fork_choice", "fork_choice_compliance", "fast_confirmation", "sync"}
 
 
@@ -24,7 +25,35 @@ def plan(args):
     build = "build" if args.release else "build-dev"
     if args.orb_cache and "peers" not in args.selectors:
         raise ValueError("--orb-cache requires the peers selector")
-    for name in args.selectors or SMOKE:
+    if args.execution and "engine" not in args.selectors:
+        raise ValueError("--execution requires the engine selector")
+    if args.mainnet and "engine" not in args.selectors:
+        raise ValueError("--mainnet requires the engine selector")
+    if args.execution and not (args.execution.is_file() and os.access(args.execution, os.X_OK)):
+        raise ValueError(f"expected an executable file: {args.execution}")
+    if args.mainnet and not args.mainnet.is_dir():
+        raise ValueError(f"missing mainnet capture directory: {args.mainnet}")
+    for name in dict.fromkeys(args.selectors or SMOKE):
+        if name == "engine":
+            if not args.devnet.is_dir():
+                raise ValueError(f"missing Engine capture directory: {args.devnet}")
+            binary = f"{build}/beacon"
+            targets.add(binary)
+            options = []
+            for flag, path in (("--execution", args.execution), ("--mainnet", args.mainnet)):
+                if path:
+                    options.extend((flag, str(path)))
+            checks.append((sys.executable, "-B", "tests/engine_checkpoint.py",
+                           binary, str(args.devnet), *options))
+            checks.append((sys.executable, "-B", "tests/network.py", binary, str(args.devnet)))
+            continue
+        if name == "rest-preferences":
+            if not (args.vectors / "minimal").is_dir():
+                raise ValueError(f"missing minimal vectors: {args.vectors}")
+            binary = f"{build}/beacon-rest"
+            targets.add(binary)
+            checks.append((sys.executable, "-B", "tests/rest_preferences.py", binary, str(args.vectors)))
+            continue
         if name == "peers":
             captures = [args.devnet] + ([args.orb_cache] if args.orb_cache else [])
             for path in captures:
@@ -61,6 +90,8 @@ def plan(args):
 def run_case(command):
     proc = subprocess.run(command, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     label = Path(command[0]).name if command[0].endswith("-test") else command[-1]
+    if command[0] == sys.executable:
+        label = Path(command[2]).stem
     print(label, proc.stdout.strip(), flush=True)
     return proc.returncode
 
@@ -94,13 +125,19 @@ def main():
     parser.add_argument("--vectors", type=Path,
                         default=Path(os.environ.get("CL_VECTORS", "../eth-cl-refs/vectors/tests")))
     parser.add_argument("--devnet", type=Path, default=Path("../eth-cl-refs/devnet"),
-                        help="saved Fulu and Gloas inputs for peers")
+                        help="saved Fulu and Gloas inputs for peers or engine")
+    parser.add_argument("--execution", type=Path, help="eth-cpp binary for the disposable engine test")
+    parser.add_argument("--mainnet", type=Path, help="slot 15976032 capture for the engine test")
     parser.add_argument("--orb-cache", type=Path, help="also run peers against the signed Orb prefix")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("jobs must be positive")
     args.vectors = args.vectors.resolve()
     args.devnet = args.devnet.resolve()
+    if args.execution:
+        args.execution = args.execution.resolve()
+    if args.mainnet:
+        args.mainnet = args.mainnet.resolve()
     if args.orb_cache:
         args.orb_cache = args.orb_cache.resolve()
     os.chdir(ROOT)
