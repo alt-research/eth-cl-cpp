@@ -29,6 +29,7 @@ tools/dev.py minimal/izar/operations/block_header/pyspec_tests/invalid_parent_ro
 tools/dev.py --watch minimal/izar/operations/attestation
 tools/dev.py unit journal
 tools/dev.py --release enr peer-directory peer-cli discovery
+tools/dev.py --release ethrex -j4
 make -j6 test-changed
 ```
 

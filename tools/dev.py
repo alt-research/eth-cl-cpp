@@ -15,7 +15,7 @@ SMOKE = ("minimal/izar/operations/block_header", "minimal/izar/operations/attest
 GROUPS = {"unit", "journal", "attestation", "orb-watch", "xmss", "keystore", "deposit", "reqresp", "peers",
           "changed", "signing", "ptc-sign", "orb-observe", "api-inventory", "enr", "engine",
           "peer-directory", "peer-cli", "discovery", "discovery-geth", "libp2p", "gossipsub",
-          "rest-preferences", "rest-operation-pool", "follow-finality"}
+          "rest-preferences", "rest-operation-pool", "follow-finality", "ethrex"}
 BRANCH = {"fork_choice", "fork_choice_compliance", "fast_confirmation", "sync"}
 
 
@@ -26,6 +26,8 @@ def plan(args):
     build = "build" if args.release else "build-dev"
     if args.orb_cache and "peers" not in args.selectors:
         raise ValueError("--orb-cache requires the peers selector")
+    if args.ethrex_refs and "ethrex" not in args.selectors:
+        raise ValueError("--ethrex-refs requires the ethrex selector")
     if args.execution and "engine" not in args.selectors:
         raise ValueError("--execution requires the engine selector")
     if args.mainnet and "engine" not in args.selectors:
@@ -35,6 +37,16 @@ def plan(args):
     if args.mainnet and not args.mainnet.is_dir():
         raise ValueError(f"missing mainnet capture directory: {args.mainnet}")
     for name in dict.fromkeys(args.selectors or SMOKE):
+        if name == "ethrex":
+            refs = args.ethrex_refs or Path(os.environ.get("UPSTREAM_EXTRA_REFS", "../eth-cl-refs"))
+            capture = refs / "ethrex/tooling/partial/testdata/sepolia"
+            if not (capture / "bootstrap.json").is_file():
+                raise ValueError(f"missing Ethrex Sepolia capture: {capture}")
+            binary = f"{build}/light"
+            targets.add(binary)
+            for case in ("http", "finality", "light", "stream"):
+                checks.append((sys.executable, "-B", f"tests/ethrex_{case}.py", binary, str(refs)))
+            continue
         if name == "engine":
             if not args.devnet.is_dir():
                 raise ValueError(f"missing Engine capture directory: {args.devnet}")
@@ -149,11 +161,14 @@ def main():
     parser.add_argument("--execution", type=Path, help="eth-cpp binary for the disposable engine test")
     parser.add_argument("--mainnet", type=Path, help="slot 15976032 capture for the engine test")
     parser.add_argument("--orb-cache", type=Path, help="also run peers against the signed Orb prefix")
+    parser.add_argument("--ethrex-refs", type=Path, help="parent directory of the pinned ethrex checkout")
     args = parser.parse_args()
     if args.jobs < 1:
         parser.error("jobs must be positive")
     args.vectors = args.vectors.resolve()
     args.devnet = args.devnet.resolve()
+    if args.ethrex_refs:
+        args.ethrex_refs = args.ethrex_refs.resolve()
     if args.execution:
         args.execution = args.execution.resolve()
     if args.mainnet:

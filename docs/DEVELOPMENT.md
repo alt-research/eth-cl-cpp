@@ -6,6 +6,7 @@ Run `tools/dev.py` from a checkout with the build dependencies listed in the REA
 tools/dev.py unit reqresp
 tools/dev.py --release enr peer-directory peer-cli -j4
 tools/dev.py --release libp2p -j4
+tools/dev.py --release ethrex -j4
 tools/dev.py --release engine follow-finality rest-preferences rest-operation-pool -j4
 tools/dev.py peers
 tools/dev.py --release peers --orb-cache ../eth-cl-refs/orb-devnet-1
@@ -14,6 +15,13 @@ tools/dev.py --watch journal
 ```
 
 The first command for each test family compiles its runner. With `--watch`, the runner executes again after source or build script edits. Use Ctrl+C to stop. The watcher reports failed checks and waits for another edit. It starts no validator or public network client.
+
+Use `tools/dev.py --watch ethrex -j4` while changing the light client. Make builds
+`light` once per edit. Four independent checks run against the pinned Ethrex
+Sepolia capture, covering saved responses, finality advancement, HTTP polling
+and local streams. The runner accepts `--ethrex-refs DIR` for the parent of the
+`ethrex` checkout. By default it uses `UPSTREAM_EXTRA_REFS` or `../eth-cl-refs`.
+Use `make test-light-json` separately for the consensus JSON vectors.
 
 The `peers` group builds the archive responder and range sync test binaries, then runs both against the saved Fulu and Gloas capture. Override its directory with `--devnet PATH`. Add `--orb-cache PATH` for the [signed Orb prefix](ORBIT.md). These checks exercise [Status negotiation](RANGE-CLI.md#historical-status-exchange), forward and reverse replay, and refusal to publish a failed range. They use local callbacks. The [integration suite](ORB-TESTS.md) also covers sockets, libp2p and a disposable execution client.
 
