@@ -441,6 +441,15 @@ python3 tools/compare-clients.py "$CASES" "$PCLI" --runs 3 --partial
 
 The Linux VM exposed CPUs 0–31. The runner used a new process for each invocation, one successful warm-up, one signature control and four timed rounds rotating the starting client. Timings include startup, loading the checkpoint, checking a single block and writing full state SSZ. The script checked its SHA-256 after stopping the timer. Teku and Lighthouse include local Docker startup. C++ used 32 threads. The other commands used their own defaults within the same CPU set. There was substantial variation across rounds. This measures the latency of these specific commands and cannot establish relative sustained sync speed or validator performance.
 
+A [second run](results/mainnet-15976033-repeat-x86_64.jsonl) used the C++ executable with SHA-256 prefix `ee38a7d2b824`. The input files, CPU set, other four executables or images and signature control outcomes matched the first run. All 16 timed outputs matched the same expected SSZ digest.
+
+| Standalone command | Median | Observed range |
+| --- | ---: | ---: |
+| C++ beacon | 3.339 s | 3.262–3.403 s |
+| Nimbus ncli | 20.483 s | 20.249–20.595 s |
+| Teku 26.12.0 | 30.615 s | 30.093–30.837 s |
+| Lighthouse lcli v8.3.3 | 36.291 s | 35.748–36.893 s |
+
 Use the initial public checkpoint described [above](#captured-chains) as `anchor.ssz`, the matching mainnet `config.yaml` and the uncompressed signed blocks `15976033.ssz` and `15976034.ssz`. The runner checks four input digests. It needs local Docker images and native pcli and ncli binaries. The log identifies each executable or image by digest. The Nimbus source checkout was `51b25eb399f41c94937527c93669affba5664332`. The signature control determines which commands qualify here independently of the earlier synthetic comparison.
 
 ```sh
