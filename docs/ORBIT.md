@@ -264,7 +264,32 @@ At slot 13,106 an envelope request succeeded on retry. At 13,440 the consensus s
 
 The last segment waited for the Beacon API to mark [13,472](https://beacon.orb-devnet-1.ethpandaops.io/eth/v1/beacon/headers/13472) finalized. The C++ pair verified all 32 signed blocks in the segment. The execution payload for slot 13,441 was block 12,898. After restarting eth-cpp, latest was block 12,928 and safe and finalized were 12,864. The consensus state matched Rattle and the separate public SSZ download byte for byte. Its SHA-256 was `09e744df339789096d986a5b2304261159a6f6635c29c6f5244f82ff6d74adcf`.
 
-Across [all 22 restarts since 12,064](results/orb-12064-paired.jsonl), the C++ pair checked 1,384 signed blocks, 1,404 envelopes, 84,352 column sidecars and 625,600 cell proofs. The observer and replay use the public Beacon API for chain selection. These runs do not demonstrate autonomous head selection.
+### Restarting with the streaming checkpoint writer
+
+The [new writer](RESULTS.md#streaming-mainnet-checkpoints) resumed the public
+Orb chain from 13,472 with the same eth-cpp binary and a copy of the stopped
+execution database. Each restart preserved the latest, safe and finalized
+execution hashes and heights. Each signed range also matched an independent
+Rattle replay starting from its own previous state.
+
+| End slot | Blocks | Envelopes | Verified columns | Cell proofs | EL latest | EL safe and finalized |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 13,536 | 64 | 65 | 4,032 | 28,800 | 12,992 | 12,928 |
+| 13,600 | 60 | 60 | 3,520 | 27,520 | 13,051 | 12,992 |
+| 13,696 | 92 | 93 | 5,568 | 42,176 | 13,143 | 13,082 |
+
+The source confirmed the canonical finalized headers for all three rows.
+It returned HTTP 403 for the older states at 13,536 and 13,600. Slot 13,664
+had a state but no canonical block. We resumed from 13,600 and verified the
+96-slot range through [13,696](https://beacon.orb-devnet-1.ethpandaops.io/eth/v1/beacon/headers/13696)
+including four missed slots. The output matched both the public state at
+13,696 and the separately downloaded finalized state, with SHA-256
+`4059af94a5b686b385707058c6121a2fa4e451ca01ed5806299709c057ded635`.
+
+Across [25 restarts since 12,064](results/orb-12064-paired.jsonl), the C++ pair
+checked 1,600 signed blocks, 1,622 envelopes, 97,472 column sidecars and 724,096
+cell proofs. The observer and replay still use the public Beacon API for chain
+selection.
 
 ## Independent replay
 
