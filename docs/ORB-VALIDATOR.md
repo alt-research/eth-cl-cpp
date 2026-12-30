@@ -19,7 +19,7 @@ The snapshot script checks the published configuration digest. It records only p
 
 The audit verifies chain ID 708091751, fork versions, genesis time, genesis validators root, deposit contract, service health and the head state against its canonical header. It recomputes all committee members and their positions, every proposer, and the attester assignments requested for indices 0–127. It checks both duty anchors.
 
-The vote probe downloads the parent state before the slot, then requests a canonical child header. It fetches the signed block and attestation data concurrently. The C++ state transition checks ancestry, the scheduled proposer, signatures and the post-state root. The vote must agree with this block, its justified source, epoch target and a locally derived committee. The probe uses a member of committee zero. It cannot sign or publish.
+The vote probe downloads the parent state before the slot and polls the canonical head. When a child arrives it fetches the signed block and attestation data concurrently. The C++ state transition checks ancestry, the scheduled proposer, signatures and the post-state root. The vote must agree with this block, its justified source, epoch target and a locally derived committee. The probe uses a member of committee zero. It cannot sign or publish.
 
 ## Unsigned votes for skipped slots
 
@@ -35,7 +35,35 @@ Both checks reconstruct genesis, verify 32 signed Izar blocks and their envelope
 
 The scripted check delays execution verdicts, requires three refusals on optimistic dependencies and rejects the last envelope. The block remains eligible with an empty payload. The second check sends every payload and head update to a disposable `eth-cpp`, requires `VALID` and checks the canonical execution chain again after restart. At slot 35 the two checks vote for the same block with different indices, zero for the rejected envelope and one for the validated envelope.
 
-This exercise prepares unsigned data only. The live Orb attester still requires a verified same-slot block. It cannot infer the local execution branch from a remote bid.
+The public Orb attester uses the trusted Beacon node's [attestation data](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/validator/attestation_data.yaml) for fork choice. At the three-second Gloas deadline, if the canonical head is still the preloaded parent, the client can prepare an index-one vote for a Full head one or two slots old. It verifies the signed envelope and recomputed execution block hash against the parent bid. It advances the state through the duty slot, derives the committee and both checkpoints, then requests a second matching vote and checks the canonical head again. The final node sync and head slots must agree. The node supplies execution validity and data availability. A changed branch, missing envelope or older Empty head leaves the duty unsigned.
+
+### Replay a validator's missed duty
+
+Use `orb-validator probe-duty CONFIG SLOT INDEX --fixture DIR` to check a particular public committee member with the same vote preparation code. It accepts only an offline fixture and has no access to a signing directory. It reports the vote slot, head slot, validator index, committee, payload index and attestation data root.
+
+In the [slot 12949 capture](results/orb-missed-12949.json), signed block 12950 links directly to 12948. Validator 45221 held position 103 in committee 1. The earlier client required a same-slot block and could not prepare the older-head vote on that branch. A 43-block signed replay through 12993 covered every eligible inclusion slot through 12991. It found 127 of 128 committee members and no vote for 45221. The chain tip was unfinalized at capture.
+
+The new [keyless regression](../tests/orb_missed_vote.py) reproduces the index-one data root from the parent state, the signed envelope and simulated Beacon responses. The child supplies the independent reference of 246 matching seats across two committees. The fixture hides that child from the vote preparation process. The test checks the actual assignment, 70 altered inputs, stale replies and a change from Full to Empty on the same block root. These are offline checks. They do not establish a live submission or the time at which the node selected that payload.
+
+To reproduce, set `fixture` to a directory with the public files listed below, and `config` to the Orb configuration. Use the roots and file checksums in the capture. The Beacon service may prune historical data.
+
+| File | Public Beacon API request under `/eth/` |
+| --- | --- |
+| `parent.json`, `child.json` | `v1/beacon/headers/{root}` for 12948 and 12950 |
+| `parent.ssz` | `v2/debug/beacon/states/{parent_post_state_root}` |
+| `12948-envelope.ssz` | `v1/beacon/execution_payload_envelopes/{beacon_block_root}` |
+| `12950.ssz` | `v2/beacon/blocks/{child_root}` |
+
+Request the SSZ files with `Accept: application/octet-stream`. Then run
+
+```sh
+build/orb-validator probe-history "$config" 12949 "$PARENT_STATE_ROOT" \
+  "$fixture/parent.ssz" "$CHILD_ROOT" "$fixture/12950.ssz" \
+  "$fixture/12948-envelope.ssz" --expect-data-root "$DATA_ROOT" > "$fixture/evidence.json"
+python3 -B tests/orb_missed_vote.py build/orb-validator --config "$config" --fixture "$fixture"
+```
+
+The regular `orb_probe_empty` and `orb_probe_history` suites also compare unsigned duties against signed votes for two consecutive missed slots (131 and 132) and a missed epoch boundary (8416).
 
 ## Next-epoch attester duties
 
@@ -189,9 +217,9 @@ The [offline regression](../tests/inclusion.py) uses `--beacon` to derive the pu
 
 The test setup used the [pinned offline key generator](https://github.com/jiayaoqijia/eth-cl-rattle/tree/32df904beb911d11afec18de716c78ba67abca05/bin/validator) for a fresh devnet identity. All active duty logic is C++. Do not copy or reset a signing directory. Never use an existing or production validator key. Verify the network, actual transaction destination and value separately from the calldata check.
 
-`build/orb-validator run CONFIG HOME` holds the journal lock and monitors registration. Once eligible, it requests the validator's assignment and checks it locally. The client prepares its next epoch near the boundary. It votes only for a verified same-slot block, using the actual assigned committee and index. Preparation stops at six seconds into the slot. The signer durably reserves one leaf and the vote before signing. The SSZ list of one single attestation goes to the public v2 attestation pool with a deadline at slot end. An ambiguous submission consumes the reservation. It is never signed again.
+`build/orb-validator run CONFIG HOME` holds the journal lock and monitors registration. Once eligible, it requests the validator's assignment and checks it locally. The client prepares its next epoch near the boundary. It verifies the assigned committee and index for a same-slot block or a [confirmed earlier Full head](#unsigned-votes-for-skipped-slots). Preparation stops at six seconds into the slot. The signer durably reserves one leaf and the vote before signing. The SSZ list of one single attestation goes to the public v2 attestation pool with a deadline at slot end. An ambiguous submission consumes the reservation. It is never signed again.
 
-While preparing an unsigned vote the client can fetch attestation data at most three times if the service returns a different slot, target epoch, payload index or block root. Each retry waits 200 ms within the original six-second deadline. It keeps the verified child fixed and rechecks every field. Invalid source or target roots, malformed attestation data and exhausted retries skip the duty before any reservation. Signing and submission never retry. The [probe tests](../tests/orb_probe.py) use an optional second and third JSON reply to check recovery, rejection and the attempt bound.
+The client allows up to three attempts to obtain a matching unsigned vote when the service returns a different slot, target epoch, payload index or block root. Each retry waits 200 ms within the original six-second deadline. It keeps the selected head fixed and rechecks every field. An older Full head requires one additional confirmation without retries. Invalid source or target roots, malformed attestation data and exhausted retries skip the duty before any reservation. Signing and submission never retry. The [probe tests](../tests/orb_probe.py) use an optional second and third JSON reply to check recovery, rejection and the attempt bound.
 
 After registration, append `--expected-index INDEX` to `check` or `run` to require the on-chain public key at that index. A missing key, duplicate key or index mismatch stops the process. The identity and withdrawal address checks still apply. Run only one signer and keep the original journals.
 
@@ -230,4 +258,4 @@ The [Gloas attestation rule](https://ethereum.github.io/consensus-specs/specs/gl
 
 The [Orb prefix regression](../tests/orb_probe_empty.py) replays from genesis and checks 934 signed committee positions across slots 130–134. Missed slots 131 and 132 both retain Full head 130 with index one. Block 134 extends beacon block 133 while building on the execution payload of 130, selecting the Empty branch of 133. Its signed votes for slot 133 include eight for head 133 with index zero and 225 for head 130 with index one. This capture has no missed slot with an Empty parent.
 
-These checks reconstruct one historical branch. They cannot establish which blocks or payloads an individual node had at the attestation deadline. The offline command makes no network requests, performs no Engine or data availability checks and has no signing or publication path. Live duties still require a same-slot block.
+These checks reconstruct one historical branch. They cannot establish which blocks or payloads an individual node had at the attestation deadline. The offline command makes no network requests, performs no Engine or data availability checks and has no signing or publication path.

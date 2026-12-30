@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 from branch_missed import field, number, root
-from orb_probe_history import data_root, expected
+from orb_probe_history import check_full_duty, data_root, expected
 from orbit import CONFIG_SHA, GENESIS, GENESIS_SHA, SLOTS, require
 from orbit_pending import TARGETS
 from range_engine import HEAD_130, STATE_130
@@ -94,6 +94,9 @@ def run(args, tmp):
         wanted["branch"] = "full" if full else "empty"
         actual = invoke(slot, parent, child, *args_in, "--expect-data-root", wanted["data_root"])
         require(actual == wanted, f"wrong duty or attestation at {slot}")
+        if slot > parent:
+            check_full_duty(args.binary, config, post[parent].read_bytes(), ROOTS[parent][1],
+                            args_in[0].read_bytes(), wanted)
         if not full:
             require(invoke(slot, parent, child) == wanted, "different unpinned Empty result")
 

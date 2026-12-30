@@ -31,10 +31,10 @@ domain = bytes.fromhex("01000000") + fork_root[:28]
 head, source, target = (bytes([n]) * 32 for n in (0x22, 0x33, 0x44))
 
 
-def signing_root(epoch):
+def signing_root(epoch, index):
     # Hash the five fields of AttestationData as an eight-leaf SSZ tree.
     slot = epoch * 32 + 5
-    left = sha(sha(chunk(slot) + chunk(0)) + sha(head + sha(chunk(epoch - 1) + source)))
+    left = sha(sha(chunk(slot) + chunk(index)) + sha(head + sha(chunk(epoch - 1) + source)))
     right = sha(sha(sha(chunk(epoch) + target) + chunk(0)) + sha(bytes(64)))
     return sha(sha(left + right) + domain)
 
@@ -58,19 +58,22 @@ with tempfile.TemporaryDirectory() as tmp:
     payload = json.dumps(history, separators=(",", ":")).encode()
     (data / "signed.journal").write_bytes(frame(b"validator journal 1\n", b"mark", payload))
 
-    output = subprocess.check_output([Path(sys.argv[1]).resolve(), tmp, domain.hex(),
-                                      signing_root(3).hex(), signing_root(5).hex()],
+    # (target epoch, attestation index, XMSS leaf). Only the deliberately
+    # failed signing for epoch 4 consumes a leaf without producing a vote.
+    votes = [(3, 0, 0), (5, 0, 2), (6, 1, 3)]
+    roots = [signing_root(epoch, index).hex() for epoch, index, _ in votes]
+    output = subprocess.check_output([Path(sys.argv[1]).resolve(), tmp, domain.hex(), *roots],
                                      text=True, timeout=60)
     rows = output.splitlines()
-    assert len(rows) == 2
-    for row, epoch, leaf in zip(rows, [3, 5], [0, 2]):
+    assert len(rows) == len(votes)
+    for row, (epoch, index, leaf) in zip(rows, votes):
         wire = bytes.fromhex(row.removeprefix("0x"))
-        expected = (word(1) + word(14) + word(epoch * 32 + 5) + word(0) + head +
+        expected = (word(1) + word(14) + word(epoch * 32 + 5) + word(index) + head +
                     word(epoch - 1) + source + word(epoch) + target)
         assert wire[:144] == expected and len(wire) == 144 + 2264
         # The XMSS signature contains a big-endian index, unlike SSZ integers.
         assert int.from_bytes(wire[144:148], "big") == leaf
-    assert (data / "leaves.journal").read_bytes() == leaves(3)
+    assert (data / "leaves.journal").read_bytes() == leaves(4)
     assert (data / "attester.receipt").is_file()
 print("Offline Izar attestation, domain, wire, restart and double-vote checks passed")
 
@@ -98,7 +101,7 @@ with HTTPServer(("127.0.0.1", 0), Pool) as pool:
     try:
         for i, status in enumerate([200, 400, 503, 307]):
             pool.status = status
-            sample = rows[i % 2]
+            sample = rows[i % len(rows)]
             result = subprocess.run([Path(sys.argv[1]).resolve(), "--post-fixture",
                                      str(pool.server_port)], input=sample, text=True,
                                     capture_output=True, timeout=5,

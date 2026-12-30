@@ -1,0 +1,46 @@
+{
+  "network": "orb-devnet-1",
+  "date_utc": "2026-12-30",
+  "beacon_api": "https://beacon.orb-devnet-1.ethpandaops.io/eth/",
+  "config_sha256": "a96e822be5a771d7141a6998a7c622cfdfeb6574c208f5d94a343c99f2c10641",
+  "unsigned_probe_binary_sha256": "d0b16681479666df54932a3d09fe4054101219d0342fe8ae2d2c891e044cba35",
+  "inclusion_binary_sha256": "39ea897102556cd2ee8a7f12a841fd2d74c149f83d31ecf11f3b2b2c7cb48056",
+  "public_inputs_sha256": {
+    "parent.ssz": "ad16a57b81759cbcc30dea88a5ae78f7cc45898fe8e39fa5ddcf34758ef9e86b",
+    "12948-envelope.ssz": "173a2aacb5b78c64ae556d7eb4c6969abbdbf8985f7e8725acf1b375978fe754",
+    "12950.ssz": "1ea503100a291e02d6ec1d961f3b0a813e8ad87aaf2a177294d9dfc39dfa4695"
+  },
+  "validator_index": 45221,
+  "committee_index": 1,
+  "committee_position": 103,
+  "parent_post_state_root": "0x00021322607f14e1b449bb6d0f2552d098739bb40db41967967333cd4ff3c1b2",
+  "signed_child_matches": 246,
+  "reconstructed_vote": {
+    "beacon_block_root": "0x69ed1e53cc9d373da55607311ef69a9df0671da5bdf17719354652bc05e00576",
+    "branch": "full",
+    "child_root": "0x955f137ba7fe45eb7d3a1e9497328aed769988ce438ed7c7a4ac85aa58c663b7",
+    "data_root": "0x4a21556ab5039851b3e938ff176730663839c9ea32f3b2acc15c96a79f6323d7",
+    "dependent_root": "0x26919d623c0944404b27e3e6f165ac2d3a0ad781cf2eaa21b43bf2c456b1c9c6",
+    "head_slot": 12948,
+    "index": 1,
+    "slot": 12949,
+    "source": {
+      "epoch": 403,
+      "root": "0x447d6efcbca50d607390f9049f259be723192f32098cfb3b2430d7c5aa61fa5c"
+    },
+    "target": {
+      "epoch": 404,
+      "root": "0x8d7b0fc47e59feb7359cd6aec2fd522632aa343396d98d86c4b4c14547d2f1f2"
+    }
+  },
+  "inclusion_audit": {
+    "anchor_slot": 12948,
+    "through_slot": 12993,
+    "tip_state_root": "0xa9ae5767edf08d32e74f45e2863a2f422906598d091c7f71adc3301aa429b8ab",
+    "tip_finalized_at_capture": false,
+    "output": [
+      "window_included false validator 45221 vote_slot 12949 last_eligible_slot 12991 through 12993 tip 0x2912092a4fd34d8d075c7e078b8de41b8aa0c886ec5c6ce77f979d4f6f6ac09c blocks 43",
+      "committee_summary 1 position 103 assigned 128 included 127 absent 1"
+    ]
+  }
+}

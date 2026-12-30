@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // Offline signing test with tests/xmss_sign.cpp's synthetic height-11 key.
-// Leaf 2047 belongs to the published fixture. These checks use leaves 0 to 2.
+// Leaf 2047 belongs to the published fixture. These checks use leaves 0 to 3.
 #include "cl/attester.hpp"
 #include "cl/beacon_http.hpp"
 #include <charconv>
@@ -52,7 +52,8 @@ void verify(const Spec &s, const PqPubkey &pk, const Root &genesis, const Single
     reject([&] { (void)decode<Batch>(s.at(Fork::Heze), wire); });
     std::cout << hex(wire) << '\n';
 }
-void run(const fs::path &dir, const Root &domain, const Root &first, const Root &last) {
+void run(const fs::path &dir, const Root &domain, const Root &first, const Root &last,
+         const Root &full) {
     Spec s(false, Fork::Izar);
     s.epochs.fill(0);
     s.versions[usize(Fork::Izar)] = {0xab, 0x01, 0x23, 0x45};
@@ -73,8 +74,8 @@ void run(const fs::path &dir, const Root &domain, const Root &first, const Root 
                                     .target = {3, repeated(0x44)}}};
     {
         LeafJournal journal(dir, genesis, key.public_key);
-        auto sign = [&](const SingleAttestation &v) {
-            return sign_izar_attestation(s, genesis, v, key, journal, cache);
+        auto sign = [&](const SingleAttestation &v, std::optional<FullAttestationHead> head = {}) {
+            return sign_izar_attestation(s, genesis, v, key, journal, cache, head);
         };
         ensure(journal.matches(genesis, key.public_key), "journal identity");
         reject([&] { sign_izar_attestation(s, repeated(0x12), vote, key, journal, cache); });
@@ -84,6 +85,16 @@ void run(const fs::path &dir, const Root &domain, const Root &first, const Root 
         auto bad = vote;
         bad.data.index = 1;
         reject([&] { sign(bad); });
+        const auto head = vote.data.beacon_block_root;
+        reject([&] { sign(vote, FullAttestationHead{100, head}); }); // Index zero with Full.
+        reject([&] { sign(bad, FullAttestationHead{100, repeated(0x23)}); });
+        for (u64 slot : {98, 101, 102})
+            reject([&] { sign(bad, FullAttestationHead{slot, head}); });
+        bad.data.index = 2;
+        reject([&] { sign(bad, FullAttestationHead{100, head}); });
+        bad.data.index = 1;
+        bad.data.beacon_block_root = {};
+        reject([&] { sign(bad, FullAttestationHead{100, {}}); });
         bad = vote;
         bad.data.source.epoch = 3;
         reject([&] { sign(bad); });
@@ -93,6 +104,7 @@ void run(const fs::path &dir, const Root &domain, const Root &first, const Root 
         bad = vote;
         bad.pq_signature[4] = 1;
         reject([&] { sign(bad); });
+        // All precondition failures above must leave target 3 and leaf 0 available.
         verify(s, key.public_key, genesis, sign(vote), first, domain);
         reject([&] { sign(vote); });
     }
@@ -117,6 +129,18 @@ void run(const fs::path &dir, const Root &domain, const Root &first, const Root 
         vote.data.source.epoch = 4;
         vote.data.target.epoch = 5;
         verify(s, key.public_key, genesis, sign(), last, domain);
+        vote.data.slot = 197;
+        vote.data.index = 1;
+        vote.data.source.epoch = 5;
+        vote.data.target.epoch = 6;
+        auto sign_full = [&] {
+            return sign_izar_attestation(s, genesis, vote, key, journal, cache,
+                                         FullAttestationHead{195, vote.data.beacon_block_root});
+        };
+        verify(s, key.public_key, genesis, sign_full(), full, domain);
+        reject(sign_full);
+        vote.data.index = 0;
+        reject(sign); // Same target cannot be signed again under the default policy.
     }
 }
 } // namespace
@@ -138,9 +162,9 @@ int main(int argc, char **argv) {
                                     bytes, 1000);
             return 0;
         }
-        ensure(argc == 5, "fixture directory, domain and two expected signing roots required");
+        ensure(argc == 6, "fixture directory, domain and three expected signing roots required");
         set_threads(4);
-        run(argv[1], fixed<32>(argv[2]), fixed<32>(argv[3]), fixed<32>(argv[4]));
+        run(argv[1], fixed<32>(argv[2]), fixed<32>(argv[3]), fixed<32>(argv[4]), fixed<32>(argv[5]));
     } catch (const std::exception &e) {
         std::cerr << e.what() << "\n";
         return 1;

@@ -9,7 +9,7 @@ from struct import unpack_from
 import subprocess
 import tempfile
 
-from branch_missed import CONFIG_SHA, POST, PRIOR, SLOTS, field, fixture, number, root
+from branch_missed import CONFIG_SHA, POST, PRIOR, SLOTS, field, fixture, header_root, number, root
 from orbit import require
 
 
@@ -90,6 +90,52 @@ def expected(slot, head, tip, block, state, history, counts):
                          for i in positions])
 
 
+def full_inputs(state, envelope, parent, evidence):
+    """Simulate only the public inputs available at the duty, without a child block."""
+    slot, head = evidence["slot"], evidence["beacon_block_root"]
+    at = evidence["head_slot"]
+    require(evidence["branch"] == "full" and evidence["index"] == 1 and 0 < slot - at <= 2,
+            "expected an earlier Full head")
+    sync = dict(data=dict(head_slot=str(at), sync_distance=str(slot - at), is_syncing=False,
+                          is_optimistic=False, el_offline=False))
+    vote = dict(slot=str(slot), index="1", beacon_block_root=head)
+    for name in ("source", "target"):
+        vote[name] = dict(epoch=str(evidence[name]["epoch"]), root=evidence[name]["root"])
+    docs = {"genesis": dict(data=dict(genesis_time=str(number(state, 0)),
+                                      genesis_validators_root=root(state, 8),
+                                      genesis_fork_version="0x10882295")),
+            "contract": dict(data=dict(chain_id="708091751",
+                                       address="0x00000000219ab540356cbb839cbe05303d7705fa")),
+            "sync": sync, "child-sync": sync, "confirm-sync": sync,
+            "head": parent, "child": parent, "confirm": parent,
+            "attestation": dict(data=vote), "attestation-confirm": dict(data=vote)}
+    files = {name + ".json": json.dumps(data).encode() for name, data in docs.items()}
+    files.update({"state.ssz": state, "parent-envelope.ssz": envelope})
+    return files
+
+
+def check_full_duty(binary, config, state, post, envelope, evidence):
+    # Recreate the parent header from SSZ, with its trusted state commitment.
+    at, slot = evidence["head_slot"], evidence["slot"]
+    msg = dict(slot=str(number(state, 64)), proposer_index=str(number(state, 72)),
+               parent_root=root(state, 80), state_root=post, body_root=root(state, 144))
+    head = header_root(msg)
+    require(head == evidence["beacon_block_root"], "wrong Full head")
+    parent = dict(execution_optimistic=False, data=dict(canonical=True, root=head,
+                                                         header=dict(message=msg)))
+    seat = evidence["matches"][0]
+    with tempfile.TemporaryDirectory() as folder:
+        path = Path(folder)
+        for name, data in full_inputs(state, envelope, parent, evidence).items():
+            (path / name).write_bytes(data)
+        cmd = [binary, "probe-duty", config, str(slot), str(seat["validator_index"]),
+               "--fixture", path]
+        vote = json.loads(subprocess.check_output(cmd, text=True, timeout=60))
+        require(vote == dict(validator_index=seat["validator_index"], slot=slot, index=1,
+                             committee_index=seat["committee_index"], head_slot=at,
+                             data_root=evidence["data_root"]), "unsigned duty differs from signed data")
+
+
 def run(args, tmp):
     require(sha256(args.config.read_bytes()).hexdigest() == CONFIG_SHA, "wrong Orb config")
     data = args.fixture
@@ -124,6 +170,9 @@ def run(args, tmp):
         wanted = expected(slot, heads[parent], heads[child], blocks[child].read_bytes(),
                           post[parent].read_bytes(), history, counts)
         require(actual == wanted, f"vote mismatch at {slot}: {[k for k in wanted if wanted[k] != actual.get(k)]}")
+        if slot > parent:
+            check_full_duty(args.binary, args.config, post[parent].read_bytes(), states[parent],
+                            envelopes[parent].read_bytes(), wanted)
     invoke(slot=8414, error="outside parent-child interval")
     invoke(slot=8417, error="outside parent-child interval")
     invoke(slot="08416", error="bad decimal field")
