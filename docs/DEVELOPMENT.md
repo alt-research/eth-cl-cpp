@@ -33,7 +33,9 @@ Optional `--execution PATH` runs eth-cpp in a temporary database and
 `rest-preferences` selector uses the Gloas and Heze minimal networking
 fixtures under `--vectors DIR`. The `rest-operation-pool` selector uses Fulu
 and Izar minimal gossip fixtures from the same directory for proposer and
-attester slashings, signed BLS changes and voluntary exits. These tests need no live validator.
+attester slashings, signed BLS changes and voluntary exits. It also checks
+payload attestations, committee aggregates and [sync committee contributions](REST.md#sync-committee-contributions)
+on the supported forks. These tests need no live validator.
 Combining selectors builds each target once and runs independent Python
 checks in parallel up to the selected job count.
 

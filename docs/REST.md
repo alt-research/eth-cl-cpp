@@ -87,6 +87,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/states/{state_id}/randao` | State's RANDAO mix, optionally for a retained `epoch`. |
 | `v1/validator/attestation_data` | Historical JSON or SSZ at the exact checkpoint slot. An execution-optimistic head returns 503. |
 | `v2/validator/aggregate_attestation` | Retrieve a [verified aggregate](#committee-attestations) by data root, slot and committee. An optimistic match returns 503. |
+| `v1/validator/sync_committee_contribution` | Retrieve a [sync committee contribution](#sync-committee-contributions) by slot, subcommittee and block root. An optimistic match returns 503. |
 | `v1/validator/liveness/{epoch}` | POST validator indices for observed activity in the checkpoint epoch or its predecessor. |
 | `v1/validator/duties/proposer/{epoch}`, `v2/validator/duties/proposer/{epoch}` | Both versions serve this epoch. V2 also serves the next epoch from Fulu when the lookahead covers it. |
 | `v1/validator/duties/attester/{epoch}` | POST decimal validator index strings for current or next epoch duties in slot, committee and position order. |
@@ -354,6 +355,18 @@ The [regression test](../tests/rest_attestations.py) uses pinned networking vect
 
 ```sh
 python3 -B tests/rest_attestations.py build ../eth-cl-refs/vectors/tests
+```
+
+### Sync committee contributions
+
+Use `--pool-sync-messages FILE` on an Altair through Heze checkpoint. Supply an uncompressed SSZ list of `SyncCommitteeMessage` records, each 144 bytes. The same 1 MiB, 1,024-record and static snapshot limits apply. The server accepts at most one signed message per validator at the checkpoint slot, targeting its latest block root. The block can predate a missed slot. The slot determines the signing domain and the following slot determines the sync committee. The server verifies membership and each signature, counts each assigned position in its own subcommittee and checks each resulting aggregate before listening.
+
+The [contribution GET](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/validator/sync_committee_contribution.yaml) requires `slot`, `subcommittee_index` (0–3) and `beacon_block_root`. Malformed queries return 400. A missing pool, empty subcommittee or different slot or root returns 404. A matching optimistic head returns 503, including static post-Merge checkpoints. Successful responses contain a single JSON `data` object with the participation bitvector and aggregate signature. This endpoint has no live gossip source or submission path.
+
+The [networking regression](../tests/rest_sync_contribution.py) uses the signed block at 126 and the missed slot at 127 to check committee rotation on each supported fork. It compares the Altair result against the contribution inside an independent signed proof and tests altered signatures, duplicates, invalid membership and query errors. The JSON response and 406 for SSZ follow [Rattle's serving tests](https://github.com/jiayaoqijia/eth-cl-rattle/blob/32df904beb911d11afec18de716c78ba67abca05/crates/beacon_api/src/tests/serving.rs#L822-L831). The subcommittee bounds follow [Teku's handler](https://github.com/Consensys/teku/blob/92c457ef9cc8d7b69fe86fa72267c4504f981769/data/beaconrestapi/src/main/java/tech/pegasys/teku/beaconrestapi/handlers/v1/validator/GetSyncCommitteeContribution.java#L75-L91).
+
+```sh
+python3 -B tests/rest_sync_contribution.py build ../eth-cl-refs/vectors/tests
 ```
 
 ## Signed proposer preferences

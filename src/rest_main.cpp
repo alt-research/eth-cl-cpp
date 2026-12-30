@@ -479,6 +479,7 @@ struct EngineReceipt {
 
 struct StaticInputs {
     fs::path preferences, slashings, changes, exits, attester_slashings, payload_attestations, attestations;
+    fs::path sync_messages;
 };
 
 struct Snapshot {
@@ -549,6 +550,7 @@ struct Snapshot {
         std::map<u64, Attestation> aggregates;
     };
     std::optional<VotePool> attestation_pool;
+    std::array<string, SYNC_COMMITTEE_SUBNET_COUNT> sync_contributions;
     Root attester_anchor, proposer_anchor, proposer_v2_anchor;
     Json proposers;
     std::optional<Json> next_proposers;
@@ -601,6 +603,8 @@ struct Snapshot {
             load_payload_pool(state, inputs.payload_attestations);
         if (!inputs.attestations.empty())
             load_attestations(state, inputs.attestations);
+        if (!inputs.sync_messages.empty())
+            load_sync_messages(state, inputs.sync_messages);
         if (history)
             open_archive(*history);
         // Reuse the terminal proof from verified archive replay, when present.
@@ -1229,6 +1233,93 @@ struct Snapshot {
         else
             result.body =
                 Json{{"version", result.version}, {"data", BlockJson(spec).field(it->second)}}.dump();
+        return result;
+    }
+    void load_sync_messages(BeaconState &state, const fs::path &file) {
+        ensure(spec.has(Fork::Altair) && !spec.has(Fork::Izar),
+               "sync messages require Altair through Heze");
+        Shared cache;
+        Step step(spec, state, cache);
+        ensure(header.slot == slot ? header.state_root == state_root
+                                   : step.block_root_at(slot - 1) == block_root,
+               "inconsistent sync message head");
+        // The slot selects the signing domain. The slot after it selects the
+        // committee, including when the end of a period has no block.
+        const auto signing = step.message(block_root, DOMAIN_SYNC_COMMITTEE, step.current_epoch());
+        const auto &keys = step.sync_committee_of(slot).pubkeys;
+        ensure(keys.size() && keys.size() % SYNC_COMMITTEE_SUBNET_COUNT == 0,
+               "invalid sync committee width");
+        const auto members = cache.places(state.validators, keys.items());
+        std::map<u64, Signature> signatures;
+        read_pool<SyncCommitteeMessage>(file, [&](const SyncCommitteeMessage &item) {
+            ensure(item.slot == slot && item.beacon_block_root == block_root,
+                   "sync message does not match checkpoint");
+            ensure(std::ranges::find(members, item.validator_index) != members.end(),
+                   "not on sync committee");
+            ensure(signatures.emplace(item.validator_index, item.signature).second,
+                   "duplicate sync message");
+            const auto &key = step.validator(item.validator_index).pubkey;
+            step.expect_signature(std::span<const Pubkey>(&key, 1), signing, item.signature);
+        });
+        // A swapped pair of signatures can preserve the sum. Verify each
+        // participant separately before counting any of its committee seats.
+        step.settle();
+        const auto width = members.size() / SYNC_COMMITTEE_SUBNET_COUNT;
+        for (usize subnet = 0; subnet < SYNC_COMMITTEE_SUBNET_COUNT; ++subnet) {
+            auto vote = zero<SyncCommitteeContribution>(spec);
+            vote.slot = slot;
+            vote.beacon_block_root = block_root;
+            vote.subcommittee_index = subnet;
+            blst_p2 sum{};
+            std::vector<Pubkey> participants;
+            for (usize bit = 0; bit < width; ++bit) {
+                const auto seat = subnet * width + bit;
+                const auto it = signatures.find(members[seat]);
+                if (it == signatures.end())
+                    continue;
+                // Repeated committee positions each contribute to the sum.
+                vote.aggregation_bits.set(bit, true);
+                participants.push_back(keys[seat]);
+                blst_p2_affine point;
+                ensure(blst_p2_uncompress(&point, it->second.data()) == BLST_SUCCESS,
+                       "invalid sync signature");
+                blst_p2_add_or_double_affine(&sum, &sum, &point);
+            }
+            if (participants.empty())
+                continue;
+            blst_p2_compress(vote.signature.data(), &sum);
+            step.expect_signature(participants, signing, vote.signature);
+            sync_contributions[subnet] = Json{{"data", BlockJson(spec).field(vote)}}.dump();
+        }
+        step.settle();
+    }
+    Response sync_contribution(const Request &req) const {
+        auto query = req.query;
+        std::optional<u64> selected, subnet;
+        std::optional<Root> head;
+        ensure(!query.ends_with('&'), "empty sync contribution parameter");
+        while (!query.empty()) {
+            auto part = split(query, "&");
+            auto key = split(part, "=");
+            if (key == "slot" && !selected)
+                selected = decimal(part);
+            else if (key == "subcommittee_index" && !subnet)
+                subnet = decimal(part);
+            else if (key == "beacon_block_root" && !head)
+                head = parse_root(part);
+            else
+                throw Invalid("unknown or duplicate sync contribution parameter");
+        }
+        ensure(selected && subnet && head, "missing sync contribution parameters");
+        ensure(*subnet < SYNC_COMMITTEE_SUBNET_COUNT, "invalid sync subcommittee index");
+        if (*selected != slot || *head != block_root || sync_contributions[*subnet].empty())
+            return Response::error(404, "No matching sync committee contribution");
+        if (head_optimistic)
+            return Response::error(503, "Execution-optimistic checkpoint");
+        if (!req.accepts("application/json"))
+            return Response::error(406, "Request application/json");
+        Response result;
+        result.cached_json = sync_contributions[*subnet];
         return result;
     }
     void load_payload_pool(BeaconState &state, const fs::path &file) {
@@ -2476,6 +2567,8 @@ struct Snapshot {
             return pool_attestations(req, false);
         if (path == "/eth/v2/validator/aggregate_attestation")
             return pool_attestations(req, true);
+        if (path == "/eth/v1/validator/sync_committee_contribution")
+            return sync_contribution(req);
         if (path == "/eth/v1/beacon/proposer_preferences")
             return proposer_preferences(req);
         if (path == "/eth/v1/validator/attestation_data")
@@ -3168,6 +3261,7 @@ int main(int argc, char *argv[]) {
                              "[--pool-proposer-slashings FILE] [--pool-bls-changes FILE] "
                              "[--pool-voluntary-exits FILE] [--pool-attester-slashings FILE] "
                              "[--pool-payload-attestations FILE] [--pool-attestations FILE] "
+                             "[--pool-sync-messages FILE] "
                              "[--archive-state FILE --archive-state-root HASH "
                              "--archive-head-root HASH --archive-range DIR ... [--archive-light] "
                              "[--archive-fork-choice [--archive-anchor-block BLOCK.ssz "
@@ -3260,6 +3354,9 @@ int main(int argc, char *argv[]) {
             } else if (arg == "--pool-attestations" && inputs.attestations.empty()) {
                 inputs.attestations = value();
                 ensure(!inputs.attestations.empty(), "empty attestations path");
+            } else if (arg == "--pool-sync-messages" && inputs.sync_messages.empty()) {
+                inputs.sync_messages = value();
+                ensure(!inputs.sync_messages.empty(), "empty sync messages path");
             } else if (arg == "--config" && config.empty())
                 config = value();
             else if (arg == "--block" && block.empty())
@@ -3289,7 +3386,8 @@ int main(int argc, char *argv[]) {
                "--proposer-preferences conflicts with --follow-source");
         ensure(!opts.watch || (inputs.slashings.empty() && inputs.changes.empty() &&
                                inputs.exits.empty() && inputs.attester_slashings.empty() &&
-                               inputs.payload_attestations.empty() && inputs.attestations.empty()),
+                               inputs.payload_attestations.empty() && inputs.attestations.empty() &&
+                               inputs.sync_messages.empty()),
                "operation pools conflict with --follow-source");
         if (!opts.fallback_sources.empty())
             checked_follow_sources(opts);

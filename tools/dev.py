@@ -71,6 +71,8 @@ def plan(args):
                                str(args.vectors)))
                 checks.append((sys.executable, "-B", "tests/rest_attestations.py", build,
                                str(args.vectors)))
+                checks.append((sys.executable, "-B", "tests/rest_sync_contribution.py", build,
+                               str(args.vectors)))
             continue
         if name == "peers":
             captures = [args.devnet] + ([args.orb_cache] if args.orb_cache else [])
