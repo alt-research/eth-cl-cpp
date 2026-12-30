@@ -370,11 +370,9 @@ func messageID(msg *pspb.Message) string {
 
 // Use the unmodified go-libp2p-pubsub router from Prysm's module graph
 // for positive cases. Wire mutation cases use the manual handler below.
-func runRouter(ctx context.Context, server host.Host, fork []byte, file string) {
+func runRouter(ctx context.Context, server host.Host, fork []byte, files []string) {
 	name := fmt.Sprintf("/eth2/%x/beacon_block/ssz_snappy", fork[:4])
 	trace := &meshTracer{name, make(chan string, 1), make(chan string, 1)}
-	block := readBlock(file)
-	encoded := snappy.Encode(nil, block)
 	ps, err := pubsub.NewGossipSub(ctx, server, pubsub.WithMessageSignaturePolicy(pubsub.StrictNoSign),
 		pubsub.WithNoAuthor(), pubsub.WithMessageIdFn(messageID),
 		pubsub.WithMaxMessageSize(12<<20), pubsub.WithEventTracer(trace))
@@ -420,26 +418,37 @@ func runRouter(ctx context.Context, server host.Host, fork []byte, file string) 
 			log.Fatal("expected both mesh streams on the same connection")
 		}
 		fmt.Println("router", mesh, 1, "GRAFT")
-		if err := topic.Publish(ctx, encoded); err != nil {
-			log.Fatal(err)
+		for _, file := range files {
+			if err := topic.Publish(ctx, snappy.Encode(nil, readBlock(file))); err != nil {
+				log.Fatal(err)
+			}
 		}
 		// Keep the subscription alive through publication and peer shutdown.
 		<-ctx.Done()
 	}()
 }
 
-func (r *requests) meshHandler(fork []byte, file, fault string) network.StreamHandler {
-	block := readBlock(file)
+func (r *requests) meshHandler(fork []byte, files []string, fault string) network.StreamHandler {
 	topic := []byte(fmt.Sprintf("/eth2/%x/beacon_block/ssz_snappy", fork[:4]))
 	subRecord := field(1, append([]byte{8, 1}, field(2, topic)...))
 	sub := protowire.AppendBytes(nil, subRecord)
 	graft := frame(3, field(3, field(1, topic)))
 	// The SSZ block carries its own proposer signature. The surrounding
 	// StrictNoSign message has only raw Snappy data and the topic.
-	data := field(2, snappy.Encode(nil, block))
+	// Apply a requested fault to the last publication on the existing stream.
+	var packets [][]byte
+	for _, file := range files[:len(files)-1] {
+		data := field(2, snappy.Encode(nil, readBlock(file)))
+		packets = append(packets, frame(2, append(data, field(4, topic)...)))
+	}
+	data := field(2, snappy.Encode(nil, readBlock(files[len(files)-1])))
 	var prefix []byte
 	switch fault {
-	case "", "premature":
+	case "":
+	case "premature":
+		if len(files) != 1 {
+			log.Fatal("premature publication requires one block")
+		}
 	case "topic":
 		topic = []byte("/eth2/00000000/beacon_block/ssz_snappy")
 	case "from":
@@ -455,7 +464,7 @@ func (r *requests) meshHandler(fork []byte, file, fault string) network.StreamHa
 		// Both records share one RPC regardless of mux frame boundaries.
 		body = append(subRecord, body...)
 	}
-	publish := append(prefix, protowire.AppendBytes(nil, body)...)
+	packets = append(packets, append(prefix, protowire.AppendBytes(nil, body)...))
 	return func(reader network.Stream) {
 		defer reader.Close()
 		n, serial, first := r.accept(reader, mesh)
@@ -492,25 +501,30 @@ func (r *requests) meshHandler(fork []byte, file, fault string) network.StreamHa
 			expect("GRAFT", graft)
 			fmt.Println(n, mesh, serial, "GRAFT")
 		}
-		send(publish)
-		// Leave both streams open until the requester consumes the block.
+		for _, packet := range packets {
+			send(packet)
+		}
+		// Leave both streams open until the requester consumes all blocks.
 		// A FIN on the subscription stream could otherwise race the publish.
 		var one [1]byte
-		_, _ = reader.Read(one[:])
+		if n, _ := reader.Read(one[:]); n != 0 {
+			log.Fatal("unexpected subscription traffic after GRAFT")
+		}
 	}
 }
 
 func main() {
-	const usage = "libp2p-native ARCHIVE_SOCKET FORK_ID_HEX [--request-hashes] [--mplex | --both] [--ipv6] [--reciprocal] [--mesh FILE [--router | --mesh-fault topic|from|prune|premature]]"
+	const usage = "libp2p-native ARCHIVE_SOCKET FORK_ID_HEX [--request-hashes] [--mplex | --both] [--ipv6] [--reciprocal] [--mesh FILE ... [--router | --mesh-fault topic|from|prune|premature]]"
 	if len(os.Args) < 3 {
 		log.Fatal(usage)
 	}
 	flags := map[string]bool{"--request-hashes": false, "--mplex": false, "--both": false,
 		"--ipv6": false, "--reciprocal": false, "--mesh": false, "--mesh-fault": false, "--router": false}
 	values := make(map[string]string)
+	var blocks []string
 	for args := os.Args[3:]; len(args) > 0; args = args[1:] {
 		arg := args[0]
-		if seen, known := flags[arg]; !known || seen {
+		if seen, known := flags[arg]; !known || seen && arg != "--mesh" {
 			log.Fatal(usage)
 		}
 		flags[arg] = true
@@ -518,7 +532,14 @@ func main() {
 			if len(args) < 2 || args[1] == "" || strings.HasPrefix(args[1], "--") {
 				log.Fatal(usage)
 			}
-			values[arg] = args[1]
+			if arg == "--mesh" {
+				if len(blocks) >= 32 {
+					log.Fatal(usage)
+				}
+				blocks = append(blocks, args[1])
+			} else {
+				values[arg] = args[1]
+			}
 			args = args[1:]
 		}
 	}
@@ -582,9 +603,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if flags["--router"] {
-		runRouter(ctx, server, fork, values["--mesh"])
+		runRouter(ctx, server, fork, blocks)
 	} else if flags["--mesh"] {
-		server.SetStreamHandler(mesh, r.meshHandler(fork, values["--mesh"], values["--mesh-fault"]))
+		server.SetStreamHandler(mesh, r.meshHandler(fork, blocks, values["--mesh-fault"]))
 	}
 	for _, name := range []string{"status/1", "status/2", "beacon_blocks_by_range/2", "beacon_blocks_by_root/2",
 		"beacon_blocks_by_head/1", "data_column_sidecars_by_root/1", "data_column_sidecars_by_range/1",

@@ -115,7 +115,7 @@ Use `--trace-payloads` with `blocks` or `follow` to print one line per locally c
 
 Use [`beacon-forks`](docs/BRANCH-REPLAY.md) to replay signed Deneb, Electra, Fulu, Gloas, Heze or Izar events in receipt order within one fork, including saved gossip packets, competing children, missed slots and skipped payloads. It checks the selected branch against trusted terminal block and state roots. It can verify [Deneb and Electra blob sidecars](docs/BRANCH-BLOB-GOSSIP.md) and saved Izar data columns, compute the safe execution hash from fast confirmation and update an isolated loopback Engine. [Batch mode](docs/BRANCH-BATCH.md) shares KZG initialization across independent offline runs.
 
-An optional [`mesh_block` event](docs/BRANCH-REPLAY.md#receiving-one-block-from-a-peer) receives one signed proposal over GossipSub v1.1 from an explicit authenticated peer. The [loopback tests](docs/LIBP2P.md#receive-one-block-over-gossipsub) cover both Yamux and Mplex with the Go router. This experimental receiver closes after one publication. It does not maintain a public mesh. Observations without terminal roots are marked unverified.
+Schedule 1 to 32 [`mesh_block` events](docs/BRANCH-REPLAY.md#receiving-blocks-from-a-peer) in distinct slots to receive signed proposals over one GossipSub v1.1 subscription to an authenticated peer. The [loopback tests](docs/LIBP2P.md#receive-blocks-over-gossipsub) cover both Yamux and Mplex with the Go router. This experimental receiver closes after the last scheduled proposal. It does not maintain a public mesh. Observations without terminal roots are marked unverified.
 
 ## Test Orb duties without a key
 
@@ -175,13 +175,18 @@ use additional network and storage paths.
 
 The [performance comparison](docs/PERFORMANCE-COVERAGE.md) includes CPU time,
 peak memory, empty-slot commands, fork choice and areas without comparable
-measurements. The scripts below verify the stored samples offline.
+measurements. Separate tests compare [signed Sepolia light updates against
+Ethrex](docs/RESULTS.md#signed-sepolia-updates-against-ethrex) and
+[mainnet genesis registry requests against Rattle](docs/UPSTREAM-REST.md#compare-with-rattles-offline-server).
+The scripts below verify the stored samples offline.
 
 ```sh
 python3 -B tests/compare_mainnet.py
 python3 -B tests/compare_metrics.py
 python3 -B tests/compare_performance.py
 python3 -B tests/compare_empty_slots.py
+python3 -B tests/verify_ethrex_light.py
+python3 -B tests/verify_registry_rest.py
 ```
 
 ## Reproduce the checks

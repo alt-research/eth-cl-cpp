@@ -205,6 +205,32 @@ def orb(args, tmp):
         reject([*rest, "--follow-source", main, *flags([main])], "duplicate --fallback-source")
         run([*follow, "--source", main, "--by-root"], seen, faults, {(0, parent): 404}, tmp,
             failure="required payload envelope unavailable")
+        retry = ["--retry-root-reads"]
+        for extra in (retry, ["--by-root", *retry, *retry]):
+            run([*follow, "--source", main, *extra], seen, faults, {}, tmp, failure=retry[0])
+            require(not seen, "invalid retry options contacted a peer")
+
+        # These primary-only reads repeat just the failed object. The second
+        # envelope arrives from a prefetch worker after the first 500.
+        single = [*follow, "--source", main, "--by-root", *retry, "--prefetch-envelopes", "2"]
+        responses = {tip: [502, 504, files[tip]], parent: [500, files[parent]]}
+        _, data = run(single, seen, faults,
+                      {(0, p): lambda p=p: responses[p].pop(0) for p in responses},
+                      tmp, archive_cache=args.cache)
+        require(sha256(data).hexdigest() == STATE_SHA and
+                Counter(p for _, p in seen) == Counter(files.keys()) + Counter([tip, tip, parent]),
+                f"wrong retry trace {seen}")
+        for body, failure, count in ((500, "HTTP 500", 3), (429, "HTTP 429", 1),
+                                     (403, "HTTP 403", 1), (b"", "empty response", 1),
+                                     (PARTIAL, "beacon ", 1), (b"\x04", "truncated SSZ offset", 1)):
+            run(single, seen, faults, {(0, tip): body}, tmp, failure=failure)
+            require(seen == [(0, FINALIZED)] + [(0, tip)] * count, f"unbounded root retry {seen}")
+        run(single, seen, faults, {(0, FINALIZED): 500}, tmp, failure="HTTP 500")
+        require(seen == [(0, FINALIZED)], "retried finalized header")
+        # An outage followed by a 404 cannot establish a pending terminal bid.
+        run(single, seen, faults, {(0, terminal): lambda: 503 if seen.count((0, terminal)) == 1 else 404},
+            tmp, failure="HTTP 503")
+        require(seen.count((0, terminal)) == 2, "retried a terminal 404")
 
         def trial(overrides, extra=(), failure=None, expected=None, pending=False):
             result = run([*cmd, *extra], seen, faults, overrides, tmp, failure=failure,
@@ -223,6 +249,9 @@ def orb(args, tmp):
                     trace == ([130, 134] if pending else [130, 134, 135]), f"wrong branch {lines}")
 
         trial({})
+        trial({(0, tip): 500}, retry, expected={tip: [0, 1]})
+        trial({(0, mid): 503, (1, mid): 500, (2, mid): 404}, retry, failure="HTTP 503",
+              expected={mid: [0, 1, 2, 0, 0]})
         trial({(0, tip): 404, (0, mid): 502, (1, mid): 408, (0, parent): 404, (1, parent): 503,
                (0, terminal): 429, (1, terminal): 504}, ["--prefetch-envelopes", "3"],
               expected={tip: [0, 1], mid: [0, 1, 2], parent: [0, 1, 2], terminal: [0, 1, 2]})
@@ -288,9 +317,16 @@ def fulu(args, tmp):
                     [n for n, p in seen if p == columns[2]] == [0, 1, 2] and
                     all(not n or p in columns.values() for n, p in seen),
                     f"wrong column query or slot hint leaked to backup: {seen}")
+        retry = [*cmd, "--prefetch-columns", "2", "--retry-root-reads"]
+        query = columns[2]
+        _, raw = run(retry, seen, faults, {
+            (0, query): lambda: 500 if seen.count((0, query)) == 1 else files[query],
+            (1, query): 404, (2, query): 503}, tmp)
+        require(raw == data.reference and [n for n, p in seen if p == query] == [0, 1, 2, 0],
+                f"wrong column recovery order {seen}")
         for bad in (0, 1):
             overrides = {(0, columns[2]): 404, (bad, columns[2]): reply(parity, 2, "proof")}
-            run([*cmd, "--prefetch-columns", "2"], seen, faults, overrides, tmp,
+            run(retry, seen, faults, overrides, tmp,
                 failure="invalid column subset KZG proof")
             require([n for n, p in seen if p == columns[2]] == list(range(bad + 1)),
                     "bad proof triggered another request")

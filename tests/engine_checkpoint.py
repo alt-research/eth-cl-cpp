@@ -68,12 +68,23 @@ class Mock(BaseHTTPRequestHandler):
             if fault == "uppercase":
                 block = {k: "0x" + v[2:].upper() for k, v in block.items()}
             value = None if fault == "missing" else block
+        elif req["method"] == "eth_getBlockByNumber":
+            if fault == "side-branch":
+                block["hash"] = "0x" + "55" * 32
+            if fault == "wrong-height":
+                block["number"] = hex(int(block["number"], 16) + 1)
+            if fault == "uppercase":
+                block = {k: "0x" + v[2:].upper() for k, v in block.items()}
+            value = None if fault == "beyond-head" else block
         elif req["method"] == "eth_getCode":
             value = "0xz0" if fault == "code" else "0x6001"
         else:
             return self.send_error(400)
         response = dict(jsonrpc="2.0", id=req["id"], result=value)
-        if req["method"] == "eth_getCode" and fault == "pruned":
+        # A reorg between lookup and state read would succeed on an
+        # unrestricted hash selector. Simulate EIP-1898's strict behavior.
+        if req["method"] == "eth_getCode" and (fault == "pruned" or (
+                fault == "reorg" and req["params"][1].get("requireCanonical") is True)):
             del response["result"]
             response["error"] = dict(code=-32000, message=auth)
         body = (b"broken-json-" + auth.encode() if fault == "malformed"
@@ -95,13 +106,14 @@ def trials(server, tmp, binary, state, trusted, block, chain, config=None):
         anchor.extend(["--config", config])
     calls = [("engine_exchangeCapabilities", [METHODS]), ("eth_chainId", []),
              ("eth_getBlockByHash", [block["hash"], False]),
-             ("eth_getCode", [CONTRACT, {"blockHash": block["hash"]}])]
+             ("eth_getBlockByNumber", [block["number"], False]),
+             ("eth_getCode", [CONTRACT, {"blockHash": block["hash"], "requireCanonical": True}])]
     expected = (f"execution_checkpoint matched chain_id {chain} block_number {int(block['number'], 16)} "
                 f"block_hash {block['hash']} state_root {block['stateRoot']} "
                 f"timestamp {int(block['timestamp'], 16)} payload_method engine_newPayloadV4\n")
     checks = 0
 
-    def check(fault="", error=None, count=4, args=anchor, prefix=cli):
+    def check(fault="", error=None, count=5, args=anchor, prefix=cli):
         nonlocal checks
         server.calls, server.fault = [], fault
         result = subprocess.run([*prefix, *args], text=True, capture_output=True, timeout=45)
@@ -120,6 +132,7 @@ def trials(server, tmp, binary, state, trusted, block, chain, config=None):
 
     check()
     check("missing", "checkpoint block unavailable", 3)
+    check("side-branch", "checkpoint block is not canonical", 4)
     if config:
         check("uppercase")
         check("capabilities", count=1, args=[])
@@ -127,6 +140,9 @@ def trials(server, tmp, binary, state, trusted, block, chain, config=None):
         check("chain", "chain ID mismatch", 2)
         for name in block:
             check(name, "checkpoint header mismatch", 3)
+        check("beyond-head", "checkpoint height unavailable on canonical chain", 4)
+        check("wrong-height", "invalid canonical execution header", 4)
+        check("reorg", "checkpoint state query failed")
         check("code", "invalid execution checkpoint code")
         check("pruned", "checkpoint state query failed")
         check("malformed", "capability exchange failed", 1)
@@ -150,6 +166,11 @@ def isolated_engine(args, tmp, state, trusted):
                             shanghaiTime=0, cancunTime=0, pragueTime=0, osakaTime=0),
                 timestamp=hex(1797877607), gasLimit=hex(200000000), baseFeePerGas=hex(10**9),
                 alloc={CONTRACT: dict(balance="0x0", code="0x6000")})
+    # Even empty Prague blocks invoke both request queues. Use STOP
+    # contracts to return empty results, as in eth-cpp's peer fixtures.
+    for address in ("0x00000961ef480eb55e80d19ad83579a64c007002",
+                    "0x0000bbddc7ce488642fb579f8b00f3a590007251"):
+        spec["alloc"][address] = dict(balance="0x0", code="0x00")
     genesis, data = tmp / "synthetic.json", tmp / "disposable"
     genesis.write_text(json.dumps(spec))
     cmd = [args.execution, "serve", "--genesis", genesis, "--data", data,
@@ -166,7 +187,7 @@ def isolated_engine(args, tmp, state, trusted):
             def encode(value):
                 return base64.urlsafe_b64encode(value).rstrip(b"=")
 
-            def read(method, params):
+            def rpc(method, params):
                 stamp = encode(json.dumps({"iat": int(time.time())}).encode())
                 msg = encode(b'{"alg":"HS256","typ":"JWT"}') + b"." + stamp
                 auth = msg + b"." + encode(hmac.digest(key, msg, sha256))
@@ -176,15 +197,20 @@ def isolated_engine(args, tmp, state, trusted):
                     conn.request("POST", "/", request, {"Authorization": "Bearer " + auth.decode(),
                                                         "Content-Type": "application/json"})
                     response = conn.getresponse()
-                    require(response.status == 200, "local Engine read failed")
-                    return json.loads(response.read())["result"]
+                    require(response.status == 200, f"local Engine {method} failed")
+                    reply = json.loads(response.read())
+                    if "error" in reply:
+                        code = reply["error"].get("code")
+                        require(type(code) is int, "invalid local Engine error")
+                        raise RuntimeError(f"local Engine {method} returned RPC error {code}")
+                    return reply["result"]
                 finally:
                     conn.close()
 
             config = args.devnet / "config.yaml"
             cli = [args.binary, "engine", "--config", config, "--execution-jwt-secret", jwt,
                    "--execution-endpoint", f"http://127.0.0.1:{port}", "--state-root"]
-            initial = read("eth_getBlockByNumber", ["latest", False])
+            initial = rpc("eth_getBlockByNumber", ["latest", False])
             require(initial["number"] == "0x0", "expected a fresh execution genesis")
             missing = subprocess.run([*cli, trusted, state], text=True, capture_output=True, timeout=30)
             require(missing.returncode == 1 and not missing.stdout and
@@ -202,17 +228,65 @@ def isolated_engine(args, tmp, state, trusted):
             raw[offset+52:offset+84] = bytes.fromhex(initial["stateRoot"][2:])
             raw[4316:4348] = raw[offset+472:offset+504] = bytes.fromhex(initial["hash"][2:])
             synthetic = tmp / "synthetic.ssz"
-            synthetic.write_bytes(raw)
-            report = subprocess.check_output([args.binary, "state", "--config", config, synthetic],
-                                             text=True, timeout=30)
-            anchor = next(x.split()[1] for x in report.splitlines() if x.startswith("state_root "))
-            matched = subprocess.run([*cli, anchor, synthetic], text=True, capture_output=True, timeout=30)
+
+            def preflight():
+                synthetic.write_bytes(raw)
+                report = subprocess.check_output([args.binary, "state", "--config", config, synthetic],
+                                                 text=True, timeout=30)
+                anchor = next(x.split()[1] for x in report.splitlines() if x.startswith("state_root "))
+                return subprocess.run([*cli, anchor, synthetic], text=True, capture_output=True, timeout=30)
+
+            matched = preflight()
             require(matched.returncode == 0 and not matched.stderr and
                     f"block_number 0 block_hash {initial['hash']} state_root {initial['stateRoot']} "
                     in matched.stdout, "failed synthetic execution checkpoint match")
-            require(read("eth_getBlockByNumber", ["latest", False]) == initial and
-                    read("eth_syncing", []) is False, "preflight changed execution head or sync target")
-            print("Disposable eth-cpp matched synthetic genesis, rejected missing ancestor, stayed idle")
+            require(rpc("eth_getBlockByNumber", ["latest", False]) == initial and
+                    rpc("eth_syncing", []) is False, "preflight changed execution head or sync target")
+
+            # Fixture setup only. Import two empty siblings and select just
+            # one in the temporary EL. Neither payload carries a transaction.
+            def choice(head):
+                return dict(headBlockHash=head, safeBlockHash=ZERO, finalizedBlockHash=ZERO)
+
+            def empty_child(delta):
+                attrs = dict(timestamp=hex(int(initial["timestamp"], 16) + delta), prevRandao=ZERO,
+                             suggestedFeeRecipient="0x" + "00" * 20, withdrawals=[], parentBeaconBlockRoot=ZERO)
+                task = rpc("engine_forkchoiceUpdatedV3", [choice(initial["hash"]), attrs])
+                built = rpc("engine_getPayloadV5", [task["payloadId"]])
+                payload = built["executionPayload"]
+                require(payload["transactions"] == [], "unexpected synthetic transactions")
+                status = rpc("engine_newPayloadV4", [payload, [], ZERO, built["executionRequests"]])
+                require(status["status"] == "VALID", "synthetic payload import failed")
+                return payload["blockHash"]
+
+            selected, side = empty_child(12), empty_child(24)
+            update = rpc("engine_forkchoiceUpdatedV3", [choice(selected), None])
+            require(update["payloadStatus"]["status"] == "VALID" and selected != side,
+                    "synthetic branch selection failed")
+            require(rpc("eth_getCode", [CONTRACT, {"blockHash": side}]) == "0x6000",
+                    "synthetic side state should be available by hash")
+            # Replace only the execution fields inspected by the preflight
+            # in this synthetic state. Its root is a test input, not finality.
+            for digest in (side, selected):
+                block = rpc("eth_getBlockByHash", [digest, False])
+                require(block["number"] == "0x1" and block["parentHash"] == initial["hash"],
+                        "expected retained sibling of synthetic height one")
+                for start, name in ((0, "parentHash"), (52, "stateRoot"), (84, "receiptsRoot"), (472, "hash")):
+                    raw[offset+start:offset+start+32] = bytes.fromhex(block[name][2:])
+                for start, name in ((404, "number"), (428, "timestamp")):
+                    raw[offset+start:offset+start+8] = int(block[name], 16).to_bytes(8, "little")
+                result = preflight()
+                if digest == side:
+                    require(result.returncode == 1 and not result.stdout and
+                            "checkpoint block is not canonical" in result.stderr,
+                            "retained side branch passed preflight")
+                else:
+                    require(result.returncode == 0 and not result.stderr and
+                            f"block_number 1 block_hash {digest} " in result.stdout,
+                            "canonical synthetic child did not match")
+                require(rpc("eth_getBlockByNumber", ["latest", False])["hash"] == selected and
+                        rpc("eth_syncing", []) is False, "preflight selected a different branch")
+            print("Disposable eth-cpp matched genesis and canonical child, rejected missing and retained side blocks")
         finally:
             process.terminate()
             try:

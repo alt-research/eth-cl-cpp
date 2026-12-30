@@ -51,7 +51,7 @@ def pinned(refs, name):
 
 
 @contextmanager
-def serve(binary, genesis):
+def serve(binary, genesis, *, with_pid=False):
     with tempfile.TemporaryDirectory() as work:
         command = [binary.resolve(), "--port", "0", "--state-root", STATE_ROOT, genesis.resolve()]
         with subprocess.Popen(command, cwd=work, stdout=subprocess.PIPE, text=True) as proc:
@@ -61,14 +61,14 @@ def serve(binary, genesis):
                     require(sel.select(20), "beacon-rest did not start")
                 url = urlsplit(proc.stdout.readline().strip())
                 require(url.hostname == "127.0.0.1" and url.port, "missing loopback endpoint")
-                yield url.port
+                yield (url.port, proc.pid) if with_pid else url.port
                 require(proc.poll() is None, "beacon-rest stopped unexpectedly")
             finally:
                 proc.terminate()
                 proc.wait(5)
 
 
-def request(port, query):
+def request(port, query, wire_digest=None):
     # Nimbus prepareRequest uses the given URL and JSON bytes verbatim.
     path = query["url"]
     method = query.get("method", "GET")
@@ -86,6 +86,10 @@ def request(port, query):
         raw = response.read(24 << 20)
         require(len(raw) < 24 << 20 and response.getheader("Content-Type") == "application/json",
                 f"{path} expected bounded JSON")
+        if wire_digest is not None:
+            require(sha256(raw).digest() == wire_digest, f"{path} changed registry JSON bytes")
+            if not response.chunked:
+                require(response.getheader("Content-Length") == str(len(raw)), f"{path} wrong JSON length")
         obj = json.loads(raw)
         if response.status != 200:
             require(obj.get("code") == response.status and isinstance(obj.get("message"), str)
@@ -286,6 +290,35 @@ class MainnetGenesis:
         require(data == expected, f"wrong result for {url.path}")
 
 
+def registry_cases(genesis):
+    # Preserve the byte layout of the original server, including row order,
+    # booleans, uint64 strings and lowercase hex across HTTP chunk boundaries.
+    for route in ("validators", "validator_balances", "validator_identities"):
+        query = {"url": "/eth/v1/beacon/states/head/" + route}
+        if route == "validator_identities":
+            query.update(method="POST", body={"data": "[]", "content-type": "application/json"})
+        expected = sha256(b'{"execution_optimistic":false,"finalized":true,"data":[')
+        for i in range(genesis.n):
+            if i:
+                expected.update(b",")
+            row = json.dumps(genesis.row(route, i), sort_keys=route == "validators", separators=(",", ":"))
+            expected.update(row.encode())
+        expected.update(b"]}")
+        yield route, query, expected.digest()
+
+
+def registry_encoding(port, genesis):
+    for route, query, digest in registry_cases(genesis):
+        status, headers, obj = request(port, query, digest)
+        require(status == 200 and headers["Transfer-Encoding"] == "chunked" and len(obj["data"]) == genesis.n,
+                f"{route} incomplete registry response")
+        for _ in range(2):
+            status, headers, obj = request(port, query, digest)
+            require(status == 200 and "Transfer-Encoding" not in headers and "Content-Length" in headers
+                    and len(obj["data"]) == genesis.n, f"{route} incomplete cached registry response")
+    print(f"Verified exact JSON bytes for all three collections of {genesis.n} validators.")
+
+
 def nimbus(port, rules, genesis):
     require(len(rules) == 442 and len(set(RULES)) == 244, "wrong Nimbus inventory")
     counts = Counter()
@@ -352,6 +385,7 @@ def main():
     source = pinned(args.refs, LODESTAR).decode()
     preset = pinned(args.refs, PRESET).decode()
     with serve(args.binary, args.refs / GENESIS) as port:
+        registry_encoding(port, genesis)
         nimbus(port, rules, genesis)
         lodestar(port, source, preset, genesis)
 

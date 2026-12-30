@@ -1,0 +1,235 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-only
+"""Verify paired C++ / Ethrex light client records without running either client."""
+import argparse
+from hashlib import sha256
+import json
+from math import isfinite
+from pathlib import Path
+import re
+from statistics import median
+
+from ethrex_finality import EARLY, earlier_bootstrap
+from ethrex_light import DIGESTS, change, status
+from orbit import require
+
+RESULTS = Path(__file__).resolve().parents[1] / "docs/results"
+# SHA-256 of each complete JSONL, keyed by (rounds per process, CPU count).
+LOGS = {
+    "ethrex-light": {
+        (1, 1): "4c83278aa7b739f63d2767cdbb26cc9fc5799a4649604bfa2a42782fefd4a070",
+        (1, 8): "a93045206c8260ba1fb97215c6ca0da0c105c727dfb01261fb5939b4fe7481ce",
+        (8, 1): "ccd8801e47e1eb5b94164bdbf2a3d01db2830eeef29d0109360b77f0990b08ec",
+        (8, 8): "254ff61af64d18e650f59e317022bf359a255e0d3539509e5195a2db76f0adb8",
+    },
+    "ethrex-light-current": {
+        (1, 1): "e0022cbe7140bae0341325c077a789834a1fd2e34031da2480a57a47bfde93d9",
+        (1, 8): "47c03ff65f7e96074172398a13ba468ae624800fd10c285a27fa24c15dbd947a",
+        (8, 1): "adef1006ed22834ae9356b81c86116191b900f09afc171baab2f91c13f3853b8",
+        (8, 8): "97b48a73b12fe0b1e6efb9f957fdf3b5d23d6364e2e53e617d2ce11b216cd46c",
+    },
+    "ethrex-light-offline": {
+        (1, 1): "502301a0501a0f37383a03b59c31ef87ea276f7a77b90df30ab7697e445c2361",
+        (1, 8): "c4f4a562935746edad7bb288dcbbad9c7f977356b5ddb179b70cb1388142b393",
+        (8, 1): "49760b8ba30c204262a2a0035252ab8eaf3bb1f208788d7188cd40b079f49df8",
+        (8, 8): "574bce7019e3a1956eb4be1aec41f6ef233615c856d6eb4e0a7811007cece006",
+    },
+    "ethrex-light-static": {
+        (1, 1): "61e576fb5277f9e8e033538eef72be0a2129f2ed545ca5978e29b6414e3d6285",
+        (1, 8): "f5c291931dd568d6f1b59383a2da1f6a370b2d41ffd509d5ea3afa0a1b24846d",
+        (8, 1): "40463e8097212e3d9a75247b5999de41e9b63a98a8d0edb1a1c6cb3a4fa4b453",
+        (8, 8): "9da8310b1db4f45d2b4a507a8bf35375897e6b5b68c2f1fa341aac04448c8d71",
+    },
+    "ethrex-light-static-repeat": {
+        (1, 1): "96d1ea5845e2558a39ebeee622dc2e7e3abee19394b66c4a8e50606410f07ef7",
+        (1, 8): "4513dd86c23b452b8168bcba370538cad57c06465946d511a141a85fa9f97934",
+        (8, 1): "f96e4817227c120fdaebfbb022e887aa87da928cda226c4b32eec9cbc892f342",
+        (8, 8): "326607ebbf1147bbf7f915b6631bc3ba94c633da98e33c22b471d28650141e5b",
+    },
+    "ethrex-light-current-advance": {
+        (1, 1): "d5571305f94636332cb1bb8bf74e9a8a30f3a9bc6d9c1d0f5c08f24bc93591ff",
+        (1, 8): "592cc6833bc71670e73fbf82ad22b844a29d19327383998a70d4a09a33d146ee",
+    },
+    "ethrex-light-static-advance": {
+        (1, 1): "26f13465218d02b44810ad32b4f6671e9fac97c98cdfb6ef9167e567b17d7470",
+        (1, 8): "7664783a9fb0f32028ad2a560b96b149ae0945c1e10677fd99e90e461462fc72",
+    },
+}
+
+EARLY_BOOTSTRAP = "ef5f23419da6c0c02301a4632ce55d46ca8ccffddc629e357f2e6488ab6e5374"
+CLIENTS = ("cpp", "ethrex")
+PAIRS = 24
+REVISION = "bf2962772cfb218d11bd0379dc0b3415a99244d0"
+GENESIS = "0xd8ea171f3c94aea21ebc42a1ed61052acf3f9209c00e4efbaaddac09ed9b8078"
+ANCHOR = "0xa8d991bb5d16328401a8b10568b85dcb60bddf62053547069929bab00346a8a7"
+NOW = 11393554
+INPUTS = {
+    "config.yaml": "fbd558a5b053b5f23fbcd8a6fa0e682eb1bb9af8d2d248c121733e400310f1c5",
+    "bootstrap.json": DIGESTS["bootstrap"],
+    "full.json": "8f89c999894d19b696d4743fd0fe631aac6735fa97487fce2309d0dec492885d",
+    "optimistic.json": DIGESTS["optimistic"],
+    "finality_update.json": DIGESTS["finality_update"],
+}
+ALTERED = {
+    "full.json": "24a5fea02ea757afa765c7c440bcfc45145b03718ef7c23dc434d0c033024f21",
+    "optimistic.json": "5a7759694b9562fd640730dc908ea955770c554d8adba1357726f49a8f1707cb",
+    "finality_update.json": "ca350ec520d3c1eeff849888c77354d936b09b5ff2f82510c9b4a5fe38ec0cba",
+}
+HEADS = [
+    f"finalized slot 11393472 block_root {ANCHOR} "
+    "state_root 0x5fdd9490cbd0b8ce8c188caedcf5c0c700fad067071e086bf2ccb883dd18b0b6 "
+    "execution_hash 0x721fee3ec5883781ecd4323242a9ee1b663d51236d485fb7946bd91855e630ca",
+    "optimistic slot 11393552 block_root 0xcf9e14fbb1e4128916beb33dfa6aa55c9fb86a5fd92e5ab424fe81223d2deb83 "
+    "state_root 0x872ace774cb1e88ea340560ed1ea628bc52a43e9a196686158c1ea87bd410d6c "
+    "execution_hash 0x8a34e1c13731fad3516d66ba138fd355ce7958966a6855631e309fa6c8307768",
+]
+OUTPUT = sha256(("\n".join(HEADS) + "\n").encode()).hexdigest()
+
+
+def compact_digest(obj):
+    return sha256(json.dumps(obj, separators=(",", ":")).encode()).hexdigest()
+
+
+def fixtures(refs):
+    root = refs / "ethrex/tooling/partial/testdata/sepolia"
+    data = {}
+    for key, digest in DIGESTS.items():
+        raw = (root / f"{key}.json").read_bytes()
+        require(sha256(raw).hexdigest() == digest, f"changed Ethrex {key}.json")
+        data[key] = json.loads(raw)
+    config = {"PRESET_BASE": "mainnet", **data["spec"]["data"]}
+    updates = [data["updates"][1], data["optimistic"], data["finality_update"]]
+    require(compact_digest(config) == INPUTS["config.yaml"] and
+            compact_digest(updates[0]) == INPUTS["full.json"], "changed compact inputs")
+    require(data["genesis"]["data"]["genesis_validators_root"] == GENESIS and
+            data["finalized_header"]["data"]["root"] == ANCHOR and
+            max(int(u["data"]["signature_slot"]) for u in updates) + 1 == NOW,
+            "wrong Sepolia checkpoint or current slot")
+    start = data["bootstrap"]["data"]["header"]
+    require(compact_digest(earlier_bootstrap(data)) == EARLY_BOOTSTRAP, "wrong earlier bootstrap")
+    final = data["finality_update"]["data"]
+    require(start == final["finalized_header"] and
+            HEADS == [status("finalized", start), status("optimistic", final["attested_header"])],
+            "unexpected Sepolia heads")
+    for i, name in enumerate(("full.json", "optimistic.json", "finality_update.json")):
+        sig = updates[i - 1]["data"]["sync_aggregate"]["sync_committee_signature"]
+        bad = change(updates[i], "sync_aggregate", "sync_committee_signature", value=sig)
+        require(compact_digest(bad) == ALTERED[name], f"wrong signature control for {name}")
+
+
+def unique(pairs):
+    obj = dict(pairs)
+    require(len(obj) == len(pairs), "duplicate JSON field")
+    return obj
+
+
+def exact(actual, expected):
+    # Reject e.g. true in place of the integer 1.
+    return json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True)
+
+
+def header(record, rounds, cpu_count, advance):
+    platform = record.pop("platform")
+    cpus = record.pop("cpus")
+    require(platform.startswith("Linux-") and "x86_64" in platform, "wrong platform")
+    require(len(cpus) == cpu_count and all(type(i) is int and i >= 0 for i in cpus)
+            and cpus == sorted(set(cpus)), "wrong CPU affinity")
+    binaries, launcher = record.pop("binaries"), record.pop("launcher")
+    hashes = [*binaries.values(), launcher]
+    require(set(binaries) == set(CLIENTS) and len(set(hashes)) == 3 and
+            all(re.fullmatch("[0-9a-f]{64}", h) for h in hashes), "bad executable digests")
+    packets = ["bootstrap.json", "full.json"] + ["optimistic.json", "finality_update.json"] * rounds
+    controls = {packets[pos]: dict(position=pos, sha256=ALTERED[packets[pos]],
+                                   outcomes=dict.fromkeys(CLIENTS, "rejected"))
+                for pos in (1, len(packets) - 2, len(packets) - 1)}
+    expected = dict(measurement="native_wait4", ethrex_commit=REVISION, config=INPUTS["config.yaml"],
+                    genesis=GENESIS, anchor=ANCHOR, current_slot=NOW, inputs=INPUTS, packets=packets,
+                    rounds=rounds, heads=HEADS, expected=OUTPUT, controls=controls, warmups=4, pairs=PAIRS)
+    if advance:
+        expected.update(anchor=EARLY, inputs={**INPUTS, "bootstrap.json": EARLY_BOOTSTRAP})
+    require(record.keys() == expected.keys(), "wrong measurement header fields")
+    for key, value in expected.items():
+        require(exact(record[key], value), f"wrong measurement header {key}")
+    return (binaries, launcher), (platform, cpus)
+
+
+def samples(rows, summary):
+    require(len(rows) == PAIRS * 2, "incomplete pairs")
+    results = {client: [] for client in CLIENTS}
+    times = ("seconds", "cpu_s", "user_s", "system_s")
+    for i, row in enumerate(rows):
+        pair, pos = divmod(i, 2)
+        client = CLIENTS[(pair + pos) % 2]
+        require(set(row) == {"pair", "client", *times, "peak_bytes", "output"}, "wrong sample fields")
+        require(type(row["pair"]) is int and row["pair"] == pair + 1 and row["client"] == client,
+                f"wrong client order at pair {pair + 1}")
+        require(row["output"] == OUTPUT, "wrong head digest")
+        require(all(type(row[k]) in (float, int) and isfinite(row[k]) and row[k] >= 0 for k in times)
+                and row["seconds"] > 0 and row["cpu_s"] > 0
+                and row["cpu_s"] == row["user_s"] + row["system_s"], "invalid timing")
+        rss = row["peak_bytes"]
+        require(type(rss) is int and rss > 0 and rss % 1024 == 0, "invalid peak RSS")
+        results[client].append(row)
+    medians = {}
+    for metric in ("seconds", "cpu_s", "peak_bytes"):
+        a, b = [[r[metric] for r in results[k]] for k in CLIENTS]
+        cpp, ethrex = median(a), median(b)
+        medians[metric] = dict(cpp=cpp, ethrex=ethrex, ethrex_over_cpp=ethrex / cpp,
+                               cpp_lower=sum(x < y for x, y in zip(a, b)),
+                               tied=sum(x == y for x, y in zip(a, b)))
+    require(exact(summary, {"medians": medians}), "wrong paired summary")
+
+
+def check(directory, table):
+    reference = None
+    builds_by_name = {}
+    if table:
+        print("| C++ build | CPUs | Rounds | Elapsed ms | Speedup | CPU ms | Peak MB | C++ wins |")
+        print("| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
+    for name, digests in LOGS.items():
+        executables = None
+        machines = {}
+        advance = name.endswith("-advance")
+        for rounds in ((1,) if advance else (1, 8)):
+            for count in (1, 8):
+                path = directory / f"{name}-{rounds}round-{count}cpu-x86_64.jsonl"
+                raw = path.read_bytes()
+                require(sha256(raw).hexdigest() == digests[rounds, count], f"changed record {path.name}")
+                first, *rows, last = [json.loads(line, object_pairs_hook=unique) for line in raw.splitlines()]
+                builds, machine = header(first, rounds, count, advance)
+                require(executables is None or executables == builds, "changed client or launcher build")
+                executables = builds
+                require(machines.setdefault(count, machine) == machine, "changed platform or CPU affinity")
+                samples(rows, last)
+                if table:
+                    stats = last["medians"]
+                    def pair_value(key, scale):
+                        return " / ".join(f"{stats[key][client] * scale:.2f}" for client in CLIENTS)
+                    wins = " / ".join(str(stats[key]["cpp_lower"]) for key in ("seconds", "cpu_s", "peak_bytes"))
+                    label = name.removeprefix("ethrex-light-") if name != "ethrex-light" else "initial"
+                    print(f"| [{label}](results/{path.name}) | {count} | {rounds} | "
+                          f"{pair_value('seconds', 1000)} | {stats['seconds']['ethrex_over_cpp']:.2f}× | "
+                          f"{pair_value('cpu_s', 1000)} | {pair_value('peak_bytes', 1e-6)} | {wins} |")
+        binaries, launcher = executables
+        pair = binaries["ethrex"], launcher
+        require(reference is None or reference == pair, "changed Ethrex or launcher between builds")
+        if advance or name.endswith("-repeat"):
+            require(builds_by_name.get(name.rsplit("-", 1)[0]) == binaries["cpp"],
+                    "follow-up used a different C++ build")
+        else:
+            require(binaries["cpp"] not in builds_by_name.values(), "duplicated C++ build")
+        reference = pair
+        builds_by_name[name] = binaries["cpp"]
+    count = sum(map(len, LOGS.values()))
+    print(f"Verified {count} C++ / Ethrex light records, {count * PAIRS} pairs and {count * 6} signature rejections")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("results", type=Path, nargs="?", default=RESULTS)
+    parser.add_argument("--table", action="store_true", help="print the comparison table in Markdown")
+    parser.add_argument("--refs", type=Path, help="also reconstruct all inputs from the pinned Ethrex fixture")
+    args = parser.parse_args()
+    if args.refs:
+        fixtures(args.refs)
+    check(args.results, args.table)

@@ -1,0 +1,28 @@
+[package]
+name = "ethrex-light"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+
+# Standalone driver. Versions and profile follow Ethrex bf2962772cfb.
+[workspace]
+resolver = "2"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
+
+[dependencies]
+blst = "=0.3.16"
+ethereum-types = { version = "=0.15.1", features = ["serialize"] }
+hex = "=0.4.3"
+libssz = "=0.3.0"
+libssz-derive = "=0.3.0"
+libssz-merkle = "=0.3.0"
+libssz-types = "=0.3.0"
+serde = { version = "=1.0.228", features = ["derive", "rc"] }
+serde_json = { version = "=1.0.157", features = ["raw_value"] }
+sha2 = "=0.10.9"
+thiserror = "=2.0.18"

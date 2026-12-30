@@ -145,10 +145,9 @@ LightHead verified_finality(const Spec &network, const BeaconState &anchor,
     ensure(bits.size() == s.sync_committee_size && bits.bytes.size() == ceil_div(bits.size(), 8) &&
                (!(bits.size() % 8) || !(bits.bytes.back() >> (bits.size() % 8))),
            "invalid finality participation bits");
-    if (!enough(u)) {
-        ensure(votes(u) > 0, "empty finality participation");
-        throw InsufficientFinality("finality requires a sync committee supermajority");
-    }
+    if (!enough(u))
+        throw InsufficientFinality(votes(u) ? "finality requires a sync committee supermajority"
+                                            : "empty finality participation");
 
     LightStore store(network, anchor, trusted_state_root);
     auto head = store.verify(schema, u, now).finalized;

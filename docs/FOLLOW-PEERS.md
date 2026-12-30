@@ -34,9 +34,24 @@ The primary gets the first request for every object. On HTTP 404, 408, 429,
 502, 503 or 504, a connection or name-resolution failure, or a timeout
 before a response, the client tries the next source for that exact root.
 Column requests preserve the selected indices. Each source gets one turn
-in order. The usual 45-second request timeout is divided equally among the
+in order before any retry. The usual 45-second request timeout is divided equally among the
 configured sources. The existing 64 MiB response limit and prefetch windows
 still apply. Adding sources creates no extra download workers.
+
+By-root watch mode, including `beacon-rest --follow-source`, also handles
+HTTP 500 as a server outage. For one-shot `beacon follow --by-root`, add
+`--retry-root-reads` to enable this behavior. If no source supplies the
+object, the client can retry the first source that returned 500, 502, 503
+or 504. It waits 250 ms before the first retry and 750 ms before a second
+if that source still returns one of these errors. Both delays and retries
+must fit the remaining 45-second budget. A later 404 cannot turn a failed
+read into a pending bid.
+
+The client logs each `retry_root` with the root, zero-based source index
+and delay. Only block, envelope and column GETs by root use these retries,
+including prefetched objects. The client keeps the same request path and
+column selection. This policy never repeats a slot hint, header or finality
+proof request, a state transition or an Engine submission.
 
 Redirects, TLS errors, partial transfers, other HTTP errors and empty HTTP
 200 replies abort the read. The first nonempty HTTP 200 body goes through
@@ -78,6 +93,6 @@ python3 -B tests/follow_peers.py build --cache ../eth-cl-refs/orb-devnet-1 \
 The [loopback test](../tests/follow_peers.py) uses the signed Orb prefix
 through slot 135, including missed slots 131 and 132 and the skipped bid at
 133. It checks recovery, exact checkpoint and archive bytes, failed attempts,
-REST view retention and bounded watch retries. Two Fulu PeerDAS blocks
+REST view retention and bounded retries after server errors. Two Fulu PeerDAS blocks
 exercise parity columns 64 through 127 and rejection of a bad proof from
 either the primary or an alternate.

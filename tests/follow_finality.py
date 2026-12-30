@@ -30,6 +30,7 @@ FINAL = "0x7090d01c36bafbe206267be60152c7f3f20d1aced707edc7259916ee346eed1c"
 POST16 = "0x0ca44965626c9844a8d64151f42861453050117fbcbf6e5cf259e6bc26e83c7e"
 PROOF = "/eth/v1/beacon/light_client/finality_update"
 WEAK_PROOF = "finality requires a sync committee supermajority"
+EMPTY_PROOF = "empty finality participation"
 BLOCK = BLOCKS + FINAL
 ENVELOPE = ENVELOPES + FINAL
 
@@ -122,10 +123,10 @@ def snapshot(directory):
     return {p.relative_to(directory): p.read_bytes() for p in directory.rglob("*") if p.is_file()}
 
 
-def watch(build, config, states, roots, weak, valid, corrupt, block_reply, envelope_reply, env, out):
+def watch(build, config, states, roots, weak, empty, valid, corrupt, block_reply, envelope_reply, env, out):
     # Observe the checkpoint and every data fetch before each proof reply.
     # End with a full-quorum bad signature, which must still stop the watch.
-    replies = [Reply(b"", 503), weak, valid, Reply(b"", 429), corrupt]
+    replies = [Reply(b"", 503), weak, empty, valid, empty, Reply(b"", 429), corrupt]
     retained = []
 
     class ProofServer(Beacon):
@@ -148,16 +149,18 @@ def watch(build, config, states, roots, weak, valid, corrupt, block_reply, envel
         retries = [line for line in result.stderr.splitlines() if line.startswith("retry_finality ")]
         require(retries == ["retry_finality 15 after 1s: HTTP 503",
                             f"retry_finality 15 after 1s: {WEAK_PROOF}",
+                            f"retry_finality 15 after 1s: {EMPTY_PROOF}",
+                            f"retry_finality 16 after 1s: {EMPTY_PROOF}",
                             "retry_finality 16 after 1s: HTTP 429"], result)
         reads = [("GET", path, [OCTETS]) for path in (BLOCK, ENVELOPE)]
         require(proof_node.trace == [("GET", PROOF, [OCTETS])] * len(replies) and primary.trace == reads,
                 (primary.trace, proof_node.trace))
         require(retained == [(states[s].read_bytes(), [] if s == 15 else reads)
-                             for s in (15, 15, 15, 16, 16)] and out.read_bytes() == states[16].read_bytes(),
+                             for s in (15, 15, 15, 15, 16, 16, 16)] and out.read_bytes() == states[16].read_bytes(),
                 "watch fetched blocks or changed state without verified finality")
         require(result.stdout.count("source_finalized ") == 1 and
                 f"source_finalized 16 {FINAL}" in result.stdout.splitlines(), result)
-    print("Watch retried unavailable and weak proofs, advanced to slot 16 and stopped on a bad signature")
+    print("Watch retried outages, weak and empty participation, advanced to 16 and stopped on a bad signature")
 
 
 def follow_rest(build, config, states, roots, valid, corrupt, block_reply, envelope_reply):
@@ -375,8 +378,9 @@ def exercise(build, data, tmp, range_sync=None):
         weak = changed("sync_aggregate", "sync_committee_bits", value="0xffff1f00")
         run("one-shot weak proof", update=weak, error=WEAK_PROOF)
         empty = changed("sync_aggregate", "sync_committee_bits", value="0x00000000")
-        run("zero participants", update=empty)
-        run("zero participants during watch", update=empty, extra=("--watch", "--poll-seconds", "1"))
+        run("one-shot zero participants", update=empty, error=EMPTY_PROOF)
+        run("malformed watch proof", update=replace(empty, body=empty.body[:-1]),
+            extra=("--watch", "--poll-seconds", "1"))
         run("bad finality branch", update=changed("finality_branch", 0))
         run("modified state root", update=changed("finalized_header", "beacon", "state_root"))
         run("modified execution proof", update=changed("finalized_header", "execution_branch", 0))
@@ -409,7 +413,7 @@ def exercise(build, data, tmp, range_sync=None):
     corrupt = changed("sync_aggregate", "sync_committee_signature")
     if range_sync:
         range_finality(range_sync, data, tmp, states, roots, valid, corrupt, verified, env)
-    watch(build, config, states, roots, weak, valid, corrupt, block_reply, envelope_reply, env, out)
+    watch(build, config, states, roots, weak, empty, valid, corrupt, block_reply, envelope_reply, env, out)
     follow_rest(build, config, states, roots, valid, corrupt, block_reply, envelope_reply)
     print("Verified signed finality 15→16 across Fulu/Gloas, separate sources, stale proofs and rollback")
 

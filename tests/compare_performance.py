@@ -78,6 +78,12 @@ def paired_costs(name, digest, pairs, epoch=False):
 
 
 def check_components(mainnet):
+    candidate, rows = load("mainnet-key-cache-trial",
+                           "a8b8fc1ca2c968c32e9231664488a2c024748c702dc2566e5174050277cb2ee7", 64, 4)
+    check(mainnet_inputs(candidate) == mainnet_inputs(mainnet) and candidate["binaries"] == {
+        "cpp": "ed1063ad138782397fc72985ed8c59489edff1158daf30d3e3406223fca8060f", "previous_cpp": CPP},
+        "wrong inputs for key cache trial")
+    print("Discarded key cache trial", table_row(candidate, rows))
     for name, build, digest in [
         ("mainnet-read-first", FIRST, "6f917a4750d11fdc909a10de037def84d0e6c73e673387c5ec89ee1d835d8e95"),
         ("mainnet-read", CPP, "9534c875a38b637e2d5423e78bdc6c7904a3f39d10acdc8e46f55fac01afe080"),

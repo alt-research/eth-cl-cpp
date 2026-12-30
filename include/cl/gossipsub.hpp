@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #pragma once
 #include "topics.hpp"
+#include <deque>
 
 namespace cl::p2p::gossipsub {
 inline constexpr std::string_view protocol = "/meshsub/1.1.0";
@@ -93,16 +94,20 @@ class SubscriptionStream {
     wire::Topic topic_;
     bool sent_ = false, remote_ = false, grafted_ = false, partial_ = false;
     bool failed_ = false;
-    usize frames_ = 0;
-    Buffer publication_;
+    usize frames_ = 0, remaining_;
+    std::deque<Buffer> publications_;
 
   public:
-    SubscriptionStream(const Spec &, const Root &genesis, u64 epoch, wire::Topic);
+    static constexpr usize max_blocks = 32;
+    SubscriptionStream(const Spec &, const Root &genesis, u64 epoch, wire::Topic, usize count = 1);
     // Poll after negotiation and between complete mux frames. An empty
     // result means there is no control traffic to write yet.
     Buffer next_write();
     void receive(View, bool eof);
-    bool complete() const { return !publication_.empty(); }
-    Buffer take() &&;
+    // A mux frame can end several RPCs. Keep them in order and count each
+    // against the original schedule, including those already consumed.
+    usize pending() const { return publications_.size(); }
+    bool complete() const { return pending() != 0; }
+    Buffer take();
 };
 } // namespace cl::p2p::gossipsub

@@ -124,6 +124,33 @@ byte for byte. PublicNode supplied blocks, proofs and columns. Execution
 was disabled. The [loopback test](SIGNED-FINALITY.md#tests) separately
 exercises a below-threshold update followed by a valid one.
 
+### Resuming after a zero-vote update
+
+The next process stopped when the provider returned a zero-vote update.
+The last verified state at 15,984,608 still matched both its canonical
+header and the independent Sigma Prime download. The patched watcher now
+discards the entire update and waits for another proof, with no block
+requests or publication for the rejected poll. One-shot verification
+continues to reject it. A regression test reproduces the old exit and
+checks the saved bytes before and after an intervening valid proof.
+
+After [restarting at 15,984,608](results/mainnet-15984672-watch.json),
+the new binary verified 508 of 512 participants for 15,984,640 and 501
+for 15,984,672. The two advances checked 3,840 sidecars and 34,112 cell
+proofs across 60 blob-bearing blocks. The output matched
+[Sigma Prime at 15,984,672](https://mainnet.checkpoint.sigp.io/eth/v2/debug/beacon/states/15984672)
+byte for byte. PublicNode supplied proofs, blocks and columns. The mainnet
+execution client was still disconnected.
+
+The same process continued through [15,984,864](results/mainnet-15984864-watch.json)
+without another restart. Across the full 256-slot interval it verified eight
+finality advances, 15,040 column sidecars and 155,008 cell proofs for 2,422
+blobs in 235 blocks. The final proof had 505 of 512 participants at signature
+slot 15,984,929. A copy of the saved SSZ matched
+[Sigma Prime at 15,984,864](https://mainnet.checkpoint.sigp.io/eth/v2/debug/beacon/states/15984864)
+byte for byte. This checks finalized consensus and data availability.
+Independent fork-choice head sync and mainnet Engine validation remain open.
+
 ### Initial checkpoints
 
 On December 30, 2026 a Linux x86-64 guest started at the trusted state
@@ -348,6 +375,90 @@ The [Deneb and Electra test driver](BRANCH-BLOB-GOSSIP.md#reproduce-the-checks) 
 | [Linux x86-64 VM](results/batch-blob-x86_64.jsonl) | 133.459 s | 7.216 s | 18.49× |
 
 The improvement comes from amortizing KZG setup across independent tests. It measures the time to run this suite. These numbers give no estimate of network sync speed or relative performance against other clients.
+
+## Signed Sepolia updates against Ethrex
+
+The current network-capable C++ `light` command finished the signed
+sequence in **61.66 ms on one CPU and 38.48 ms on eight**. The paired
+[Ethrex verifier](../tools/ethrex-light/README.md) took 135.90 and
+139.99 ms. C++ also used less CPU time, but the regular command used
+over four times the peak memory. The static file-only build brought
+median peak RSS down to 2.33–2.59 MB on both GCP guests. Its one-CPU
+memory advantage on the second guest was small and inconsistent across
+individual trials.
+
+Both commands read the same signed Sepolia Gloas JSON files from disk.
+Each process initialized a store from a trusted bootstrap, processed one
+full update and then one or eight pairs of optimistic and finality
+updates. The eight-round case repeats the same two signed heads. It
+measures reuse of the checked committee within a process. C++ still
+checks every aggregate signature. Each output had to match the finalized
+slot 11,393,472 and optimistic slot 11,393,552, including the block,
+state and execution hashes. Each client had to reject three substituted
+signatures, including substitutions in the final round.
+
+The four advance rows start from the [earlier proven committee](../tests/ethrex_finality.py)
+at slot 11,386,944. The last update must move the finalized head to
+11,393,472. The regular command took 61.59 / 135.81 ms on one CPU
+and 30.35 / 136.90 ms on eight, in C++ / Ethrex order. The other rows
+start at the published finalized header and only advance the optimistic
+head. Across all 576 pairs, C++ finished sooner and used less CPU time.
+
+Each row reports medians in C++ / Ethrex order after four warm-up pairs.
+The 24 measured pairs alternated launch order on the same logical CPUs.
+Speedup divides Ethrex elapsed time by C++ elapsed time. The three win
+counts give the number of pairs with lower C++ elapsed time, CPU time
+and peak RSS, respectively. The [Linux launcher](../tests/measure_child.c)
+times fork through exit and measures child resources with `wait4`.
+An earlier Python launcher included the driver's resident pages in the
+memory samples. The table uses only the native launcher.
+
+| C++ build | CPUs | Rounds | Elapsed ms | Speedup | CPU ms | Peak MB | C++ wins |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [initial](results/ethrex-light-1round-1cpu-x86_64.jsonl) | 1 | 1 | 62.65 / 136.80 | 2.18× | 62.25 / 136.47 | 12.40 / 2.75 | 24 / 24 / 0 |
+| [initial](results/ethrex-light-1round-8cpu-x86_64.jsonl) | 8 | 1 | 37.30 / 163.88 | 4.39× | 82.46 / 166.13 | 11.98 / 2.68 | 24 / 24 / 0 |
+| [initial](results/ethrex-light-8round-1cpu-x86_64.jsonl) | 1 | 8 | 94.87 / 745.65 | 7.86× | 94.54 / 745.22 | 12.47 / 2.68 | 24 / 24 / 0 |
+| [initial](results/ethrex-light-8round-8cpu-x86_64.jsonl) | 8 | 8 | 67.61 / 763.08 | 11.29× | 105.64 / 770.45 | 12.10 / 2.68 | 24 / 24 / 0 |
+| [current](results/ethrex-light-current-1round-1cpu-x86_64.jsonl) | 1 | 1 | 61.66 / 135.90 | 2.20× | 61.32 / 135.47 | 12.34 / 2.80 | 24 / 24 / 0 |
+| [current](results/ethrex-light-current-1round-8cpu-x86_64.jsonl) | 8 | 1 | 38.48 / 139.99 | 3.64× | 79.01 / 142.13 | 11.77 / 2.76 | 24 / 24 / 0 |
+| [current](results/ethrex-light-current-8round-1cpu-x86_64.jsonl) | 1 | 8 | 95.98 / 756.34 | 7.88× | 95.61 / 755.94 | 12.37 / 2.84 | 24 / 24 / 0 |
+| [current](results/ethrex-light-current-8round-8cpu-x86_64.jsonl) | 8 | 8 | 66.67 / 749.66 | 11.24× | 101.06 / 757.21 | 11.76 / 2.68 | 24 / 24 / 0 |
+| [offline](results/ethrex-light-offline-1round-1cpu-x86_64.jsonl) | 1 | 1 | 55.87 / 136.69 | 2.45× | 55.53 / 136.39 | 3.57 / 2.83 | 24 / 24 / 0 |
+| [offline](results/ethrex-light-offline-1round-8cpu-x86_64.jsonl) | 8 | 1 | 21.94 / 136.01 | 6.20× | 59.18 / 138.15 | 3.17 / 2.83 | 24 / 24 / 1 |
+| [offline](results/ethrex-light-offline-8round-1cpu-x86_64.jsonl) | 1 | 8 | 88.56 / 744.77 | 8.41× | 88.21 / 744.27 | 3.53 / 2.82 | 24 / 24 / 0 |
+| [offline](results/ethrex-light-offline-8round-8cpu-x86_64.jsonl) | 8 | 8 | 55.95 / 744.29 | 13.30× | 93.46 / 751.80 | 3.21 / 2.80 | 24 / 24 / 1 |
+| [static](results/ethrex-light-static-1round-1cpu-x86_64.jsonl) | 1 | 1 | 54.27 / 136.45 | 2.51× | 53.94 / 136.14 | 2.59 / 2.80 | 24 / 24 / 24 |
+| [static](results/ethrex-light-static-1round-8cpu-x86_64.jsonl) | 8 | 1 | 22.68 / 136.08 | 6.00× | 57.64 / 138.24 | 2.33 / 2.81 | 24 / 24 / 24 |
+| [static](results/ethrex-light-static-8round-1cpu-x86_64.jsonl) | 1 | 8 | 86.66 / 744.85 | 8.60× | 86.31 / 744.23 | 2.59 / 2.81 | 24 / 24 / 24 |
+| [static](results/ethrex-light-static-8round-8cpu-x86_64.jsonl) | 8 | 8 | 54.05 / 752.26 | 13.92× | 91.03 / 760.26 | 2.33 / 2.81 | 24 / 24 / 24 |
+| [static-repeat](results/ethrex-light-static-repeat-1round-1cpu-x86_64.jsonl) | 1 | 1 | 61.36 / 157.46 | 2.57× | 60.86 / 156.76 | 2.59 / 2.60 | 24 / 24 / 13 |
+| [static-repeat](results/ethrex-light-static-repeat-1round-8cpu-x86_64.jsonl) | 8 | 1 | 22.93 / 123.05 | 5.37× | 55.61 / 125.20 | 2.33 / 2.61 | 24 / 24 / 24 |
+| [static-repeat](results/ethrex-light-static-repeat-8round-1cpu-x86_64.jsonl) | 1 | 8 | 96.00 / 865.05 | 9.01× | 95.51 / 864.50 | 2.59 / 2.60 | 24 / 24 / 14 |
+| [static-repeat](results/ethrex-light-static-repeat-8round-8cpu-x86_64.jsonl) | 8 | 8 | 52.58 / 686.95 | 13.06× | 80.75 / 691.39 | 2.33 / 2.59 | 24 / 24 / 24 |
+| [current-advance](results/ethrex-light-current-advance-1round-1cpu-x86_64.jsonl) | 1 | 1 | 61.59 / 135.81 | 2.21× | 61.22 / 135.47 | 12.27 / 2.81 | 24 / 24 / 0 |
+| [current-advance](results/ethrex-light-current-advance-1round-8cpu-x86_64.jsonl) | 8 | 1 | 30.35 / 136.90 | 4.51× | 70.14 / 138.92 | 11.69 / 2.72 | 24 / 24 / 0 |
+| [static-advance](results/ethrex-light-static-advance-1round-1cpu-x86_64.jsonl) | 1 | 1 | 54.56 / 137.38 | 2.52× | 54.20 / 137.06 | 2.59 / 2.71 | 24 / 24 / 24 |
+| [static-advance](results/ethrex-light-static-advance-1round-8cpu-x86_64.jsonl) | 8 | 1 | 21.43 / 136.15 | 6.35× | 57.49 / 138.41 | 2.33 / 2.81 | 24 / 24 / 24 |
+
+The initial and current commands (`a54d79fd09e2` and `263c370dcbfe`)
+include the transport code, before and after adding retries for HTTP
+reads by root. Neither initiates network requests in this test.
+The offline binary (`21eda5ed6139`) omits transport dependencies and
+links the C++ runtime statically. The static binary (`d0974e84fe3e`)
+also links libc statically. The repeat rows use the same binaries on a
+second GCP guest. All rows use the same Rust release adapter
+(`b34fc233d49f`) running the pinned Ethrex verification modules from
+[`bf296277`](https://github.com/lambdaclass/ethrex/tree/bf2962772cfb218d11bd0379dc0b3415a99244d0/tooling/partial/src/light_client).
+All nine upstream tests in those modules passed.
+
+The benchmark excludes public HTTP, P2P, full state transitions, storage
+and validator duties. Process RSS includes runtime and linking differences.
+The [reproduction guide](../tools/ethrex-light/README.md) covers builds
+and runs. To reconstruct the table and recheck the pinned fixtures, run
+
+```sh
+python3 -B tests/verify_ethrex_light.py --refs ../eth-cl-refs --table
+```
 
 ## Reusing the light store
 

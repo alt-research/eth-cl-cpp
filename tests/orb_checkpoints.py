@@ -15,7 +15,7 @@ CHECKPOINTS = Path(__file__).resolve().parents[1] / "docs/results/orb-8320-10656
 CONTINUATION = CHECKPOINTS.with_name("orb-after-10656.jsonl")
 PAIRED = CHECKPOINTS.with_name("orb-12064-paired.jsonl")
 SKIPPED_BIDS = {9386, 9696, 10247, 10338, 10467, 10728, 11034, 11089, 11113, 11371,
-                11390, 11592, 11639, 11809, 13187, 13373, 13555}
+                11390, 11592, 11639, 11809, 13187, 13373, 13555, 13962, 14130, 14342}
 
 
 def paired_checkpoints(path):
@@ -37,7 +37,7 @@ def paired_checkpoints(path):
                    blocks=row["blocks"], envelopes=row["envelopes"] - (start not in SKIPPED_BIDS),
                    latest=height, execution_hash=root)
         start = end
-    require(start == 13824, "incomplete paired Orb checkpoint table")
+    require(start == 14432, "incomplete paired Orb checkpoint table")
 
 
 def checkpoints():

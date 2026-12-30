@@ -1,0 +1,83 @@
+{
+  "date_utc": "2026-12-30",
+  "network": "mainnet",
+  "fork": "fulu",
+  "platform": "Linux x86_64",
+  "binary_sha256": "621560403887c3a1a9c35ede33fc3efcdfacacc80554b80ff4d22501abac1afd",
+  "setup_sha256": "d39b9f2d047cc9dca2de58f264b6a09448ccd34db967881a6713eacacf0f26b7",
+  "data_and_proof_source": "https://ethereum-beacon-api.publicnode.com",
+  "independent_state": "https://mainnet.checkpoint.sigp.io/eth/v2/debug/beacon/states/15984864",
+  "matches_independent_state": true,
+  "engine": "unchecked",
+  "committee_size": 512,
+  "column_indices_inclusive": [
+    0,
+    63
+  ],
+  "anchor": {
+    "slot": 15984608,
+    "block_root": "0xba418d47fee4f0ddae07fa34a4ef0cef49c9e6ce85126a52d576544b1229c6a4",
+    "state_root": "0x78822ebdfc6ef3fd372cea29f9dfbb1a2cb6f27f38e4bf624ad15daf002a0cda",
+    "ssz_sha256": "bb710a0d6ad1d7dc4832035dcca2eab1bfc9235b3c0f7b69581696bde37dc98e",
+    "signature_slot": 15984673,
+    "participants": 507
+  },
+  "independent_anchor": "https://mainnet.checkpoint.sigp.io/eth/v2/debug/beacon/states/15984608",
+  "intermediate": [
+    {
+      "slot": 15984640,
+      "block_root": "0x762c7ed9275d0cbecdc1d9372cf8f750cc2463d034e7fe3158f4e2473bd2acea",
+      "signature_slot": 15984730,
+      "participants": 508
+    },
+    {
+      "slot": 15984672,
+      "block_root": "0x02614fbe3d9668f7afbf9e1399748d5f496ba5cb38b66afaa5829d649f51b0fa",
+      "signature_slot": 15984738,
+      "participants": 501
+    },
+    {
+      "slot": 15984704,
+      "block_root": "0xccb84ddb4c7c3ac51a4c276b8836a58168bac221ecdd4b152d68b51e223f99e0",
+      "signature_slot": 15984769,
+      "participants": 502
+    },
+    {
+      "slot": 15984736,
+      "block_root": "0x983df4ee4e4fa868a96ce07a632294f36bab1a265b728f24b23323a712c949cf",
+      "signature_slot": 15984801,
+      "participants": 504
+    },
+    {
+      "slot": 15984768,
+      "block_root": "0x176417f35ab031a5132e9deb5be3eefcf88e9f7fe0afb7f9cc68cd462748aaca",
+      "signature_slot": 15984834,
+      "participants": 501
+    },
+    {
+      "slot": 15984800,
+      "block_root": "0x747d9299661aa86007957492c0e135d4e30e088991d5fd0cec3f94b2b6b2e91b",
+      "signature_slot": 15984865,
+      "participants": 506
+    },
+    {
+      "slot": 15984832,
+      "block_root": "0xff284b2e282a428bd5ae54b400a37728b1e92fa268201857125c6c55cf76836c",
+      "signature_slot": 15984897,
+      "participants": 507
+    }
+  ],
+  "finalized": {
+    "slot": 15984864,
+    "block_root": "0x57fa30ab14a1d8e478512f9a3f0140adcd134b4b133c4e2838a4ca20fc6f4852",
+    "state_root": "0x681493ce2967d557c8b6ae32d00465a57c742ce759adf58956393dd9f5062fd2",
+    "ssz_sha256": "f4699983765e43a04248adebc5c745964e3dc74ef3d7592e8176a1a0b4cf2b1c",
+    "signature_slot": 15984929,
+    "participants": 505
+  },
+  "slots_advanced": 256,
+  "blob_bearing_blocks": 235,
+  "blobs": 2422,
+  "sidecars": 15040,
+  "cell_proofs": 155008
+}

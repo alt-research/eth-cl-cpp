@@ -220,24 +220,40 @@ RangeExchange requester(const Enr &peer, bool loopback, u64 timeout_ms, const Sp
     };
 }
 
-void exchange_mesh(const Enr &peer, bool loopback, u64 timeout_ms, const Spec &s, const Root &genesis,
-                   u64 slot, wire::Status local, const MeshStream &stream,
-                   std::function<u64()> slot_clock) {
-    ensure(stream.receive && stream.next_write && stream.complete, "missing mesh stream handler");
-    Session session(peer, loopback, timeout_ms, s, genesis, slot);
-    session.slot_clock = std::move(slot_clock);
-    const auto deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
+struct MeshConnection::Impl {
+    MeshStream stream;
     bool claimed = false;
-    session.mesh = [&]() -> InboundStream {
-        if (claimed)
+    usize frames = 0;
+    Clock::time_point deadline;
+    Session session;
+
+    Impl(const Enr &peer, bool loopback, u64 timeout_ms, const Spec &s, const Root &genesis, u64 slot,
+         MeshStream handler)
+        : stream(std::move(handler)), session(peer, loopback, timeout_ms, s, genesis, slot) {
+        deadline = Clock::now() + std::chrono::milliseconds(timeout_ms);
+    }
+};
+
+MeshConnection::~MeshConnection() = default;
+
+MeshConnection::MeshConnection(const Enr &peer, bool loopback, u64 timeout_ms, const Spec &s,
+                               const Root &genesis, u64 slot, wire::Status local, MeshStream handler,
+                               std::function<u64()> slot_clock)
+    : impl_(std::make_unique<Impl>(peer, loopback, timeout_ms, s, genesis, slot, std::move(handler))) {
+    auto &session = impl_->session;
+    const auto &stream = impl_->stream;
+    ensure(stream.receive && stream.next_write && stream.complete, "missing mesh stream handler");
+    session.slot_clock = std::move(slot_clock);
+    session.mesh = [this]() -> InboundStream {
+        if (impl_->claimed)
             throw std::runtime_error("duplicate inbound mesh stream");
-        claimed = true;
-        return [&](View bytes, bool eof) -> InboundReply {
+        impl_->claimed = true;
+        return [this](View bytes, bool eof) -> InboundReply {
             try {
-                stream.receive(bytes, eof);
+                impl_->stream.receive(bytes, eof);
             } catch (const Invalid &error) {
                 // The normal control handler resets malformed requests. A bad
-                // publication must instead abort this one-shot subscription.
+                // publication must instead abort the entire subscription.
                 throw std::runtime_error(std::string("mesh receive: ") + error.what());
             }
             return {{}, eof};
@@ -246,21 +262,34 @@ void exchange_mesh(const Enr &peer, bool loopback, u64 timeout_ms, const Spec &s
     handshake([&](rpc::Protocol method, View request, const auto &receive) {
         session.exchange(method, request, receive);
     }, s, genesis, slot, local, session.slot_clock);
-    session.active->tcp.set_deadline(deadline);
-    std::visit([&](auto &mux) {
+    session.active->tcp.set_deadline(impl_->deadline);
+    std::visit([](auto &mux) {
         mux.open();
         negotiate(mux, {gossipsub::protocol});
+    }, session.active->mux);
+}
+
+void MeshConnection::poll() try {
+    auto &session = impl_->session;
+    ensure(!session.failed, "mesh connection already failed");
+    const auto &stream = impl_->stream;
+    std::visit([&](auto &mux) {
         // Never write recursively from an inbound handler. The same deadline
-        // covers Status, negotiation, both streams and all control traffic.
-        for (usize frames = 0; !stream.complete(); ++frames) {
-            ensure(frames < 16384 && Clock::now() < deadline, "mesh receive limit exceeded");
+        // covers Status, negotiation, all events and both streams.
+        while (!stream.complete()) {
+            ensure(++impl_->frames <= 16384 && Clock::now() < impl_->deadline,
+                   "mesh receive limit exceeded");
             auto outgoing = stream.next_write();
             if (!outgoing.empty())
                 mux.write(outgoing);
             mux.pump_inbound();
         }
     }, session.active->mux);
-    ensure(Clock::now() < deadline, "mesh receive timed out");
+    ensure(Clock::now() < impl_->deadline, "mesh receive timed out");
+} catch (...) {
+    impl_->session.failed = true;
+    impl_->session.active.reset();
+    throw;
 }
 
 } // namespace cl::p2p

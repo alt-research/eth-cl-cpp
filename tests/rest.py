@@ -416,7 +416,36 @@ def liveness_rejections(observed):
         list(clients.map(lambda epoch: check_live(epoch, ids, observed[epoch]), (3, 4, 4, 3)))
 
 
-def registry_checks(count=None):
+def registry_records(state, fork, rows):
+    # Read the minimal preset's validator and balance lists directly. Heze
+    # removes the Eth1 fields and Izar replaces the first 80 bytes of each row.
+    offset = 176 + 64 * 64 + 4 + (0 if fork in ("heze", "izar") else 84)
+
+    def number(buf, pos, width=8):
+        assert pos + width <= len(buf)
+        return int.from_bytes(buf[pos:pos+width], "little")
+
+    start = number(state, offset, 4)
+    balances = number(state, offset + 4, 4)
+    width = 150 if fork == "izar" else 121
+    assert balances - start == width * len(rows)
+    for i, row in enumerate(rows):
+        record = state[start+i*width:start+(i+1)*width]
+        if fork == "izar":
+            fields = {"version": str(record[0]), "pubkey": hexstr(record[1:41]),
+                      "vrf_root": hexstr(record[41:81]), "execution_address": hexstr(record[81:101]),
+                      "max_effective_balance": str(number(record, 101))}
+        else:
+            fields = {"pubkey": hexstr(record[:48]), "withdrawal_credentials": hexstr(record[48:80])}
+        common = record[-41:]
+        fields.update(effective_balance=str(number(common, 0)), slashed=bool(common[8]),
+                      activation_eligibility_epoch=str(number(common, 9)), activation_epoch=str(number(common, 17)),
+                      exit_epoch=str(number(common, 25)), withdrawable_epoch=str(number(common, 33)))
+        assert row["index"] == str(i) and row["balance"] == str(number(state, balances + 8*i))
+        assert row["validator"] == fields and type(row["validator"]["slashed"]) is bool, (fork, i)
+
+
+def registry_checks(count=None, state=None, fork=None):
     single = request(registry_path + "/0")[0]
     pair = [single["data"], request(registry_path + "/1")[0]["data"]]
     meta = {k: single[k] for k in ("execution_optimistic", "finalized")}
@@ -458,6 +487,11 @@ def registry_checks(count=None):
     validators, headers = request(registry_path)
     assert headers["Transfer-Encoding"] == "chunked"
     assert [int(v["index"]) for v in validators["data"]] == list(range(count))
+    if state is not None:
+        registry_records(state, fork, validators["data"])
+    assert everyone["data"] == [
+        {"index": r["index"], "pubkey": "0x" + r["validator"]["pubkey"][2:].zfill(96),
+         "activation_epoch": r["validator"]["activation_epoch"]} for r in validators["data"]]
     assert validators == post(registry_path, {"ids": None, "statuses": []})
     assert validators == post(registry_path, {})
     values = request(balances_path)[0]
@@ -1244,7 +1278,7 @@ with serve("--state-root", genesis_root, start) as port:
     request(builders_path, 400, method="POST")
     request(ptc_path, 400)
     post(ptc_duty + "0", ["0"], 400)
-    registry_checks(256)
+    registry_checks(256, start.read_bytes(), "fulu")
     deposits("fulu", start.read_bytes(), count=0)
     pending_queue(partial_route, "fulu", [])
     pending_queue(consolidation_route, "fulu", [])
@@ -1317,7 +1351,7 @@ with serve("--state-root", state_root, "--block", signed, before) as port:
     builder_checks("gloas", state)
     builder_queues("gloas", state)
     ptc_window(state, 39, 2)
-    registry_checks(256)
+    registry_checks(256, state, "gloas")
     registry_limits(state)
     deposits("gloas", state)
     pending_queue(partial_route, "gloas")
@@ -2146,8 +2180,8 @@ if args.refs:
                 root = data("beacon/blocks/genesis/root")["root"]
                 proposals = request("v1/validator/duties/proposer/0")[0]
                 votes = attesters(0, range(64))
-                registry_checks(64)
                 raw = request("v2/debug/beacon/states/head", Accept=binary_type)[0]
+                registry_checks(64, raw, fork)
                 assert liveness(raw, fork) == {0: set()}
                 if fork in ("phase0", "altair"):
                     attestation_data(0, raw)
@@ -2250,6 +2284,8 @@ if args.refs:
                     pending_queue(consolidation_route, fork, [
                         {"source_index": str(i), "target_index": str(i+4)} for i in range(4)])
                     assert [r["index"] for r in data("beacon/states/head/validators?status=active_exiting")] == ["2"]
+                    raw = request("v2/debug/beacon/states/head", Accept=binary_type)[0]
+                    registry_records(raw, fork, request(registry_path)[0]["data"])
     if args.replay_fork:
         # Selected terminal state and block, then SHA-256 over the two length-prefixed
         # fork-digested updates, finality, optimistic update and nine bootstraps

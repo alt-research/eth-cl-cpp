@@ -2,6 +2,7 @@
 #pragma once
 #include "cl/enr.hpp"
 #include "cl/range_sync.hpp"
+#include <memory>
 
 namespace cl::p2p {
 // A cache lookup never authorizes a dial by itself. The operator supplies
@@ -34,6 +35,16 @@ struct MeshStream {
     std::function<Buffer()> next_write;
     std::function<bool()> complete;
 };
-void exchange_mesh(const Enr &, bool loopback, u64 timeout_ms, const Spec &, const Root &genesis,
-                   u64 slot, wire::Status, const MeshStream &, std::function<u64()> slot_clock);
+// One Status exchange, one pair of streams and one shared receive budget.
+// The caller drains the ready publication before asking for the next one.
+class MeshConnection {
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+
+  public:
+    MeshConnection(const Enr &, bool loopback, u64 timeout_ms, const Spec &, const Root &genesis,
+                   u64 slot, wire::Status, MeshStream, std::function<u64()> slot_clock);
+    ~MeshConnection();
+    void poll();
+};
 } // namespace cl::p2p

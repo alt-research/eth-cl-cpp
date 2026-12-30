@@ -73,9 +73,10 @@ DIR/0x<lowercase-block-root>.ssz as one uncompressed Beacon API SSZ list.
 history where no ancestral envelope establishes the execution timestamp.
 Reports appear after both terminal roots and any final Engine update pass.
 
-One mesh_block event subscribes to beacon_block on a single authenticated
-peer, with a 15000 ms deadline (1..300000). Public sessions use the wall
-clock. Use --allow-loopback only with local fixtures and simulated times.
+Use 1..32 mesh_block events in distinct slots on one beacon_block topic.
+All events share a single authenticated peer and a 15000 ms deadline
+(1..300000). Public sessions use the wall clock. Use --allow-loopback
+only with local fixtures and simulated times.
 --observe-mesh requires --consensus-only, a terminal mesh_block followed
 by observe_head, and no target roots. Its observations are unverified.
 
@@ -602,49 +603,72 @@ struct BatchSetup {
 // The only Status inputs are the checked branch and its state. The remote
 // head is never a target or evidence of finality. Only an authenticated
 // loopback fixture may use the event log as the gossip clock.
-Buffer receive_block(const Args &a, const Spec &s, const Root &genesis, const Enr &peer,
-                     const Event &event, ForkChoice &store) {
-    auto clock = [&] {
-        if (a.peer.loopback)
-            return event.time_ms;
-        using namespace std::chrono;
-        auto ms = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
-        ensure(ms >= 0 && u64(ms) >= store.genesis_ms(), "invalid mesh clock");
-        return u64(ms);
-    };
-    const auto start = clock();
-    const auto now = (start - store.genesis_ms()) / s.slot_duration_ms;
-    const auto epoch = event.slot / s.slots_per_epoch;
-    const auto topic = wire::Topic::parse(event.topic);
-    ensure(now <= event.slot && event.slot - now <= 1 &&
-               s.fork_at(now / s.slots_per_epoch) == s.fork &&
-               fork_digest(s, now / s.slots_per_epoch, genesis) == topic.digest,
-           "mesh event requires the current or next slot on the same fork");
-    const auto head = store.head().root;
-    const auto &state = store.state(head);
-    const auto &cp = state.finalized_checkpoint;
-    wire::Status status{topic.digest, cp.root, cp.epoch, head, state.latest_block_header.slot, {}};
-    if (s.has(Fork::Fulu))
-        status.earliest_available_slot = add(status.head_slot, 1);
-    p2p::gossipsub::SubscriptionStream subscription(s, genesis, epoch, topic);
-    auto observed = start;
-    auto status_clock = [&] {
-        const auto ms = clock();
+class MeshReader {
+    const Args &args;
+    const Spec &spec;
+    const Root &genesis;
+    ForkChoice &store;
+    Enr peer;
+    wire::Topic topic;
+    p2p::gossipsub::SubscriptionStream subscription;
+    std::optional<p2p::MeshConnection> connection;
+    u64 fixture_ms = 0, observed = 0;
+
+    u64 clock() {
+        u64 ms = fixture_ms;
+        if (!args.peer.loopback) {
+            using namespace std::chrono;
+            const auto now = duration_cast<milliseconds>(system_clock::now().time_since_epoch()).count();
+            ensure(now >= 0 && u64(now) >= store.genesis_ms(), "invalid mesh clock");
+            ms = u64(now);
+        }
         ensure(ms >= observed, "mesh clock moved backwards");
         observed = ms;
-        return (ms - store.genesis_ms()) / s.slot_duration_ms;
-    };
-    p2p::exchange_mesh(peer, a.peer.loopback, a.peer_timeout_ms, s, genesis, now, status,
-                       {[&](View input, bool eof) { subscription.receive(input, eof); },
-                        [&] { return subscription.next_write(); },
-                        [&] { return subscription.complete(); }}, status_clock);
-    const auto receipt = clock();
-    ensure(receipt >= observed && receipt >= event.time_ms &&
-               (receipt - store.genesis_ms()) / s.slot_duration_ms == event.slot,
-           "mesh block received outside the requested slot");
-    store.tick(receipt);
-    return std::move(subscription).take();
-}
+        return ms;
+    }
+    u64 current_slot() { return (clock() - store.genesis_ms()) / spec.slot_duration_ms; }
+    void connect(u64 now) {
+        const auto head = store.head().root;
+        const auto &state = store.state(head);
+        const auto &cp = state.finalized_checkpoint;
+        wire::Status status{topic.digest, cp.root, cp.epoch, head, state.latest_block_header.slot, {}};
+        if (spec.has(Fork::Fulu))
+            status.earliest_available_slot = add(status.head_slot, 1);
+        p2p::MeshStream stream{[this](View input, bool eof) { subscription.receive(input, eof); },
+                               [this] { return subscription.next_write(); },
+                               [this] { return subscription.complete(); }};
+        connection.emplace(peer, args.peer.loopback, args.peer_timeout_ms, spec, genesis, now, status,
+                           std::move(stream), [this] { return current_slot(); });
+    }
+
+  public:
+    MeshReader(const Args &a, const Spec &s, const Root &root, ForkChoice &choice, const Event &first,
+               usize count)
+        : args(a), spec(s), genesis(root), store(choice),
+          peer(a.peer.resolve(s, first.slot / s.slots_per_epoch, root).front()),
+          topic(wire::Topic::parse(first.topic)),
+          subscription(s, root, first.slot / s.slots_per_epoch, topic, count) {}
+
+    Buffer receive(const Event &event) {
+        fixture_ms = event.time_ms;
+        const auto now = current_slot();
+        ensure(now <= event.slot && event.slot - now <= 1 &&
+                   spec.fork_at(now / spec.slots_per_epoch) == spec.fork &&
+                   fork_digest(spec, now / spec.slots_per_epoch, genesis) == topic.digest,
+               "mesh event requires the current or next slot on the same fork");
+        if (!connection)
+            connect(now);
+        connection->poll();
+        const auto receipt = clock();
+        // Consecutive public proposals cannot both have arrived in their
+        // distinct slots if the same mux frame completed both RPCs.
+        ensure(args.peer.loopback || subscription.pending() == 1, "multiple mesh blocks at receipt");
+        ensure(receipt >= event.time_ms && (receipt - store.genesis_ms()) / spec.slot_duration_ms == event.slot,
+               "mesh block received outside the requested slot");
+        store.tick(receipt);
+        return subscription.take();
+    }
+};
 
 std::string replay(const Args &a, BatchSetup *batch) {
     auto config = read_limited(a.config, 1u << 20);
@@ -709,16 +733,26 @@ std::string replay(const Args &a, BatchSetup *batch) {
                             : ForkChoice(s, std::move(state), anchor);
     const auto events =
         schedule(a.events, s, genesis, store.genesis_ms(), slot ? slot : 1, !a.setup.empty());
-    const auto mesh_events = std::ranges::count(events, "mesh_block", &Event::operation);
-    ensure(mesh_events == int(a.peer.enabled()), "one mesh_block event requires one explicit peer");
-    std::optional<Enr> peer;
-    if (a.peer.enabled()) {
-        const auto &event = *std::ranges::find(events, "mesh_block", &Event::operation);
+    const Event *first_mesh = nullptr, *last_mesh = nullptr;
+    usize mesh_events = 0;
+    for (const auto &event : events) {
+        if (event.operation != "mesh_block")
+            continue;
+        if (!first_mesh)
+            first_mesh = &event;
+        ensure(++mesh_events <= p2p::gossipsub::SubscriptionStream::max_blocks, "too many mesh blocks");
+        ensure(!last_mesh || event.slot > last_mesh->slot, "expected one mesh_block event per slot");
+        ensure(event.topic == first_mesh->topic, "mesh events must share one fork digest");
+        last_mesh = &event;
+    }
+    ensure(bool(first_mesh) == a.peer.enabled(), "mesh_block events require one explicit peer");
+    std::optional<MeshReader> mesh;
+    if (first_mesh) {
         if (a.observe_mesh)
-            ensure(events.size() >= 2 && &event == &events[events.size() - 2] &&
+            ensure(events.size() >= 2 && last_mesh == &events[events.size() - 2] &&
                        events.back().operation == "observe_head",
                    "--observe-mesh requires a final mesh_block and observe_head");
-        peer = a.peer.resolve(s, event.slot / s.slots_per_epoch, genesis).front();
+        mesh.emplace(a, s, genesis, store, *first_mesh, mesh_events);
     }
     Gossip gossip(store);
 
@@ -827,7 +861,7 @@ std::string replay(const Args &a, BatchSetup *batch) {
                        << "\",\"finalized\":\"" << hex(update.finalized) << "\"";
             output << ",\"removed\":" << removed << ",\"retained\":" << store.size();
             output << ",\"confirmed\":\"" << hex(confirmed) << "\"";
-            if (peer)
+            if (first_mesh)
                 output << ",\"mesh_blocks\":" << mesh_blocks;
             if (columns)
                 output << ",\"availability\":\"verified\",\"verified_columns\":" << verified_columns;
@@ -845,8 +879,11 @@ std::string replay(const Args &a, BatchSetup *batch) {
         // choice and submits payloads. Preserve the object's own fork and
         // slot bounds even within the gossip clock disparity allowance.
         Buffer publication;
-        if (op == "mesh_block")
-            publication = receive_block(a, s, genesis, *peer, event, store);
+        if (op == "mesh_block") {
+            publication = mesh->receive(event);
+            if (&event == last_mesh)
+                mesh.reset();
+        }
         const auto object = read_event(s, genesis, event, gossip, kzg, remaining, store.time_ms(),
                                        publication);
         auto same_fork = [&](u64 at) { return s.fork_at(at / s.slots_per_epoch) == s.fork; };

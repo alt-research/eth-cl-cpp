@@ -39,14 +39,16 @@ To save intermediate checkpoints on a long replay, choose a later slot with a kn
 ```sh
 build/beacon follow --config "$ORB_CONFIG" --state-root "$ROOT_12064" \
   --source https://beacon.orb-devnet-1.ethpandaops.io --by-root \
-  --finalized-slot 12288 --retry-envelopes --prefetch-envelopes 3 \
+  --finalized-slot 12288 --retry-root-reads --retry-envelopes --prefetch-envelopes 3 \
   --require-columns "$SETUP" --recover-columns --prefetch-columns 3 \
   --out state-12288.ssz state-12064.ssz
 ```
 
 This example checks consensus and data availability with the Engine disabled. The source must report a canonical, finalized, execution-nonoptimistic header at exactly the requested slot. A missed slot cannot be a target. The client verifies the signed path back to the trusted state and checks both target roots. It relies on the source for finality. This option requires `--by-root`, `--state-root` and one primary source. It cannot be combined with `--watch` or `--verify-finality`. Keep each accepted state and pin its state root on the next invocation.
 
-With `--retry-envelopes`, a one-shot replay waits 250, 750 and 2,000 ms before retrying a required parent envelope that returned HTTP 404. Watch mode already does this. Each retry goes to the primary for the same root. A terminal 404 still leaves the envelope pending. Invalid bytes, signature failures and HTTP 503 do not trigger this retry. See [alternate sources](FOLLOW-PEERS.md) for the separate fallback policy.
+With `--retry-envelopes`, a one-shot replay waits 250, 750 and 2,000 ms before retrying a required parent envelope that returned HTTP 404. Each retry goes to the primary for the same root. A terminal 404 still leaves the envelope pending.
+
+The separate `--retry-root-reads` option covers HTTP 500, 502, 503 and 504 during Beacon object reads by root. It tries [alternate sources](FOLLOW-PEERS.md) before waiting 250 and 750 ms for up to two retries. Watch mode with `--by-root` enables both policies. Invalid bytes and signature failures remain fatal.
 
 The slot 96 restart precedes a nonzero execution checkpoint. The test checks that the CL sent zero safe and finalized hashes. Older eth-cpp builds return the genesis block for both labels. A newer build returns JSON null for both until an explicit checkpoint arrives. The test preserves the exact representation across failed batches, rejects RPC errors and still requires concrete labels after finalization.
 
@@ -300,32 +302,64 @@ time the update itself needed. The state at
 also matched the separately downloaded finalized state with SHA-256
 `a431f331f53720eb45bcfba311e1834b4fba90f5e5ae4e9cbd1ff158058a8055`.
 
-Across [27 restarts since 12,064](results/orb-12064-paired.jsonl), the C++ pair
-checked 1,728 signed blocks, 1,752 envelopes, 105,280 column sidecars and 781,440
-cell proofs. The observer and replay still use the public Beacon API for chain
-selection.
+### Eight more paired restarts through 14,432
 
-### Offline replay from 12,064 to 13,824
+Each restart checked eth-cpp's latest, safe and finalized execution hashes
+and heights. The C++ follower checked the public canonical block header and
+each signed range produced the same state bytes as a separate Rattle replay.
 
-The [checkpoint test](../tests/orb_checkpoints.py) can repeat these 27
+| End slot | Blocks | Envelopes | Verified columns | Cell proofs | EL latest | EL safe and finalized |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 13,920 | 93 | 94 | 5,632 | 42,112 | 13,364 | 13,302 |
+| 13,952 | 31 | 32 | 1,792 | 13,696 | 13,395 | 13,333 |
+| 14,048 | 93 | 93 | 5,568 | 42,304 | 13,487 | 13,425 |
+| 14,112 | 63 | 64 | 3,648 | 27,008 | 13,550 | 13,487 |
+| 14,208 | 94 | 94 | 5,760 | 41,920 | 13,643 | 13,580 |
+| 14,304 | 93 | 94 | 5,504 | 41,344 | 13,736 | 13,675 |
+| 14,400 | 94 | 94 | 5,696 | 42,880 | 13,829 | 13,768 |
+| 14,432 | 32 | 33 | 1,792 | 13,888 | 13,861 | 13,797 |
+
+An envelope at 13,874 needed a retry. The first run toward 14,208 stopped
+on HTTP 500 after processing 14,134. It published no new checkpoint or
+archive range. We preserved the stopped database, copied its data and
+write-ahead log, and checked that the Engine still exposed the three
+execution labels from 14,112 before replaying the range successfully.
+
+The public API did not serve the first six historical states. The last two
+matched separate SSZ downloads. The
+[14,432 header](https://beacon.orb-devnet-1.ethpandaops.io/eth/v1/beacon/headers/14432)
+and the separate finalized-state download agreed with the C++ result.
+The state file's SHA-256 was
+`64a66d3662a7e5f35b40b215dfdbdf8f2b0831828d8b588e78feedb1ca17ea60`.
+
+Across [35 restarts since 12,064](results/orb-12064-paired.jsonl), the C++ pair
+checked 2,321 signed blocks, 2,350 envelopes, 140,672 column sidecars and
+1,046,592 cell proofs. The observer and replay still use the public Beacon
+API for chain selection.
+
+### Offline replay from 12,064 to 14,432
+
+The [checkpoint test](../tests/orb_checkpoints.py) can repeat these 35
 ranges from the original consensus state without running the Engine. Use
 the archives from each capture, with one published range per end slot.
 
 ```sh
 python3 -B tests/orb_checkpoints.py build/beacon \
-  --config "$config" --state "$states/state-12064.ssz" --through 13824 \
+  --config "$config" --state "$states/state-12064.ssz" --through 14432 \
   --archive "$first" --archive "$second" --archive "$third" --archive "$fourth" \
+  --archive "$fifth" --archive "$sixth" \
   --rattle "$rattle"
 ```
 
 The default checks each output against the recorded SSZ digest and compares
-both clients byte for byte. All 27 digests have an independent Rattle
-comparison. Five also have a separate public state download. With
+both clients byte for byte. All 35 digests have an independent Rattle
+comparison. Seven also have a separate public state download. With
 `--uninterrupted`, each client processes the entire input in one invocation.
 The test still checks every C++ checkpoint root and execution parent, then
-compares the final states. The offline replay checks 1,725 envelopes. The
-children skipped bids at 13,187, 13,373 and 13,555. The 27 extra envelopes
-in the paired run are the anchor bids checked when resuming.
+compares the final states. The offline replay checks 2,315 envelopes. The
+children skipped bids at 13,187, 13,373, 13,555, 13,962, 14,130 and 14,342.
+The 35 extra envelopes in the paired run are the anchor bids checked when
+resuming.
 
 ## Independent replay
 

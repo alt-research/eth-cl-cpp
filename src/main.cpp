@@ -23,6 +23,7 @@ beacon engine --execution-endpoint URL --execution-jwt-secret FILE [--state-root
   --by-root             follow finalized ancestry by block root, then replay forward
   --finalized-slot N    stop at a canonical finalized block from the source (--by-root)
   --retry-envelopes     retry missing selected parent envelopes as in --watch
+  --retry-root-reads    retry transient Beacon HTTP server errors as in --watch (--by-root)
   --verify-finality     require a signed sync committee finality proof (--by-root, --state-root)
   --finality-source URL  fetch proofs separately from blocks (requires --verify-finality)
   --poll-seconds N      interval between --watch polls (1..3600, default 12)
@@ -120,6 +121,10 @@ int main(int argc, char *argv[]) {
                 ensure(mode == "follow" && !opts.retry_envelopes,
                        "expected one --retry-envelopes in follow");
                 opts.retry_envelopes = true;
+            } else if (flag == "--retry-root-reads") {
+                ensure(mode == "follow" && !opts.retry_root_reads,
+                       "expected one --retry-root-reads in follow");
+                opts.retry_root_reads = true;
             } else if (flag == "--verify-finality") {
                 ensure(mode == "follow" && !verify_finality, "expected one --verify-finality in follow");
                 verify_finality = true;
@@ -220,6 +225,7 @@ int main(int argc, char *argv[]) {
                "--fallback-source requires one --source");
         ensure(proof_source.empty() || verify_finality, "--finality-source requires --verify-finality");
         ensure(!selected_poll || opts.watch, "--poll-seconds requires --watch");
+        ensure(!opts.retry_root_reads || opts.by_root, "--retry-root-reads requires --by-root");
         ensure(!opts.finalized_slot || (expected && opts.by_root && !opts.watch && !verify_finality &&
                                          primary_sources == 1),
                "--finalized-slot requires one --source, --state-root, --by-root and no watch or proof");

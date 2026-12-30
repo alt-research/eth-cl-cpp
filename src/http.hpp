@@ -35,6 +35,9 @@ class Http {
     struct Unavailable : std::runtime_error {
         using std::runtime_error::runtime_error;
     };
+    struct RootServerError : Unavailable {
+        using Unavailable::Unavailable;
+    };
     struct Headers {
         std::optional<std::string> content_type, consensus_version;
         static size_t receive(char *data, size_t size, size_t n, void *context) noexcept {
@@ -71,7 +74,7 @@ class Http {
     };
     Buffer request(const std::string &url, bool binary = false, const std::string &body = {},
                    const std::string &auth = {}, bool attestation = false, long timeout_ms = 45000,
-                   Headers *capture = nullptr, usize limit = 64u << 20) {
+                   Headers *capture = nullptr, usize limit = 64u << 20, bool retry_root = false) {
         ensure(url.starts_with("http://") || url.starts_with("https://"), "expected HTTP(S) endpoint");
         auto h = handle.get();
         ensure(h, "curl initialization failed");
@@ -130,6 +133,9 @@ class Http {
         }
         if (code == 404 && binary && !capture)
             return {};
+        if (retry_root && binary_get && !capture &&
+            (code == 500 || code == 502 || code == 503 || code == 504))
+            throw RootServerError("HTTP " + std::to_string(code));
         if (binary_get && (code == 408 || code == 429 || code == 502 || code == 503 || code == 504))
             throw Unavailable("HTTP " + std::to_string(code));
         if (code != 200)

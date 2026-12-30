@@ -60,9 +60,9 @@ Buffer one_msg(std::string_view topic, View data) {
     return sized(record(0x12, msg));
 }
 void subscription_stream(const gs::Codec &codec) {
-    auto make = [] {
+    auto make = [](usize count = 1) {
         const Spec fulu(false, Fork::Fulu);
-        return gs::SubscriptionStream(fulu, mainnet_genesis, epoch, exit_topic);
+        return gs::SubscriptionStream(fulu, mainnet_genesis, epoch, exit_topic, count);
     };
     const auto join = one_sub(name);
     const auto publish = one_msg(name, packed);
@@ -85,6 +85,47 @@ void subscription_stream(const gs::Codec &codec) {
         stream.receive(View(publish).subspan(n), true);
         ensure(stream.complete() && std::move(stream).take() == packed, "changed mesh message");
     }
+    // Coalescing, an exact frame boundary and a partial next length must
+    // all preserve the same publication order without negotiating again.
+    reject([&] { (void)make(0); });
+    reject([&] { (void)make(gs::SubscriptionStream::max_blocks + 1); });
+    Buffer literal{112, 0xf0, 111};
+    literal.insert(literal.end(), 112, 8);
+    auto pair = publish;
+    append(pair, one_msg(name, literal));
+    for (usize n = 0; n <= pair.size(); ++n) {
+        auto stream = make(2);
+        subscribe(stream);
+        stream.receive(View(pair).first(n), false);
+        ensure(stream.complete() == (n >= publish.size()), "incorrect first publication boundary");
+        const bool first = stream.complete();
+        if (first)
+            ensure(stream.take() == packed, "wrong first publication");
+        ensure(stream.next_write().empty(), "rejoined mesh between publications");
+        stream.receive(View(pair).subspan(n), true);
+        if (!first)
+            ensure(stream.take() == packed, "wrong coalesced publication");
+        ensure(stream.pending() == 1 && stream.take() == literal && !stream.complete(),
+               "wrong second publication");
+        reject([&] { (void)stream.take(); });
+    }
+    auto short_stream = make(2);
+    subscribe(short_stream);
+    reject([&] { short_stream.receive(publish, true); });
+    ensure(!short_stream.complete(), "exposed publication after early EOF");
+    auto overrun = make(2);
+    subscribe(overrun);
+    overrun.receive(publish, false);
+    (void)overrun.take();
+    reject([&] { overrun.receive(pair, true); });
+    ensure(!overrun.complete(), "exposed publication after extra bytes");
+    auto continued = make(2);
+    subscribe(continued);
+    continued.receive(publish, false);
+    (void)continued.take();
+    for (usize i = 2; i < 64; ++i)
+        continued.receive(join, false);
+    reject([&] { continued.receive(publish, true); });
     // Peer-initiated negotiation and subscription can cross our Status.
     auto early = make();
     early.receive(join, false);

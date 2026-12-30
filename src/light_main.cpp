@@ -63,16 +63,23 @@ int main(int argc, char *argv[]) {
     std::vector<std::string_view> options(argv + 1, argv + argc);
     auto args = std::span<const std::string_view>(options);
     auto mode = args.empty() ? std::string_view{} : args.front();
+#ifdef CL_LIGHT_OFFLINE
+    constexpr bool remote = false;
+#else
     const bool binary = mode == "--ssz-source";
     const bool native = mode == "--peer-enr";
     const bool stream = native || mode == "--stream-socket";
     const bool remote = stream || binary || mode == "--source";
+#endif
     const bool json = mode == "--beacon-json";
     if (mode == "--help" || args.size() < (remote || json ? 6u : 5u)) {
         std::cout
             << "light CONFIG GENESIS_VALIDATORS_ROOT TRUSTED_BLOCK_ROOT CURRENT_SLOT "
                "FORK:BOOTSTRAP [FORK:UPDATE ...]\n"
                "light --beacon-json CONFIG GENESIS_VALIDATORS_ROOT TRUSTED_BLOCK_ROOT CURRENT_SLOT "
+#ifdef CL_LIGHT_OFFLINE
+               "BOOTSTRAP.json [UPDATE.json ...]\n";
+#else
                "BOOTSTRAP.json [UPDATE.json ...]\n"
                "light (--source URL | --ssz-source URL) [--polls N] [--out NEW_FILE]\n"
                "      CONFIG GENESIS_VALIDATORS_ROOT "
@@ -89,9 +96,14 @@ int main(int argc, char *argv[]) {
                "  the endpoint to 127.0.0.1 or ::1.\n"
                "  Default: sync committee periods, finality and optimistic updates.\n"
                "  ACTION: updates:START_PERIOD:COUNT, finality, optimistic or bootstrap alone.\n";
+#endif
         return mode == "--help" && args.size() == 1 ? 0 : 2;
     }
     try {
+#ifdef CL_LIGHT_OFFLINE
+        if (json)
+            args = args.subspan(1);
+#else
         std::string url;
         LightStreamOptions sockets;
         ensure(!stream || !args[1].starts_with("--"), "expected light peer after stream mode");
@@ -162,6 +174,7 @@ int main(int argc, char *argv[]) {
             args = args.subspan(2);
         }
         ensure(!polls || args.size() == 4, "--polls requires automatic sync");
+#endif
         ensure(!args.front().starts_with("--"), "unexpected light client option");
         Spec s = read_network(text(args[0]));
         auto genesis = root_arg(args[1]), trusted = root_arg(args[2]);
@@ -185,6 +198,7 @@ int main(int argc, char *argv[]) {
             print("optimistic", heads.optimistic);
             std::cout.flush();
         };
+#ifndef CL_LIGHT_OFFLINE
         if (polls)
             poll_light(s, genesis, trusted, now, url, binary, polls, output, report);
         else if (stream)
@@ -192,6 +206,7 @@ int main(int argc, char *argv[]) {
         else if (remote)
             report(sync_light(s, genesis, trusted, now, url, binary, args.subspan(4), output));
         else
+#endif
             report(local(s, genesis, trusted, now, json, args.subspan(4)));
         return 0;
     } catch (const std::exception &e) {

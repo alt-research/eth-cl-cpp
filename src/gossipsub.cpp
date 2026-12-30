@@ -373,8 +373,10 @@ void Codec::finish() {
     ensure(pending_.empty(), "truncated GossipSub stream");
 }
 
-SubscriptionStream::SubscriptionStream(const Spec &s, const Root &genesis, u64 epoch, wire::Topic topic)
-    : codec_(s, genesis, epoch), topic_(topic) {
+SubscriptionStream::SubscriptionStream(const Spec &s, const Root &genesis, u64 epoch, wire::Topic topic,
+                                       usize count)
+    : codec_(s, genesis, epoch), topic_(topic), remaining_(count) {
+    ensure(count && count <= max_blocks, "invalid mesh publication count");
     topic_.validate(s, epoch, genesis);
 }
 
@@ -399,7 +401,7 @@ Buffer SubscriptionStream::next_write() {
 void SubscriptionStream::receive(View bytes, bool eof) try {
     ensure(!failed_, "failed mesh subscription");
     while (!bytes.empty()) {
-        ensure(!complete(), "unexpected data after mesh publication");
+        ensure(remaining_, "unexpected data after mesh publication");
         auto rpc = codec_.next(bytes, &topic_);
         partial_ = !rpc;
         if (!rpc)
@@ -419,21 +421,24 @@ void SubscriptionStream::receive(View bytes, bool eof) try {
         }
         if (!rpc->publish.empty()) {
             ensure(grafted_, "mesh publication before GRAFT");
-            publication_ = std::move(rpc->publish.front().data);
+            publications_.push_back(std::move(rpc->publish.front().data));
+            --remaining_;
         }
     }
     if (eof) {
         codec_.finish();
-        ensure(complete(), "peer closed mesh stream before publication");
+        ensure(!remaining_, "peer closed mesh stream before publication");
     }
 } catch (...) {
     failed_ = true;
-    publication_.clear();
+    publications_.clear();
     throw;
 }
 
-Buffer SubscriptionStream::take() && {
+Buffer SubscriptionStream::take() {
     ensure(complete(), "missing mesh publication");
-    return std::move(publication_);
+    auto data = std::move(publications_.front());
+    publications_.pop_front();
+    return data;
 }
 } // namespace cl::p2p::gossipsub

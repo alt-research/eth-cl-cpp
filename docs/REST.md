@@ -295,7 +295,11 @@ List values in query strings accept literal commas and the encoded delimiters `%
 - For balances, POST a JSON array of IDs. An empty array or absent body selects every balance. Request `application/octet-stream` for the SSZ list of little-endian uint64 index and balance pairs.
 - For [identities](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/states/validator_identities.yaml), use the same POST format and ID limits as for balances. An empty array or absent body selects every identity. Each 64-byte SSZ record contains the index, a 48-byte public key and the activation epoch. The identity endpoint left-pads Izar keys with eight zero bytes in both JSON and SSZ.
 
-Unknown IDs are omitted. Duplicate filter values return 400. An index and a key identifying the same validator yield one row. All three collections stream rows in ascending index order in roughly 64 KiB HTTP chunks, including unfiltered queries. The server builds a shared key lookup table on the first public key request.
+Unknown IDs are omitted. Duplicate filter values return 400. An index and a key identifying the same validator yield one row. All three collections return rows in ascending index order. The server builds a shared key lookup table on the first public key request.
+
+The first request streams roughly 64 KiB HTTP chunks. After a complete, unfiltered JSON response, the server reserves its measured length from a shared 16 MiB budget per immutable snapshot. A second request fills the entry and subsequent requests reuse the bytes with `Content-Length`. Filtered, binary and over-budget responses keep streaming. A new snapshot starts with an empty cache.
+
+The server writes each JSON row directly into the worker’s chunk buffer. Individual validator lookups and streamed records use the same field encoder. [Registry tests](../tests/rest.py) compare the returned fields against SSZ records across the ten supported forks. The [mainnet genesis checks](UPSTREAM-REST.md) cover all three collections across chunk boundaries.
 
 ```sh
 state=http://127.0.0.1:5052/eth/v1/beacon/states/head

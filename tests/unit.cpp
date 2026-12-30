@@ -300,10 +300,28 @@ void check_signer_cache() {
         vals.edit(last).pubkey = key;
         auto answer = expected();
         ensure(aggregate() == answer && aggregate() == answer, "cold or warm signer cache");
+        // The opposite point has the same KeyHash and differs in only one bit.
+        auto first = indices.front();
+        auto replacement = key;
+        replacement[0] ^= 0x20;
+        vals.edit(first).pubkey = replacement;
+        auto changed = expected();
+        ensure(changed != answer && aggregate() == changed && aggregate() == changed,
+               "valid replacement in signer cache");
+        vals.edit(first).pubkey[0] &= 0x7f; // Missing compression flag.
+        rejects(aggregate);
+        rejects(aggregate);
+        vals.edit(first).pubkey = replacement;
+        ensure(aggregate() == changed, "invalid replacement damaged signer cache");
+        // Switch back while a different chunk fails, then retry both branches.
+        vals.edit(first).pubkey = key;
         vals.edit(last).pubkey = {};
         rejects(aggregate);
         vals.edit(last).pubkey = key;
-        ensure(aggregate() == answer, "failed cache refresh");
+        vals.edit(first).pubkey = replacement;
+        ensure(aggregate() == changed, "failed cache refresh");
+        vals.edit(first).pubkey = key;
+        ensure(aggregate() == answer, "restored original signer cache");
         for (usize i = 0; i < 128; ++i) {
             indices.push_back(vals.size());
             vals.push_back(validator);

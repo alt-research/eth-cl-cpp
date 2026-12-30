@@ -313,10 +313,22 @@ void check_engine_checkpoint(const Options &opts, const Spec &s, const Execution
                    matches(block.at("receiptsRoot"), hex(h.receipts_root)),
                "execution checkpoint header mismatch");
 
-        // A retained block body need not imply retained state. Probe one
-        // account at that exact block, never the EL's moving latest tag.
+        // A lookup by hash also finds retained side branches. Check the
+        // canonical height separately so that an orphan is distinguishable
+        // from missing state, even when both lookups by hash would succeed.
+        failure = "Engine canonical checkpoint query failed";
+        auto canonical =
+            client.call("eth_getBlockByNumber", Json::array({quantity(h.block_number), false}));
+        ensure(!canonical.is_null(), "execution checkpoint height unavailable on canonical chain");
+        ensure(canonical.is_object() && matches(canonical.at("number"), quantity(h.block_number)) &&
+                   canonical.at("hash").is_string(),
+               "invalid canonical execution header");
+        ensure(matches(canonical.at("hash"), hash), "execution checkpoint block is not canonical");
+
+        // State may have been pruned or fork choice may have changed since
+        // the height lookup. Bind the state read to this exact canonical hash.
         failure = "execution checkpoint state query failed";
-        Json selector{{"blockHash", hash}};
+        Json selector{{"blockHash", hash}, {"requireCanonical", true}};
         auto code = client.call("eth_getCode", Json::array({hex(s.deposit_contract_address), selector}));
         ensure(code.is_string(), "invalid execution checkpoint code");
         const auto &bytes = code.get_ref<const std::string &>();
@@ -569,9 +581,10 @@ struct RootEndpoint {
     std::shared_ptr<FallbackStats> stats;
     std::vector<std::string> paths;
     std::string query;
+    bool retry;
     RootEndpoint(const std::vector<std::string> &bases, const char *route,
-                 const std::shared_ptr<FallbackStats> &stats)
-        : stats(stats) {
+                 const std::shared_ptr<FallbackStats> &stats, bool retry)
+        : stats(stats), retry(retry) {
         for (const auto &base : bases)
             paths.push_back(base + route);
     }
@@ -581,22 +594,55 @@ struct RootEndpoint {
     // propagate to the caller without trying another peer.
     Buffer read(Http &http, const Root &root) const {
         const auto suffix = hex(root) + query;
-        if (paths.size() == 1)
+        if (!retry && paths.size() == 1)
             return http.request(primary() + suffix, true);
-        std::exception_ptr unavailable;
-        for (usize i = 0; i < paths.size(); ++i) {
+        using namespace std::chrono;
+        const auto deadline = steady_clock::now() + seconds(45);
+        const long slice = 45000L / long(paths.size());
+        auto get = [&](usize i, long timeout) {
             if (i)
                 ++stats->attempts;
+            auto raw = http.request(paths[i] + suffix, true, {}, {}, false, timeout, nullptr,
+                                    64u << 20, retry);
+            if (i && !raw.empty())
+                ++stats->downloads;
+            return raw;
+        };
+        std::exception_ptr unavailable;
+        std::optional<usize> failed;
+        for (usize i = 0; i < paths.size(); ++i) {
             try {
-                auto raw =
-                    http.request(paths[i] + suffix, true, {}, {}, false, 45000L / long(paths.size()));
-                if (!raw.empty()) {
-                    if (i)
-                        ++stats->downloads;
+                auto raw = get(i, slice);
+                if (!raw.empty())
                     return raw;
-                }
+            } catch (const Http::RootServerError &) {
+                if (!failed)
+                    failed = i;
+                unavailable = std::current_exception();
             } catch (const Http::Unavailable &) {
                 unavailable = std::current_exception();
+            }
+        }
+        // Prefer a healthy alternate to waiting. Only repeat this GET, never
+        // the transition or any Engine call that preceded it.
+        if (failed) {
+            for (auto delay : {250, 750}) {
+                if (steady_clock::now() + milliseconds(delay) >= deadline)
+                    break;
+                std::this_thread::sleep_for(milliseconds(delay));
+                auto left = duration_cast<milliseconds>(deadline - steady_clock::now()).count();
+                if (left <= 0)
+                    break;
+                std::fprintf(stderr, "retry_root %s source %zu after %dms\n", hex(root).c_str(),
+                             *failed, delay);
+                try {
+                    auto raw = get(*failed, std::min(slice, long(left)));
+                    if (raw.empty())
+                        break;
+                    return raw;
+                } catch (const Http::RootServerError &) {
+                    unavailable = std::current_exception();
+                }
             }
         }
         // Only unanimous 404 can defer an unselected terminal envelope.
@@ -772,8 +818,8 @@ struct FollowTarget {
 };
 FollowTarget next_target(const Chain &chain, const Options &opts, Http &http, const std::string &url) {
     if (opts.read_finality) {
-        // Only this read precedes all changes to the chain and archive. A
-        // minority update supplies no target. Request a new proof on the
+        // Only this read precedes all changes to the chain and archive.
+        // Without quorum there is no target. Request a new proof on the
         // next poll, without ever replaying a partially applied range.
         auto retry = [&](const std::exception &e) {
             std::cerr << "retry_finality " << chain.step.state.slot << " after "
@@ -828,8 +874,9 @@ void follow(Chain &chain, const Options &opts, const PublishTip &publish, bool p
     auto stats = bases.size() > 1 ? std::make_shared<FallbackStats>() : nullptr;
     auto http = std::make_shared<Http>();
     const auto &url = bases.front();
-    const RootEndpoint envelopes(bases, "/eth/v1/beacon/execution_payload_envelopes/", stats);
-    RootEndpoint columns(bases, "/eth/v1/debug/beacon/data_column_sidecars/", stats);
+    const bool retry = opts.by_root && (opts.watch || opts.retry_root_reads);
+    const RootEndpoint envelopes(bases, "/eth/v1/beacon/execution_payload_envelopes/", stats, retry);
+    RootEndpoint columns(bases, "/eth/v1/debug/beacon/data_column_sidecars/", stats, retry);
     if (chain.check_columns) {
         check_column_indices(opts.column_indices);
         for (auto index : opts.column_indices) {
@@ -853,7 +900,7 @@ void follow(Chain &chain, const Options &opts, const PublishTip &publish, bool p
            "invalid prefetch-columns window");
     const auto window = opts.prefetch.value_or(1);
     ensure(window && window <= Options::max_prefetch, "invalid prefetch window");
-    const RootEndpoint blocks(bases, "/eth/v2/beacon/blocks/", stats);
+    const RootEndpoint blocks(bases, "/eth/v2/beacon/blocks/", stats, retry);
     std::vector<Download> pending(window == 1 ? 0 : window);
     std::optional<u64> saved;
     do {

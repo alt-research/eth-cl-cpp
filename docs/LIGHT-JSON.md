@@ -88,7 +88,16 @@ The [checkpoint tests](../tests/light_checkpoint.py) exercise both encodings on 
 
 ## Test coverage
 
+For saved files, `build/light-offline` runs the same SSZ and JSON decoders
+and light store without the network transports. Hosts with static Linux
+system libraries can also build `build/light-offline-static`. Both accept
+the same file arguments as `light`, including `--beacon-json`. Neither
+binary can fetch data or run a polling session. See the
+[paired Ethrex verification results](RESULTS.md#signed-sepolia-updates-against-ethrex).
+
 ```sh
+make -j4 test-light-offline UPSTREAM_EXTRA_REFS=../eth-cl-refs
+make -j4 test-light-offline-static UPSTREAM_EXTRA_REFS=../eth-cl-refs
 make -j4 test-light-json \
   LIGHT_JSON_VECTORS=../eth-cl-refs/vectors/tests \
   UPSTREAM_EXTRA_REFS=../eth-cl-refs

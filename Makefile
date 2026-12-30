@@ -50,6 +50,30 @@ test-column-subset: $(BUILD)/column-subset-test
 	python3 -B tests/build_columns.py $< --vectors $(COLUMN_SUBSET_VECTORS)
 $(BUILD)/light: $(BASE) $(EXECUTION) $(LIBP2P_OBJS) $(addprefix $(BUILD)/src/,node.o light_main.o light_sync.o wire.o reqresp.o light_json.o light_binary.o light.o proof.o) $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(NET_LIBS) -o $@
+# Same file inputs and verification as light, without network transports.
+# Separate sections let the linker select the BLS and Merkle proof routines
+# without pulling in state transitions and their Izar/OpenSSL dependencies.
+$(BUILD)/offline/light_main.o: CPPFLAGS += -DCL_LIGHT_OFFLINE
+$(BUILD)/offline/%.o: src/%.cpp $(RECOMPILE_DEP) | .deps/blst.ready
+	@mkdir -p $(@D)
+	$(COMPILER_CACHE) $(CXX) $(CPPFLAGS) $(CXXFLAGS) -ffunction-sections -fdata-sections -std=c++20 -pthread -MMD -MP -c $< -o $@
+ifeq ($(shell uname),Darwin)
+OFFLINE_LDFLAGS := -Wl,-dead_strip
+else
+OFFLINE_LDFLAGS := -Wl,--gc-sections
+endif
+LIGHT_OFFLINE := $(addprefix $(BUILD)/src/,hash.o io.o config.o light_json.o light.o) $(addprefix $(BUILD)/offline/,light_main.o consensus.o proof.o) $(YAML) $(LIBS)
+$(BUILD)/light-offline: $(LIGHT_OFFLINE)
+	$(CXX) $(LDFLAGS) $(OFFLINE_LDFLAGS) -pthread $^ -o $@
+# Optional Linux artifact for hosts with static system libraries.
+$(BUILD)/light-offline-static: $(LIGHT_OFFLINE)
+	$(CXX) $(LDFLAGS) $(OFFLINE_LDFLAGS) -static -pthread $^ -o $@
+.PHONY: test-light-offline test-light-offline-static
+test-light-offline: $(BUILD)/light-offline
+test-light-offline-static: $(BUILD)/light-offline-static
+test-light-offline test-light-offline-static:
+	python3 -B tests/ethrex_light.py $< "$(UPSTREAM_EXTRA_REFS)"
+	python3 -B tests/ethrex_finality.py $< "$(UPSTREAM_EXTRA_REFS)"
 $(BUILD)/src/light_sync.o: CPPFLAGS += $(NET_INCLUDES)
 $(BUILD)/src/light_json.o: CPPFLAGS += -I.deps
 $(BUILD)/src/light_json.o: .deps/json.hpp

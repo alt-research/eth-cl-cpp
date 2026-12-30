@@ -106,6 +106,8 @@ class RetryProbe(EnvelopeProbe):
                 return handler.reply(b"", 404)
             if self.fault == "503":
                 return handler.reply(b"", 503)
+            if self.fault == "server-once" and attempt == 1:
+                return handler.reply(b"", 500)
             if self.fault in ("invalid", "late-invalid"):
                 raw = raw[:4] + bytes([raw[4] ^ 1]) + raw[5:]
         handler.reply(raw)
@@ -145,7 +147,7 @@ def watch_retry(args, tmp, source, url, config, state, genesis, parent, head, po
         port = int(engine[1].rsplit(":", 1)[1])
         engine[1] = url
 
-        def trial(name, fault, flags, delays, error=None, watch=True):
+        def trial(name, fault, flags, delays, error=None, watch=True, root_delays=()):
             out, archive = tmp / f"{name}.ssz", tmp / f"{name}-archive"
             out.write_bytes(b"prior checkpoint")
             cmd = [args.beacon, "follow", "--config", config, "--state-root", GENESIS,
@@ -170,7 +172,10 @@ def watch_retry(args, tmp, source, url, config, state, genesis, parent, head, po
             retries = [line for line in stderr.splitlines() if line.startswith("retry_envelope ")]
             require(retries == [f"retry_envelope 2 {parent} after {ms}ms" for ms in delays],
                     f"{name}: unexpected retry log {stderr}")
-            expected = [1] + [2] * (1 + len(delays))
+            roots = [line for line in stderr.splitlines() if line.startswith("retry_root ")]
+            require(roots == [f"retry_root {parent} source 0 after {ms}ms" for ms in root_delays],
+                    f"{name}: unexpected root retry log {stderr}")
+            expected = [1] + [2] * (1 + len(delays) + len(root_delays))
             if not error or "--prefetch-envelopes" in flags:
                 expected.append(3)
             require(sorted(probe.requested) == expected, f"{name}: unexpected GETs {probe.requested}")
@@ -204,6 +209,7 @@ def watch_retry(args, tmp, source, url, config, state, genesis, parent, head, po
         trial("once-exhausted", "missing", retry, [250, 750, 2000], missing, watch=False)
         trial("once-invalid", "late-invalid", limited, [250], "invalid XMSS signature", watch=False)
         trial("once-503", "503", retry, [], "HTTP 503", watch=False)
+        trial("watch-503", "503", prefetch, [], "HTTP 503", root_delays=(250, 750))
         for name, flags, error in (
             ("wrong-slot", ["--by-root", "--finalized-slot", "4"], "wrong finalized header slot"),
             ("not-final", ["--by-root", "--finalized-slot", "5"], "not finalized"),
@@ -223,6 +229,9 @@ def watch_retry(args, tmp, source, url, config, state, genesis, parent, head, po
             require(bad.returncode == 1 and error in bad.stderr and not bad.stdout and
                     before.read_bytes() == b"old", f"{name} accepted bad target: {bad}")
         trial("once-numeric", "once", retry, [250], watch=False)
+        trial("once-server", "server-once", [*limited, "--retry-root-reads"], [], watch=False,
+              root_delays=(250,))
+        trial("watch-server", "server-once", prefetch, [], root_delays=(250,))
         trial("once-target", "once", limited, [250], watch=False)
         trial("once-terminal", "terminal", limited, [], watch=False)
         trial("numeric", "once", [], [250])
@@ -232,7 +241,7 @@ def watch_retry(args, tmp, source, url, config, state, genesis, parent, head, po
                                          text=True, timeout=30).splitlines()
         require(len(checkpoints) == 1 and f"state_root {post}" in report and f"block_root {head}" in report,
                 "watch retry changed the independently committed checkpoint")
-    print("Watch and one-shot replays checked bounded 404 recovery, historical targets and deferred tips")
+    print("Watch and one-shot replays checked bounded 404 and 5xx recovery, historical targets and deferred tips")
 
 
 def check_prefetch(source, cmd, read, tmp):

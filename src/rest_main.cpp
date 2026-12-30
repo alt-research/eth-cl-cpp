@@ -15,12 +15,14 @@
 #include <sys/socket.h>
 #include <unistd.h>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cerrno>
 #include <charconv>
 #include <chrono>
 #include <csignal>
 #include <condition_variable>
+#include <cstring>
 #include <cstdlib>
 #include <iostream>
 #include <map>
@@ -258,7 +260,8 @@ struct ChunkWriter {
     int fd;
     string data;
     Clock::time_point deadline = Clock::now() + std::chrono::minutes(2);
-    explicit ChunkWriter(int socket) : fd(socket) { data.reserve(65536 + 1024); }
+    usize written = 0;
+    explicit ChunkWriter(int socket, usize capacity = 65536 + 1024) : fd(socket) { data.reserve(capacity); }
     bool flush() {
         if (data.empty())
             return true;
@@ -271,17 +274,163 @@ struct ChunkWriter {
         data += "\r\n";
         if (!send_all(fd, bytes_of(string_view(size, end - size))) || !send_all(fd, bytes_of(data)))
             return false;
+        written += data.size() - 2;
         data.clear();
         return true;
     }
     void append(View bytes) { data.append(reinterpret_cast<const char *>(bytes.data()), bytes.size()); }
-    void finish() {
-        if (flush())
-            send_all(fd, bytes_of("0\r\n\r\n"));
-    }
+    bool finish() { return flush() && send_all(fd, bytes_of("0\r\n\r\n")); }
 };
 
 enum class ValidatorQuery { Records, Balances, Identities };
+
+// Only unfiltered JSON is identical for every request to the same snapshot.
+// Stream the first response so a large registry never needs a full buffer.
+// A repeated request can reuse the JSON body if it fits the shared budget.
+struct RegistryCache {
+    struct Entry {
+        usize length = 0;
+        std::once_flag ready;
+        string body;
+    };
+    std::array<Entry, 3> entries;
+    std::mutex mutex;
+    usize remaining = 16 << 20;
+
+    void remember(ValidatorQuery kind, usize written) {
+        std::lock_guard lock(mutex);
+        auto &entry = entries[usize(kind)];
+        if (!entry.length && written <= remaining) {
+            remaining -= written;
+            entry.length = written;
+        }
+    }
+
+    template <class Emit> string_view lookup(ValidatorQuery kind, const Emit &emit) {
+        auto &entry = entries[usize(kind)];
+        {
+            std::lock_guard lock(mutex);
+            if (!entry.length)
+                return {};
+        }
+        // The length is immutable once set. Only encoding is serialized,
+        // and a failed encoding leaves the entry unpublished.
+        std::call_once(entry.ready, [&] {
+            ChunkWriter out(-1, entry.length);
+            ensure(emit(out, true) && out.data.size() == entry.length, "registry length changed");
+            entry.body = std::move(out.data);
+        });
+        return entry.body;
+    }
+};
+
+// As in Rattle's beacon_api registry writer, emit the fixed JSON fragments
+// in one piece. A row is bounded independently of the validator count. Only
+// validator_status(), decimal numbers and hex bytes supply variable text.
+class RegistryJson {
+    string &out;
+    char row[1024];
+    usize used = 0;
+
+    void put(string_view text) {
+        ensure(text.size() <= sizeof(row) - used, "registry text overflow");
+        std::memcpy(row + used, text.data(), text.size());
+        used += text.size();
+    }
+    void put(u64 value) {
+        if (value == FAR_FUTURE) {
+            put("18446744073709551615");
+            return;
+        }
+        const auto result = std::to_chars(row + used, row + sizeof(row), value);
+        ensure(result.ec == std::errc{}, "registry integer overflow");
+        used = result.ptr - row;
+    }
+    template <usize N> void put(const Bytes<N> &bytes) {
+        static constexpr auto pairs = [] {
+            std::array<std::array<char, 2>, 256> table{};
+            constexpr char digits[] = "0123456789abcdef";
+            for (usize i = 0; i < table.size(); ++i)
+                table[i] = {digits[i >> 4], digits[i & 15]};
+            return table;
+        }();
+        ensure(2 * N <= sizeof(row) - used, "registry hex overflow");
+        for (usize i = 0; i < N; ++i)
+            std::memcpy(row + used + 2 * i, pairs[bytes[i]].data(), 2);
+        used += 2 * N;
+    }
+    void finish() {
+        out.append(row, used);
+        used = 0;
+    }
+
+  public:
+    explicit RegistryJson(string &target) : out(target) {}
+    void balance(usize index, u64 amount) {
+        put(R"({"index":")");
+        put(index);
+        put(R"(","balance":")");
+        put(amount);
+        put(R"("})");
+        finish();
+    }
+    void identity(usize index, const Pubkey &key, u64 activation) {
+        put(R"({"index":")");
+        put(index);
+        put(R"(","pubkey":"0x)");
+        put(key);
+        put(R"(","activation_epoch":")");
+        put(activation);
+        put(R"("})");
+        finish();
+    }
+    void validator(usize index, u64 amount, string_view status, const Validator &v, bool izar) {
+        const auto *pq = izar ? &v.pq() : nullptr;
+        put(R"({"balance":")");
+        put(amount);
+        put(R"(","index":")");
+        put(index);
+        put(R"(","status":")");
+        put(status);
+        put(R"(","validator":{"activation_eligibility_epoch":")");
+        put(v.activation_eligibility_epoch);
+        put(R"(","activation_epoch":")");
+        put(v.activation_epoch);
+        put(R"(","effective_balance":")");
+        put(v.effective_balance);
+        if (pq) {
+            put(R"(","execution_address":"0x)");
+            put(pq->execution_address);
+        }
+        put(R"(","exit_epoch":")");
+        put(v.exit_epoch);
+        if (pq) {
+            put(R"(","max_effective_balance":")");
+            put(pq->max_effective_balance);
+            put(R"(","pubkey":"0x)");
+            put(pq->pq_pubkey);
+        } else {
+            put(R"(","pubkey":"0x)");
+            put(v.pubkey);
+        }
+        put(v.slashed ? R"(","slashed":true)" : R"(","slashed":false)");
+        if (pq) {
+            put(R"(,"version":")");
+            put(pq->version);
+            put(R"(","vrf_root":"0x)");
+            put(pq->vrf_root);
+            put("\"");
+        }
+        put(R"(,"withdrawable_epoch":")");
+        put(v.withdrawable_epoch);
+        if (!pq) {
+            put(R"(","withdrawal_credentials":"0x)");
+            put(v.withdrawal_credentials);
+        }
+        put(R"("}})");
+        finish();
+    }
+};
 
 struct RegistryFilters {
     bool builders = false;
@@ -502,6 +651,7 @@ struct Snapshot {
     Validators validators;
     mutable Shared key_index;
     mutable std::mutex key_mutex;
+    mutable RegistryCache registry_cache;
     decltype(BeaconState::balances) balances;
     decltype(BeaconState::builders) builders;
     SyncCommittee current_sync, next_sync;
@@ -1942,35 +2092,21 @@ struct Snapshot {
         std::lock_guard lock(key_mutex);
         return key_index.place(validators, key, spec.has(Fork::Izar));
     }
-    Json validator_row(usize i, string_view status) const {
-        const bool izar = spec.has(Fork::Izar);
-        const auto &v = validators[i];
-        Json record = {{"pubkey", public_key(v)},
-                       {"effective_balance", to_string(v.effective_balance)},
-                       {"slashed", v.slashed},
-                       {"activation_eligibility_epoch", to_string(v.activation_eligibility_epoch)},
-                       {"activation_epoch", to_string(v.activation_epoch)},
-                       {"exit_epoch", to_string(v.exit_epoch)},
-                       {"withdrawable_epoch", to_string(v.withdrawable_epoch)}};
-        if (izar) {
-            auto &pq = v.pq();
-            record["version"] = to_string(pq.version);
-            record["vrf_root"] = hex(pq.vrf_root);
-            record["execution_address"] = hex(pq.execution_address);
-            record["max_effective_balance"] = to_string(pq.max_effective_balance);
-        } else {
-            record["withdrawal_credentials"] = hex(v.withdrawal_credentials);
-        }
-        Json row = {{"index", to_string(i)}, {"balance", to_string(balances[i])}, {"status", status}};
-        row["validator"] = std::move(record);
-        return row;
-    }
     Response validator(string_view id) const {
         auto i = validator_index(id);
         if (!i)
             return Response::error(404, "Unknown validator");
         auto status = validator_status(validators[*i], balances[*i], slot / spec.slots_per_epoch);
-        return view(validator_row(*i, status), true);
+        Response result;
+        auto &out = result.body;
+        out.reserve(768);
+        out += R"({"data":)";
+        RegistryJson{out}.validator(*i, balances[*i], status, validators[*i], spec.has(Fork::Izar));
+        out += R"(,"execution_optimistic":)";
+        out += optimistic ? "true" : "false";
+        out += R"(,"finalized":)";
+        out += at_checkpoint(finalized, true) ? "true}" : "false}";
+        return result;
     }
     Response collection(const Request &req, std::optional<string_view> body, ValidatorQuery kind) const {
         const auto json = req.quality("application/json");
@@ -1999,19 +2135,22 @@ struct Snapshot {
         result.octet_stream = binary;
         const bool all = filters.ids.empty();
         filters.ids.clear();
-        result.stream = [this, filters = std::move(filters), indices = std::move(indices), kind, all,
-                         binary](int fd) {
-            ChunkWriter out(fd);
+        const bool reusable = all && !binary && filters.statuses.empty();
+        auto emit = [this, filters = std::move(filters), indices = std::move(indices), kind, all,
+                     binary](ChunkWriter &out, bool buffer) {
             if (!binary)
-                out.data = start_list();
+                out.data += start_list();
+            RegistryJson row{out.data};
             const auto count = all ? validators.size() : indices.size();
+            const auto epoch = slot / spec.slots_per_epoch;
+            const auto izar = spec.has(Fork::Izar);
             bool first = true;
             for (usize n = 0; n < count; ++n) {
                 const auto i = all ? n : indices[n];
                 if (kind == ValidatorQuery::Identities) {
                     // The identity schema fixes pubkey at 48 bytes in both encodings.
                     const auto &v = validators[i];
-                    const auto key = spec.has(Fork::Izar) ? as_pubkey(v.pq().pq_pubkey) : v.pubkey;
+                    const auto key = izar ? as_pubkey(v.pq().pq_pubkey) : v.pubkey;
                     if (binary) {
                         out.append(little(u64(i)));
                         out.append(key);
@@ -2019,9 +2158,7 @@ struct Snapshot {
                     } else {
                         if (!first)
                             out.data += ',';
-                        out.data += R"({"index":")" + to_string(i) + R"(","pubkey":")" + hex(key) +
-                                    R"(","activation_epoch":")" + to_string(v.activation_epoch) +
-                                    R"("})";
+                        row.identity(i, key, v.activation_epoch);
                     }
                 } else if (binary) {
                     out.append(little(u64(i)));
@@ -2029,26 +2166,35 @@ struct Snapshot {
                 } else {
                     string_view status;
                     if (kind == ValidatorQuery::Records) {
-                        status =
-                            validator_status(validators[i], balances[i], slot / spec.slots_per_epoch);
+                        status = validator_status(validators[i], balances[i], epoch);
                         if (!filters.matches(status))
                             continue;
                     }
                     if (!first)
                         out.data += ',';
-                    if (kind == ValidatorQuery::Balances)
-                        out.data += R"({"index":")" + to_string(i) + R"(","balance":")" +
-                                    to_string(balances[i]) + R"("})";
-                    else
-                        out.data += validator_row(i, status).dump();
+                    if (kind == ValidatorQuery::Balances) {
+                        row.balance(i, balances[i]);
+                    } else {
+                        row.validator(i, balances[i], status, validators[i], izar);
+                    }
                 }
                 first = false;
-                if (out.data.size() >= 65536 && !out.flush())
-                    return;
+                if (!buffer && out.data.size() >= 65536 && !out.flush())
+                    return false;
             }
             if (!binary)
                 out.data += "]}";
-            out.finish();
+            return true;
+        };
+        if (reusable) {
+            result.cached_json = registry_cache.lookup(kind, emit);
+            if (!result.cached_json.empty())
+                return result;
+        }
+        result.stream = [this, emit = std::move(emit), kind, reusable](int fd) {
+            ChunkWriter out(fd);
+            if (emit(out, false) && out.finish() && reusable)
+                registry_cache.remember(kind, out.written);
         };
         return result;
     }

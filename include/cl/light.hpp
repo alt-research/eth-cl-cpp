@@ -25,7 +25,7 @@ struct LightHead {
     BeaconBlockHeader beacon;
     Root execution;
 };
-// Nonempty participation below the finality threshold. No header from
+// Participation below the finality threshold, including zero. No header from
 // such an update is authenticated or eligible for publication.
 struct InsufficientFinality : Invalid {
     using Invalid::Invalid;

@@ -2,7 +2,7 @@
 
 To check multiple independent offline histories with one KZG initialization, use [batch replay](BRANCH-BATCH.md). Each command starts a fresh fork-choice store.
 
-`beacon-forks` reads a local event log in receipt order. It checks signed inputs, runs fork choice with an observation at the end of each recorded slot and [prunes finalized history](PRUNING.md). It starts no signer. Use a local schedule you trust. The optional [`mesh_block` event](#receiving-one-block-from-a-peer) receives one signed block from a peer during replay.
+`beacon-forks` reads a local event log in receipt order. It checks signed inputs, runs fork choice with an observation at the end of each recorded slot and [prunes finalized history](PRUNING.md). It starts no signer. Use a local schedule you trust. Optional [`mesh_block` events](#receiving-blocks-from-a-peer) receive signed proposals over one authenticated subscription.
 
 Build with `make -j6 build/beacon-forks`. The following one-slot example uses the [Orb sibling capture](ORB-SIBLINGS.md) including its signed anchor block.
 
@@ -58,14 +58,14 @@ An `observe_head` row omits `index`, `source_epoch`, `target_epoch` and `target_
 
 The log accepts at most 8 MiB, 65,536 events, 4,096 bytes per line and 8,192 consecutive slots. Decoded event inputs and saved sidecar responses share a 1 GiB budget. Each input state is limited to 512 MiB with a signed checkpoint anchor or a selected peer. File replay from genesis retains its 128 MiB limit. For the retained entry limit, divide 2 GiB by the larger input state size, reserve one entry for a missed boundary if applicable, then cap the count at 256. This estimate cannot bound process RSS. An observation that needs an execution payload timestamp fails if the only available hash is from EL genesis.
 
-## Receiving one block from a peer
+## Receiving blocks from a peer
 
-Pair exactly one `SLOT OFFSET_MS mesh_block` line with either `--peer-enr ENR` or `--peer-cache DIR --peer-id ID`. The command accepts one peer and disables peer access in batch mode. Supply a trusted start state and load the block's parent into fork choice before the event. The peer's Status establishes compatibility. Its advertised head supplies neither a trusted target nor a proof of finality.
+Pair one to 32 `SLOT OFFSET_MS mesh_block` lines with either `--peer-enr ENR` or `--peer-cache DIR --peer-id ID`. Use distinct slots with one fork digest. The command accepts one peer and disables peer access in batch mode. Supply a trusted start state. Each block's parent must be in fork choice before the event. The peer's Status establishes compatibility. Its advertised head supplies neither a trusted target nor a proof of finality.
 
-For example, the [Fulu loopback fixture](../tests/libp2p_mesh.py) receives a slot-1 block from an authenticated local peer. Use the test network's genesis state and independently known roots for that block and its post-state.
+For example, the [Fulu loopback fixture](../tests/libp2p_mesh.py) can receive the first two blocks from an authenticated local peer. Use the test network's genesis state and independently known roots for the slot-2 block and its post-state.
 
 ```sh
-printf '1 0 mesh_block\n1 1000 observe_head\n' >build/mesh.events
+printf '1 0 mesh_block\n1 1000 observe_head\n2 0 mesh_block\n2 1000 observe_head\n' >build/mesh.events
 build/beacon-forks --config "$data/config.yaml" --events build/mesh.events \
   --genesis-state-root "$GENESIS_STATE_ROOT" --peer-enr "$LOOPBACK_ENR" \
   --allow-loopback --peer-timeout-ms 12000 --consensus-only --assume-available \
@@ -75,19 +75,19 @@ build/beacon-forks --config "$data/config.yaml" --events build/mesh.events \
 
 ### Receipt time
 
-`--allow-loopback` restricts the connection to loopback and uses the logged time for the fixture. Omit it for a public peer. When the public connection starts, the event must be in the current or next slot with the same fork and fork digest. The logged offset sets the earliest acceptable receipt. The runner checks the wall clock again when the exchange completes. That time must fall in the requested slot and cannot precede the start or the logged offset. It becomes the gossip and fork-choice receipt time. All subsequent events, including the observation, must be scheduled at or after it.
+`--allow-loopback` restricts the connection to loopback and uses the logged time for the fixture. Omit it for a public peer. Each public receive must begin in the requested slot or the preceding slot with the same fork and fork digest. The runner checks the wall clock again at receipt. That time must fall in the requested slot and cannot precede the start or the logged offset. It becomes the gossip and fork-choice receipt time. All subsequent events, including the observation, must be scheduled at or after it. A public mux frame completing two proposals fails the clock check because their scheduled slots differ.
 
 ### Exchange limits
 
-The [native libp2p connection](LIBP2P.md) negotiates `/meshsub/1.1.0` and subscribes to the slot's `beacon_block` topic. The runner sends GRAFT after the peer advertises the topic. It accepts one anonymous publication after GRAFT and closes the session without relaying it.
+The [native libp2p connection](LIBP2P.md) negotiates `/meshsub/1.1.0` and subscribes to the scheduled `beacon_block` topic. The runner sends GRAFT after the peer advertises the topic. The first `mesh_block` opens the connection. Each subsequent event consumes the next anonymous publication in order. Local events can run between them. The connection closes after the last scheduled publication. The runner never relays messages.
 
-* `--peer-timeout-ms` accepts 1 through 300,000 ms and defaults to 15,000 ms for the entire exchange, including Status.
-* The inbound stream allows 16 MiB and at most 64 GossipSub RPCs. The receive loop processes up to 16,384 mux frames. Mplex also limits streaming data to 8,192 frames.
+* `--peer-timeout-ms` accepts 1 through 300,000 ms and defaults to 15,000 ms for the entire exchange, including Status and work between receives. Allow time for the requested number of slots.
+* All receives share 16 MiB of inbound stream data and at most 64 GossipSub RPCs, with one publication per publishing RPC. The receive loop processes up to 16,384 mux frames. Mplex also limits streaming data to 8,192 frames. The ordinary retained-state limits still apply.
 * The replay budget charges the larger of the raw Snappy payload and the declared SSZ size before decompression. Expansion is limited to 64 times the compressed size and the configured payload limit.
 
 ### Checking the selected head
 
-The signed block must pass gossip validation, match the requested slot and enter fork choice under the selected availability and execution policies. The runner fetches no sidecars or envelopes from this subscription. A timeout or rejected block aborts the replay and withholds all rows. The cumulative `mesh_blocks` field counts accepted blocks from the peer. A count of one does not guarantee that fork choice selected that block. The two target roots check the final selected head and its post-state.
+Each signed block must pass gossip validation, match the requested slot and enter fork choice under the selected availability and execution policies. The runner fetches no sidecars or envelopes from this subscription. A timeout, early close or rejected block aborts the replay and withholds all rows, including earlier observations. The cumulative `mesh_blocks` field counts accepted blocks from the peer. The two target roots check the final selected head and its post-state.
 
 For an observation without trusted terminal roots, replace both target arguments with `--observe-mesh`. Keep `--consensus-only` and end the log with `mesh_block` immediately followed by `observe_head`. The trusted starting root, signature checks and selected availability policy still apply. Every row has `verified` set to false. This mode makes no Engine calls and supplies no verified checkpoint.
 

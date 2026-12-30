@@ -124,6 +124,54 @@ python3 -B tests/compare_performance.py
 python3 -B tests/compare_empty_slots.py
 ```
 
+### Testing a larger signer cache
+
+The [64-block experiment](results/mainnet-key-cache-trial-8cpu-x86_64.jsonl)
+stored a further 48 bytes per decoded key. On a cache hit it compared
+the original bytes with the current registry entry, avoiding a conversion
+back to compressed form. It still checked every new or changed key with
+blst. Both binaries rejected the altered signature and reproduced the
+same final state. Across four alternating pairs on eight CPUs, median
+CPU time fell from 68.49 to 67.44 seconds. Median wall time rose from
+12.745 to 12.992 seconds despite three pair wins, and peak memory rose
+from 588.60 to 619.49 MB in the median. We kept the smaller cache and
+added [replacement and retry tests](../tests/unit.cpp).
+
+## Light client verification
+
+On a [signed Sepolia sequence](RESULTS.md#signed-sepolia-updates-against-ethrex),
+the regular C++ command was 2.20× as fast as the pinned Ethrex verifier
+on one CPU and 3.64× as fast on eight. Median peak RSS was 12.34 / 2.80 MB
+and 11.77 / 2.76 MB, respectively, in C++ / Ethrex order.
+The [static file-only command](LIGHT-JSON.md#test-coverage) ran the same
+sequence 2.51–2.57× as fast on one CPU and 5.37–6.00× as fast on eight
+across two guests. The second guest's one-CPU memory results were close
+at 2.59 / 2.60 MB. The separate repeated-update runs reuse committee keys.
+
+Starting at the earlier proven checkpoint makes both clients advance finality
+by 6,528 slots. The regular C++ command was [2.21× as fast on one CPU](results/ethrex-light-current-advance-1round-1cpu-x86_64.jsonl)
+and [4.51× as fast on eight](results/ethrex-light-current-advance-1round-8cpu-x86_64.jsonl).
+This measures three signed light updates. It excludes replaying the full
+blocks between the checkpoints.
+
+## Beacon REST at mainnet genesis
+
+The [server comparison](UPSTREAM-REST.md#compare-with-rattles-offline-server)
+used warm snapshots of 21,063 validators and one sequential reader.
+The first C++ encoder lost on all three median response times. After
+adding a [bounded snapshot cache](REST.md), the C++ server used less
+CPU and returned each response sooner, at the cost of more resident
+memory. The current comparison measured 38.32 MB peak RSS for C++ and
+18.37 MB for Rattle's offline server. The [raw pairs](results/registry-genesis-current-rattle-8cpu-x86_64.jsonl)
+include body digests. Rattle's example sleeps for 5 ms when idle, which
+can affect wall time.
+
+| Warm route | Wall ms, C++ / Rattle | Server CPU ms, C++ / Rattle | Wall wins |
+| --- | ---: | ---: | ---: |
+| Validators | 9.596 / 15.955 | 4.293 / 8.418 | 8/8 |
+| Balances | 1.066 / 4.043 | 0.525 / 1.563 | 8/8 |
+| Identities | 2.524 / 6.495 | 1.466 / 3.718 | 8/8 |
+
 ## C++ component measurements
 
 These are earlier Linux x86-64 runs. Each row compares two C++ builds or
@@ -144,8 +192,8 @@ workloads and cannot be added to estimate a slot budget.
 | Area | Evidence in this checkout | Missing comparison |
 | --- | --- | --- |
 | Public mainnet sync | [Two consecutive 32-block ranges](results/mainnet-15983424-native.json) used native peer blocks and HTTP finality and columns. Both checkpoints matched the HTTP follower. Two peer-finality attempts accepted zero block chunks. | Time to an independent head with execution enabled, steady-state lag and recovery after peer loss. |
-| Engine and restart | [27 Orb restarts](results/orb-12064-paired.jsonl) with eth-cpp covered 1,728 signed blocks and 105,280 sidecars. [One attempt timed out](ORBIT.md) before fork-choice confirmation and needed a retry. | Mainnet execution sync, Engine latency distribution and recovery time under equivalent load. |
-| Discovery and gossip | [Discovery queries](results/discovery-2026-12-30.json) returned signed records. [Four loopback replays](results/mainnet-15982657-mesh.jsonl) delivered one archived proposal through Yamux or Mplex. | Persistent peer retention, bandwidth, propagation delay and fork-choice latency under competing branches. |
+| Engine and restart | [35 Orb restarts](results/orb-12064-paired.jsonl) with eth-cpp covered 2,321 signed blocks and 140,672 sidecars. [Two attempts](ORBIT.md) needed another run after a timeout and an HTTP 500. | Mainnet execution sync, Engine latency distribution and recovery time under equivalent load. |
+| Discovery and gossip | [Discovery queries](results/discovery-2026-12-30.json) returned signed records. [Four loopback replays](results/mainnet-15982658-mesh.jsonl) each delivered two signed proposals over one subscription through Yamux or Mplex. | Persistent peer retention, bandwidth, propagation delay and fork-choice latency under competing branches. |
 | Beacon REST | [64 of 94 operations routed](BEACON-API-COVERAGE.md). [216 of 251 historical requests](UPSTREAM-REST.md) matched Nimbus or Lodestar expectations against Grandine genesis. | Equivalent endpoints at equal concurrency, requests per second, errors and p50/p95/p99 latency while syncing. |
 | Validator duties | For Orb validator 45221 the [12,949 vote was absent](results/orb-missed-12949.json) and the [13,441 vote was included at 13,442](results/orb-included-13441.json). | Representative duty counts, inclusion delays, missed proposals and signing latency. Two observations cannot establish a success rate. |
 | Storage and pruning | [In-memory pruning](PRUNING.md) retained 60 of 178 entries after the 192-slot replay with identical terminal roots. [Archive retention](ARCHIVE-RETENTION.md) produces an offline plan. | Disk growth per day, write amplification, compaction stalls, restart time and peak memory during stalled finality. |

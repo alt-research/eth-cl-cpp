@@ -1,0 +1,47 @@
+{
+  "date_utc": "2026-12-30",
+  "network": "mainnet",
+  "fork": "fulu",
+  "platform": "Linux x86_64",
+  "binary_sha256": "621560403887c3a1a9c35ede33fc3efcdfacacc80554b80ff4d22501abac1afd",
+  "setup_sha256": "d39b9f2d047cc9dca2de58f264b6a09448ccd34db967881a6713eacacf0f26b7",
+  "data_and_proof_source": "https://ethereum-beacon-api.publicnode.com",
+  "independent_state": "https://mainnet.checkpoint.sigp.io/eth/v2/debug/beacon/states/15984672",
+  "matches_independent_state": true,
+  "engine": "unchecked",
+  "committee_size": 512,
+  "column_indices_inclusive": [
+    0,
+    63
+  ],
+  "anchor": {
+    "slot": 15984608,
+    "block_root": "0xba418d47fee4f0ddae07fa34a4ef0cef49c9e6ce85126a52d576544b1229c6a4",
+    "state_root": "0x78822ebdfc6ef3fd372cea29f9dfbb1a2cb6f27f38e4bf624ad15daf002a0cda",
+    "ssz_sha256": "bb710a0d6ad1d7dc4832035dcca2eab1bfc9235b3c0f7b69581696bde37dc98e",
+    "signature_slot": 15984673,
+    "participants": 507
+  },
+  "independent_anchor": "https://mainnet.checkpoint.sigp.io/eth/v2/debug/beacon/states/15984608",
+  "intermediate": [
+    {
+      "slot": 15984640,
+      "block_root": "0x762c7ed9275d0cbecdc1d9372cf8f750cc2463d034e7fe3158f4e2473bd2acea",
+      "signature_slot": 15984730,
+      "participants": 508
+    }
+  ],
+  "finalized": {
+    "slot": 15984672,
+    "block_root": "0x02614fbe3d9668f7afbf9e1399748d5f496ba5cb38b66afaa5829d649f51b0fa",
+    "state_root": "0x6641fd5743f41968c6eca19f4582eb39b6bb67e672312da3801f1559319b5fb5",
+    "ssz_sha256": "7316e39e1734f9f0f5262404abfd9c309342da791b45e79a30ede4e431b6c0c4",
+    "signature_slot": 15984738,
+    "participants": 501
+  },
+  "slots_advanced": 64,
+  "blob_bearing_blocks": 60,
+  "blobs": 533,
+  "sidecars": 3840,
+  "cell_proofs": 34112
+}
