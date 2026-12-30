@@ -204,6 +204,7 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --require-columns FILE   verify 64 columns per blob-bearing block or selected bid
   --column-source URL      retrieve SSZ columns from one Beacon API by block root
                            (remote requester with --require-columns, no --column-peer)
+  --recover-columns        repair a partial HTTP set with verified spare columns
   --column-indices LIST    64 distinct comma-separated indices in 0..127,
                            default 0..63 (requester with --require-columns)
   --state-root HASH        trusted starting state root
@@ -316,6 +317,8 @@ int main(int argc, char *argv[]) {
                 setup = value();
             else if (flag == "--column-source")
                 column_source = checked_beacon_base(value(), "invalid --column-source URL");
+            else if (flag == "--recover-columns")
+                opts.recover_columns = true;
             else if (flag == "--column-indices")
                 opts.column_indices = parse_column_indices(value());
             else if (flag == "--serve-fd") {
@@ -386,6 +389,8 @@ int main(int argc, char *argv[]) {
         ensure(column_source.empty() ||
                    (remote && !listener && !setup.empty() && column_peers.empty()),
                "--column-source requires a remote requester with --require-columns and no --column-peer");
+        ensure(!opts.recover_columns || !column_source.empty(),
+               "--recover-columns requires --column-source");
         ensure(!opts.column_indices || (!listener && !setup.empty()),
                "--column-indices requires --require-columns in requester mode");
         if (opts.current_slot) {

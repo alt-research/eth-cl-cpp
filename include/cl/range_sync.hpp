@@ -73,6 +73,9 @@ struct RangeSyncOptions {
     // Reserve the original exchange for Status and LightFinality. Choose
     // the data provider only among sync_peers after checking the proof.
     bool split_finality = false;
+    // Recover an incomplete HTTP selection only from verified parity.
+    // Requires space for all 64 columns in one batch.
+    bool recover_columns = false;
 };
 struct RangeSyncResult {
     BeaconState state;

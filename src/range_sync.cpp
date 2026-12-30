@@ -5,6 +5,7 @@
 #include "cl/light_binary.hpp"
 #include "cl/sidecars.hpp"
 #include "block_spool.hpp"
+#include "follow_columns.hpp"
 
 namespace cl {
 namespace {
@@ -60,6 +61,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
            "column peers require a KZG setup");
     ensure(!settings.column_source || (settings.require_columns && settings.column_peers.empty()),
            "a dedicated column source requires KZG and no column peers");
+    ensure(!settings.recover_columns || settings.column_source,
+           "column recovery requires a dedicated source");
     ensure(settings.head_peers.size() <= RangeSyncOptions::max_head_peers, "too many range head peers");
     ensure(settings.head_peers.empty() || settings.by_head, "head peers require by-head sync");
     for (const auto &peer : settings.head_peers)
@@ -166,6 +169,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                                       : room / width;
             ensure(capacity, "column exceeds range sync buffer limit");
             constexpr usize needed = follow_column_count;
+            ensure(!settings.recover_columns || capacity >= needed,
+                   "column recovery requires room for the full selection");
             for (usize start = 0; start < needed;) {
                 auto count = std::min(needed - start, capacity);
                 const auto requested = std::span(opts.column_indices).subspan(start, count);
@@ -176,8 +181,22 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                     ensure(!raw.empty(), "required data columns unavailable");
                     ensure(raw.size() <= limit, "oversized column subset response");
                     peak = std::max(peak, buffered + raw.size());
-                    auto batch = verify_column_subset(s, root, slot, keys, requested, raw,
-                                                      *settings.require_columns, fulu);
+                    auto parity = [&](const Root &block, std::span<const u64> spare, usize bytes) {
+                        // The two simultaneous SSZ responses together must fit
+                        // in the original request's buffer reservation.
+                        ensure(bytes <= limit - raw.size(), "oversized parity request");
+                        ++column_requests;
+                        auto extra = settings.column_source(block, spare, bytes);
+                        ensure(extra.size() <= bytes, "oversized column subset response");
+                        peak = std::max(peak, buffered + raw.size() + extra.size());
+                        return extra;
+                    };
+                    const auto &kzg = *settings.require_columns;
+                    auto batch = settings.recover_columns
+                                     ? complete_columns(s, root, slot, keys, fulu, opts.column_indices,
+                                                        raw, kzg, parity)
+                                     : verify_column_subset(s, root, slot, keys, requested, raw, kzg,
+                                                            fulu);
                     if (save)
                         save(batch.items());
                     verified_columns += count;

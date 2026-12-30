@@ -27,13 +27,13 @@ def enc(raw):
 
 
 @contextmanager
-def server(args, data, genesis):
-    cmd = [args.execution, "serve", "--orbit", "--genesis", genesis, "--data", data,
+def server(args, data, genesis, *, orbit=True):
+    cmd = [args.execution, "serve", *(["--orbit"] if orbit else []), "--genesis", genesis, "--data", data,
            "--jobs", str(args.jobs), "--port", "0"]
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True) as proc:
         try:
             line = proc.stdout.readline()
-            require(line.startswith("listening"), "eth-cpp --orbit failed to start")
+            require(line.startswith("listening 127.0.0.1:"), "eth-cpp failed to start on loopback")
             port = int(line.rsplit(":", 1)[1])
             secret = data / "jwt.hex"
             key = bytes.fromhex(secret.read_text().strip().removeprefix("0x"))

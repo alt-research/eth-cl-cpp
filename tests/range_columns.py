@@ -226,21 +226,48 @@ def native_test(executable, peer, state, sync):
         require(rows == expected, f"wrong {mux} request order, bytes or connection: {rows!r}")
 
 
-def http_columns(peer, state, sync, columns, base, *, head=False, split=False, bad_slot=None, fault=None):
+def http_columns(peer, state, sync, columns, base, *, head=False, split=False, bad_slot=None, fault=None,
+                 recover=False, partial_slot=None, spare_fault=None):
     # Only serve the requested SSZ subset. A parity query reverses both the
     # CLI selection and reply order, independent of the canonical GET order.
     indices = range(64, 128) if head else range(64)
     room = 16 * (len(columns[7814][0]) + 4) if split else None
     routes, seen = {}, []
+    error = ERRORS.get(fault or spare_fault)
+    if partial_slot and not recover:
+        error = ERRORS["incomplete"]
+    if recover and split:
+        error = "column recovery requires room for the full selection"
+
+    def path(root, batch):
+        return COLUMNS + root + "?indices=" + ",".join(map(str, batch))
+
     for slot, root in ROOTS.items():
+        if recover and split:
+            break  # Recovery requires room for the original selection before the first GET.
+        if slot == partial_slot:
+            # Omit two interior rows from a valid list. Rebuild its offsets and
+            # reorder both replies. A corrupt first response must stop here.
+            partial = [i for n, i in enumerate(indices) if n not in (3, 60)]
+            routes[path(root, indices)] = slot, partial, fault or "reordered"
+            if not recover or fault:
+                break
+            spares = (0, 1) if head else (64, 65)
+            if spare_fault == "unrequested":
+                # A real proof for a missing original index is outside the spare query.
+                routes[path(root, spares)] = slot, (indices[3], spares[1]), "reordered"
+            else:
+                routes[path(root, spares)] = slot, spares, spare_fault or "reordered"
+            if spare_fault:
+                break
+            continue
         count = room // (len(columns[slot][0]) + 4) if room else 64
         for start in range(0, 64, count):
             batch = indices[start:start + count]
-            path = COLUMNS + root + "?indices=" + ",".join(map(str, batch))
-            routes[path] = slot, batch
+            routes[path(root, batch)] = slot, batch, fault if slot == bad_slot else "reordered"
         if slot == bad_slot:
             break
-    require(not split or len(routes) == 8, "unexpected HTTP column batches")
+    require(not split or len(routes) == (0 if recover else 8), "unexpected HTTP column batches")
 
     class Source(BaseHTTPRequestHandler):
         protocol_version = "HTTP/1.1"
@@ -253,8 +280,7 @@ def http_columns(peer, state, sync, columns, base, *, head=False, split=False, b
             seen.append((self.path, self.headers.get("Accept")))
             if self.path not in routes:
                 return self.send_error(400)
-            slot, batch = routes[self.path]
-            mode = fault if slot == bad_slot else "reordered"
+            slot, batch, mode = routes[self.path]
             if mode == "404":
                 return self.send_error(404)
             body = response([columns[slot][i] for i in batch], mode)
@@ -273,17 +299,22 @@ def http_columns(peer, state, sync, columns, base, *, head=False, split=False, b
         thread = Thread(target=server.serve_forever, args=(0.01,), daemon=True)
         thread.start()
         try:
-            if not (head or split or fault):
+            if not (head or split or fault or recover or partial_slot):
                 with scripted_peers(peer, None, 0, []) as (primary, _):
                     sync("source without KZG", peer=primary, column_source=url, requests=0,
                          error="--column-source")
                     sync("source and column peer", peer=primary, column_source=url,
                          extras=[primary.with_name("extra")], error="--column-source")
+                    sync("recovery without HTTP", peer=primary, recover=True,
+                         error="--recover-columns requires --column-source")
+                    sync("recovery without KZG", peer=primary, column_source=url,
+                         recover=True, requests=0, error="--column-source")
                 require(not seen, "invalid options contacted column source")
             with scripted_peers(peer, None, 0, steps) as (primary, _):
-                sync(f"HTTP columns {bad_slot} {fault}", peer=primary, head=head,
-                     column_source=url, requests=len(routes), indices=indices[::-1] if head else None,
-                     budget=base + room if split else None, error=ERRORS.get(fault))
+                sync(f"HTTP columns {bad_slot or partial_slot} {fault} spare {spare_fault}",
+                     peer=primary, head=head, recover=recover, recovered_slot=partial_slot,
+                     column_source=url, requests=len(routes) or 1, indices=indices[::-1] if head else None,
+                     budget=base + room if split else None, error=error)
         finally:
             server.shutdown()
             thread.join()
@@ -322,7 +353,8 @@ def run(args, tmp):
     server = [*common, *verification, "--archive-columns", directory]
 
     def sync(name, *, peer=None, native=None, head=False, budget=None, requests=2, error=None, local=directory,
-             extras=(), fallbacks=0, rejected=0, indices=None, column_source=None):
+             extras=(), fallbacks=0, rejected=0, indices=None, column_source=None,
+             recover=False, recovered_slot=None):
         with TemporaryDirectory(dir=tmp) as work:
             out, dest = Path(work) / "checkpoint.ssz", Path(work) / "received"
             shutil.copyfile(state, out)
@@ -332,6 +364,8 @@ def run(args, tmp):
                 cmd += verification
             if column_source:
                 cmd += ["--column-source", column_source]
+            if recover:
+                cmd.append("--recover-columns")
             if indices is not None:
                 cmd += ["--column-indices", ",".join(map(str, indices))]
             if budget:
@@ -363,6 +397,9 @@ def run(args, tmp):
                 summary.append(f"column_fallbacks {fallbacks} rejected_column_responses {rejected}")
             reports = [row for row in proc.stdout.splitlines()
                        if row.startswith(("verified_columns ", "column_fallbacks "))]
+            recovered = [row for row in proc.stdout.splitlines() if row.startswith("recovered_columns ")]
+            require(recovered == ([f"recovered_columns {recovered_slot} {ROOTS[recovered_slot]} count 2"]
+                                  if recovered_slot else []), problem)
             require(proc.returncode == 0 and reports == summary and
                     f"slot 7814\nblock_root {BLOCK}\nstate_root {POST}\n" in proc.stdout and
                     "blocks 1 envelopes 2 engine unchecked" in proc.stdout, problem)
@@ -400,6 +437,16 @@ def run(args, tmp):
         for slot, fault in ((7813, "404"), (7814, "proof"), (7814, "root"),
                             (7814, "duplicate"), (7814, "truncated")):
             http_columns(peer, state, sync, columns, base, bad_slot=slot, fault=fault)
+        http_columns(peer, state, sync, columns, base, partial_slot=7813)
+        # The terminal selection has eight blobs. Its initial and spare SSZ
+        # replies together must account for the original peak buffer usage.
+        http_columns(peer, state, sync, columns, base, recover=True, partial_slot=7813)
+        http_columns(peer, state, sync, columns, base, recover=True, partial_slot=7814, head=True)
+        http_columns(peer, state, sync, columns, base, recover=True, split=True)
+        for fault in ("proof", "truncated"):
+            http_columns(peer, state, sync, columns, base, recover=True, partial_slot=7814, fault=fault)
+        for fault in ("proof", "unrequested", "incomplete"):
+            http_columns(peer, state, sync, columns, base, recover=True, partial_slot=7814, spare_fault=fault)
         if args.libp2p:
             bridge_test(args.libp2p, peer, sync)
         if args.native_libp2p:
@@ -436,6 +483,7 @@ def run(args, tmp):
     print("Orb 7813–7814 confirmed both payloads and 128 columns over forward and by-head streams.")
     print("Repeated the HTTP archive byte-for-byte and reused its checked columns directly.")
     print("Verified HTTP sidecars with three block streams, parity indices, split requests and rollback.")
+    print("Recovered missing HTTP columns with one spare query and reproduced both archive selections.")
     print("Checked range replies, reordered columns, bounded requests and failed sync rollback.")
     print("Checked missing-only column retries, corrupt stream replacement and peer exhaustion.")
     if args.libp2p:

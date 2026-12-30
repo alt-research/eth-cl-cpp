@@ -354,6 +354,14 @@ checked 2,647 signed blocks, 2,678 envelopes, 159,872 column sidecars and
 1,196,608 cell proofs. The observer and replay still use the public Beacon
 API for chain selection.
 
+### Native continuation from 14,784
+
+For the next range, a public libp2p peer supplied block data and a public
+finalized header pinned the target at 14,816. The native column request
+and a separate HTTP attempt with [column recovery](RANGE-CLI.md) both
+failed to obtain the required sidecars. Neither produced a verified
+checkpoint. Slot 14,784 remains the last paired restart in this series.
+
 ### Offline replay from 12,064 to 14,784
 
 The [checkpoint test](../tests/orb_checkpoints.py) can repeat these 39

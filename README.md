@@ -96,6 +96,10 @@ For forward block requests, add [`--range-peer PATH`](docs/RANGE-CLI.md#addition
 
 Add [`--column-peer PATH`](docs/RANGE-CLI.md#additional-column-peers) to a socket requester to fill gaps from up to seven fallback providers. Each receives only the indices still missing. For descending block requests, [`--head-peer PATH`](docs/RANGE-CLI.md) also supports additional providers. The primary peer supplies envelopes unless you add envelope providers.
 
+## Hegotá devnet 1 with eth-cpp
+
+The [paired test](docs/HEGOTA-1.md) starts at genesis, crosses the Heze and Bogotá fork at slot 640 and checks 13 execution restarts through slot 832. For the last 32 slots a public libp2p peer supplied the signed blocks, payload envelopes and all 2,112 data column sidecars. The finalized target came from the public Beacon API.
+
 ## Replay Orbit with eth-cpp
 
 The [public checkpoint test](docs/ORBIT.md#continuous-checkpoint-replay) starts at Orb slot 8,320 and compares 73 successive checkpoint states through slot 10,656 with public Beacon API digests. The [continuation](docs/ORBIT.md#orb-replay-through-slot-12064) adds 11 checkpoints through slot 12,064. Both segments support an independent replay with eth-cl-rattle. The [paired restart test](docs/ORBIT.md#four-more-paired-restarts-through-14784) covers another 39 ranges through slot 14,784 with eth-cpp and a separate Rattle replay.

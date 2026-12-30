@@ -9,12 +9,11 @@ namespace cl {
 // A Beacon node can return a well-formed partial list if its local store
 // lacks an index. Verify every supplied sidecar before requesting parity.
 // Reconstruct the original selection so archive readers need no new policy.
-inline Seq<DataColumnSidecar, Shape::Columns>
+template <class FetchParity>
+Seq<DataColumnSidecar, Shape::Columns>
 complete_columns(const Spec &s, const Root &root, u64 slot, std::span<const Pubkey> keys,
                  const SignedBeaconBlockHeader *fulu, const ColumnSelection &indices, View raw,
-                 const Kzg &kzg, const std::string &source) {
-    if (source.empty())
-        return verify_column_subset(s, root, slot, keys, indices, raw, kzg, fulu);
+                 const Kzg &kzg, const FetchParity &fetch_parity) {
     auto width = fulu ? fulu_column_sidecar_width(s, root, slot, keys.size())
                       : column_sidecar_width(s, root, slot, keys);
     auto count = raw.size() / (width + 4);
@@ -41,7 +40,7 @@ complete_columns(const Spec &s, const Root &root, u64 slot, std::span<const Pubk
     for (usize i = 0; i < wanted.size() && spare.size() < missing.size(); ++i)
         if (!wanted[i])
             spare.push_back(i);
-    auto extra = beacon_columns(source, root, spare, spare.size() * (4 + width), 45000);
+    auto extra = fetch_parity(root, spare, spare.size() * (4 + width));
     auto parity = verify_column_subset(s, root, slot, keys, spare, extra, kzg, fulu);
 
     std::array<const DataColumnSidecar *, follow_column_limit> by_index{};
@@ -99,7 +98,13 @@ inline CheckColumns require_columns(const FetchByRoot &fetch, std::shared_ptr<Kz
         ensure(bool(fetch), "missing data column source");
         auto data = fetch(slot, root);
         ensure(!data.empty(), "required data columns unavailable");
-        auto columns = complete_columns(s, root, slot, commitments, fulu, indices, data, *kzg, source);
+        auto fetch_parity = [&](const Root &block, std::span<const u64> spare, usize limit) {
+            return beacon_columns(source, block, spare, limit, 45000);
+        };
+        auto columns = source.empty()
+                           ? verify_column_subset(s, root, slot, commitments, indices, data, *kzg, fulu)
+                           : complete_columns(s, root, slot, commitments, fulu, indices, data, *kzg,
+                                              fetch_parity);
         if (save)
             save(columns.items());
         std::cout << "verified_columns " << slot << " " << hex(root) << " count " << indices.size()

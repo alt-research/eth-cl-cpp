@@ -1,0 +1,92 @@
+{
+  "network": "hegota-devnet-1",
+  "date_utc": "2026-12-30",
+  "execution_checked": true,
+  "block_and_envelope_source": "native libp2p",
+  "column_source": "same libp2p peer as blocks",
+  "finality_source": "pinned canonical finalized header",
+  "range_sync_sha256": "c636e727a85ba69ea3cc723e74390e0b94caf67c139b2eb066a1484d8709f778",
+  "eth_cpp_sha256": "7836853b5515a9b7ef6662a486ab3084c93aa2568e35b8b91db0621d3c1ad48d",
+  "anchor": 800,
+  "anchor_sha256": "b231baf071830b0f2f46b071ebcb09521d7f71e1422713c73a6c9dbe02123aad",
+  "start_labels": {
+    "latest": [
+      799,
+      "0x1fd6fc6f04f28baef5ae6d4c046a05ba81c3f62f9bbf9838a9032f76b064099f"
+    ],
+    "safe": [
+      735,
+      "0x1e048e0c536b10bb5e3311defbb60a7e3ef4c328dc6a3fdfce27c50aa9a3b2ae"
+    ],
+    "finalized": [
+      735,
+      "0x1e048e0c536b10bb5e3311defbb60a7e3ef4c328dc6a3fdfce27c50aa9a3b2ae"
+    ]
+  },
+  "end": 832,
+  "result": {
+    "execution_head": [
+      "0x829e2c3761eda1e20b74a8679b197fcfa69c9d62adc211f8c62cdaa58a2886bb",
+      "safe",
+      "0x0000000000000000000000000000000000000000000000000000000000000000",
+      "finalized",
+      "0x0000000000000000000000000000000000000000000000000000000000000000"
+    ],
+    "slot": [
+      "832"
+    ],
+    "block_root": [
+      "0x981efde3774285a33913d539ad922e367976d63bad0a40a9a17b23c9bbc2b24e"
+    ],
+    "state_root": [
+      "0x8678ebe44dc1c36c79c6af32c17ab301fdfd069feeecbfe445da96ffb3770bfa"
+    ],
+    "blocks": [
+      "32",
+      "envelopes",
+      "33",
+      "engine",
+      "enabled"
+    ],
+    "exchanges": [
+      "39",
+      "peak_buffered_bytes",
+      "2564163"
+    ],
+    "libp2p_peer": [
+      "16Uiu2HAmCcsgAPPe1DZwp2iyK2XpwUy54cqX8EjA8Qg9L7A6TYA8"
+    ],
+    "libp2p_remote_topics": [
+      "209",
+      "frames",
+      "62"
+    ],
+    "status_requests": [
+      "1",
+      "selected_peer",
+      "0"
+    ],
+    "verified_columns": [
+      "2112",
+      "column_requests",
+      "33"
+    ]
+  },
+  "labels_after_restart": {
+    "latest": [
+      831,
+      "0x829e2c3761eda1e20b74a8679b197fcfa69c9d62adc211f8c62cdaa58a2886bb"
+    ],
+    "safe": [
+      735,
+      "0x1e048e0c536b10bb5e3311defbb60a7e3ef4c328dc6a3fdfce27c50aa9a3b2ae"
+    ],
+    "finalized": [
+      735,
+      "0x1e048e0c536b10bb5e3311defbb60a7e3ef4c328dc6a3fdfce27c50aa9a3b2ae"
+    ]
+  },
+  "output_sha256": "cb25f50bd90299a689616fa3427f8a04575bdee46d792214f5eec513da6da763",
+  "public_header_match": true,
+  "public_execution_match": true
+}

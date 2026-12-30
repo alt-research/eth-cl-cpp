@@ -137,7 +137,22 @@ block root and exact indices. The requester verifies the SSZ list, block
 association and KZG proofs before passing the payload to the Engine.
 The buffer budget includes four bytes per SSZ list offset and may split the
 64 indices over several requests. The option excludes `--column-peer`,
-local archives and serving mode. Missing, extra or malformed sidecars end the run.
+local archives and serving mode. The default requires an exact response.
+
+With `--recover-columns`, a valid nonempty partial HTTP response can
+trigger one request for spare indices. The entire 64-index selection must
+fit in the buffer. The requester verifies the partial list and asks for
+the lowest unused indices outside the selection. It checks those cells
+and proofs before reconstruction. Recovered commitments must match the
+block and the original selection must pass proof verification before
+archival or Engine submission. An empty, malformed or unverified response
+still stops sync. The requester never fetches parity from a new source.
+
+Each spare request increments `column_requests`. A successful recovery
+prints `recovered_columns SLOT ROOT count N`. The verified total counts
+only the original selection, and the peak buffer includes both HTTP
+responses. The [Orb regression](../tests/range_columns.py) exercises
+both halves of the 128-column matrix.
 
 ## Choose a primary peer by Status
 

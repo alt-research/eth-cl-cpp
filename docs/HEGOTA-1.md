@@ -1,0 +1,83 @@
+# Hegotá devnet 1
+
+The C++ consensus client and eth-cpp processed public Hegotá devnet 1
+from genesis through slot **832**, including the switch from Gloas to
+Heze and from Amsterdam to Bogotá at slot 640. Across [13 execution
+restarts](results/hegota-1-paired.jsonl), the pair checked 832 blocks,
+844 envelopes, 53,184 columns and 376,192 cell proofs. The native peer
+supplied all three types of data for the last 32 slots. A separate
+consensus test at 7,456–7,488 had no execution client attached.
+
+| Slots | Block and envelope source | Finality source | Blocks | Envelopes | Verified columns | EL latest after restart |
+| --- | --- | --- | ---: | ---: | ---: | ---: |
+| [0 → 672](results/hegota-1-paired.jsonl) | Beacon API | Public finalized headers | 672 | 681 | 42,880 | 671 |
+| [672 → 704](results/hegota-1-704-native.json) | Native libp2p | Pinned public finalized header | 32 | 33 | 2,112 | 703 |
+| 704 → 800 | Beacon API | Public finalized header | 96 | 97 | 6,080 | 799 |
+| [800 → 832](results/hegota-1-832-native.json) | Native libp2p | Pinned public finalized header | 32 | 33 | 2,112 | 831 |
+| [7,456 → 7,488](results/hegota-1-7488-native.json) | Native libp2p | Signed finality update via HTTP | 32 | 33 | 2,048 | Unchecked |
+
+The tests used chain 702633016 and the [public network configuration](https://github.com/ethpandaops/ethereum-devnets/tree/4d5921e0eba8378b0de957a87b760f318d22498c/networks/hegota/devnet-1/config/network-config).
+Both genesis files and the consensus configuration matched the pinned
+files byte for byte. The standard Heze schema applies. The legacy
+`--hegota-devnet-0` mode is for a different network.
+
+## What the runs checked
+
+The first ten ranges reached 32, 64, 160, 256, 352, 448, 544, 639,
+640 and 672. Each restart reopened the execution database and checked
+latest, safe and finalized. All 17 distinct nonempty execution labels
+matched the public execution RPC by height and hash. The consensus
+client checked 303,296 cell proofs. Restarting can recheck the preceding
+slot's bid, so counts include repeated anchor envelopes. Independent
+replay with eth-cl-rattle v0.5.1 produced identical state bytes.
+
+The next run started from a closed copy of that database and the slot
+672 state. A signed node identity from the public Beacon API supplied
+the TCP peer. The C++ pair checked the range, updated fork choice and
+reopened eth-cpp at height 703. The short range lacked the earlier
+execution ancestry needed to advance safe and finalized, which stayed
+at 607. All three labels matched the public execution RPC. The state
+at 704 matched the public header and the independent replay.
+
+After the pair reached 800 over HTTP, incomplete HTTP column responses
+blocked the next range. A fresh copy of the slot 800 checkpoint used
+the same public TCP peer for blocks, envelopes and all 33 column requests.
+The client verified the required 64 sidecars per request before passing
+the payload to eth-cpp. On restart, latest was 831 and safe and finalized
+were both 735. All three matched the public execution RPC. The final state
+root matched the pinned header and Rattle reproduced the SSZ bytes.
+
+For the separate 7,488 result, all 512 sync committee members participated
+at signature slot 7,553. The saved state matched the downloaded finalized
+state. The runs ending at 704 and 7,488 used HTTP for columns. The
+sessions ending at 704, 832 and 7,488 received 148, 209 and 209 remote
+topic subscriptions respectively. These outbound range tests do not
+establish continuous head tracking, gossip participation or validator duties.
+
+## Repeat the paired test
+
+Use a Linux test VM with [eth-cpp at 402eb9e7](https://github.com/jiayaoqijia/eth-cpp/tree/402eb9e7fc9deced841d52292d530030392eb672).
+Set `config` to the pinned directory containing `config.yaml`,
+`genesis.ssz` and `genesis.json`. Choose a new output directory.
+The command starts a temporary loopback Engine. It does not need
+validator keys or an existing execution database. The tested executable
+used the experimental native Bogotá implementation.
+
+```sh
+ETHCPP_NATIVE_BOGOTA=1 python3 -B tests/hegota_pair.py build/beacon "$ETH_CPP" \
+  --config "$config/config.yaml" --state "$config/genesis.ssz" \
+  --genesis "$config/genesis.json" --setup .deps/c-kzg/src/trusted_setup.txt \
+  --output "$output" --through 64
+```
+
+Choose another recorded boundary through 672 to extend the test.
+The endpoint must still serve the historical data. With an existing
+archive, this offline comparison checks state bytes and replay outputs
+at each stop. It checks the column file inventory only. The online
+paired test performs the KZG checks.
+
+```sh
+python3 -B tests/hegota_checkpoints.py build/beacon \
+  --config "$config/config.yaml" --state "$config/genesis.ssz" \
+  --archive "$output/archive" --through 64 --rattle "$RATTLE"
+```

@@ -1,0 +1,90 @@
+{
+  "network": "hegota-devnet-1",
+  "chain_id": 702633016,
+  "date_utc": "2026-12-30",
+  "configuration_commit": "4d5921e0eba8378b0de957a87b760f318d22498c",
+  "config_sha256": "4c6f8923bf7b273d899b1369ccc924f7af37d1c0715e120e1ab6c714a0b319d3",
+  "cl_genesis_sha256": "357ad23ee5e13fdac17b9f33a6f32abc58c349785af53eccbb277c87f6987855",
+  "el_genesis_sha256": "405a95f387c2381e54e4a0b8eb4b40408d9baec1e5c61c7f66a71877859064e1",
+  "paired_through_672_sha256": "c52aadb3ca450c27d1c6cbeb7c674eaf9d61355194070d6f4d178c88d0c645b9",
+  "public_execution_rpc": "https://rpc.hegota-devnet-1.ethpandaops.io",
+  "verified_execution_heights": [
+    31,
+    63,
+    95,
+    159,
+    191,
+    255,
+    287,
+    351,
+    383,
+    447,
+    479,
+    543,
+    575,
+    607,
+    638,
+    639,
+    671
+  ],
+  "source": "https://beacon.hegota-devnet-1.ethpandaops.io",
+  "range_sync_sha256": "c636e727a85ba69ea3cc723e74390e0b94caf67c139b2eb066a1484d8709f778",
+  "anchor_slot": 7456,
+  "anchor_root": "0x74229cc62e04d3de477416b45736297957ee1d04d91be55c75661f97b9544c45",
+  "anchor_state": "0x365af8b3ba74b0ba88d316d02494fb1a485d204812cfed53461c2c3875160c5d",
+  "anchor_ssz_sha256": "821b10fb841f57658896980c4cb41e344bf583359a4770ae1bacb2ff51ae8294",
+  "blocks_and_envelopes": "native libp2p",
+  "finality_and_columns": "Beacon API",
+  "result": {
+    "verified_finality": [
+      "7488",
+      "0xb22e1e4947c571fb74f587679e881c54dd56822c74e9a580e92263c35993f828",
+      "signature_slot",
+      "7553",
+      "participants",
+      "512"
+    ],
+    "slot": [
+      "7488"
+    ],
+    "block_root": [
+      "0xb22e1e4947c571fb74f587679e881c54dd56822c74e9a580e92263c35993f828"
+    ],
+    "state_root": [
+      "0x96ac2276dd5a29e2456da9e73c1a220096262d839ed5c229638fe160752809f3"
+    ],
+    "blocks": [
+      "32",
+      "envelopes",
+      "33",
+      "engine",
+      "unchecked"
+    ],
+    "exchanges": [
+      "4",
+      "peak_buffered_bytes",
+      "6729216"
+    ],
+    "libp2p_peer": [
+      "16Uiu2HAmCcsgAPPe1DZwp2iyK2XpwUy54cqX8EjA8Qg9L7A6TYA8"
+    ],
+    "libp2p_remote_topics": [
+      "209",
+      "frames",
+      "1"
+    ],
+    "status_requests": [
+      "1",
+      "selected_peer",
+      "0"
+    ],
+    "verified_columns": [
+      "2048",
+      "column_requests",
+      "32"
+    ]
+  },
+  "public_ssz_match": true,
+  "final_state_sha256": "7055b21fb42a30c76c3e2276ab9f1051988dc0c46c00de71f70ad463e864a6ad",
+  "native_execution_checked": false
+}
