@@ -1,0 +1,98 @@
+Pinned inventory SHA256 6b0a7db527c83db5890270c29a5f9510dd87c39f5fd00f6a3db9da9cab9dadad
+8 compressed genesis states checked across 5 networks
+PASS Builder specs bellatrix
+PASS Builder specs capella
+PASS Builder specs deneb
+PASS Builder specs electra
+PASS Builder specs fulu
+PASS Builder specs gloas
+PASS Ethlambda builder example parity
+PASS Teku 3368 benchmark block encodings and parent links
+PASS Teku truncated benchmark rejected
+PASS Teku CLI blocks 8 through 10
+PASS Teku network genesis states
+PASS Prysm genesis states
+PASS Caplin 11 Bellatrix epoch steps
+PASS Caplin state roots and core encodings
+PASS Caplin snapshots and Gnosis Deneb
+PASS Caplin Capella transition and unexpected withdrawal
+PASS Caplin Phase0 fork graph
+PASS Caplin Altair fork choice, vote and late sibling
+PASS Lambda proposer SSZ
+PASS Nimbus optimistic signature slot
+mainnet preset fields 87
+minimal preset fields 87
+PASS Consensus specification configs and presets
+PASS Ethlambda SSZ seeds and light rules
+PASS Lodestar BLS corpus
+Lodestar SSZ corpus 178
+PASS Lodestar SSZ seeds and signed blocks
+PASS mainnet/metadata/genesis.ssz
+PASS grandine/predefined_chains/assets/mainnet_genesis_state.ssz
+PASS ethlambda/bin/ethlambda/tests/fixtures/networks/mainnet/genesis.ssz
+PASS prysm/beacon-chain/db/kv/testdata/mainnet.genesis.ssz
+PASS teku/ethereum/networks/src/main/resources/tech/pegasys/teku/networks/mainnet-genesis.ssz
+PASS Prysm beaconfuzz 78
+PASS Prysm beaconfuzz 91
+PASS Prysm invalid offset
+PASS Prysm 16384 validators and 128 attestations
+PASS Teku minimal fuzzer operations and blocks
+PASS Teku issue 2345
+PASS Teku fork choice SSZ cache
+PASS Teku Sepolia 11411808
+PASS Lodestar Sepolia 11451369
+PASS Ream Sepolia 9552074 to 9552076
+PASS Ream Electra Beacon API block
+PASS Ream Fulu Beacon API state
+PASS Caplin Deneb blob service
+PASS Nethermind Gloas fixtures
+PASS Nethermind light client and proofs
+PASS Nethermind Gnosis committee rollover
+PASS Nethermind message IDs
+PASS Nethermind and Rattle topics and rotations
+PASS Teku and Lighthouse framing controls
+PASS Lodestar Snappy corpus and recorded messages
+PASS Ethlambda gossip and request/response seeds
+PASS Lighthouse number encodings
+PASS Grandine Glamsterdam devnet 8 envelope
+PASS Lodestar cell generation
+PASS Teku cell generation
+PASS Lighthouse cell generation
+PASS Teku Fulu cell proofs
+PASS Ethlambda EthLib custody and sampling
+PASS Teku and Lodestar blob schedule digests
+PASS Teku, Lodestar and Prysm validator custody
+PASS Ream inclusion and KZG
+PASS Lambda storage SSZ and invalid network index
+Nimbus range updates 21
+PASS Nimbus light client
+PASS Lighthouse Fulu
+PASS Lighthouse Gloas
+PASS Caplin Gloas attestation
+PASS Caplin Gloas missed_slot_payload_availability
+PASS Caplin phase0
+PASS Caplin bellatrix
+PASS Caplin capella
+PASS Caplin electra
+PASS Caplin gloas/builder_payment_after_missed_epochs
+PASS Caplin gloas/empty_epoch_transition
+PASS Caplin gloas/finality_no_updates_at_genesis
+PASS Caplin gloas/normal_transition
+PASS Caplin gloas/transition_missing_first_post_block
+PASS Caplin gloas/transition_only_blocks_post_fork
+76 passed, 0 failed
+lighthouse 8 SSZ files
+prysm 12 SSZ files
+nimbus-eth2 6 SSZ files
+teku 161 SSZ files
+lodestar 2 SSZ files
+grandine 1 SSZ files
+erigon 439 SSZ files
+ream 7 SSZ files
+lambda_ethereum_consensus 3 SSZ files
+nethermind 21 SSZ files
+ethlambda 5 SSZ files
+builder-specs 19 SSZ files
+665 verified client SSZ files
+19 verified builder SSZ examples
+32 passed, 0 failed

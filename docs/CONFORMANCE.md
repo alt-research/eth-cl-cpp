@@ -1,6 +1,6 @@
 # Consensus tests and client fixtures
 
-The combined run covers **97,952 cases**. The release contributes 96,365 cases and five other sources contribute 1,587. The client-specific checks are reported separately because some reuse consensus fixtures and some check historical behavior. See the full [Mac ARM64](results/conformance-arm64.txt) and [Linux x86-64](results/conformance-x86_64.txt) runner summaries.
+The combined run covers **97,952 cases**. The release contributes 96,365 cases and five other sources contribute 1,587. The client-specific checks are reported separately because some reuse consensus fixtures and some check historical behavior. The archived [Mac ARM64](results/conformance-arm64.txt) and [Linux x86-64](results/conformance-x86_64.txt) summaries include the earlier 74 client groups. The [updated client audit](results/client-audit-76.txt) adds the two Ream JSON groups.
 
 ## Consensus release
 
@@ -87,10 +87,12 @@ tools/references.sh ../refs
 python3 tools/check-clients.py build ../refs --save-inventory build/fixtures.json
 python3 -B tests/ream_vectors.py ../refs
 build/reqresp ../refs
+build/reqresp --upstream ../refs
 make test-upstream-extra UPSTREAM_EXTRA_REFS=../refs
 make test-upstream-duties UPSTREAM_DUTIES_REFS=../refs
 make test-upstream-network UPSTREAM_NETWORK_REFS=../refs
 make test-upstream-forks UPSTREAM_FORKS_REFS=../refs
+make test-upstream-consensus UPSTREAM_CONSENSUS_REFS=../refs
 ```
 
 The [Python reference encoder](../tests/ream_vectors.py) regenerates the expected SSZ digests and roots independently of C++ from Ream's `testing/beacon-api/tests/assets/block.json` and `state.json`.

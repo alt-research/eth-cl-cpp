@@ -68,7 +68,7 @@ Add `--execution-endpoint http://127.0.0.1:8551 --execution-jwt-secret /path/to/
 
 With a trusted `--state-root` and an execution endpoint, `--update-forkchoice` opts into sending one Engine fork-choice update after checking the complete range or new source target. This changes the execution client's canonical head. Use an isolated execution database. Safe follows locally established finality. If the checkpoint is outside the retained history, the last known finalized execution hash is retained, initially zero. In `follow`, a Gloas or later envelope becomes eligible for the canonical head only after a verified child references its payload. In `blocks` the supplied terminal envelope is part of the requested branch. A failed Engine response prevents checkpoint publication. An execution update and a local file rename are separate operations.
 
-The fork-choice store, gossip validator, [data column builder](docs/BUILD-COLUMNS.md), [column recovery](docs/RECOVER-COLUMNS.md), KZG checks, light-client data collector and [request and response codec](docs/REQRESP.md) are available as C++ components. The codec checks 23 protocol IDs, fork contexts and the association between requests and response chunks. The replay and follow commands consume a single source. Peer discovery, live gossip transport, independent branch sync, distributed availability sampling and production validator duties remain outside these commands.
+The fork-choice store, gossip validator, [data column builder](docs/BUILD-COLUMNS.md), [column recovery](docs/RECOVER-COLUMNS.md), KZG checks, light-client data collector and [request and response codec](docs/REQRESP.md) are available as C++ components. The codec checks 23 protocol IDs, fork contexts and the association between requests and response chunks. The HTTP follower trusts one primary for finalized headers and can retrieve missing objects from [alternate sources](docs/FOLLOW-PEERS.md) by root. Peer discovery, live gossip transport, independent branch sync, distributed availability sampling and production validator duties remain outside these commands.
 
 ### Serve a verified checkpoint
 
@@ -86,6 +86,8 @@ Add [`--column-peer PATH`](docs/RANGE-CLI.md#additional-column-peers) to a socke
 
 ## Replay Orbit with eth-cpp
 
+The [public checkpoint test](docs/ORBIT.md#continuous-checkpoint-replay) starts at Orb slot 8,320 and compares 73 successive checkpoint states through slot 10,656 with public Beacon API digests. It can also replay the same signed blocks with eth-cl-rattle.
+
 The [orb-devnet-1 test](docs/ORBIT.md) checks a captured finalized prefix through beacon slot 192. A [second replay](docs/ORBIT.md#paired-replay-across-the-validator-deposit) checks slots 7,777–7,936 against a peer-synced eth-cpp snapshot. Build [eth-cpp with Orbit support](https://github.com/jiayaoqijia/eth-cpp/tree/442fe2544b7eeb82bfc03a1a47f07df913a71bf5) and use Python 3.9 or later and curl.
 
 ```sh
@@ -101,7 +103,7 @@ The [paired column replay](docs/ORBIT.md#checking-orb-columns-from-slot-8384-thr
 
 Use `--trace-payloads` with `blocks` or `follow` to print one line per locally checked payload. The fields after `payload` are beacon slot, execution height, block hash, parent hash, execution state root, transaction count and gas used. A complete replay also needs a successful exit status.
 
-Use [`beacon-forks`](docs/BRANCH-REPLAY.md) to replay signed Fulu, Gloas, Heze or Izar events in receipt order within one fork, including saved gossip packets, competing children, missed slots and skipped payloads. It checks the selected branch against trusted terminal block and state roots. It can verify saved Izar data columns, compute the safe execution hash from fast confirmation and update an isolated loopback Engine.
+Use [`beacon-forks`](docs/BRANCH-REPLAY.md) to replay signed Deneb, Electra, Fulu, Gloas, Heze or Izar events in receipt order within one fork, including saved gossip packets, competing children, missed slots and skipped payloads. It checks the selected branch against trusted terminal block and state roots. It can verify [Deneb and Electra blob sidecars](docs/BRANCH-BLOB-GOSSIP.md) and saved Izar data columns, compute the safe execution hash from fast confirmation and update an isolated loopback Engine. [Batch mode](docs/BRANCH-BATCH.md) shares KZG initialization across independent offline runs.
 
 ## Test Orb duties without a key
 
