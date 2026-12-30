@@ -27,6 +27,9 @@ if name == "orb_probe_history":
 if name == "rest_blobs":
     assert sys.argv[1:] == [str(root / "bin"), "--cache", str(root / "capture"),
                            "--columns", str(root / "columns"), "--setup", str(root / "setup")]
+if name == "inclusion":
+    assert sys.argv[1:] == [str(root / "bin/inclusion"), "--beacon", str(root / "bin/beacon"),
+                           "--cache", str(root / "capture")]
 if name == "orb_probe_empty":
     assert sys.argv[1:5] == [str(root / "bin/orb-validator"), str(root / "bin/beacon"),
                              "--cache", str(root / "capture")]
@@ -65,13 +68,14 @@ class OrbCache(unittest.TestCase):
         for name in ("network", "range_engine", "orbit_engine", "orb_missed_anchor", "column_sync",
                      "backfill_cli", "backfill_peer", "branch_missed", "branch_hegota", "branch_payload_gossip",
                      "branch_aggregate_gossip", "branch_slashing_gossip", "orb_probe_history",
-                     "orb_probe_empty", "rest_blobs", "branch_operations_gossip",
+                     "orb_probe_empty", "rest_blobs", "branch_operations_gossip", "branch_bids_gossip",
+                     "inclusion",
                      "deposit_check", "orbit_availability", "build_columns", "build_blob",
                      "range_light", "range_columns", "range_column_selection", "availability_engine"):
             (self.root / "tests" / (name + ".py")).write_text(DRIVER)
         for name in ("beacon", "range-sync", "light", "backfill", "eth-cpp", "libp2p-peer", "build-blob-test",
                      "availability-engine-test", "column-sync", "deposit-check", "column-subset-test",
-                     "beacon-forks", "orb-validator", "beacon-rest"):
+                     "beacon-forks", "orb-validator", "beacon-rest", "inclusion"):
             binary = self.build / name
             binary.write_text("test")
             binary.chmod(0o755)
@@ -411,6 +415,24 @@ class OrbCache(unittest.TestCase):
         rules = cache.read_text() + "\nif 0:\n    def selected(*args): raise ValueError('new rules')\n"
         edit(cache, rules, rules.replace("if 0:", "if 1:"))
         self.assertIn("new rules", self.invoke("network", executed=[], code=2))
+
+    def test_bids_and_earlier_inclusion(self):
+        root = self.root / "vectors/minimal/izar/networking"
+        groups = [root / ("gossip_" + topic) / "pyspec_tests"
+                  for topic in ("execution_payload_bid", "proposer_preferences")]
+        for group in groups:
+            group.mkdir(parents=True)
+        flags = ["--vectors", "vectors"]
+        names = ("inclusion", "branch_bids_gossip")
+        self.invoke(*names, options=flags, executed=names)
+        (root / "unrelated").touch()
+        self.invoke(*names, options=flags, executed=[])
+        for changed in (groups[0] / "packet", groups[1] / "packet", self.build / "beacon-forks"):
+            changed.write_text("modified")
+            self.invoke(*names, options=flags, executed=["branch_bids_gossip"])
+        for changed in (self.build / "inclusion", self.build / "beacon", self.root / "capture/blocks/132.ssz"):
+            changed.write_text("modified")
+            self.invoke(*names, options=flags, executed=["inclusion"])
 
     def test_branch_payload_gossip(self):
         folder = self.root / "vectors/minimal/izar/fork_choice"

@@ -84,7 +84,7 @@ def suites(args):
         ("rest", [args.build, args.devnet, args.snapshot, "--orb-next", args.next,
                   "--orb-ptc", args.ptc, "--replay-fork", "--archive-orb", args.cache,
                   "--light", args.build / "light", "--light-checkpoint"]),
-        ("inclusion", [args.build / "inclusion", "--cache", args.cache]),
+        ("inclusion", [args.build / "inclusion", "--beacon", beacon, "--cache", args.cache]),
         ("ptc_prepare", [args.build / "ptc-prepare", "--cache", args.cache]),
         ("ptc_pool", [args.build / "ptc-pool-test", "--cache", args.cache]),
     ]
@@ -95,7 +95,7 @@ def suites(args):
     selected = set(args.only or ())
     minimal = args.vectors and args.vectors / "minimal"
     for name in ("branch_payload_gossip", "branch_aggregate_gossip", "branch_slashing_gossip",
-                 "branch_operations_gossip"):
+                 "branch_operations_gossip", "branch_bids_gossip"):
         if args.vectors or name in selected:
             tasks.append((name, [args.build / "beacon-forks", "--vectors", args.vectors]))
     if args.vectors or "light_req" in selected:
@@ -182,6 +182,8 @@ def suites(args):
             bins = [args.build / NATIVE[name]]
         elif name == "deposit_check":
             bins = [beacon, argv[0]]
+        elif name == "inclusion":
+            bins = [argv[0], beacon]
         elif name in ("backfill_cli", "backfill_peer"):
             bins = [beacon, args.build / "backfill"]
             if name == "backfill_peer":

@@ -41,6 +41,10 @@ def vectors(base, name):
     # checkout includes many GB of unrelated state transition vectors.
     fulu = base / "minimal/fulu"
     heads = fulu / "fork_choice/get_head/pyspec_tests"
+    if name == "branch_bids_gossip":
+        for topic in ("proposer_preferences", "execution_payload_bid"):
+            yield base / "minimal/izar/networking" / ("gossip_" + topic) / "pyspec_tests"
+        return
     if name == "branch_aggregate_gossip":
         yield fulu / "networking/gossip_beacon_aggregate_and_proof/pyspec_tests"
         yield heads / "shorter_chain_but_heavier_weight"

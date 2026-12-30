@@ -49,9 +49,9 @@ The `branch_gossip` suite compares [gossip packet replay](BRANCH-REPLAY.md#repla
 - `izar_proposal` [reconstructs unsigned proposals](IZAR-PROPOSAL.md) and verifies their signing roots against 177 signed Orb blocks.
 - `proposal_cli` checks the [offline builder](PROPOSAL-CLI.md) with full and skipped parents. `self_build` checks the [payload to bid conversion](SELF-BUILD.md) on Orb and Gloas.
 - `izar_envelope` [assembles execution payload envelopes](IZAR-ENVELOPE.md) from checked blocks and execution requests and verifies the archived signatures.
-- `inclusion` checks signed Izar votes, participant bits and branch anchors.
+- `inclusion` checks signed Izar votes, participant bits and branch anchors. It repeats the audit from an earlier signed checkpoint across missed slots and checks that a signed descendant closes the inclusion window.
 
-The full run has 65 suites. Add the following options to the command above with the extended column capture to enable all 26 optional suites.
+The full run has 66 suites. Add the following options to the command above with the extended column capture to enable all 27 optional suites.
 
 | Option | Additional checks |
 | --- | --- |
@@ -64,6 +64,8 @@ The full run has 65 suites. Add the following options to the command above with 
 | `--hegota ../eth-cl-refs/hegota` | `branch_hegota` replays two [Heze checkpoints](BRANCH-REPLAY.md#heze-on-hegota-devnet-0) from the public devnet 0 history through slot 60371. |
 | `--missed build/public-8416` | `branch_missed` checks the [missed Orb boundary](BRANCH-REPLAY.md#public-orb-gap-at-slot-8416) against public state history and verifies 192 sidecars with the KZG setup. `orb_probe_history` checks [unsigned historical votes](ORB-VALIDATOR.md#offline-historical-vote-checks) against 276 signed committee positions across this gap. |
 | `--siblings build/peer-siblings` | `orbit_siblings` replays [two signed children of slot 8113](ORB-SIBLINGS.md) and compares with the finalized checkpoint at 8128. With `blocks/8096.ssz`, `branch_siblings` also imports both competing branches into one store in two arrival orders. |
+
+With `--vectors`, `branch_bids_gossip` checks 49 upstream [preference and bid verdicts](BRANCH-REPLAY.md#replaying-gossip-packets) and 25 inactive-builder cases without overriding finality. With `--columns`, `rest_blobs` also checks which [data column sidecars](REST.md#data-column-sidecars) are available and compares filtered JSON and SSZ responses.
 
 Use the extracted consensus-spec-tests v1.7.3 tree. Blob and column tests default to the KZG setup at `.deps/c-kzg/src/trusted_setup.txt`. Override this with `--setup FILE`. The Beacon API suite verifies returned SSZ using the local `light` executable.
 
