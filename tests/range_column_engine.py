@@ -16,7 +16,7 @@ from orbit import CONFIG_SHA, require
 from orbit_availability import COLUMNS, INDICES
 from orbit_engine import GENESIS_SHA, server
 from orbit_follow import EnvelopeProbe
-from range_light import serve
+from range_light import ENVELOPES, HEAD as BY_HEAD, RANGE as BY_RANGE, frame, interval, scripted_peers, serve, u64
 from range_peer import process
 from range_column_capture import (ANCHOR, FIRST, HEAD, LAST, POST, POST_SHA, RANGE, SLOTS, START_SHA,
                                   check_columns, inputs, payloads, serve_http)
@@ -102,7 +102,7 @@ def requester(args, tmp, mode, bad, columns, blobs):
         return
 
     fallback = None
-    if mode == "fallback":
+    if mode in ("fallback", "providers-head", "providers-forward"):
         target = tmp / ("partial" if bad else "complete")
         columns, fallback = split_columns(columns, target, blobs, bad)
     elif bad:
@@ -124,8 +124,37 @@ def requester(args, tmp, mode, bad, columns, blobs):
         path = tmp / ("bridge-first" if bad else "bridge-retry")
         with process([args.libp2p, path, peer], tmp / "bridge.log") as (ready, bridge):
             require(ready == "ready tcp /noise /yamux/1.0.0", ready)
-            yield [*base, "--target-slot", "8415", "--target-state-root", POST, "--by-head",
-                   "--stream-socket", path, *extra], path
+            client = [*base, "--target-slot", "8415", "--target-state-root", POST]
+            if mode != "providers-forward":
+                client.append("--by-head")
+            source = path
+            if mode in ("providers-head", "providers-forward"):
+                # Keep real Status negotiation and the authenticated archive.
+                # Fail the first block request and withhold the primary's
+                # by-root envelopes. Both fallbacks relay over the Go bridge.
+                forward = mode == "providers-forward"
+                count = SLOTS[-1] - SLOTS[0]
+                batch = (interval(SLOTS[0] + 1, count) if forward else
+                         frame(bytes.fromhex(HEAD[2:]) + u64(count)))
+                source, others = peers.enter_context(scripted_peers(
+                    path, BY_RANGE if forward else BY_HEAD, 1,
+                    [(0, batch, b"\x03\0"), (1, batch, None)]))
+                extra.extend(["--slots-per-request", str(count),
+                              "--range-peer" if forward else "--head-peer", others[0]])
+                # Forward range sync can get all parent envelopes by range.
+                # The terminal is always requested by root. Descending sync
+                # needs all 30 roots including the trusted anchor's pending bid.
+                needed = SLOTS[-1:] if forward else SLOTS
+                def envelope_root(slot):
+                    raw = (args.fixture / RANGE / "envelopes" / f"{slot}.ssz").read_bytes()
+                    start = int.from_bytes(raw[:4], "little") + 16
+                    return raw[start:start + 32]
+
+                roots = frame(b"".join(envelope_root(slot) for slot in needed))
+                source, others = peers.enter_context(scripted_peers(
+                    source, ENVELOPES, 1, [(0, roots, b""), (1, roots, None)]))
+                extra.extend(["--envelope-peer", others[0]])
+            yield [*client, "--stream-socket", source, *extra], path
             require(bridge.poll() is None, "peer bridge terminated")
 
 
@@ -200,10 +229,19 @@ def run(args, tmp, mode):
                 else:
                     # Status, two descending block requests and two envelope
                     # requests precede or interleave the 28 primary column calls.
-                    extra = 2 if mode == "fallback" else 0
+                    providers = mode in ("providers-head", "providers-forward")
+                    extra = 2 if mode == "fallback" or providers else 0
                     lines = result.stdout.splitlines()
-                    require(f"exchanges {33 + extra} " in result.stdout and
+                    exchanges = 33 + extra + int(mode == "providers-forward")
+                    require(f"exchanges {exchanges} " in result.stdout and
                             f"verified_columns 1792 column_requests {28 + extra}" in lines, result.stdout)
+                    if providers:
+                        method = "range" if mode == "providers-forward" else "head"
+                        calls = 3 if method == "range" else 2
+                        require(f"{method}_requests 2 {method}_fallbacks 1 rejected_{method}_responses 1"
+                                in lines and f"envelope_requests {calls} envelope_fallbacks 1 "
+                                "rejected_envelope_responses 0" in lines, result.stdout)
+                        print(f"Recovered a rejected {method} request and missing envelopes via fallbacks.")
                     if extra:
                         require("column_fallbacks 2 rejected_column_responses 0" in lines, result.stdout)
                         print("Two partial replies completed over the second peer at slots 8384 and 8415.")
@@ -228,8 +266,10 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("execution", "genesis", "config", "seed", "state", "fixture"):
         parser.add_argument("--" + name, type=Path, required=True)
-    parser.add_argument("--transport", choices=("http", "libp2p", "fallback", "both"), default="both",
-                        help="both runs HTTP and libp2p, fallback adds a Unix column peer to libp2p")
+    parser.add_argument("--transport", choices=("http", "libp2p", "fallback", "both",
+                                               "providers-head", "providers-forward"), default="both",
+                        help="both runs HTTP and libp2p, fallback splits columns, providers modes "
+                             "also exercise block and envelope failures")
     parser.add_argument("--beacon", type=Path, default=Path("build/beacon"))
     parser.add_argument("--client", type=Path, default=Path("build/range-sync"))
     parser.add_argument("--libp2p", type=Path, default=Path("build/libp2p-peer"))

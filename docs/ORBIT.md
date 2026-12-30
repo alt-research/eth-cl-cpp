@@ -142,6 +142,10 @@ python3 -B tests/range_column_engine.py --execution "$el" --genesis "$genesis" \
   --seed build/orb-seed/chain.sqlite --config "$config" --state "$state" --fixture "$fixture"
 ```
 
+Add `--transport providers-head` for descending sync or `--transport providers-forward` for forward sync to test three types of failure together. In each run a local relay rejects the first block request and omits the primary's envelope response by root. Alternate sockets retrieve the missing blocks and envelopes through the same libp2p bridge. A separate C++ column responder supplies the odd indices for the first and last bids. These are controlled local providers serving the same signed public history.
+
+Both directions stopped before submitting the last payload when a terminal column was absent. The complete retries verified 1,792 sidecars and reached the exact checkpoint and execution head shown below. Each mode exercised one block fallback, one envelope fallback and two column fallbacks. After the Engine restart, every canonical execution block hash from height 7,946 through 7,975 matched the signed payload chain.
+
 The two transports are a local Beacon API and a [loopback libp2p bridge](RANGE-CLI.md#independent-libp2p-transport-check). The HTTP replay runs with four envelope and four column requests allowed in flight. Each run withholds the final column list first and then retries with the complete set. The test checks the execution call order, the saved checkpoint, every archived sidecar and every canonical execution block after restarting eth-cpp. The first run exercises a late failure when earlier payloads may already be stored by the Engine. Neither transport exercises discovery or network-wide sampling.
 
 On the Mac, the isolated eth-cpp seed executed 7,946 blocks and 2,405,129 transactions from genesis. The two C++ receivers produced the same result with that seed in the release build and under AddressSanitizer and UndefinedBehaviorSanitizer. The execution binary was unchanged across runs.
