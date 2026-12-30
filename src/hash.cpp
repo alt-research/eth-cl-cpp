@@ -43,28 +43,65 @@ void validator_leaves(std::span<const Validator> rows, Page &page) {
     if (rows.empty())
         return;
     ensure(rows.size() <= page.size(), "invalid validator page size");
-    alignas(64) std::array<Root, 512> fields;
-    alignas(64) std::array<Root, 256> work;
+    constexpr usize capacity = Page{}.size();
+    alignas(64) std::array<Root, 8 * capacity> fields;
+    alignas(64) std::array<Root, 4 * capacity> work;
     for (usize i = 0; i < rows.size(); ++i) {
         const auto &v = rows[i];
         std::memcpy(&work[i * 2], v.pubkey.data(), 48);
         std::memset(work[i * 2 + 1].data() + 16, 0, 16);
     }
     hash_pairs(page.data(), work.data(), rows.size());
+
+    // The first pair (pubkey root, withdrawal credentials) is always hashed
+    // per validator. Adjacent validators often share one or more of the
+    // remaining pairs. Reuse an index only if both SSZ fields are identical.
+    struct Pairs {
+        usize balance, activation, exit;
+    };
+    std::array<Pairs, capacity> refs;
+    Pairs last{};
+    usize count = rows.size();
+    auto numbers = [&](u64 a, u64 b) {
+        fields[2 * count] = number_chunk(a);
+        fields[2 * count + 1] = number_chunk(b);
+        return count++;
+    };
     for (usize i = 0; i < rows.size(); ++i) {
         const auto &v = rows[i];
-        auto *row = fields.data() + 8 * i;
-        row[0] = page[i];
-        row[1] = v.withdrawal_credentials;
-        row[2] = number_chunk(v.effective_balance);
-        row[3] = number_chunk(v.slashed);
-        row[4] = number_chunk(v.activation_eligibility_epoch);
-        row[5] = number_chunk(v.activation_epoch);
-        row[6] = number_chunk(v.exit_epoch);
-        row[7] = number_chunk(v.withdrawable_epoch);
+        fields[2 * i] = page[i];
+        fields[2 * i + 1] = v.withdrawal_credentials;
+        const auto *p = i ? &rows[i - 1] : nullptr;
+        if (!p || p->effective_balance != v.effective_balance || p->slashed != v.slashed)
+            last.balance = numbers(v.effective_balance, v.slashed);
+        if (!p || p->activation_eligibility_epoch != v.activation_eligibility_epoch ||
+            p->activation_epoch != v.activation_epoch)
+            last.activation = numbers(v.activation_eligibility_epoch, v.activation_epoch);
+        if (!p || p->exit_epoch != v.exit_epoch || p->withdrawable_epoch != v.withdrawable_epoch)
+            last.exit = numbers(v.exit_epoch, v.withdrawable_epoch);
+        refs[i] = last;
     }
-    hash_pairs(work.data(), fields.data(), 4 * rows.size());
-    hash_pairs(fields.data(), work.data(), 2 * rows.size());
+    hash_pairs(work.data(), fields.data(), count);
+
+    // Keep one left subtree per validator and one right subtree per run
+    // of identical epoch fields. The indices never escape this page.
+    std::array<usize, capacity> epochs;
+    count = rows.size();
+    for (usize i = 0; i < rows.size(); ++i) {
+        fields[2 * i] = work[i];
+        fields[2 * i + 1] = work[refs[i].balance];
+        if (!i || refs[i].activation != refs[i - 1].activation || refs[i].exit != refs[i - 1].exit) {
+            fields[2 * count] = work[refs[i].activation];
+            fields[2 * count + 1] = work[refs[i].exit];
+            ++count;
+        }
+        epochs[i] = count - 1;
+    }
+    hash_pairs(work.data(), fields.data(), count);
+    for (usize i = 0; i < rows.size(); ++i) {
+        fields[2 * i] = work[i];
+        fields[2 * i + 1] = work[epochs[i]];
+    }
     hash_pairs(page.data(), fields.data(), rows.size());
 }
 // Collapse a contiguous range of page roots in SIMD batches. A missing

@@ -247,6 +247,46 @@ void check_validator_encoding() {
         }
     }
 }
+void check_validator_leaves() {
+    const Spec s(false, Fork::Fulu);
+    Page actual, expected;
+    std::array<Validator, Page{}.size()> rows{};
+    auto compare = [&] {
+        for (usize i = 0; i < rows.size(); ++i)
+            expected[i] = hash_tree_root(s, rows[i]);
+        for (usize n = 0; n <= rows.size(); ++n) {
+            actual.fill({});
+            validator_leaves(std::span(rows).first(n), actual);
+            ensure(std::equal(expected.begin(), expected.begin() + n, actual.begin()),
+                   "validator leaf differs from scalar SSZ");
+        }
+    };
+    // All six numeric fields are identical, while identities vary.
+    for (usize i = 0; i < rows.size(); ++i) {
+        auto &v = rows[i];
+        v.pubkey.back() = u8(i);
+        v.withdrawal_credentials.front() = u8(255 - i);
+        v.effective_balance = 32000000000ULL;
+        v.exit_epoch = v.withdrawable_epoch = FAR_FUTURE;
+    }
+    compare();
+    // Interrupt a run by changing just one member of each pair in turn.
+    rows[1].slashed = true;
+    rows[7].activation_eligibility_epoch = 1;
+    rows[9].exit_epoch = 123;
+    rows[16].effective_balance = 0;
+    rows[31].activation_epoch = 1;
+    rows[63].withdrawable_epoch = 456;
+    compare();
+    // Every pair changes at every row, filling both scratch buffers.
+    for (usize i = 0; i < rows.size(); ++i) {
+        rows[i].effective_balance = i;
+        rows[i].activation_epoch = i;
+        rows[i].exit_epoch = i;
+    }
+    compare();
+    rejects([&] { validator_leaves(std::vector<Validator>(rows.size() + 1), actual); });
+}
 void check_pages() {
     for (auto fork : {Fork::Phase0, Fork::Gloas, Fork::Heze, Fork::Izar}) {
         Spec s(false, fork);
@@ -627,6 +667,7 @@ int main() {
         for (usize n : {65535, 65536, 65537})
             check_epoch_rewards(Fork::Fulu, n);
         check_validator_encoding();
+        check_validator_leaves();
         check_pages();
         check_signer_cache();
         check_signer_reduction();
