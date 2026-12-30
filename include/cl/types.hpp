@@ -1022,7 +1022,7 @@ using Validators = Tracked<Validator, Shape::Registry>;
 using Ptc = Seq<u64, Shape::PtcSize>;
 struct AttestingSet {
     u64 epoch{};
-    Seq<u64, Shape::AttestingSetIndices> core{}, orbit{};
+    Tracked<u64, Shape::AttestingSetIndices> core{}, orbit{};
     u64 orbit_candidate_count{};
     bool operator==(const AttestingSet &) const = default;
     static constexpr bool progressive = false;

@@ -378,6 +378,75 @@ void check_pages() {
         }
     }
 }
+void check_attesting_set_cache() {
+    const Spec s(false, Fork::Izar);
+    using Members = decltype(AttestingSet::core);
+    auto compare = [&](const Members &v) {
+        Seq<u64, Shape::AttestingSetIndices> plain(v.to_vec());
+        ensure(hash_tree_root(s, v) == hash_tree_root(s, plain) && encode(s, v) == encode(s, plain),
+               "Izar attesting set indices differ from uncached SSZ");
+    };
+    Members original;
+    // Four indices per chunk. Progressive pages start at chunk 21.
+    for (usize count : {0, 1, 3, 4, 83, 84, 85, 339, 340, 341, 1024, 7168}) {
+        while (original.size() < count)
+            original.push_back(original.size() * 7);
+        compare(original);
+    }
+    auto limited = s;
+    limited.attesting_set_limit = original.size() - 1;
+    rejects([&] { hash_tree_root(limited, original); });
+    auto copy = original;
+    ensure(copy.data() == original.data(), "attesting set duplicated unchanged indices");
+    for (usize index : {0, 83, 84, 339, 340, 7167}) {
+        copy.set(index, 101);
+        compare(copy);
+    }
+    ensure(copy.data() != original.data() && original[84] == 588, "shared attesting set modified");
+    auto &retained = copy.edit(340);
+    compare(copy);
+    auto detached = copy;
+    retained = 500;
+    compare(copy);
+    compare(detached);
+    ensure(detached[340] == 101, "attesting set edit escaped into a snapshot");
+    auto imported = original.to_vec();
+    auto &alias = imported[84];
+    copy.replace(std::move(imported));
+    compare(copy);
+    detached = copy;
+    alias = 999;
+    compare(copy);
+    ensure(copy[84] == 999 && detached == original, "moved attesting set aliased a copy");
+    auto target = original;
+    Codec<Members>::read(s, encode(s, copy), target);
+    ensure(target == copy, "attesting set decode failed");
+    compare(target);
+    target.pop();
+    compare(target);
+    compare(original);
+
+    // Exercise both sides of a fork. A writable core reference obtained
+    // before copying must stay private, as must a later orbit edit.
+    auto sets = zero<decltype(BeaconState::attesting_sets)>(s);
+    sets.set(0, AttestingSet{0, original, std::vector<u64>{2}, 1});
+    auto &core = sets.edit(0).core.edit(84);
+    const auto before = hash_tree_root(s, sets);
+    auto sibling = sets;
+    ensure(sets[0].core.data() != sibling[0].core.data() &&
+               sets[0].orbit.data() == sibling[0].orbit.data(),
+           "nested attesting set ownership");
+    auto &orbit = sibling.edit(0).orbit.edit(0);
+    ensure(hash_tree_root(s, sibling) == before, "attesting set copy root");
+    core = 9;
+    const auto changed = hash_tree_root(s, sets);
+    ensure(changed != before && hash_tree_root(s, sibling) == before, "stale nested core");
+    orbit = 3;
+    ensure(hash_tree_root(s, sibling) != before && hash_tree_root(s, sets) == changed,
+           "stale nested orbit");
+    compare(sets[0].core);
+    compare(sibling[0].orbit);
+}
 void check_workers() {
     for (unsigned threads : {1, 4, 7}) {
         set_threads(threads);
@@ -669,6 +738,7 @@ int main() {
         check_validator_encoding();
         check_validator_leaves();
         check_pages();
+        check_attesting_set_cache();
         check_signer_cache();
         check_signer_reduction();
         std::cout << "Execution headers, SSZ, hashing, workers, shuffle and rejection checks passed\n";

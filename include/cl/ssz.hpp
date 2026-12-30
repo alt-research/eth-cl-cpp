@@ -136,8 +136,8 @@ template <Shape S> struct Codec<Bits<S>> {
         return b.fixed ? r : pair_hash(r, number_chunk(x.length));
     }
 };
-// Most blocks leave the validator registry unchanged. Fork-choice snapshots
-// can share those rows, but never a writable reference or a Merkle cache.
+// Most blocks leave the validator registry and Izar attesting sets unchanged.
+// Snapshots may share rows, but never a writable reference or a Merkle cache.
 // A vector moved in from outside may also have outstanding references.
 template <class T> class RegistryRows {
     using Rows = std::vector<T>;
@@ -156,6 +156,7 @@ template <class T> class RegistryRows {
             *this = RegistryRows(x);
         return *this;
     }
+    bool has_aliases() const { return exposed; }
     const Rows &read() const {
         static const Rows empty;
         return rows ? *rows : empty;
@@ -171,10 +172,12 @@ template <class T> class RegistryRows {
 };
 template <class T, Shape S, bool Track> class Sequence {
     friend struct Codec<Sequence>;
-    static constexpr bool registry = Track && S == Shape::Registry && std::is_same_v<T, Validator>;
-    std::conditional_t<registry, RegistryRows<T>, std::vector<T>> data_;
+    static constexpr bool members = Track && S == Shape::AttestingSetIndices && std::is_same_v<T, u64>;
+    static constexpr bool shared =
+        members || (Track && S == Shape::Registry && std::is_same_v<T, Validator>);
+    std::conditional_t<shared, RegistryRows<T>, std::vector<T>> data_;
     std::vector<T> &write(bool escape = false) {
-        if constexpr (registry)
+        if constexpr (shared)
             return data_.write(escape);
         else
             return data_;
@@ -192,7 +195,7 @@ template <class T, Shape S, bool Track> class Sequence {
     Sequence() = default;
     Sequence(std::vector<T> v) : data_(std::move(v)) {}
     const std::vector<T> &items() const {
-        if constexpr (registry)
+        if constexpr (shared)
             return data_.read();
         else
             return data_;
@@ -211,7 +214,10 @@ template <class T, Shape S, bool Track> class Sequence {
     const T *data() const { return items().data(); }
     T &edit(usize i) {
         ensure(i < size(), "sequence edit out of range");
-        touch(i);
+        if constexpr (members)
+            pages_.reset();
+        else
+            touch(i);
         return write(true)[i];
     }
     void set(usize i, const T &val) {
@@ -345,6 +351,14 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
         };
         Root r;
         if constexpr (Track) {
+            // A caller can retain a reference from edit() or a vector passed
+            // by move. Recompute those lists directly until an isolated copy
+            // owns its indices. Never reuse or propagate a stale page.
+            if constexpr (L::members)
+                if (x.data_.has_aliases() || x.empty()) {
+                    r = tree_root(n, ceil_div(b.limit, pack), b.progressive, leaf);
+                    return pair_hash(r, number_chunk(x.size()));
+                }
             auto batch = [&](Page &page, usize first, usize len) {
                 if constexpr (std::is_same_v<T, Validator>) {
                     if (s.has(Fork::Izar)) {
