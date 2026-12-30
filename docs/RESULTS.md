@@ -118,6 +118,17 @@ done
 
 A separate read from the public Orb Beacon API used both windows at four from slot 8640 to 8672. The follower checked 32 blocks, 33 envelopes and 14,464 cell proofs over 226 commitments. Its 31 archived lists contained 1,984 sorted sidecars. The [saved state](results/orb-columns-8672.jsonl) matched both the public state and the independent C++ pair byte for byte. The pair reported canonical execution height 8221. Only the pair had an Engine attached.
 
+## Fetching signed Orb ancestry
+
+The [ancestry mode](ORB-SIBLINGS.md#parallel-ancestry-requests) speculatively requests earlier slots. Each candidate has to match the parent root of the selected child. On the same [8384 to 8415 capture](ORBIT.md#checking-orb-columns-from-slot-8384-through-8415), the two missed slots required two 404 responses and two by-root retries. The wider window therefore issued 33 block requests, up from 29.
+
+| M3 Pro, delay per block request | Serial median | Window of four | Pairs where four finished faster | Peak simultaneous block reads with four |
+| --- | ---: | ---: | ---: | ---: |
+| [0 ms](results/ancestry-arm64-0.jsonl) | 2.450 s | 2.290 s | 2 of 5 | 1 |
+| [40 ms](results/ancestry-arm64-40.jsonl) | 5.341 s | 4.217 s | 3 of 5 | 4 |
+
+Repeat the column benchmark above with `--ancestry`. The server applies the delay only to block requests. Both modes use envelope and column windows of four. Each row excludes one warm-up pair. All runs verified 29 signed blocks, 30 envelopes and 1,792 sidecars covering 217 blobs, then wrote the same state bytes. The higher number of requests and the spread across runs matter when choosing a window. These loopback runs exclude execution.
+
 ## Fetching signed Orb envelopes
 
 On the M3 Pro, [five alternating pairs](results/envelope-prefetch-arm64.jsonl) following the [signed fork at slot 8115](ORB-SIBLINGS.md) took a median **2.099 s** with serial downloads and **0.649 s** with four envelope requests in flight. The 3.23× ratio describes this loopback setup. Its server adds 50 ms per envelope request and no delay to block or header requests. All ten processes requested the same 31 signed blocks and 32 signed envelopes and wrote the exact public 8128 checkpoint. Each used three verification threads. There was no external Engine in this measurement.
@@ -153,6 +164,25 @@ done
 ## Replay timing
 
 For signed block replay, each pair starts two new processes in alternating order. Both clients use the same thread count, config, starting state and ordered signed blocks. The timer includes input, initial cache construction, signature and state-root checks, serialization and writing a post-state. It excludes hashing that output for comparison. The harness rejects any post-state digest mismatch. Relative throughput is reference time divided by C++ time for the same number of blocks.
+
+### Reusing identical validator fields
+
+For consecutive validators within a page, the [SSZ implementation](../src/hash.cpp) can reuse a pair hash when both fields match. It also reuses the epoch subtree when both epoch pairs match. Each validator still has its own public key and withdrawal credentials in the tree. The production builds on each host differed only in the hash object. The baseline uses the `src/hash.cpp` from `2993d5f`.
+
+| Host and measurement | Baseline median | Reuse median | Pairs where reuse finished faster |
+| --- | ---: | ---: | ---: |
+| [M3 Pro, load](results/leaf-load-arm64.jsonl) | 406.15 ms | 325.42 ms | 12 of 12 |
+| [Xeon VM, load](results/leaf-load-x86_64.jsonl) | 1,068.64 ms | 1,023.16 ms | 5 of 8 |
+| [M3 Pro, signed replay](results/leaf-signed-arm64.jsonl) | 9.131 s | 9.962 s | 5 of 6 |
+| [Xeon VM, signed replay](results/leaf-signed-x86_64.jsonl) | 8.289 s | 8.191 s | 3 of 4 |
+
+The load rows measure the client's `load_s` for the [mainnet checkpoint](#captured-chains) at 15,976,032. The [empty-slot tool](../tools/compare-epoch.py) compared both roots after advancing one slot, excluding a warm-up pair. Use six threads and 12 measured pairs on the Mac or 32 threads and eight pairs on the VM.
+
+```sh
+python3 -B tools/compare-epoch.py build/beacon "$previous" "$config" "$state" 15976033 --threads 6 --pairs 12
+```
+
+The replay rows measure elapsed time for all 33 signed blocks through 15,976,065 using the [paired command](#repeat-a-comparison) with `--metrics --reference-label previous_cpp` and the same per-host thread counts. All 20 post-state SHA-256 digests were `004c5748a7ae24f91c4a34866a0c78471e872aabe30697e08c8be27071a64b46`. Each median uses the full sample for that build. A faster time in most individual pairs can coexist with a slower median under variable host load. Load time improved on both machines. The replay timings show no consistent overall speedup.
 
 ### Releasing caches before checkpoint output
 

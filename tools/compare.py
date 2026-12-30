@@ -72,7 +72,10 @@ def run():
     if args.metrics and platform.system() not in ("Linux", "Darwin"):
         p.error("--metrics supports Linux and macOS only")
     names = ["cpp", args.reference_label]
-    binaries = dict(zip(names, [args.client, args.reference]))
+    # Digest and execute exactly the same file, even when a local binary
+    # was named without a slash and the working directory is not in PATH.
+    binaries = {name: str(pathlib.Path(path).resolve(strict=True))
+                for name, path in zip(names, (args.client, args.reference))}
     samples = {name: [] for name in names}
     expected = digest(args.expected) if args.expected else None
     print(json.dumps({"platform": platform.platform(), "threads": args.threads,

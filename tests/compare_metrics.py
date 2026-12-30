@@ -40,7 +40,10 @@ def run(tmp):
     def compare(other, *flags, error=None):
         cmd = [sys.executable, "-B", TOOL, client, other, *inputs, "--threads", "6",
                "--expected", expected, "--runs", "2", *flags]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        # Give both local executables as bare filenames. The checked binary
+        # in this directory must be invoked independently of PATH.
+        cmd[3:5] = [client.name, other.name]
+        result = subprocess.run(cmd, cwd=tmp, capture_output=True, text=True, timeout=15)
         if error:
             assert result.returncode and error in result.stderr, result.stderr
             return
