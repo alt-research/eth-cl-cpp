@@ -2,6 +2,17 @@
 
 The measurements below were taken on December 29 and 30, 2026. They cover state transition and signed block replay from an existing checkpoint. The separate framing and HTTP tests describe their input and timing boundaries. No timing here measures public peer sync, disk database compaction, validator production or a live execution client.
 
+## Batching offline branch checks
+
+The [Deneb and Electra test driver](BRANCH-BLOB-GOSSIP.md#reproduce-the-checks) ran twice in each mode, reversing order for the second pair. Each run used two workers. We compared `--single` to [batch mode](BRANCH-BATCH.md) on the same binary and pinned fixtures. The timer covers the whole Python command, including process launches, proof checks, and additional protocol and isolation tests in batch mode. Each host used the same test revision in both modes, before the two competing-child cases were added.
+
+| Host and raw runs | Fresh processes, median | Batch, median | Ratio |
+| --- | ---: | ---: | ---: |
+| [M3 Pro](results/batch-blob-arm64.jsonl) | 95.421 s | 6.108 s | 15.62× |
+| [Linux x86-64 VM](results/batch-blob-x86_64.jsonl) | 133.459 s | 7.216 s | 18.49× |
+
+The improvement comes from amortizing KZG setup across independent tests. It measures the time to run this suite. These numbers give no estimate of network sync speed or relative performance against other clients.
+
 ## Light client HTTP timing
 
 The [transport test](../tests/ethrex_http.py) serves the pinned [Ethrex Sepolia Gloas capture](LIGHT-JSON.md#http-interoperability-checks) on a loopback HTTP server. Each run starts a C++ process and uses one connection for four GETs covering the bootstrap, committee update, finality update and optimistic update. The timer includes downloading and verifying them and printing both heads. Each pair alternates the first encoding. One warm-up pair is excluded. All 80 timed runs returned byte-identical head reports.
@@ -234,6 +245,17 @@ On December 30 the M3 Pro replayed 177 signed Izar blocks and 176 envelopes from
 The two rows were separate runs on a shared machine. The same C++ binary took substantially different times between runs. Compare only within a row. The earlier C++ comparison showed a small, inconsistent change in full replay time. The larger gains in the decoder test apply to that part of processing. The Rattle comparison covers this Orb prefix with execution disabled.
 
 To reproduce, use the [comparison command](#repeat-a-comparison) with `--threads 6 --runs 8`, the Orb config and genesis, `--payload-dir` pointing to the envelopes, and `--expected` pointing to the saved slot-192 state. Supply the [177 occupied slots](../tests/orbit.py) in numerical order. Add `--reference-label previous_cpp` when using the earlier C++ binary as the reference.
+
+### Sharing Izar attesting sets
+
+On a shared M3 Pro, [four alternating pairs](results/attesting-sets-arm64.jsonl) compared the same two-thread signed replay before and after sharing unchanged core and orbit indices and caching their SSZ pages. The process ran from genesis through slot 192 with the 177 blocks and 176 envelopes above. All eight outputs matched the saved state. Each pair started fresh processes with 15 seconds between pairs. Wall time includes file reads, verification and writing the post-state. The subsequent SHA-256 comparison is outside the timer.
+
+| Median | Before | After | Pairs improved |
+| --- | ---: | ---: | ---: |
+| Wall time | 1.712 s | 1.445 s | 3 of 4 |
+| Process CPU time | 2.187 s | 2.040 s | 4 of 4 |
+
+The host was running other builds. The fourth wall-time pair favored the previous version. Peak resident memory improved in two pairs and worsened in two. To repeat, use the same comparison inputs as above with `--threads 2 --runs 4` and the previous C++ binary.
 
 ### Signed mainnet replay after the cache change
 
