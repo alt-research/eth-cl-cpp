@@ -46,7 +46,10 @@ python3 -B tests/verify_ethrex_light.py --refs "$refs" --table
 ```
 
 The static target needs Linux system archives. For the network-capable
-command select `light=build/light` in the script. To reproduce the
+command select `light=build/light` in the script. For the optional
+[compact build](../../docs/LIGHT-JSON.md), run
+`make -j6 COMPILER_CACHE=sccache build/light-compact` and select
+`light=build/light-compact`. To reproduce the
 intermediate offline build that still uses shared libc, use
 `make -j6 RECOMPILE=1 COMPILER_CACHE=sccache LDFLAGS='-static-libstdc++ -static-libgcc' build/light-offline`
 and select `light=build/light-offline`. The

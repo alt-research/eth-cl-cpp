@@ -6,11 +6,18 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#ifdef CL_LIGHT_LAZY_CURL
+#include "light_curl.hpp"
+#endif
 
 namespace cl {
 // One reusable curl handle per worker. Callers that need response metadata
 // can enforce media type and fork version before parsing the body.
+#ifdef CL_LIGHT_LAZY_CURL
+class Http : private LightCurl {
+#else
 class Http {
+#endif
     struct Response {
         Buffer bytes;
         usize limit;
@@ -27,7 +34,7 @@ class Http {
             }
         }
     };
-    std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> handle{curl_easy_init(), curl_easy_cleanup};
+    std::unique_ptr<CURL, decltype(&::curl_easy_cleanup)> handle{curl_easy_init(), curl_easy_cleanup};
 
   public:
     // Only an unavailable binary GET can be tried on another Beacon endpoint.
@@ -97,7 +104,7 @@ class Http {
             add_header("Eth-Consensus-Version: izar");
         } else if (!body.empty())
             add_header("Content-Type: application/json");
-        std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(raw, curl_slist_free_all);
+        std::unique_ptr<curl_slist, decltype(&::curl_slist_free_all)> headers(raw, curl_slist_free_all);
         auto set = [&](CURLoption opt, auto value) {
             ensure(curl_easy_setopt(h, opt, value) == CURLE_OK, "curl option failed");
         };

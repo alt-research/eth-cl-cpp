@@ -1,0 +1,60 @@
+{
+  "network": "hegota-devnet-1",
+  "start": 22048,
+  "end": 22176,
+  "block": "0x084300779e3811c977c72ec8ea967b960a1f6ac62d60232861f3e2087761ba37",
+  "state": "0x79fab8bbd283c215482a8b14012982d22adaf20f868c16dbb35d7dbf7550128c",
+  "beacon_sha256": "f5fb831346bba6b79c49e7ff1017042ef8e597379d50ecb166c06f4ce5a7b7d3",
+  "eth_cpp_sha256": "7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd",
+  "anchor_sha256": "9bfa984f1be050a8b57c48bace7fdfa9af4d8318460423b9ad07042213e88aa9",
+  "last_canonical_execution": 22098,
+  "canonical_transactions": 15090,
+  "canonical_gas": 2261629969,
+  "canonical_transactions_sha256": "bb5ea2010e7e0a9b205d5f9dc09da079fe394b4522d0e1c82b710c937042aac0",
+  "transactions": 15217,
+  "gas": 2279087990,
+  "new_transactions": 15098,
+  "new_gas": 2262187711,
+  "output_sha256": "1d5164c251cd4aa23c7608da2e25bc934bbb627e3e27285bfaa3d392de3d051d",
+  "blocks": 127,
+  "envelopes": 128,
+  "executed": 128,
+  "first_execution": 21972,
+  "last_execution": 22099,
+  "columns": 8064,
+  "cell_proofs": 67520,
+  "before": {
+    "latest": [
+      21971,
+      "0xb484f725390c408367eb7bb6f17ee57347709fe1c9a350fdb0c920449dddc748"
+    ],
+    "safe": [
+      21908,
+      "0x1def83869bbf64a18237503d76831e9eda91ba4ffb1577af4af0345ddda15094"
+    ],
+    "finalized": [
+      21908,
+      "0x1def83869bbf64a18237503d76831e9eda91ba4ffb1577af4af0345ddda15094"
+    ]
+  },
+  "after": {
+    "latest": [
+      22098,
+      "0x2a429f3f4f7099ebdaff0b316a39b0efc739b9b9ed1f2c0409c97616f862acba"
+    ],
+    "safe": [
+      22035,
+      "0xd5b251325485bbcf1b4481ad828124ce82ec62f71eef19c268d0ebf4d0a9064c"
+    ],
+    "finalized": [
+      22035,
+      "0xd5b251325485bbcf1b4481ad828124ce82ec62f71eef19c268d0ebf4d0a9064c"
+    ]
+  },
+  "terminal_execution_hash": "0xe65efd8fcd7380c9beb739122f774a02ddf48401f0672f4ca123a0f5916aa109",
+  "public_cl_match": true,
+  "public_el_labels_match": true,
+  "restart_match": true,
+  "block_root": "0x084300779e3811c977c72ec8ea967b960a1f6ac62d60232861f3e2087761ba37",
+  "archive_checked": true
+}

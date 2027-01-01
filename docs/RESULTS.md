@@ -397,12 +397,12 @@ slot 11,393,472 and optimistic slot 11,393,552, including the block,
 state and execution hashes. Each client had to reject three substituted
 signatures, including substitutions in the final round.
 
-The six advance rows start from the [earlier proven committee](../tests/ethrex_finality.py)
+The eight advance rows start from the [earlier proven committee](../tests/ethrex_finality.py)
 at slot 11,386,944. The last update must move the finalized head to
 11,393,472. The January 1 command took 60.79 / 135.33 ms on one CPU
 and 28.70 / 138.47 ms on eight, in C++ / Ethrex order. The other rows
 start at the published finalized header and only advance the optimistic
-head. Across all 720 pairs, C++ finished sooner and used less CPU time.
+head. Across all 864 pairs, C++ finished sooner and used less CPU time.
 
 Each row reports medians in C++ / Ethrex order after four warm-up pairs.
 The 24 measured pairs alternated launch order on the same logical CPUs.
@@ -445,9 +445,22 @@ memory samples. The table uses only the native launcher.
 | [jan1](results/ethrex-light-jan1-8round-8cpu-x86_64.jsonl) | 8 | 8 | 62.55 / 748.78 | 11.97× | 97.44 / 754.53 | 11.87 / 2.72 | 24 / 24 / 0 |
 | [jan1-advance](results/ethrex-light-jan1-advance-1round-1cpu-x86_64.jsonl) | 1 | 1 | 60.79 / 135.33 | 2.23× | 60.37 / 134.95 | 12.41 / 2.72 | 24 / 24 / 0 |
 | [jan1-advance](results/ethrex-light-jan1-advance-1round-8cpu-x86_64.jsonl) | 8 | 1 | 28.70 / 138.47 | 4.82× | 65.08 / 140.63 | 11.81 / 2.68 | 24 / 24 / 0 |
+| [compact](results/ethrex-light-compact-1round-1cpu-x86_64.jsonl) | 1 | 1 | 55.17 / 136.18 | 2.47× | 54.87 / 135.87 | 5.79 / 2.74 | 24 / 24 / 0 |
+| [compact](results/ethrex-light-compact-1round-8cpu-x86_64.jsonl) | 8 | 1 | 22.86 / 137.52 | 6.02× | 61.38 / 139.82 | 5.46 / 2.74 | 24 / 24 / 0 |
+| [compact](results/ethrex-light-compact-8round-1cpu-x86_64.jsonl) | 1 | 8 | 88.62 / 749.95 | 8.46× | 88.28 / 749.30 | 5.91 / 2.68 | 24 / 24 / 0 |
+| [compact](results/ethrex-light-compact-8round-8cpu-x86_64.jsonl) | 8 | 8 | 57.40 / 752.20 | 13.10× | 93.83 / 759.76 | 5.55 / 2.78 | 24 / 24 / 0 |
+| [compact-advance](results/ethrex-light-compact-advance-1round-1cpu-x86_64.jsonl) | 1 | 1 | 55.15 / 136.09 | 2.47× | 54.80 / 135.63 | 5.76 / 2.68 | 24 / 24 / 0 |
+| [compact-advance](results/ethrex-light-compact-advance-1round-8cpu-x86_64.jsonl) | 8 | 1 | 23.98 / 137.19 | 5.72× | 60.00 / 139.30 | 5.52 / 2.70 | 24 / 24 / 0 |
+
+The [compact build](LIGHT-JSON.md) (`fd5e8d1998b2`) retains HTTP and
+libp2p. It loads libcurl on demand and links libcrypto and the C++
+runtime statically. On eight CPUs, median peak RSS during the finality
+advance fell from 11.81 MB to 5.52 MB across separate runs. The executable
+grew from 2,836,160 to 9,504,896 bytes. Ethrex still used less peak memory
+in every compact pair. These file inputs never trigger an HTTP request.
 
 The `jan1` rows use the January 1 network-capable build (`d72ea6c9e740`).
-It lost on peak memory in all 144 new pairs. The earlier builds labeled
+It lost on peak memory in all 144 pairs. The earlier builds labeled
 `initial` and `current` (`a54d79fd09e2` and `263c370dcbfe`)
 include the transport code, before and after adding retries for HTTP
 reads by root. Neither initiates network requests in this test.

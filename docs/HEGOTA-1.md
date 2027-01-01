@@ -48,6 +48,17 @@ restart the latest execution block was 21,653 and both safe and finalized
 were 21,589. The terminal execution at 21,654 still needed a child.
 Offline replay reproduced the public SSZ state exactly.
 
+A [later paired run](results/hegota-1-22176-paired.json) started at
+22,048 and followed the [finalized header at 22,176](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/22176).
+The sampled head was 22,264. The consensus client checked 127 signed
+blocks, 128 envelopes, 8,064 columns and 67,520 cell proofs. Eth-cpp
+repeated height 21,972 and executed 127 new payloads through 22,099.
+Those new payloads included 15,098 transactions. After restart the
+latest canonical height was 22,098 and safe and finalized were 22,035.
+These labels matched public RPC. Offline archive replay matched the
+public SSZ state byte for byte (SHA-256
+`1d5164c251cd4aa23c7608da2e25bc934bbb627e3e27285bfaa3d392de3d051d`).
+
 The paired checkpoint test checks canonical block hashes, parent hashes,
 state roots, transaction counts and gas used before and after restart.
 Its transaction digest hashes the ordered sequence of raw 32-byte

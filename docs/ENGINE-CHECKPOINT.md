@@ -8,7 +8,7 @@ build/beacon engine --state-root "$TRUSTED_STATE_ROOT" \
   --execution-jwt-secret "$JWT_FILE" checkpoint.ssz
 ```
 
-The command verifies the checkpoint locally before contacting the Engine. It requires the payload import method for the checkpoint fork and checks `eth_chainId` against the configured deposit chain ID. A lookup by execution block hash compares the returned hash, parent, number, timestamp, state root and receipts root with the Beacon state's execution header.
+The command verifies the checkpoint locally before contacting the Engine. It requires the payload import method for the checkpoint fork and checks `eth_chainId` against the configured deposit chain ID. A lookup by execution block hash compares the returned hash, parent, number, timestamp, gas used, state root and receipts root with the Beacon state's execution header. An absent, padded or inconsistent `gasUsed` stops the check before the canonical block and state reads.
 
 The Engine can retain both a block and its state after choosing a different branch. The preflight checks `eth_getBlockByNumber` at the checkpoint's exact height. It reports a missing canonical height separately from a different canonical hash. The final `eth_getCode` request reads the deposit contract using the [EIP-1898](https://eips.ethereum.org/EIPS/eip-1898) selector `{"blockHash": "0x…", "requireCanonical": true}`. This guards against a reorganization between the two reads. An error stops the check, including when the Engine has pruned the state or does not support the selector. For side-branch diagnostics, a separate lookup by hash can still inspect a retained block.
 

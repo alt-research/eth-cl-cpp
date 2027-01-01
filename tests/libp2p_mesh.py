@@ -49,6 +49,12 @@ def exercise(build, data, tmp):
     invalid(line + end, targets, "mesh_block events require one explicit peer")
     invalid(end, [*peer_flags, *targets], "mesh_block events require one explicit peer")
     invalid(line * 2 + end, observed, "one mesh_block event per slot")
+    aggregate = "1 0 mesh_aggregate\n"
+    invalid(aggregate + end, targets, "mesh_aggregate events require one explicit peer")
+    invalid(aggregate + end, observed, "requires a final mesh_block")
+    invalid(aggregate * 2 + end, [*peer_flags, *targets], "one mesh_aggregate event per slot")
+    invalid(line + end + "2 0 mesh_aggregate\n2 1 observe_head\n",
+            [*peer_flags, *targets], "mesh events must share one topic")
     invalid(line + "1 1000 observe\n", observed, "requires a final mesh_block")
     invalid(line + end + "2 0 mesh_block\n2 1 observe_head\n3 1 observe_head\n",
             observed, "requires a final mesh_block")
@@ -147,7 +153,7 @@ def exercise(build, data, tmp):
                                          ("premature", "before graft")):
                         exchange(peer, mux, slot, fault=fault, error=error)
     print("Yamux and Mplex with Go router, fragmented RPCs, 15 signed heads over one subscription, "
-          "16 wire and 11 CLI rejections passed")
+          "16 wire and 15 CLI rejections passed")
 
 
 if __name__ == "__main__":

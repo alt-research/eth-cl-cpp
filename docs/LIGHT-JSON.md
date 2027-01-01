@@ -11,6 +11,14 @@ build/light --beacon-json config.yaml "$GENESIS_VALIDATORS_ROOT" \
 
 Use only the files relevant to that checkpoint in the order they should be applied. A bootstrap alone is valid. The command rejects a range starting with a period older than the store's current committee. It prints both heads only after all inputs pass.
 
+For a Linux build that retains both network transports and reduces memory
+use when verifying files, run `make -j4 build/light-compact` and use
+`build/light-compact` with the same arguments. It needs GNU-compatible
+linker flags, static libcrypto and C++ runtime archives, and curl headers.
+HTTP requires `libcurl.so.4` at runtime. Rebuild after updates to any
+statically linked library. The [measurements](RESULTS.md#signed-sepolia-updates-against-ethrex)
+cover file verification only.
+
 ## Accepted files
 
 - The bootstrap is one object with `version` and `data`. Each update file can contain a single versioned full, finality or optimistic update. The two shorter formats are expanded with the [fork's SSZ defaults](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/light-client/sync-protocol.md#process_light_client_finality_update).

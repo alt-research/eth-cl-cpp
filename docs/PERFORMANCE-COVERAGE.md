@@ -222,11 +222,14 @@ substituted signatures.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | [Advance finality 6,528 slots](results/ethrex-light-jan1-advance-1round-1cpu-x86_64.jsonl) | 1 | 60.79 | 135.33 | 2.23× | 12.41 / 2.72 |
 | [Advance finality 6,528 slots](results/ethrex-light-jan1-advance-1round-8cpu-x86_64.jsonl) | 8 | 28.70 | 138.47 | 4.82× | 11.81 / 2.68 |
+| [Same advance, compact C++](results/ethrex-light-compact-advance-1round-1cpu-x86_64.jsonl) | 1 | 55.15 | 136.09 | 2.47× | 5.76 / 2.68 |
+| [Same advance, compact C++](results/ethrex-light-compact-advance-1round-8cpu-x86_64.jsonl) | 8 | 23.98 | 137.19 | 5.72× | 5.52 / 2.70 |
 | [Same advance, file-only C++](results/ethrex-light-static-advance-1round-8cpu-x86_64.jsonl) | 8 | 21.43 | 136.15 | 6.35× | 2.33 / 2.81 |
 | [Repeat the same signed heads eight times](results/ethrex-light-jan1-8round-8cpu-x86_64.jsonl) | 8 | 62.55 | 748.78 | 11.97× | 11.87 / 2.72 |
 
 The advance checks three signed updates. It skips replay of intervening
-blocks. The repeated-head case reuses committee keys. The [static
+blocks. The compact build keeps both transports and loads libcurl only
+for HTTP. The repeated-head case reuses committee keys. The [static
 file-only build](LIGHT-JSON.md#test-coverage) omits network support.
 These results do not measure continuous full-node sync.
 

@@ -93,6 +93,46 @@ def observation(slot, head, retained, last):
                 availability="assumed", verified=last)
 
 
+def native_votes(binary, tmp, digest, version, signed, invoke, prefix, voted):
+    from backfill_cli import bad_signature
+    from libp2p_replay import service
+    from range_light import frame, method, scripted_peers, u64
+
+    # The checked local head is still FIRST at receipt. The peer advertises
+    # SECOND, but only the signed publication may move fork choice at slot 3.
+    common = bytes.fromhex(digest) + bytes(40)
+    local = frame(common + bytes.fromhex(FIRST[2:]) + u64(1) + u64(2))
+    remote = frame(common + bytes.fromhex(SECOND[2:]) + u64(2) + u64(1))
+    status = [(0, method("status", 2), local, b"\0" + remote)]
+    fork_id = digest + version.hex() + "ff" * 8
+    vote = tmp / "aggregate.ssz"
+    vote.write_bytes(signed)
+    damaged = bad_signature(vote, tmp / "bad-aggregate.ssz")
+    events = [*prefix, "2 3001 mesh_aggregate", "2 3002 observe", "3 0 observe"]
+    for mux in ("--both", "--mplex"):
+        for router, corrupt in ((False, False), (True, False), (False, True)):
+            with scripted_peers(None, None, 0, status) as (socket, _):
+                host = [binary, socket, fork_id, mux, "--reciprocal", "--mesh-aggregate",
+                        "--mesh", damaged if corrupt else vote]
+                if router:
+                    host.append("--router")
+                with service(host) as (ready, trace):
+                    tag, _, enr, _ = ready.split()
+                    require(tag == "ready" and enr.startswith("enr:"), ready)
+                    rows = invoke(events, SECOND, "invalid BLS signature" if corrupt else None, enr=enr)
+            sender = "router" if router else "2"
+            require(trace.result() == ["1 /eth2/beacon_chain/req/status/2/ssz_snappy 1\n",
+                                       f"{sender} /meshsub/1.1.0 1 GRAFT\n"], trace.result())
+            if not corrupt:
+                for row in rows:
+                    count = row.pop("mesh_aggregates", 0)
+                    require(type(count) is int and count == int(row["slot"] >= 2) and
+                            "mesh_blocks" not in row, "wrong native aggregate count")
+                require(rows == voted, "native aggregate changed receipt or fork-choice timing")
+    print("Yamux and Mplex delivered signed aggregates through direct and router peers, "
+          "switched the head at slot 3 and rejected invalid signatures")
+
+
 def run(args, tmp):
     paths, first, second = fixtures(args.vectors.resolve() / "minimal/fulu")
     genesis = paths["valid"] / "state.ssz_snappy"
@@ -104,12 +144,14 @@ def run(args, tmp):
     initial = f"1 0 gossip {blocks} {first}"
     log = tmp / "events"
 
-    def invoke(events, target=FIRST, error=None):
+    def invoke(events, target=FIRST, error=None, *, enr=None):
         log.write_text("\n".join(events) + "\n")
         cmd = [args.binary, "--config", paths["valid"] / "config.yaml", "--events", log,
                "--genesis-state-root", GENESIS, "--target-block-root", target,
-               "--target-state-root", STATES[target], "--assume-valid", "--assume-available", genesis]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+               "--target-state-root", STATES[target], "--assume-valid", "--assume-available"]
+        if enr:
+            cmd.extend(["--allow-loopback", "--peer-enr", enr, "--peer-timeout-ms", "12000"])
+        result = subprocess.run([*cmd, genesis], capture_output=True, text=True, timeout=30)
         require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, result.stderr)
         if error:
             require(result.returncode == 1 and not result.stdout and
@@ -147,6 +189,8 @@ def run(args, tmp):
     delayed = invoke([*prefix, "2 3002 observe", f"3 0 gossip {aggregates} {vote}", "3 0 observe"], SECOND)
     require(voted == direct == delayed == [*observations, observation(3, SECOND, 3, True)],
             "aggregate did not change the slot-3 head and execution hash")
+    if args.native_libp2p:
+        native_votes(args.native_libp2p, tmp, digest, state[52:56], signed, invoke, prefix, voted)
     invoke([*prefix, packet, "2 3002 observe", "3 0 observe"], error="target block root mismatch")
     invoke([*prefix, packet, packet, "2 3002 observe"], error="gossip ignored: duplicate gossip")
     invoke([*prefix, f"2 3001 attestation {inner}", "2 3002 observe"], error="vote does not match branch")
@@ -186,5 +230,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
     parser.add_argument("--vectors", type=Path, required=True)
+    parser.add_argument("--native-libp2p", type=Path, help="also receive the rival vote over loopback")
     with tempfile.TemporaryDirectory() as folder:
         run(parser.parse_args(), Path(folder))

@@ -37,6 +37,7 @@ Each line contains
   SLOT OFFSET_MS gossip TOPIC SSZ_SNAPPY_FILE
   SLOT OFFSET_MS gossipsub TOPIC FRAMED_FILE
   SLOT OFFSET_MS mesh_block
+  SLOT OFFSET_MS mesh_aggregate
   SLOT OFFSET_MS observe|observe_head
 Gossip requires a full /eth2/.../ssz_snappy topic and one raw Snappy block.
 For gossipsub supply one length-prefixed /meshsub/1.1.0 RPC containing only
@@ -73,7 +74,8 @@ DIR/0x<lowercase-block-root>.ssz as one uncompressed Beacon API SSZ list.
 history where no ancestral envelope establishes the execution timestamp.
 Reports appear after both terminal roots and any final Engine update pass.
 
-Use 1..32 mesh_block events in distinct slots on one beacon_block topic.
+Use 1..32 mesh_block or mesh_aggregate events in distinct slots on one topic.
+Aggregates require pinned target roots and use the same vote queue as gossip.
 All events share a single authenticated peer and a 15000 ms deadline
 (1..300000). Public sessions use the wall clock. Use --allow-loopback
 only with local fixtures and simulated times.
@@ -281,6 +283,7 @@ struct Event {
     u64 slot, time_ms;
     std::string operation, topic;
     fs::path file;
+    bool mesh() const { return operation == "mesh_block" || operation == "mesh_aggregate"; }
 };
 // These messages only update gossip tracking. They do not change block
 // weights or apply operations to a state outside a signed block.
@@ -321,8 +324,9 @@ std::vector<Event> schedule(const fs::path &file, const Spec &s, const Root &gen
         if (observation(op)) {
             ensure(op != "observe" || s.has(Fork::Electra), "Deneb requires observe_head");
             expected = add(expected, 1);
-        } else if (op == "mesh_block") {
-            topic = wire::Topic{fork_digest(s, n / s.slots_per_epoch, genesis), wire::Kind::Block}.name();
+        } else if (op == "mesh_block" || op == "mesh_aggregate") {
+            const auto kind = op == "mesh_block" ? wire::Kind::Block : wire::Kind::Aggregate;
+            topic = wire::Topic{fork_digest(s, n / s.slots_per_epoch, genesis), kind}.name();
         } else if (packet) {
             ensure(bool(row >> topic >> path), op == "gossip" ? "expected gossip topic and Snappy file"
                                                             : "expected gossip topic and GossipSub file");
@@ -390,7 +394,7 @@ wire::GossipObject read_event(const Spec &s, const Root &genesis, const Event &e
         const auto epoch = event.slot / s.slots_per_epoch;
         Buffer bytes;
         View raw;
-        if (event.operation == "mesh_block") {
+        if (event.mesh()) {
             raw = publication;
             reserve_gossip(raw, raw.size(), raw.size(), s.max_payload_size, remaining);
         } else if (event.operation == "gossipsub") {
@@ -660,11 +664,11 @@ class MeshReader {
             connect(now);
         connection->poll();
         const auto receipt = clock();
-        // Consecutive public proposals cannot both have arrived in their
+        // Consecutive public messages cannot both have arrived in their
         // distinct slots if the same mux frame completed both RPCs.
-        ensure(args.peer.loopback || subscription.pending() == 1, "multiple mesh blocks at receipt");
+        ensure(args.peer.loopback || subscription.pending() == 1, "multiple mesh messages at receipt");
         ensure(receipt >= event.time_ms && (receipt - store.genesis_ms()) / spec.slot_duration_ms == event.slot,
-               "mesh block received outside the requested slot");
+               "mesh message received outside the requested slot");
         store.tick(receipt);
         return subscription.take();
     }
@@ -736,20 +740,25 @@ std::string replay(const Args &a, BatchSetup *batch) {
     const Event *first_mesh = nullptr, *last_mesh = nullptr;
     usize mesh_events = 0;
     for (const auto &event : events) {
-        if (event.operation != "mesh_block")
+        if (!event.mesh())
             continue;
         if (!first_mesh)
             first_mesh = &event;
-        ensure(++mesh_events <= p2p::gossipsub::SubscriptionStream::max_blocks, "too many mesh blocks");
-        ensure(!last_mesh || event.slot > last_mesh->slot, "expected one mesh_block event per slot");
+        ensure(event.operation == first_mesh->operation, "mesh events must share one topic");
+        ensure(++mesh_events <= p2p::gossipsub::SubscriptionStream::max_blocks, "too many mesh messages");
+        ensure(!last_mesh || event.slot > last_mesh->slot,
+               event.operation == "mesh_block" ? "expected one mesh_block event per slot"
+                                               : "expected one mesh_aggregate event per slot");
         ensure(event.topic == first_mesh->topic, "mesh events must share one fork digest");
         last_mesh = &event;
     }
-    ensure(bool(first_mesh) == a.peer.enabled(), "mesh_block events require one explicit peer");
+    const bool aggregates = first_mesh && first_mesh->operation == "mesh_aggregate";
+    ensure(bool(first_mesh) == a.peer.enabled(), aggregates ? "mesh_aggregate events require one explicit peer"
+                                                           : "mesh_block events require one explicit peer");
     std::optional<MeshReader> mesh;
     if (first_mesh) {
         if (a.observe_mesh)
-            ensure(events.size() >= 2 && last_mesh == &events[events.size() - 2] &&
+            ensure(!aggregates && events.size() >= 2 && last_mesh == &events[events.size() - 2] &&
                        events.back().operation == "observe_head",
                    "--observe-mesh requires a final mesh_block and observe_head");
         mesh.emplace(a, s, genesis, store, *first_mesh, mesh_events);
@@ -821,10 +830,10 @@ std::string replay(const Args &a, BatchSetup *batch) {
     if (!s.has(Fork::Gloas) && slot)
         validate(s, block_request(s, anchor), hash_tree_root(s, anchor), &signed_anchor);
     PendingVotes pending;
-    usize mesh_blocks = 0;
+    usize mesh_received = 0;
     for (const auto &event : events) {
         const auto before = store.slot();
-        ensure(event.time_ms >= store.time_ms(), "event precedes mesh block receipt");
+        ensure(event.time_ms >= store.time_ms(), "event precedes mesh message receipt");
         store.tick(event.time_ms);
         if (store.slot() != before)
             pending.apply(store);
@@ -862,7 +871,7 @@ std::string replay(const Args &a, BatchSetup *batch) {
             output << ",\"removed\":" << removed << ",\"retained\":" << store.size();
             output << ",\"confirmed\":\"" << hex(confirmed) << "\"";
             if (first_mesh)
-                output << ",\"mesh_blocks\":" << mesh_blocks;
+                output << (aggregates ? ",\"mesh_aggregates\":" : ",\"mesh_blocks\":") << mesh_received;
             if (columns)
                 output << ",\"availability\":\"verified\",\"verified_columns\":" << verified_columns;
             else if (blobs)
@@ -879,7 +888,7 @@ std::string replay(const Args &a, BatchSetup *batch) {
         // choice and submits payloads. Preserve the object's own fork and
         // slot bounds even within the gossip clock disparity allowance.
         Buffer publication;
-        if (op == "mesh_block") {
+        if (event.mesh()) {
             publication = mesh->receive(event);
             if (&event == last_mesh)
                 mesh.reset();
@@ -905,7 +914,7 @@ std::string replay(const Args &a, BatchSetup *batch) {
                 });
             else
                 store.block(*block, true, {});
-            mesh_blocks += op == "mesh_block";
+            mesh_received += op == "mesh_block";
         } else if (const auto *envelope = std::get_if<SignedExecutionPayloadEnvelope>(&object)) {
             const auto at = envelope->message.payload.slot_number;
             ensure(same_fork(at), "envelope outside fixed fork");
@@ -926,6 +935,7 @@ std::string replay(const Args &a, BatchSetup *batch) {
                 store.attest(*attestation);
             else
                 pending.receive(store, *attestation);
+            mesh_received += op == "mesh_aggregate";
         } else if (const auto *vote = std::get_if<PayloadAttestationMessage>(&object)) {
             ensure(same_fork(vote->data.slot), "payload vote outside fixed fork");
             ensure(vote->data.slot == event.slot &&

@@ -80,6 +80,16 @@ public state and both local outputs matched SHA-256
 `cf0c1e55a0a11127354f124fb141be1b40326389315930da7beb3c8fc83d703b`.
 There were no blobs in this range.
 
+On January 1, 2027, the public head was 664 when the test selected
+the [finalized header at 576](https://beacon.orb-devnet-2.ethpandaops.io/eth/v1/beacon/headers/576).
+The [paired run from genesis](results/orb-2-576-paired.json) checked
+574 signed blocks, 574 envelopes, 9,600 columns and 70,016 cell proofs.
+Eth-cpp executed heights 1 through 574. The last bid still needed a
+child. After restart, latest was 573 and safe and finalized were 509.
+Canonical payloads contained 61,075 transactions and used 17,638,440,252
+gas. Offline archive replay and the public SSZ state matched SHA-256
+`9ae43b9e85b4e32c4204c3999cd5aee5f842aed4f1567e5f57e4f2bffb22cd5c`.
+
 Omit the two execution options and `--end-slot` to replay the latest
 finalized epoch with consensus and column checks only. The test requires
 the pinned KZG setup. Without `--setup` the Orb command only inspects

@@ -309,6 +309,7 @@ void check_engine_checkpoint(const Options &opts, const Spec &s, const Execution
         ensure(block.is_object() && matches(block.at("hash"), hash) &&
                    matches(block.at("number"), quantity(h.block_number)) &&
                    matches(block.at("timestamp"), quantity(h.timestamp)) &&
+                   block.contains("gasUsed") && matches(block.at("gasUsed"), quantity(h.gas_used)) &&
                    matches(block.at("parentHash"), hex(h.parent_hash)) &&
                    matches(block.at("stateRoot"), hex(h.state_root)) &&
                    matches(block.at("receiptsRoot"), hex(h.receipts_root)),

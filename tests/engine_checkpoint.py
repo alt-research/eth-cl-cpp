@@ -36,6 +36,7 @@ def extract(path, digest, offset):
     payload = field(field(msg, 80), offset)
     return root(msg[48:80]), dict(hash=root(payload[472:504]), parentHash=root(payload[:32]),
                                   number=hex(number(payload[404:412])),
+                                  gasUsed=hex(number(payload[420:428])),
                                   timestamp=hex(number(payload[428:436])),
                                   stateRoot=root(payload[52:84]), receiptsRoot=root(payload[84:116]))
 
@@ -64,7 +65,12 @@ class Mock(BaseHTTPRequestHandler):
             value = "0x0" if fault == "chain" else hex(self.server.chain)
         elif req["method"] == "eth_getBlockByHash":
             if fault in block:
-                block[fault] = "0x0" if fault in ("number", "timestamp") else ZERO
+                block[fault] = (hex(int(block[fault], 16) + 1)
+                                if fault in ("number", "timestamp", "gasUsed") else ZERO)
+            if fault == "no-gas":
+                del block["gasUsed"]
+            if fault == "padded-gas":
+                block["gasUsed"] = "0x0" + block["gasUsed"][2:]
             if fault == "uppercase":
                 block = {k: "0x" + v[2:].upper() for k, v in block.items()}
             value = None if fault == "missing" else block
@@ -133,12 +139,14 @@ def trials(server, tmp, binary, state, trusted, block, chain, config=None):
     check()
     check("missing", "checkpoint block unavailable", 3)
     check("side-branch", "checkpoint block is not canonical", 4)
+    for fault in ("gasUsed", "no-gas", "padded-gas"):
+        check(fault, "checkpoint header mismatch", 3)
     if config:
         check("uppercase")
         check("capabilities", count=1, args=[])
         check("version", "required payload version", 1)
         check("chain", "chain ID mismatch", 2)
-        for name in block:
+        for name in sorted(block.keys() - {"gasUsed"}):
             check(name, "checkpoint header mismatch", 3)
         check("beyond-head", "checkpoint height unavailable on canonical chain", 4)
         check("wrong-height", "invalid canonical execution header", 4)
@@ -226,6 +234,7 @@ def isolated_engine(args, tmp, state, trusted):
             offset = len(raw) - 584
             require(raw[4316:4348] == raw[offset+472:offset+504], "unexpected Eth1Data commitment")
             raw[offset+52:offset+84] = bytes.fromhex(initial["stateRoot"][2:])
+            raw[offset+420:offset+428] = int(initial["gasUsed"], 16).to_bytes(8, "little")
             raw[4316:4348] = raw[offset+472:offset+504] = bytes.fromhex(initial["hash"][2:])
             synthetic = tmp / "synthetic.ssz"
 
@@ -273,7 +282,7 @@ def isolated_engine(args, tmp, state, trusted):
                         "expected retained sibling of synthetic height one")
                 for start, name in ((0, "parentHash"), (52, "stateRoot"), (84, "receiptsRoot"), (472, "hash")):
                     raw[offset+start:offset+start+32] = bytes.fromhex(block[name][2:])
-                for start, name in ((404, "number"), (428, "timestamp")):
+                for start, name in ((404, "number"), (420, "gasUsed"), (428, "timestamp")):
                     raw[offset+start:offset+start+8] = int(block[name], 16).to_bytes(8, "little")
                 result = preflight()
                 if digest == side:

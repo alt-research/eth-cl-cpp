@@ -216,6 +216,25 @@ Execution was unchecked. The [loopback regression](../tests/range_fulu_columns.p
 separately covers recovery with two partial reserves after the eighth
 candidate and rollback when their combined coverage is insufficient.
 
+### Two consecutive mainnet checkpoints through 15,999,936
+
+On January 1, 2027 a GCP requester started from a signed HTTP checkpoint
+at 15,999,872. It selected nine fresh peer identities, reserving five for
+proofs. It obtained both finality proofs, blocks and columns over native
+libp2p. Each proof carried 511 participants. Each round checked 31 signed
+blocks and 1,792 columns.
+
+| Finalized slot | Signature slot | Columns by supplier | SSZ SHA-256 |
+| ---: | ---: | ---: | --- |
+| 15,999,904 | 15,999,979 | 704 + 1,088 | `72ecb7690a00ae3f7400b5f0d7fcf5a5bef6e8938d89a7f1c1b1f3874b998efe` |
+| 15,999,936 | 16,000,003 | 1,792 | `4a38acd8ba6038759bb93de3edacf21917c2541745a2724881c2147dee5ac671` |
+
+A reserve completed the first range after one rejected column response.
+The second round used one data peer and ended with 644,639 cached signer
+keys. Both outputs matched the separate signed HTTP follower and public
+Sigma Prime states byte for byte. Execution remained unchecked. This
+bounded run stopped at finality and did not follow the unfinalized head.
+
 ### Two rounds from public Hegotá 1 archives
 
 On January 1, 2027 the [multi-round requester](RANGE-CLI.md#follow-consecutive-finalized-ranges)
@@ -299,7 +318,29 @@ half-close. Early EOF on the publication stream still fails the subscription.
 * If negotiation crosses a slot boundary, both directions of Status check the peer's head at receipt. A backward clock, a future head or a change of fork or digest fails the check.
 * The report counts imported blocks in `mesh_blocks`. Normally the final observation must match both supplied target roots. To inspect a candidate without those roots, use `--observe-mesh --consensus-only` and end the log with `mesh_block` followed by `observe_head`. Every observation then has `verified=false`.
 
-The subscription ends after the final scheduled block. It does not relay publications, score peers, reconnect after failure, rotate topics or follow the public head continuously.
+The subscription ends after the final scheduled publication. It does not relay publications, score peers, reconnect after failure, rotate topics or follow the public head continuously.
+
+### Receive aggregates over GossipSub
+
+Use `SLOT OFFSET_MS mesh_aggregate` for a subscription to
+`beacon_aggregate_and_proof` on forks that allow it. Supply both target
+roots. Use one topic throughout the session, with at most one scheduled
+receive per slot. Import the referenced blocks from local events first.
+The slot and offset specify receipt time. A valid vote for that same
+slot enters the pending queue until the next slot. The cumulative
+`mesh_aggregates` count measures acceptance, even while a vote is pending.
+Izar disables this topic.
+
+The [Fulu regression](../tests/branch_aggregate_gossip.py) compares all
+three observations against file replay. With both Yamux and Mplex, a
+direct peer and the Go router delivered the same signed aggregate at
+slot 2. The sibling became head at slot 3. Corrupt signatures caused
+the command to fail without emitting observations.
+
+```sh
+python3 -B tests/branch_aggregate_gossip.py build/beacon-forks \
+  --vectors "$VECTORS" --native-libp2p build/libp2p-native
+```
 
 ### Loopback checks with signed blocks
 

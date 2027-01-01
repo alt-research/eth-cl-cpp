@@ -2,7 +2,7 @@
 
 To check multiple independent offline histories with one KZG initialization, use [batch replay](BRANCH-BATCH.md). Each command starts a fresh fork-choice store.
 
-`beacon-forks` reads a local event log in receipt order. It checks signed inputs, runs fork choice with an observation at the end of each recorded slot and [prunes finalized history](PRUNING.md). It starts no signer. Use a local schedule you trust. Optional [`mesh_block` events](#receiving-blocks-from-a-peer) receive signed proposals over one authenticated subscription.
+`beacon-forks` reads a local event log in receipt order. It checks signed inputs, runs fork choice with an observation at the end of each recorded slot and [prunes finalized history](PRUNING.md). It starts no signer. Use a local schedule you trust. Optional [mesh events](#receiving-blocks-from-a-peer) receive signed proposals or aggregates over one authenticated subscription.
 
 Build with `make -j6 build/beacon-forks`. The following one-slot example uses the [Orb sibling capture](ORB-SIBLINGS.md) including its signed anchor block.
 
@@ -51,6 +51,7 @@ Each line has a decimal receipt slot, milliseconds into the slot, and an operati
 | `gossip` | Full topic name followed by a file containing one compressed SSZ message |
 | `gossipsub` | Full topic name followed by a file containing one length-prefixed GossipSub v1.1 RPC with a single publication |
 | `mesh_block` | No file or topic argument. Receive one signed block for this slot from the selected peer |
+| `mesh_aggregate` | No file or topic argument. Receive one signed aggregate at this time from the selected peer |
 | `observe` | No file. Record selected head, unsigned vote and execution labels |
 | `observe_head` | No file. Track the head and execution without preparing an unsigned vote |
 
@@ -157,7 +158,7 @@ The [bid test](../tests/branch_bids_gossip.py) reproduces 25 of 25 preference ve
 
 The [column test](../tests/branch_column_gossip.py) reproduces 26 Fulu and Izar verdicts, including three accepted, six ignored and seventeen rejected messages. Five separate controls cover artificial finality, a failed-block cache and a future block preloaded into the upstream store. Add `--orb-fixture build/public-8416 --orb-config build/orb-devnet-1/cl/config.yaml` to check that 64 authenticated packets cannot bypass a missing or invalid subset at the missed Orb boundary.
 
-These tests cover all fourteen supported topics using saved packets. Only `mesh_block` opens a GossipSub connection.
+These tests cover all fourteen supported topics using saved packets. Only `mesh_block` and `mesh_aggregate` open a GossipSub connection.
 
 ## Trust and output
 

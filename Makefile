@@ -48,8 +48,17 @@ $(BUILD)/column-subset-test: $(BASE) $(COLUMN_VERIFICATION) $(BUILD)/tests/colum
 COLUMN_SUBSET_VECTORS ?= ../eth-cl-refs/vectors/tests
 test-column-subset: $(BUILD)/column-subset-test
 	python3 -B tests/build_columns.py $< --vectors $(COLUMN_SUBSET_VECTORS)
-$(BUILD)/light: $(BASE) $(EXECUTION) $(LIBP2P_OBJS) $(addprefix $(BUILD)/src/,node.o light_main.o light_sync.o wire.o reqresp.o light_json.o light_binary.o light.o proof.o) $(LIBS)
+LIGHT_OBJS := $(BASE) $(EXECUTION) $(LIBP2P_OBJS) $(addprefix $(BUILD)/src/,node.o light_main.o light_sync.o wire.o reqresp.o light_json.o light_binary.o light.o proof.o)
+$(BUILD)/light: $(LIGHT_OBJS) $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(NET_LIBS) -o $@
+# Optional Linux build with all transports. File and libp2p operations
+# don't need libcurl's dependency tree. Keep archive symbols private
+# so a subsequently loaded TLS backend uses its own shared libraries.
+$(BUILD)/compact/light_sync.o: src/light_sync.cpp $(RECOMPILE_DEP) | .deps/blst.ready
+	@mkdir -p $(@D)
+	$(COMPILER_CACHE) $(CXX) $(CPPFLAGS) $(NET_INCLUDES) $(CXXFLAGS) -DCL_LIGHT_LAZY_CURL -std=c++20 -pthread -MMD -MP -c $< -o $@
+$(BUILD)/light-compact: $(subst /src/light_sync.o,/compact/light_sync.o,$(LIGHT_OBJS)) $(LIBS)
+	$(CXX) $(LDFLAGS) -pthread -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL $^ -Wl,-Bstatic -lcrypto -Wl,-Bdynamic -ldl -o $@
 # Same file inputs and verification as light, without network transports.
 # Separate sections let the linker select the BLS and Merkle proof routines
 # without pulling in state transitions and their Izar/OpenSSL dependencies.
