@@ -64,6 +64,12 @@ def check_arguments(binary):
     for flags in ([], [option, "2"], [option, "2", "--sync-peer", "other", "--range-peer", "third"]):
         reject(*forward, *flags, "--retry-ranges", reason="--retry-ranges")
     reject(*forward, option, "2", "--defer-reserves", reason="--defer-reserves requires")
+    for limit in ("1", "33"):
+        reject("--peer-limit", limit, reason="--peer-limit must be 2..32")
+    reject("--peer-limit", "12", reason="--peer-limit requires automatic")
+    reject("--peer-limit", "5", "--peer-cache", "unused", "--peer-attempt-log", "unused",
+           "--column-indices", "custody", "--split-finality", "--proof-peers", "4",
+           "--defer-reserves", reason="--peer-limit must leave two data candidates")
 
 
 def run(args, root):
@@ -87,7 +93,7 @@ def run(args, root):
     def sync(*, peer=None, extras=(), by_head=False, count=2, rejected=0, budget=None, error=None,
              indices=None, fallbacks=2, range_peer=None, column_slots=None, reserves=(),
              selected=1, block_retries=0, split=False, native=(), defer=False,
-             expected_statuses=None, failures=None, contributions=None):
+             expected_statuses=None, failures=None, contributions=None, limit=None, custodians=1):
         with TemporaryDirectory(dir=root) as folder:
             dest, out = Path(folder) / "archive", Path(folder) / "received.ssz"
             out.write_bytes(anchor)
@@ -99,8 +105,15 @@ def run(args, root):
                 argv.append("--by-head")
             if native:
                 argv += ["--allow-loopback", "--column-indices", "custody"]
-                for _, record, _ in native:
-                    argv += ["--peer-enr", record]
+                if limit:
+                    listing, cache, log = (Path(folder) / f for f in ("records", "cache", "attempts"))
+                    listing.write_text("".join(record + "\n" for _, record, _ in native))
+                    subprocess.run([args.build / "beacon-peers", "--cache", cache, listing],
+                                   check=True, timeout=30, stdout=subprocess.PIPE)
+                    argv += ["--peer-cache", cache, "--peer-attempt-log", log, "--peer-limit", str(limit)]
+                else:
+                    for _, record, _ in native:
+                        argv += ["--peer-enr", record]
             elif indices is not None:
                 argv += ["--column-indices", index_list(indices)]
             if reserves or native:
@@ -123,6 +136,9 @@ def run(args, root):
                 argv += ["--stream-socket", peer, initial] if peer else [*local, initial, source]
             result = subprocess.run(argv, text=True, capture_output=True, timeout=120)
             problem = f"range requester exited {result.returncode} {result.stdout} {result.stderr}"
+            if limit:
+                rows = log.read_text().splitlines()
+                require(len(rows) == len(set(rows)) == limit, problem)
             require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, problem)
             if failures is not None:
                 seen = [line.split(" reason ")[0] for line in result.stderr.splitlines()
@@ -160,7 +176,8 @@ def run(args, root):
                         f"rejected_range_responses {block_retries}" in lines and
                         f"exchanges {statuses + count + intervals} peak_buffered_bytes " in result.stdout, problem)
                 if native:
-                    require(f"libp2p_peer {native[selected][0]}" in lines and "custody_providers 1" in lines
+                    require(f"libp2p_peer {native[selected][0]}" in lines
+                            and f"custody_providers {custodians}" in lines
                             and f"custody_indices {index_list(indices)}" in lines, problem)
             elif column_slots is not None:
                 # One Status, one block range and only the expected column ranges.
@@ -342,6 +359,62 @@ def run(args, root):
                 require(result.returncode == 1 and reason in result.stderr and not result.stdout
                         and not out.exists() and log.read_text() == reserved, result)
             print("Split selection excluded reserved proof and custody identities before dialing")
+
+            # Seven closed full-custody hosts precede a working block peer
+            # with an incomplete column response. Two partial reserves must
+            # jointly reproduce its exact 64 indices, including the first row.
+            def host(owner, path, groups):
+                ready, trace = owner.enter_context(service([
+                    args.native_libp2p, path, fork_id, "--request-hashes", "--both",
+                    "--custody-groups", str(groups)]))
+                return custody_peer(ready, groups), trace
+
+            script = []
+            with scripted_peers(peer, BY_RANGE, 0, script) as (broken, _), ExitStack() as stack:
+                with ExitStack() as closed:
+                    pool = [host(closed, peer, 128)[0] for _ in range(7)]
+                    primary, first_trace = host(stack, broken, 127)
+                    indices = sorted(primary[2])[:64]
+                    # ENRs have random discovery IDs. Keep only proper
+                    # subsets that together cover the requested indices.
+                    for groups in (126, 125):
+                        for _ in range(32):
+                            entry, trace = host(stack, peer, groups)
+                            subset = set(indices) & entry[2]
+                            if len(subset) == 64:
+                                continue
+                            if groups == 126:
+                                left, left_trace, left_set = entry, trace, subset
+                            elif len(left_set | subset) == 64:
+                                right, right_trace = entry, trace
+                            else:
+                                continue
+                            break
+                        else:
+                            raise AssertionError("could not construct joint standby coverage")
+                pool += [primary, left, right]
+                first_row = b"".join(context + frame(columns[1][i]) for i in indices)
+                script.append((0, column_range(1, 2, indices), first_row))
+                remaining = sorted(set(indices) - left_set)
+                sync(native=pool, indices=indices, column_slots=2, count=3, limit=10, custodians=2,
+                     fallbacks=1, rejected=1, selected=8, defer=True, expected_statuses=10,
+                     failures=[(i, status, 0, 0) for i in range(7)] + [(7, BY_RANGE, 1, 2)],
+                     contributions=[(7, 2, 0), (8, 0, 2 * len(left_set)), (9, 0, 2 * len(remaining))])
+            check_native_trace(first_trace, [hello, blocks, (BY_RANGE, column_range(1, 2, indices))],
+                               "incomplete primary")
+            for trace, part in ((left_trace, sorted(left_set)), (right_trace, remaining)):
+                check_native_trace(trace, [hello, (BY_RANGE, column_range(1, 2, part))], "joint standby")
+            print("Two partial reserves beyond the eighth candidate restored the full custody window")
+
+            # A spare cannot renegotiate a smaller selection. With no way
+            # to cover the other 32 columns, it should see no Status either.
+            with scripted_peers(peer, BY_RANGE, 0, [(0, both, prefix)]) as (broken, _), ExitStack() as stack:
+                full, primary_trace = host(stack, broken, 128)
+                half, spare_trace = host(stack, peer, 32)
+                sync(native=[full, half], indices=list(range(64)), column_slots=2, limit=2, defer=True,
+                     error="incomplete column response", failures=[(0, BY_RANGE, 1, 2)])
+            check_native_trace(primary_trace, [hello, blocks, (BY_RANGE, both)], "failed full custodian")
+            check_native_trace(spare_trace, [], "insufficient standby")
 
         def rows(slot, indices):
             return b"".join(context + frame(columns[slot][i]) for i in reversed(indices))

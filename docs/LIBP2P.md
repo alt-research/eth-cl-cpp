@@ -19,7 +19,7 @@ build/range-sync --config "$CONFIG" --peer-enr "$ENR" \
 
 Choose a new output path. The peer cannot supply the trust anchors. The requester verifies the starting state before dialing. It checks the signed transitions and both target roots before publishing the checkpoint. `--require-columns` adds KZG verification for 64 selected columns per blob-bearing block. Execution requires a separately configured Engine. See the [range verification rules](RANGE-SYNC.md#verification-and-persistence) for the checks and persistence order.
 
-* To use the [signed directory](PEER-DIRECTORY.md), replace `--peer-enr "$ENR"` with `--peer-cache "$DIR"`. Use the directory written by `beacon-peers --cache "$DIR"`. The range requester takes a read-only snapshot and rechecks the signatures, quarantine, consensus role and fork. It [selects up to eight eligible TCP peers](RANGE-CLI.md#select-peers-from-a-signed-directory). Add `--peer-id "$ID"` to restrict dialing to a specific identity.
+* To use the [signed directory](PEER-DIRECTORY.md), replace `--peer-enr "$ENR"` with `--peer-cache "$DIR"`. Use the directory written by `beacon-peers --cache "$DIR"`. The range requester takes a read-only snapshot and rechecks the signatures, quarantine, consensus role and fork. It [selects up to eight eligible TCP peers by default](RANGE-CLI.md#select-peers-from-a-signed-directory). [Deferred custody retries](RANGE-CLI.md#retry-a-fulu-range-on-another-peer) support up to 32 automatic candidates. Add `--peer-id "$ID"` to restrict dialing to a specific identity.
 * Repeat either `--peer-id` or `--peer-enr` to select up to eight distinct candidates in the order given. Use one source type per run. An invalid pinned record or endpoint fails input validation. A failed connection or Status exchange can advance to the next candidate. With `--peer-finality` or `--finality-source`, an explicit reset before the first block response starts or a clean empty first range spanning the proven target can also move block retrieval to a new Status peer. The verified proof stays fixed. For Fulu block and column ranges, [`--retry-ranges`](RANGE-CLI.md#retry-a-fulu-range-on-another-peer) preflights additional candidates and lets them take over later failed exchanges.
 * The clock defaults to the target slot. Supply `--current-slot N` to set a fixed ceiling for the peer's head. For a moving head, replace that option with `--wall-clock`. This option works with a native peer or `--stream-socket` in requester mode. It requires an accurate local system clock.
 * To derive the target from a signed sync committee update, use [`--peer-finality`, `--split-finality` or `--finality-source URL`](RANGE-CLI.md#select-a-target-using-signed-finality) with an independent clock in place of the three target arguments. In split mode reserve the first identity for the proof by default, or specify a larger proof pool with `--proof-peers N`. Select the block connection from the remaining identities. Both peers must pass Status.
@@ -193,6 +193,28 @@ state at 15,999,520 matched the signed HTTP follower byte for byte
 (SHA-256 `31be3dd7315a861cc1b2de353275e01cf5e7f10b45db740f481e0721d961f282`).
 These were two separate finalized range requests. Both ran with the
 execution client disabled.
+
+### Mainnet custody retry at slot 15,999,776
+
+On January 1, 2027 the requester started from a signed checkpoint at
+15,999,744. Its bytes matched the public Sigma Prime state. Two attempts
+failed during negotiation or column retrieval. A third selected twelve
+new identities including five dedicated proof candidates. A native
+proof with 511 participants at signature slot 15,999,853 finalized
+15,999,776. The first data peer supplied 32 blocks and 192 columns
+before sending Goodbye. A single reserve supplied 1,536 more columns.
+The resulting checkpoint matched the signed HTTP follower and Sigma
+Prime byte for byte (SHA-256
+`f8d96a4ce76e4ea7df72433ea9b99f62d9eea5ff94a82b7c5bdc705b7f2844f9`).
+Neither HTTP service supplied proof or block data to the requester.
+
+The same process attempted a second round from the committed state.
+Four data candidates sent Goodbye and another sent GOAWAY. The remaining
+Status peers did not cover 64 columns. The command exited with a failure
+and preserved the first checkpoint and its single archived range.
+Execution was unchecked. The [loopback regression](../tests/range_fulu_columns.py)
+separately covers recovery with two partial reserves after the eighth
+candidate and rollback when their combined coverage is insufficient.
 
 ### Two rounds from public Hegotá 1 archives
 

@@ -12,8 +12,8 @@ struct PeerSnapshot {
     Json counts = Json::object();
     std::map<string, usize, std::less<>> by_id;
 
-    explicit PeerSnapshot(const fs::path &path) {
-        ensure(fs::is_regular_file(path) && fs::file_size(path) <= 4 * 1024 * 1024,
+    static Json read_snapshot(const fs::path &path, usize limit) {
+        ensure(fs::is_regular_file(path) && fs::file_size(path) <= limit,
                "invalid peer snapshot file");
         using Event = Json::parse_event_t;
         std::array<std::set<string>, 4> keys;
@@ -25,7 +25,11 @@ struct PeerSnapshot {
                 ensure(keys.at(depth).insert(value.get<string>()).second, "duplicate peer field");
             return true;
         };
-        auto input = Json::parse(text(path), check, false);
+        return Json::parse(text(path), check, false);
+    }
+
+    explicit PeerSnapshot(const fs::path &path) {
+        auto input = read_snapshot(path, 4 * 1024 * 1024);
         ensure(input.is_object() && input.size() == 2 && input.contains("data") &&
                    input["data"].is_array() && input["data"].size() <= 4096 &&
                    input.contains("meta") && input["meta"].is_object() &&
@@ -51,6 +55,59 @@ struct PeerSnapshot {
         }
         for (auto state : states)
             counts[string(state)] = to_string(totals[string(state)]);
+    }
+
+    // The metadata sequence is independent of the ENR sequence. Require the
+    // captured value and reconstruct the other fields from the signed record.
+    static string identity(const fs::path &path, const Spec &s, u64 epoch, const Root &genesis,
+                           const std::optional<PeerSnapshot> &peers) {
+        const auto input = read_snapshot(path, 16384);
+        ensure(input.is_object() && input.size() == 1 && input.contains("data"),
+               "expected an identity snapshot");
+        const auto &data = input.at("data");
+        ensure(data.is_object() && data.contains("enr") && data.at("enr").is_string() &&
+                   data.contains("metadata") && data.at("metadata").is_object(),
+               "missing identity ENR or metadata");
+        const auto &meta = data.at("metadata");
+        ensure(meta.contains("seq_number") && meta.at("seq_number").is_string(),
+               "missing metadata sequence number");
+        const auto &seq = meta.at("seq_number").get_ref<const string &>();
+        ensure(seq == to_string(decimal(seq)), "noncanonical metadata sequence number");
+        const auto &encoded = data.at("enr").get_ref<const string &>();
+        const auto record = Enr::parse(encoded);
+        ensure(enr_match(record, s, epoch, genesis) != EnrMatch::Incompatible,
+               "identity ENR does not match checkpoint fork digest");
+        ensure(enr_metadata_valid(record, s, epoch), "invalid identity ENR metadata");
+        const auto id = record.peer_id();
+        ensure(!peers || !peers->by_id.contains(id), "identity appears in its own peer list");
+        Json metadata = {{"seq_number", seq}, {"attnets", hex(record.attnets)}};
+        if (s.has(Fork::Altair) && !s.has(Fork::Izar)) {
+            ensure(record.syncnets.has_value(), "missing identity ENR syncnets");
+            metadata["syncnets"] = hex(Bytes<1>{*record.syncnets});
+        }
+        if (s.has(Fork::Fulu)) {
+            ensure(record.custody_group_count.has_value(), "missing identity custody group count");
+            metadata["custody_group_count"] = to_string(*record.custody_group_count);
+        }
+        Json verified = {{"peer_id", id}, {"enr", encoded}, {"p2p_addresses", record.multiaddrs()},
+                         {"discovery_addresses", record.discovery_addresses()}, {"metadata", metadata}};
+        // Accept a compact capture or a full response. Never echo unknown
+        // fields, unverified addresses, or contradictory subnet claims.
+        for (const auto &[key, value] : meta.items())
+            ensure(metadata.contains(key) && value == metadata.at(key), "identity metadata mismatch");
+        for (const auto &[key, value] : data.items()) {
+            if (key == "metadata")
+                continue;
+            ensure(verified.contains(key), "unknown identity field");
+            const auto &expected = verified.at(key);
+            if (expected.is_array())
+                ensure(value.is_array() && value.size() == expected.size() &&
+                           std::is_permutation(value.begin(), value.end(), expected.begin()),
+                       "identity address mismatch");
+            else
+                ensure(value == expected, "identity peer ID mismatch");
+        }
+        return Json{{"data", std::move(verified)}}.dump();
     }
 
     // Beacon APIs use bare base58btc libp2p multihashes. Distinguish an

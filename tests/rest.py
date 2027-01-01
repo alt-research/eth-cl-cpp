@@ -17,7 +17,7 @@ import threading
 import time
 import urllib.parse
 
-from peer_cli import ADDRESS, PEER, QUIC, TCP
+from peer_cli import ADDRESS, HOLESKY, PEER, QUIC, TCP
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("build", type=pathlib.Path)
@@ -448,6 +448,64 @@ def proposer_preparations(directory):
                     break
                 assert observed < upper + 3 and time.monotonic() < deadline
                 time.sleep(0.05)
+    finally:
+        base = previous
+
+
+def identity_snapshots(directory, deneb, schedule):
+    global base, port
+    # Bind the existing signed Holešky ENR to a disposable copy of a minimal
+    # Deneb state. Only the genesis validators root and current fork version
+    # enter its fork digest. Never use this fixture to contact a peer.
+    network = directory / "identity.yaml"
+    network.write_text(schedule.replace("DENEB_FORK_VERSION: 0x04000001",
+                                        "DENEB_FORK_VERSION: 0x05017000"))
+    state = bytearray(deneb)
+    state[8:40] = raw_hex(HOLESKY, 32)
+    state[52:56] = raw_hex("0x05017000", 4)
+    checkpoint = directory / "identity.ssz"
+    checkpoint.write_bytes(state)
+    summary = subprocess.check_output([build / "beacon", "state", "--config", network, checkpoint],
+                                      text=True, timeout=30)
+    root = summary.split("state_root ")[1].split()[0]
+    path = directory / "identity.json"
+    options = ["--identity-snapshot", path, "--state-root", root, checkpoint]
+    route = "v1/node/identity"
+    # The ENR sequence is 20. Metadata has a separate sequence.
+    compact = {"data": {"enr": QUIC, "metadata": {"seq_number": "37"}}}
+    ip = "/ip4/136.243.170.178"
+    suffix = "/p2p/" + quic_id
+    verified = dict(enr=QUIC, peer_id=quic_id,
+                    p2p_addresses=[ip + "/tcp/9000" + suffix, ip + "/udp/9001/quic-v1" + suffix],
+                    discovery_addresses=[ip + "/udp/9000" + suffix],
+                    metadata=dict(seq_number="37", attnets="0x0000000000060000", syncnets="0x00"))
+    previous = base
+    base = [server, "--port", "0", "--config", network]
+    try:
+        for value in (compact, {"data": dict(verified, p2p_addresses=verified["p2p_addresses"][::-1])}):
+            path.write_text(json.dumps(value))
+            with serve(*options) as port:
+                path.unlink()
+                response, headers = request(route)
+                assert response == {"data": verified}
+                assert request(route, method="HEAD")[1]["Content-Length"] == headers["Content-Length"]
+                request(route, 406, Accept=binary_type)
+                request(route, 405, method="POST")
+                request(route + "?enr=1", 400)
+                request("v1/node/peers", 503)
+        for invalid in (dict(peer_id=PEER), dict(enr=QUIC[:-2] + "AA"),
+                        dict(p2p_addresses=[ADDRESS]), dict(discovery_addresses=[]),
+                        dict(p2p_addresses=[verified["p2p_addresses"][0]] * 2),
+                        dict(metadata=dict(seq_number="37", syncnets="0x01")),
+                        dict(metadata=dict(seq_number="37", attnets="0x0000000000000000")),
+                        dict(metadata=dict(seq_number="37", custody_group_count="8")),
+                        dict(unknown="value")):
+            path.write_text(json.dumps({"data": {**verified, **invalid}}))
+            reject(*options)
+        path.write_text(json.dumps(compact))
+        own_peers = directory / "self.json"
+        own_peers.write_text(json.dumps(peer_list(quic)))
+        assert b"own peer list" in reject("--peer-snapshot", own_peers, *options)
     finally:
         base = previous
 
@@ -1546,6 +1604,20 @@ with tempfile.TemporaryDirectory() as tmp:
         assert request(peers)[0] == peer_list()
         request(peers + "/" + PEER, 404)
         request(peers + "/" + quic_id, 404)
+        request("v1/node/identity", 503)
+
+    identity = pathlib.Path(tmp) / "identity.json"
+    identity_args = ["--identity-snapshot", identity, "--state-root", genesis_root, start]
+    for seq in (None, 37, "-1", "037", str(2**64)):
+        identity.write_text(json.dumps({"data": {"enr": QUIC, "metadata": {"seq_number": seq}}}))
+        reject(*identity_args)
+    identity.write_text('{"data":{"metadata":{"seq_number":"1","seq_number":"2"},"enr":"' + QUIC + '"}}')
+    assert b"duplicate peer field" in reject(*identity_args)
+    identity.write_text(" " * 16385)
+    assert b"invalid peer snapshot file" in reject(*identity_args)
+    identity.write_text(json.dumps({"data": {"enr": QUIC, "metadata": {"seq_number": "37"}}}))
+    assert b"checkpoint fork digest" in reject(*identity_args)
+    assert b"requires static mode" in reject("--follow-source", "http://127.0.0.1:1", *identity_args)
 
 assert b"trusted state root" in reject("--state-root", zero, before)
 with tempfile.TemporaryDirectory() as tmp:
@@ -2716,6 +2788,8 @@ if args.refs:
                 assert sorted(int(d["validator_index"]) for d in votes["data"]) == list(range(64))
                 assert all(len(d["pubkey"]) == (82 if fork == "izar" else 98)
                            for d in proposals["data"] + votes["data"])
+            if fork == "deneb":
+                identity_snapshots(pathlib.Path(tmp), raw, schedule)
             if fork == "heze":
                 # A pre-upgrade BLS schedule cannot supply the new Izar keys.
                 preset.write_text(schedule.replace(f"IZAR_FORK_EPOCH: {2**64 - 1}", "IZAR_FORK_EPOCH: 1"))

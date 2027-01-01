@@ -185,7 +185,8 @@ range-sync [options] --peer-enr ENR [--peer-enr ENR ...] STATE
 range-sync [options] --peer-cache DIR [--peer-id ID ...] STATE
 range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --peer-enr ENR           signed TCP peer for Noise with Yamux or Mplex
-  --peer-cache DIR         select up to 8 compatible TCP peers from beacon-peers
+  --peer-cache DIR         select compatible TCP peers from beacon-peers (default up to 8)
+  --peer-limit N           reserve 2..32 automatic candidates for deferred custody retries
   --peer-id ID             cached libp2p ID (up to 8 peers, in Status order)
   --peer-attempt-log FILE  reserve all selected cache IDs before dialing
   --allow-loopback         restrict native libp2p to 127.0.0.1 or ::1
@@ -268,6 +269,7 @@ int main(int argc, char *argv[]) {
         std::optional<u64> slot;
         u64 timeout = 30000;
         u64 proof_batches = 1, finality_rounds = 1;
+        usize peer_limit = 1 + RangeSyncOptions::max_sync_peers;
         std::set<std::string_view> seen;
         for (int i = 1; i < argc; ++i) {
             std::string_view flag = argv[i];
@@ -296,7 +298,12 @@ int main(int argc, char *argv[]) {
                 targets.records.emplace_back(value());
             else if (flag == "--peer-cache")
                 targets.cache = value();
-            else if (flag == "--peer-id")
+            else if (flag == "--peer-limit") {
+                auto count = number(value());
+                ensure(count >= 2 && count <= 1 + RangeSyncOptions::max_deferred_peers,
+                       "--peer-limit must be 2..32");
+                peer_limit = count;
+            } else if (flag == "--peer-id")
                 targets.ids.emplace_back(value());
             else if (flag == "--peer-attempt-log")
                 attempt_path = value();
@@ -408,6 +415,13 @@ int main(int argc, char *argv[]) {
         ensure(attempt_path.empty() || !targets.cache.empty(), "--peer-attempt-log requires --peer-cache");
         ensure(!targets.enabled() || (!listener && endpoint.empty()), "conflicting stream modes");
         const bool remote = targets.enabled() || !endpoint.empty();
+        if (seen.contains("--peer-limit")) {
+            ensure(targets.automatic() && custody && opts.defer_reserves && !attempt_path.empty(),
+                   "--peer-limit requires automatic --peer-cache, --peer-attempt-log, "
+                   "--column-indices custody and --defer-reserves");
+            ensure(!opts.split_finality || peer_limit >= opts.proof_peers + 2,
+                   "--peer-limit must leave two data candidates after proof selection");
+        }
         ensure(!opts.defer_reserves || opts.retry_ranges, "--defer-reserves requires --retry-ranges");
         ensure(!opts.retry_ranges || (opts.column_range_slots && range_peers.empty() &&
                                        (targets.enabled() || !sync_peers.empty())),
@@ -623,7 +637,8 @@ int main(int argc, char *argv[]) {
             auto policy = !custody ? Selection::Consensus
                           : opts.split_finality ? Selection::ProofThenCustody
                                                 : Selection::Custody;
-            peers = targets.resolve(network, epoch, genesis, policy, opts.proof_peers, attempt_log.ids);
+            peers = targets.resolve(network, epoch, genesis, policy, opts.proof_peers,
+                                    attempt_log.ids, peer_limit);
             if (custody) {
                 const auto usable = targets.automatic() ? enr_custody_eligible : enr_explicit_custody_hint;
                 for (usize i = 0; i < peers.size(); ++i) {

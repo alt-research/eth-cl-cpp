@@ -54,6 +54,16 @@ LOGS = {
         (1, 1): "26f13465218d02b44810ad32b4f6671e9fac97c98cdfb6ef9167e567b17d7470",
         (1, 8): "7664783a9fb0f32028ad2a560b96b149ae0945c1e10677fd99e90e461462fc72",
     },
+    "ethrex-light-jan1": {
+        (1, 1): "69ec4dc17f39188c0106a9e8ccf1a466fbdc873fe141f02a89245ee8cfc9cf75",
+        (1, 8): "09c579d5c5d63bebbf51933f17855232bbabded675794465a4c342ebf505d15e",
+        (8, 1): "b86213a27280acaf2fe936730e4b689cc79b2e1903982d72335583f906af6d5d",
+        (8, 8): "cfb65028a3ccec4855cce76d766b9878d837ca6939602f3054f27ed24315ef15",
+    },
+    "ethrex-light-jan1-advance": {
+        (1, 1): "22ee4ea52660c1dd5f6865fe9b362aeef43dfd568eb2e3b5ccb29d33787d8ab0",
+        (1, 8): "220fc63cb0e59fc43e99ef5eab66adce230465d9101a8916d16f00775df2246d",
+    },
 }
 
 EARLY_BOOTSTRAP = "ef5f23419da6c0c02301a4632ce55d46ca8ccffddc629e357f2e6488ab6e5374"

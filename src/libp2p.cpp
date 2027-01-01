@@ -204,10 +204,13 @@ void Targets::validate() const {
 
 std::vector<Enr> Targets::resolve(const Spec &s, u64 epoch, const Root &genesis,
                                   Selection policy, usize proof_peers,
-                                  const std::set<Root> &excluded) const {
+                                  const std::set<Root> &excluded, usize limit) const {
     validate();
     ensure(proof_peers && proof_peers <= RangeSyncOptions::max_sync_peers,
            "invalid proof peer count");
+    ensure(limit && limit <= 1 + RangeSyncOptions::max_deferred_peers &&
+               (policy != Selection::ProofThenCustody || proof_peers < limit),
+           "invalid cached peer limit");
     std::vector<Enr> result;
     std::set<Root> used;
     auto add = [&](const Enr &e) {
@@ -257,7 +260,7 @@ std::vector<Enr> Targets::resolve(const Spec &s, u64 epoch, const Root &genesis,
                 if (!available(entry->enr))
                     continue;
                 add(entry->enr);
-                if (result.size() == 1 + RangeSyncOptions::max_sync_peers)
+                if (result.size() == limit)
                     break;
             }
             ensure(!result.empty(), "no eligible cached TCP peers");

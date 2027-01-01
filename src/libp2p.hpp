@@ -23,7 +23,8 @@ struct Targets {
     // pool. Explicit lists are all-or-nothing and checked on reservation.
     std::vector<Enr> resolve(const Spec &, u64 epoch, const Root &genesis,
                              Selection = Selection::Consensus, usize proof_peers = 1,
-                             const std::set<Root> &excluded = {}) const;
+                             const std::set<Root> &excluded = {},
+                             usize limit = 1 + RangeSyncOptions::max_sync_peers) const;
 };
 
 // A lazy, single-connection requester. sync_range validates the trusted

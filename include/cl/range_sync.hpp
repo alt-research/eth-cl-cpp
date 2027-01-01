@@ -77,6 +77,9 @@ struct RangeSyncOptions {
     // check_status. With a signed target the first data provider may hand
     // off once before the first forward response, except in split mode.
     static constexpr usize max_sync_peers = 7;
+    // A larger pool is allowed only with on-demand Fulu custody reserves.
+    // Counts here exclude the primary exchange.
+    static constexpr usize max_deferred_peers = 31;
     std::vector<RangeExchange> sync_peers;
     // Optional live clock instead of a fixed current_slot. Sample again
     // when Status arrives, rejecting rollback or a change of network digest.
@@ -104,12 +107,14 @@ struct RangeSyncOptions {
     // Forward Fulu only. Request at most this many consecutive slots of
     // columns per stream. Zero keeps per-block requests by root.
     u64 column_range_slots = 0;
-    // Preflight additional Status peers that can each replace the whole
-    // data source. Retry a failed forward RPC on the next peer, retaining
+    // Preflight additional Status peers that can replace the data source.
+    // Retry a failed forward RPC on the next provider, retaining
     // the original proof, target, selection and completed replay.
     bool retry_ranges = false;
     // With retries enabled, negotiate each reserve only after the previous
-    // provider fails. Never advertise a partially replayed checkpoint.
+    // provider fails. When no full reserve remains, unused custodians
+    // may jointly replace the entire original selection. Never advertise
+    // a partially replayed checkpoint.
     bool defer_reserves = false;
     // Rejected Status and staged range exchanges, including the last
     // failure when no replacement remains. Slot and count are zero for Status.

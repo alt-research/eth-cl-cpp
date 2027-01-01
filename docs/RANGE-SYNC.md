@@ -56,6 +56,10 @@ publish a prefix if a later block or sidecar fails.
 
 Set `RangeSyncOptions::retry_ranges` to preflight [replacement peers](RANGE-CLI.md#retry-a-fulu-range-on-another-peer).
 With `defer_reserves` the client negotiates a replacement only on failure.
+With signed custody masks it accepts up to 31 alternatives in this mode.
+After exhausting individual replacements it can assemble a new group
+from untouched data peers that jointly cover the entire original selection.
+Until all 64 indices are covered, the group receives no data requests.
 The optional `rejected_peer` callback reports each failed Status or staged
 range exchange before advancing to another candidate.
 The client stages the full block response and retries a failed exchange

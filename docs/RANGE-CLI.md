@@ -17,14 +17,14 @@ build/range-sync --config "$CONFIG" --peer-cache "$DIR" --wall-clock \
   --out next.ssz checkpoint.ssz
 ```
 
-Without `--peer-id`, this authorizes the requester to try up to eight
+Without `--peer-id`, the requester defaults to trying up to eight
 identities from a read-only snapshot. It checks the cache and all ENR
 signatures, excludes conflicting records, and requires a signed TCP endpoint
 and the current fork digest for the checkpoint network. The clock comes
 from `--wall-clock`, `--current-slot N` or, by default, the target slot.
 The default order prefers agreement on the next fork, then breaks ties by
 discovery node ID. In custody mode the data peers are first ranked by
-advertised group count. Address and port checks apply before the eight-peer limit.
+advertised group count. Address and port checks apply before the candidate limit.
 `--allow-loopback` restricts the entire selection to loopback for testing.
 An invalid snapshot or an empty selection fails before dialing.
 
@@ -38,7 +38,7 @@ refreshes the directory during replay. The selected peer ID appears as
 
 Add `--peer-attempt-log "$WORK/tcp-attempts.log"` to a `--peer-cache`
 request and reuse that file on later runs. Automatic selection skips
-logged discovery IDs before applying the eight-peer limit, including
+logged discovery IDs before applying the candidate limit, including
 when selecting proof and custody peers. If you pin peers with `--peer-id`,
 one previously logged ID rejects the entire list before dialing.
 Omitting the option preserves ordinary peer selection.
@@ -67,7 +67,7 @@ With automatic cache selection, `--split-finality` and a dedicated
 `--peer-attempt-log`, pass `--proof-batches 2` to permit one new
 selection when the proof pool is unavailable. The default is one
 batch and the maximum is three. Each batch includes both proof and
-data candidates, up to eight identities in total. The log excludes
+data candidates, up to eight identities by default. The log excludes
 the entire previous selection, including unused data peers.
 
 The requester rotates only when the proof pool ends in a recognized
@@ -402,10 +402,27 @@ request fails during a block transition. It checks the new Status against
 the locally available history and rejects a previously checkable epoch
 that has since fallen outside the retained history.
 
+With deferred custody retries, the client tries single reserves first.
+If none can take over, it checks whether the unused data peers jointly
+advertise the original 64 indices. It skips this step when the set is
+incomplete. Otherwise it negotiates Status only with peers that can fill
+an outstanding gap. Every member must pass the same history, fork and
+finality checks. The first member supplies blocks and all members split
+the selected indices in order of acceptance.
+
+Use `--peer-limit 12` to allow a larger automatic selection. The count
+can be 2 through 32 including any dedicated proof peers. Leave at least
+two places for data. This option requires `--peer-cache` without pinned
+IDs, `--peer-attempt-log`, `--column-indices custody`, `--retry-ranges`
+and `--defer-reserves`. Each proof batch in each round reserves up to
+the entire limit even when only one provider receives data requests.
+Larger pools use more identities and can incur more stream timeouts.
+Explicit ENR and ID lists retain the eight-peer limit.
+
 On a failed block stream or an incomplete column window, the client
 discards the entire affected response, including any rows from other
 custodians in that window. It retries the same request interval and fixed
-selection on the next reserve. That peer becomes the source for all
+selection on the next reserve. That peer or group becomes the source for all
 subsequent blocks and columns. No failed provider is retried. The signed
 target, accepted Status claims and already applied blocks remain fixed.
 An empty block response before the target can still represent missed slots.

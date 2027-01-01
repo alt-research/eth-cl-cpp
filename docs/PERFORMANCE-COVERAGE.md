@@ -220,10 +220,10 @@ substituted signatures.
 
 | Workload | CPUs | C++ ms | Ethrex ms | C++ speedup | Peak MB, C++ / Ethrex |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| [Advance finality 6,528 slots](results/ethrex-light-current-advance-1round-1cpu-x86_64.jsonl) | 1 | 61.59 | 135.81 | 2.21× | 12.27 / 2.81 |
-| [Advance finality 6,528 slots](results/ethrex-light-current-advance-1round-8cpu-x86_64.jsonl) | 8 | 30.35 | 136.90 | 4.51× | 11.69 / 2.72 |
+| [Advance finality 6,528 slots](results/ethrex-light-jan1-advance-1round-1cpu-x86_64.jsonl) | 1 | 60.79 | 135.33 | 2.23× | 12.41 / 2.72 |
+| [Advance finality 6,528 slots](results/ethrex-light-jan1-advance-1round-8cpu-x86_64.jsonl) | 8 | 28.70 | 138.47 | 4.82× | 11.81 / 2.68 |
 | [Same advance, file-only C++](results/ethrex-light-static-advance-1round-8cpu-x86_64.jsonl) | 8 | 21.43 | 136.15 | 6.35× | 2.33 / 2.81 |
-| [Repeat the same signed heads eight times](results/ethrex-light-current-8round-8cpu-x86_64.jsonl) | 8 | 66.67 | 749.66 | 11.24× | 11.76 / 2.68 |
+| [Repeat the same signed heads eight times](results/ethrex-light-jan1-8round-8cpu-x86_64.jsonl) | 8 | 62.55 | 748.78 | 11.97× | 11.87 / 2.72 |
 
 The advance checks three signed updates. It skips replay of intervening
 blocks. The repeated-head case reuses committee keys. The [static

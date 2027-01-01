@@ -378,10 +378,10 @@ The improvement comes from amortizing KZG setup across independent tests. It mea
 
 ## Signed Sepolia updates against Ethrex
 
-The current network-capable C++ `light` command finished the signed
-sequence in **61.66 ms on one CPU and 38.48 ms on eight**. The paired
-[Ethrex verifier](../tools/ethrex-light/README.md) took 135.90 and
-139.99 ms. C++ also used less CPU time, but the regular command used
+The January 1 network-capable C++ `light` command finished the signed
+sequence in **60.53 ms on one CPU and 27.69 ms on eight**. The paired
+[Ethrex verifier](../tools/ethrex-light/README.md) took 135.21 and
+135.76 ms. C++ also used less CPU time, but the regular command used
 over four times the peak memory. The static file-only build brought
 median peak RSS down to 2.33–2.59 MB on both GCP guests. Its one-CPU
 memory advantage on the second guest was small and inconsistent across
@@ -397,12 +397,12 @@ slot 11,393,472 and optimistic slot 11,393,552, including the block,
 state and execution hashes. Each client had to reject three substituted
 signatures, including substitutions in the final round.
 
-The four advance rows start from the [earlier proven committee](../tests/ethrex_finality.py)
+The six advance rows start from the [earlier proven committee](../tests/ethrex_finality.py)
 at slot 11,386,944. The last update must move the finalized head to
-11,393,472. The regular command took 61.59 / 135.81 ms on one CPU
-and 30.35 / 136.90 ms on eight, in C++ / Ethrex order. The other rows
+11,393,472. The January 1 command took 60.79 / 135.33 ms on one CPU
+and 28.70 / 138.47 ms on eight, in C++ / Ethrex order. The other rows
 start at the published finalized header and only advance the optimistic
-head. Across all 576 pairs, C++ finished sooner and used less CPU time.
+head. Across all 720 pairs, C++ finished sooner and used less CPU time.
 
 Each row reports medians in C++ / Ethrex order after four warm-up pairs.
 The 24 measured pairs alternated launch order on the same logical CPUs.
@@ -439,8 +439,16 @@ memory samples. The table uses only the native launcher.
 | [current-advance](results/ethrex-light-current-advance-1round-8cpu-x86_64.jsonl) | 8 | 1 | 30.35 / 136.90 | 4.51× | 70.14 / 138.92 | 11.69 / 2.72 | 24 / 24 / 0 |
 | [static-advance](results/ethrex-light-static-advance-1round-1cpu-x86_64.jsonl) | 1 | 1 | 54.56 / 137.38 | 2.52× | 54.20 / 137.06 | 2.59 / 2.71 | 24 / 24 / 24 |
 | [static-advance](results/ethrex-light-static-advance-1round-8cpu-x86_64.jsonl) | 8 | 1 | 21.43 / 136.15 | 6.35× | 57.49 / 138.41 | 2.33 / 2.81 | 24 / 24 / 24 |
+| [jan1](results/ethrex-light-jan1-1round-1cpu-x86_64.jsonl) | 1 | 1 | 60.53 / 135.21 | 2.23× | 60.20 / 134.90 | 12.49 / 2.78 | 24 / 24 / 0 |
+| [jan1](results/ethrex-light-jan1-1round-8cpu-x86_64.jsonl) | 8 | 1 | 27.69 / 135.76 | 4.90× | 64.04 / 137.92 | 11.87 / 2.68 | 24 / 24 / 0 |
+| [jan1](results/ethrex-light-jan1-8round-1cpu-x86_64.jsonl) | 1 | 8 | 93.57 / 741.63 | 7.93× | 93.23 / 740.63 | 12.49 / 2.72 | 24 / 24 / 0 |
+| [jan1](results/ethrex-light-jan1-8round-8cpu-x86_64.jsonl) | 8 | 8 | 62.55 / 748.78 | 11.97× | 97.44 / 754.53 | 11.87 / 2.72 | 24 / 24 / 0 |
+| [jan1-advance](results/ethrex-light-jan1-advance-1round-1cpu-x86_64.jsonl) | 1 | 1 | 60.79 / 135.33 | 2.23× | 60.37 / 134.95 | 12.41 / 2.72 | 24 / 24 / 0 |
+| [jan1-advance](results/ethrex-light-jan1-advance-1round-8cpu-x86_64.jsonl) | 8 | 1 | 28.70 / 138.47 | 4.82× | 65.08 / 140.63 | 11.81 / 2.68 | 24 / 24 / 0 |
 
-The initial and current commands (`a54d79fd09e2` and `263c370dcbfe`)
+The `jan1` rows use the January 1 network-capable build (`d72ea6c9e740`).
+It lost on peak memory in all 144 new pairs. The earlier builds labeled
+`initial` and `current` (`a54d79fd09e2` and `263c370dcbfe`)
 include the transport code, before and after adding retries for HTTP
 reads by root. Neither initiates network requests in this test.
 The offline binary (`21eda5ed6139`) omits transport dependencies and

@@ -145,7 +145,10 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                (settings.column_range_slots && settings.range_peers.empty() &&
                 settings.sync_peers.size() > proof_count),
            "--retry-ranges requires Fulu column ranges and at least two data peers");
-    ensure(settings.sync_peers.size() <= RangeSyncOptions::max_sync_peers, "too many sync peers");
+    const auto max_peers = settings.defer_reserves && !settings.peer_custody.empty()
+                               ? RangeSyncOptions::max_deferred_peers
+                               : RangeSyncOptions::max_sync_peers;
+    ensure(settings.sync_peers.size() <= max_peers, "too many sync peers");
     for (const auto &peer : settings.sync_peers)
         ensure(bool(peer), "missing sync exchange");
     ensure(settings.column_peers.size() <= RangeSyncOptions::max_column_peers,
@@ -249,7 +252,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     auto candidate_peer = [&](usize i) -> const RangeExchange & {
         return i ? settings.sync_peers.at(i - 1) : exchange;
     };
-    std::vector<usize> reserves;
+    std::vector<std::vector<usize>> reserves;
     usize used = 0;
     std::function<void()> prepare_reserve;
     auto replace_source = [&] {
@@ -257,10 +260,11 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             prepare_reserve();
         if (used == reserves.size())
             return false;
-        selected_peer = reserves[used++];
+        auto &group = reserves[used++];
+        selected_peer = group.front();
         primary = &candidate_peer(selected_peer);
         if (!advertised.empty())
-            custodians.assign(1, selected_peer);
+            custodians = std::move(group);
         return true;
     };
     auto request = [&](rpc::Request q, auto consume, const RangeExchange *source = nullptr,
@@ -310,7 +314,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                     const auto count = window.rows.back().slot - slot + 1;
                     CustodyMask assigned;
                     // A later custody stream can invalidate all earlier rows.
-                    std::array<usize, 1 + RangeSyncOptions::max_sync_peers> staged{};
+                    std::array<usize, 1 + RangeSyncOptions::max_deferred_peers> staged{};
                     // Partition the selection once for this window. Every
                     // provider owes the same indices at every blob slot.
                     for (usize i = 0; i < std::max<usize>(1, custodians.size()); ++i) {
@@ -482,8 +486,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     // Keep all accepted claims, including column-only providers. A second
     // provider may not override another peer's deferred checkpoint.
     std::vector<Claim> claims;
-    std::array<std::optional<wire::Status>, RangeSyncOptions::max_sync_peers + 1> accepted{};
-    std::array<bool, RangeSyncOptions::max_sync_peers + 1> attempted{};
+    std::array<std::optional<wire::Status>, RangeSyncOptions::max_deferred_peers + 1> accepted{};
+    std::array<bool, RangeSyncOptions::max_deferred_peers + 1> attempted{};
     u64 earliest = 0;
     std::optional<ProvenFinality> proof;
     std::optional<usize> finality_peer;
@@ -520,7 +524,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     const auto initial_head_slot = state.latest_block_header.slot;
     const auto initial_finality = state.finalized_checkpoint;
     usize next_reserve = 0;
-    auto select_peer = [&](usize first, bool reserve_only = false) {
+    auto select_peer = [&](usize first, bool reserve_only = false, bool joint = false) {
         const auto &genesis = state.genesis_validators_root;
         const auto &cp = initial_finality;
         auto method = network.has(Fork::Fulu) ? StatusV2 : StatusV1;
@@ -599,6 +603,20 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             selection.reset();
         }
         CustodyMask covered;
+        CustodyMask outstanding;
+        std::vector<usize> group;
+        if (joint) {
+            // Never redial a retired provider or promote an unused proof
+            // peer. Avoid opening streams for an impossible replacement.
+            for (auto c : opts.column_indices)
+                outstanding.set(c);
+            CustodyMask available;
+            for (usize i = first; i < advertised.size(); ++i)
+                if (!attempted[i])
+                    available |= advertised[i];
+            if ((outstanding & ~available).any())
+                return;
+        }
         bool ready = reserve_only;
         bool only_unavailable = true;
         for (usize i = first; i <= settings.sync_peers.size(); ++i) {
@@ -611,9 +629,11 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             ensure(!proof_count || proof_only || proof, "split finality proof unavailable");
             const bool last_candidate = proof_only ? i + 1 == proof_count
                                                    : i == settings.sync_peers.size();
-            if (ready) {
-                // A reserve must replace the entire original set, even when
-                // several peers jointly covered the selected indices.
+            if (joint) {
+                if (attempted[i] || (advertised[i] & outstanding).none())
+                    continue;
+            } else if (ready) {
+                // Prefer a single provider that covers every selected index.
                 if (!advertised.empty() &&
                     !std::ranges::all_of(opts.column_indices, [&](u64 c) { return advertised[i][c]; }))
                     continue;
@@ -667,8 +687,16 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                         settings.rejected_peer(i, method, 0, 0, "reserve history pruned");
                     continue;
                 }
-                reserves.push_back(i);
                 claims.push_back({candidate, pending});
+                if (joint) {
+                    group.push_back(i);
+                    outstanding &= ~advertised[i];
+                    if (outstanding.any())
+                        continue;
+                    reserves.push_back(std::move(group));
+                    return;
+                }
+                reserves.push_back({i});
                 if (reserve_only) {
                     next_reserve = i + 1;
                     return;
@@ -754,7 +782,11 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         !settings.sync_peers.empty() || !advertised.empty())
         select_peer(0);
     if (settings.defer_reserves)
-        prepare_reserve = [&] { select_peer(next_reserve, true); };
+        prepare_reserve = [&, first = next_reserve] {
+            select_peer(next_reserve, true);
+            if (used == reserves.size() && !advertised.empty())
+                select_peer(first, true, true);
+        };
     if (settings.signers)
         chain.step.shared.swap_signers(*settings.signers);
     const auto target_spec = spec.at(spec.fork_at(target.slot / spec.slots_per_epoch));

@@ -18,6 +18,7 @@
 #include <arpa/inet.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bit>
@@ -639,7 +640,7 @@ struct EngineReceipt {
 
 struct StaticInputs {
     fs::path preferences, slashings, changes, exits, attester_slashings, payload_attestations, attestations;
-    fs::path sync_messages, local_payload_request, peers;
+    fs::path sync_messages, local_payload_request, peers, identity;
     struct Observation {
         u64 slot;
         Root head;
@@ -665,6 +666,7 @@ struct Snapshot {
     std::optional<ArchiveResponder> archive;
     std::optional<ForkChoiceDebug> debug;
     std::optional<PeerSnapshot> peers;
+    string identity_json;
     std::map<u64, ArchivedData> archive_data;
     Buffer head_envelope;
     bool followed = false, head_columns = false;
@@ -781,6 +783,9 @@ struct Snapshot {
         index_duties(state, !inputs.attestations.empty());
         if (!inputs.peers.empty())
             peers.emplace(inputs.peers);
+        if (!inputs.identity.empty())
+            identity_json = PeerSnapshot::identity(inputs.identity, spec, slot / spec.slots_per_epoch,
+                                                   genesis_validators_root, peers);
         if (!inputs.preferences.empty())
             load_preferences(state, inputs.preferences);
         if (!inputs.slashings.empty())
@@ -3178,6 +3183,14 @@ struct Snapshot {
                 result.cached_json = debug->legacy;
             return result;
         }
+        if (path == "/eth/v1/node/identity") {
+            ensure(query.empty(), "unexpected identity query");
+            if (identity_json.empty())
+                return Response::error(503, "Identity snapshot unavailable");
+            Response result;
+            result.cached_json = identity_json;
+            return result;
+        }
         if (path == "/eth/v1/node/peers")
             return PeerSnapshot::list(peers, query);
         if (path.starts_with(peer_route))
@@ -3990,7 +4003,8 @@ int main(int argc, char *argv[]) {
             };
             if (arg == "--help") {
                 std::cout << "beacon-rest --state-root 0x... [--block SIGNED_BLOCK] [--config FILE] "
-                             "[--port N] [--peer-snapshot FILE] [--proposer-preferences FILE] "
+                             "[--port N] [--identity-snapshot FILE] [--peer-snapshot FILE] "
+                             "[--proposer-preferences FILE] "
                              "[--prepare-proposers LIMIT] "
                              "[--builder-registration-port PORT] "
                              "[--pool-proposer-slashings FILE] [--pool-bls-changes FILE] "
@@ -4078,6 +4092,9 @@ int main(int argc, char *argv[]) {
                 preparation_capacity = decimal(value());
                 ensure(preparation_capacity && preparation_capacity <= 65536,
                        "expected a proposer preparation limit of 1..65536");
+            } else if (arg == "--identity-snapshot" && inputs.identity.empty()) {
+                inputs.identity = value();
+                ensure(!inputs.identity.empty(), "empty identity snapshot path");
             } else if (arg == "--peer-snapshot" && inputs.peers.empty()) {
                 inputs.peers = value();
                 ensure(!inputs.peers.empty(), "empty peer snapshot path");
@@ -4148,6 +4165,7 @@ int main(int argc, char *argv[]) {
             ensure(opts.watch, "--verify-finality requires --follow-source");
             opts.read_finality = finality_reader(opts.source, proof_source);
         }
+        ensure(!opts.watch || inputs.identity.empty(), "identity snapshot requires static mode");
         ensure(!opts.watch || inputs.peers.empty(), "peer snapshot requires static mode");
         ensure(!opts.watch || inputs.preferences.empty(),
                "--proposer-preferences conflicts with --follow-source");
