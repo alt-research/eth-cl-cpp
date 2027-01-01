@@ -85,6 +85,16 @@ Separately, a loopback trial imported the signed anchor envelope at
 routed peers on Yamux and Mplex matched file replay at all three slots.
 Each trial verified 192 columns from disk and ran without an Engine.
 
+A [follow-up from 22,336](results/hegota-1-22624-paired.json) reached
+[finalized slot 22,624](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/22624)
+at a sampled head of 22,719. Of 287 executions, 159 repeated the previous
+range. The 128 new payloads contained 15,091 transactions and consumed
+2,264,042,582 gas. The additional checks covered 128 signed blocks,
+8,064 columns and 65,408 cell proofs. After restart latest was 22,543
+and safe and finalized were 22,479, matching public RPC. The archived
+and public states matched SHA-256
+`2f37e4ae22a48c8311c158e2f7beb826bdc83b4f806de2f8692621fb3948c785`.
+
 The paired checkpoint test checks canonical block hashes, parent hashes,
 state roots, transaction counts and gas used before and after restart.
 Its transaction digest hashes the ordered sequence of raw 32-byte
@@ -98,6 +108,24 @@ below repeated consensus checks offline with all 33 signed envelopes,
 2,112 columns and 16,768 cell proofs. Both outputs matched SHA-256
 `0795aa8968652be6d1eccd1dde064e4d8b6a64b69b9ae64ccb2fbd23c30b67ad`.
 The offline pass made no Engine calls.
+
+### Signed candidate head
+
+The [candidate replay](results/hegota-1-22623-attested.json) started at
+22,336 with archived public data through 22,624. Two authenticated
+loopback peers served the data. The Yamux peer supplied a 512-participant
+proof signed at 22,624. It finalized 22,528 and attested to 22,623.
+The Mplex peer supplied blocks, envelopes and columns. The server used
+`--archive-column-bytes 402653184` because this archive exceeds the
+default 64 MiB. The run used 323 exchanges including 283 column requests.
+
+With [`--attested-head`](RANGE-CLI.md#replay-a-signed-candidate-head),
+the CL checked 285 blocks, 286 envelopes and 18,112 columns. Eth-cpp
+executed all 286 payloads. The candidate SSZ matched the public state
+at 22,623 byte for byte. This mode forbids Engine fork-choice updates.
+After restart latest stayed at 22,257 and safe and finalized at 22,194.
+The test covers replay to a signed tip. Live peer selection and tracking
+the canonical head remain separate work.
 
 ### Re-execution of a recent finalized epoch
 

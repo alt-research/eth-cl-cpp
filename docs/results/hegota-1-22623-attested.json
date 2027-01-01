@@ -1,0 +1,33 @@
+{
+  "network": "hegota-devnet-1",
+  "transport": "native-loopback",
+  "anchor": 22336,
+  "archive_end": 22624,
+  "attested": 22623,
+  "finalized": 22528,
+  "signature_slot": 22624,
+  "participants": 512,
+  "blocks": 285,
+  "executed": 286,
+  "columns": 18112,
+  "canonical_labels_unchanged": {
+    "latest": [
+      22257,
+      "0x24f5033f269f4d2c0d34d77582f3b46c1ae04e3cd4c06e2267f2e82d2a845533"
+    ],
+    "safe": [
+      22194,
+      "0x48203dee42c74dc49cc1bf7ea5a923da80fbf51d587b8fbbca37d5f3840ae31a"
+    ],
+    "finalized": [
+      22194,
+      "0x48203dee42c74dc49cc1bf7ea5a923da80fbf51d587b8fbbca37d5f3840ae31a"
+    ]
+  },
+  "block_root": "0x4edb9a28986d2b1de8b7e4e1fbb27bd768c33ec03820d74d98da750aa911e7c4",
+  "state_root": "0xc6e4de58447dae1524a33324665e6f8743841019412f532f82a450852ecc783f",
+  "output_sha256": "4d5b66a131d0c62a924ca221169ded2bfc488cc7ea6de801ed1835d1228ce81d",
+  "public_match": true,
+  "range_sync_sha256": "f95975b53584390a00c87b62086f77ac1922237d9f2423e64402068aaf4c4e04",
+  "eth_cpp_sha256": "7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd"
+}

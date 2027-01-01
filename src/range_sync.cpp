@@ -116,6 +116,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     using enum rpc::Protocol;
     const bool native_proof = settings.peer_finality || settings.split_finality;
     const bool prove = native_proof || settings.read_finality;
+    ensure(!settings.attested_head || (native_proof && !settings.notify),
+           "attested head requires peer proof without Engine fork choice");
     ensure(exchange && spec.slots_per_epoch, "invalid range sync target");
     const usize proof_count = settings.split_finality ? settings.proof_peers : 0;
     ensure(settings.split_finality || settings.proof_peers == 1,
@@ -222,6 +224,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     opts.quiet = true;
     opts.max_gap = settings.max_gap;
     opts.output = settings.output;
+    opts.exclusive_output = settings.attested_head;
     opts.archive_dir = settings.archive_dir;
     opts.update_forkchoice = bool(settings.notify);
     auto anchor_spec = spec;
@@ -490,6 +493,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     std::array<bool, RangeSyncOptions::max_deferred_peers + 1> attempted{};
     u64 earliest = 0;
     std::optional<ProvenFinality> proof;
+    std::optional<RangeTarget> attested;
     std::optional<usize> finality_peer;
     u64 observed = now;
     auto clock = [&] {
@@ -500,7 +504,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     };
     auto select_finality = [&](ProvenFinality cert, u64 current) {
         const auto &header = cert.header;
-        ensure(header.slot > state.slot && header.slot < cert.signature_slot &&
+        ensure((header.slot > state.slot || (settings.attested_head && header.slot == state.slot)) &&
+                   header.slot < cert.signature_slot &&
                    cert.signature_slot <= current && header.state_root != Root{},
                "signed finality does not advance the checkpoint within the trusted clock");
         target = {header.slot, hash_tree_root(spec, header), header.state_root};
@@ -744,6 +749,15 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 auto final = verified_finality(anchor_spec, state, anchor_root, schema, update, current);
                 select_finality({final.beacon, update.signature_slot,
                                  update.sync_aggregate.sync_committee_bits.count()}, current);
+                if (settings.attested_head) {
+                    // verified_finality authenticates both headers. Keep the
+                    // finalized checkpoint separate from the signed tip.
+                    const auto &tip = update.attested_header.beacon;
+                    ensure(tip.slot > final.beacon.slot && tip.state_root != Root{},
+                           "attested head must follow the finalized checkpoint");
+                    target = {tip.slot, hash_tree_root(spec, tip), tip.state_root};
+                    attested = target;
+                }
                 pending = validate(candidate, proof_only);
                 finality_peer = i;
             }
@@ -1143,6 +1157,12 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     }
     ensure(state.slot == target.slot && chain.head == target.block && chain.root == target.state,
            "range target mismatch");
+    if (attested) {
+        const auto finalized = hash_tree_root(spec, proof->header);
+        ensure(state.finalized_checkpoint.root == finalized &&
+                   chain.step.block_root_at(proof->header.slot) == finalized,
+               "attested replay disagrees with proven finality");
+    }
     for (const auto &[status, boundary] : claims) {
         // Only the replay determines our finality and the Engine labels.
         // An advanced peer may report a newer checkpoint beyond this range.
@@ -1186,6 +1206,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             finality_peer,
             selection,
             std::move(custodians),
-            std::move(contributions)};
+            std::move(contributions),
+            attested};
 }
 } // namespace cl

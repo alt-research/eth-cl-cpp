@@ -209,7 +209,7 @@ candidates and two data candidates.
 For peers without light client service, replace `--peer-finality` with
 `--finality-source "$BEACON"`. The client verifies the signed SSZ update
 from that Beacon API before opening a Status stream. This choice is separate
-from the source of sidecars. All three modes require a strictly newer finalized
+from the source of sidecars. By default all three modes require a strictly newer finalized
 block, an Altair through Heze post-block anchor with the required sync
 committee, and either `--wall-clock` or `--current-slot N`. They exclude
 `--post-block-state`, local archive inputs and server mode. A proof may
@@ -226,6 +226,42 @@ to additionally check the signed 39-block test chain through two loopback
 go-libp2p identities. The Yamux peer serves the proof and the Mplex peer
 serves blocks and envelopes. The test checks both stream traces and the
 exact output bytes at the proven target, slot 16.
+
+## Replay a signed candidate head
+
+Add `--attested-head` to `--peer-finality` or `--split-finality` for one
+bounded replay through the attested header in a peer's light client
+finality update. Start with a trusted post-block state. For example,
+with a signed peer directory on Fulu, run
+
+```sh
+build/range-sync --config "$CONFIG" --peer-cache "$DIR" --wall-clock \
+  --split-finality --proof-peers 5 --attested-head --peer-limit 16 \
+  --peer-attempt-log "$WORK/attempts" --state-root "$TRUSTED_STATE_ROOT" \
+  --require-columns "$SETUP" --column-indices custody --column-range-slots 4 \
+  --retry-ranges --defer-reserves --out "$WORK/candidate.ssz" checkpoint.ssz
+```
+
+The sync committee must sign the attested header with a supermajority.
+The proof must finalize the exact starting block or a newer block.
+The attested block must be later still. Replay checks the signed tip's
+block and state roots, the post-state's finalized checkpoint and the
+finalized block's root in recent history. A proof outside that history
+cannot complete the replay. Status only checks peer compatibility.
+
+`verified_finality` identifies the finalized block. The separate
+`attested_head` line labels the candidate unfinalized. The ordinary
+`slot`, `block_root`, `state_root` and optional SSZ output refer to the
+candidate. Keep the finalized checkpoint as the restart anchor. The
+candidate requires a new output path and cannot overwrite an existing
+file. Replays may validate payloads with an Engine, but reject
+`--update-forkchoice` and `--finality-rounds`. A signed candidate can
+lag the network or lose fork choice.
+
+The [regression](../tests/range_finality.py) distinguishes finalized slot
+16, attested slot 38 and advertised slot 39. It covers both sync directions
+and separate native proof and data peers. See the
+[Hegotá execution check](HEGOTA-1.md#signed-candidate-head).
 
 ## Fetch columns from a Beacon API
 
@@ -343,6 +379,12 @@ For a Fulu or later starting checkpoint on a 128-column network, use `--require-
 | Separate requester | `--stream-socket PATH --require-columns SETUP` and optional `--column-peer PATH` flags | Starting state only |
 
 With local ranges the two column flags must appear together. The responder uses the setup to verify the supplied lists before serving. It can also collect light client updates when the selected fork supports them. A socket requester cannot set `--archive-columns`. Omitting the column flags retains ordinary block and envelope sync.
+
+For a larger local archive, set `--archive-column-bytes N` alongside
+`--archive-columns`. The default is 67,108,864 bytes and the maximum is
+536,870,912. This controls retained sidecar bytes across the entire
+archive. Leave room for the other data structures and verification work.
+The per-file and requester limits stay unchanged.
 
 Point `--archive-columns` at a single directory of [uncompressed SSZ lists](COLUMN-RESPONDER.md#loading-an-archive). Use unpadded decimal names such as `7813.ssz` and `7814.ssz`. Each list contains sidecars for one slot. A missing file leaves that slot unavailable. A malformed list or failed proof prevents the peer from opening the branch. Keep `--out` and `--archive-dir` outside the source ranges and column directory.
 

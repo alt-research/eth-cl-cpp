@@ -44,6 +44,9 @@ def check_arguments(binary):
         require(result.returncode == 1 and not result.stdout and reason in result.stderr, result)
 
     values = list(range(64))
+    for size in ("0", "536870913"):
+        reject("--archive-column-bytes", size, reason="--archive-column-bytes must be")
+    reject("--archive-column-bytes", "536870912", reason="requires --archive-columns")
     good = ["--column-indices", index_list(values)]
     reject(*good, reason="--column-indices requires --require-columns")
     reject(*good, "--require-columns", "unused", "--serve-fd", "3", reason="in requester mode")
@@ -93,7 +96,8 @@ def run(args, root):
     def sync(*, peer=None, extras=(), by_head=False, count=2, rejected=0, budget=None, error=None,
              indices=None, fallbacks=2, range_peer=None, column_slots=None, reserves=(),
              selected=1, block_retries=0, split=False, native=(), defer=False,
-             expected_statuses=None, failures=None, contributions=None, limit=None, custodians=1):
+             expected_statuses=None, failures=None, contributions=None, limit=None, custodians=1,
+             archive_bytes=None):
         with TemporaryDirectory(dir=root) as folder:
             dest, out = Path(folder) / "archive", Path(folder) / "received.ssz"
             out.write_bytes(anchor)
@@ -101,6 +105,8 @@ def run(args, root):
                     "--archive-dir", dest, "--out", out]
             if budget is not None:
                 argv += ["--max-buffered-bytes", str(budget)]
+            if archive_bytes is not None:
+                argv += ["--archive-column-bytes", str(archive_bytes)]
             if by_head:
                 argv.append("--by-head")
             if native:
@@ -198,11 +204,16 @@ def run(args, root):
                 require(raw == encoded([columns[slot][i] for i in selected]), "wrong archived Fulu columns")
 
     sync()
+    # The responder retains each SSZ sidecar, excluding the input list offsets.
+    retained = sum(len(item) for slot in (1, 2) for item in columns[slot])
+    sync(archive_bytes=retained - 1, error="column responder capacity exceeded")
+    sync(archive_bytes=retained)
     sync(budget=base + 17 * width, count=8)
     sync(budget=base + width - 1, error="column exceeds range sync buffer limit")
     parity = list(range(64, 128))
     sync(indices=parity[::-1], by_head=True)
-    with serve([*server, *local], initial, source, light=False) as peer:
+    with serve([*server, *local, "--archive-column-bytes", str(retained)], initial, source,
+               light=False) as peer:
         sync(peer=peer, by_head=True)
 
         # Forbid a by-root fallback even on failure. The archive returns

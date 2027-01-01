@@ -8,6 +8,15 @@ pass `RangeTarget{}`, set an independent clock and select either
 Use `finality_reader` to verify a Beacon API proof. The result then contains
 the verified header, signature slot and participation count. A stale proof,
 wrong clock, conflicting Status or incomplete stream cannot publish a target.
+With [`attested_head`](RANGE-CLI.md#replay-a-signed-candidate-head) enabled,
+the peer proof selects a later candidate for replay. The result exposes
+the candidate through `attested` and retains the proven checkpoint in
+`finality`. The candidate must agree with the proven finality in both
+the post-state checkpoint and the block root history. Only a fresh path
+can receive the candidate SSZ. All checkpoint writes sync the parent
+directory after publication. A directory sync error is reported even
+though the new file may already be visible.
+
 In `peer_finality` mode a clean multistream refusal of the optional proof
 method can move selection to another Status candidate before sending any
 request for the proof. In `split_finality` mode, `proof_peers` defaults

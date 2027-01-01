@@ -204,6 +204,7 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --serve-fd FD            serve a checked branch on an inherited Unix listener
   --archive-light          also serve verified light client updates and bootstraps (server only)
   --archive-columns DIR    serve checked data column lists from DIR/SLOT.ssz
+  --archive-column-bytes N limit retained sidecar bytes (default 64 MiB, max 512 MiB)
   --require-columns FILE   verify 64 columns per blob-bearing block or selected bid
   --column-range-slots N   group Fulu columns by slot (1..128 slots per request)
                            (forward Req/Resp with --require-columns)
@@ -218,6 +219,7 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
                            (default 0..63, requires --require-columns)
   --state-root HASH        trusted starting state root
   --peer-finality          verify a sync committee proof from the selected peer
+  --attested-head          replay through the peer proof's unfinalized signed head
   --split-finality         separate proof service from block and column peers
   --proof-peers N          reserve first N split proof candidates (1..7, default 1)
   --proof-batches N        try up to N automatic selections on proof service exhaustion
@@ -270,6 +272,7 @@ int main(int argc, char *argv[]) {
         u64 timeout = 30000;
         u64 proof_batches = 1, finality_rounds = 1;
         usize peer_limit = 1 + RangeSyncOptions::max_sync_peers;
+        usize archive_column_bytes = ArchiveColumns::default_bytes;
         std::set<std::string_view> seen;
         for (int i = 1; i < argc; ++i) {
             std::string_view flag = argv[i];
@@ -313,6 +316,8 @@ int main(int argc, char *argv[]) {
                 wall_clock = true;
             else if (flag == "--peer-finality")
                 opts.peer_finality = true;
+            else if (flag == "--attested-head")
+                opts.attested_head = true;
             else if (flag == "--split-finality")
                 opts.split_finality = true;
             else if (flag == "--proof-peers") {
@@ -347,7 +352,12 @@ int main(int argc, char *argv[]) {
                 collect_light = true;
             else if (flag == "--archive-columns")
                 column_dir = value();
-            else if (flag == "--require-columns")
+            else if (flag == "--archive-column-bytes") {
+                const auto bytes = number(value());
+                ensure(bytes && bytes <= ArchiveColumns::max_bytes,
+                       "--archive-column-bytes must be 1..536870912");
+                archive_column_bytes = bytes;
+            } else if (flag == "--require-columns")
                 setup = value();
             else if (flag == "--retry-ranges")
                 opts.retry_ranges = true;
@@ -415,6 +425,8 @@ int main(int argc, char *argv[]) {
         ensure(attempt_path.empty() || !targets.cache.empty(), "--peer-attempt-log requires --peer-cache");
         ensure(!targets.enabled() || (!listener && endpoint.empty()), "conflicting stream modes");
         const bool remote = targets.enabled() || !endpoint.empty();
+        ensure(!seen.contains("--archive-column-bytes") || !column_dir.empty(),
+               "--archive-column-bytes requires --archive-columns");
         if (seen.contains("--peer-limit")) {
             ensure(targets.automatic() && custody && opts.defer_reserves && !attempt_path.empty(),
                    "--peer-limit requires automatic --peer-cache, --peer-attempt-log, "
@@ -432,6 +444,14 @@ int main(int argc, char *argv[]) {
                "--column-range-slots requires a forward requester with --require-columns and "
                "no --column-peer or --column-source");
         const bool prove = opts.peer_finality || opts.split_finality || !proof_source.empty();
+        if (opts.attested_head) {
+            ensure((opts.peer_finality || opts.split_finality) && !engine.update_forkchoice &&
+                       !seen.contains("--finality-rounds"),
+                   "--attested-head requires --peer-finality or --split-finality without "
+                   "--finality-rounds or --update-forkchoice");
+            ensure(opts.output.empty() || !fs::exists(fs::symlink_status(opts.output)),
+                   "--attested-head requires a new output path");
+        }
         ensure(opts.split_finality || !seen.contains("--proof-peers"),
                "--proof-peers requires --split-finality");
         ensure(!seen.contains("--proof-batches") ||
@@ -521,7 +541,8 @@ int main(int argc, char *argv[]) {
             ensure(endpoint.empty(), "conflicting stream modes");
             for (auto flag : seen)
                 ensure(flag == "--config" || flag == "--serve-fd" || flag == "--archive-light" ||
-                           flag == "--archive-columns" || flag == "--require-columns" ||
+                           flag == "--archive-columns" || flag == "--archive-column-bytes" ||
+                           flag == "--require-columns" ||
                            flag == "--threads" || flag == "--target-root" || flag == "--state-root" ||
                            flag == "--timeout-ms" || flag == "--current-slot",
                        "invalid option for archive server");
@@ -584,7 +605,7 @@ int main(int argc, char *argv[]) {
             if (column_dir.empty())
                 return;
             ensure(hash_tree_root(s, state) == anchor, "archive trusted state root mismatch");
-            columns.emplace(s, genesis, column_dir, *kzg);
+            columns.emplace(s, genesis, column_dir, *kzg, archive_column_bytes);
             columns->add(s, state, latest_root(s, state, anchor));
             observe = [&](const Spec &fork, const BeaconState &post, const Root &root, View raw) {
                 columns->add(fork, post, root, raw);
@@ -748,6 +769,12 @@ int main(int argc, char *argv[]) {
                 state_root = cert.header.state_root;
                 std::cout << "verified_finality " << *slot << " " << hex(*head) << " signature_slot "
                           << cert.signature_slot << " participants " << cert.participants << "\n";
+                if (result.attested) {
+                    slot = result.attested->slot;
+                    head = result.attested->block;
+                    state_root = result.attested->state;
+                    std::cout << "attested_head " << *slot << " " << hex(*head) << " unfinalized\n";
+                }
             }
             std::cout << "slot " << result.state.slot << "\nblock_root " << hex(*head) << "\nstate_root "
                       << hex(*state_root) << "\nblocks " << result.blocks << " envelopes "

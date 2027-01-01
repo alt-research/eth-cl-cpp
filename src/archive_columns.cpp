@@ -10,7 +10,7 @@
 namespace cl {
 namespace {
 using Columns = Seq<DataColumnSidecar, Shape::Columns>;
-constexpr usize max_bytes = 64u << 20;
+constexpr usize max_file_bytes = 64u << 20;
 constexpr usize max_blocks = 65536;
 constexpr usize max_columns = 65536;
 
@@ -54,7 +54,7 @@ Columns ArchiveColumnFiles::load(const Spec &s, const BeaconState &state, const 
     ensure(keys.size() <= max_blobs, "archive blob capacity exceeded");
     const auto width = 4 + (fulu_block ? fulu_column_sidecar_width(s, head, state.slot, keys.size())
                                        : column_sidecar_width(s, head, state.slot, keys.items()));
-    ensure(info.st_size > 0 && u64(info.st_size) <= max_bytes && u64(info.st_size) % width == 0 &&
+    ensure(info.st_size > 0 && u64(info.st_size) <= max_file_bytes && u64(info.st_size) % width == 0 &&
                u64(info.st_size) / width <= 128,
            "bad archive column file size");
     Buffer raw(static_cast<usize>(info.st_size));
@@ -82,8 +82,11 @@ Columns ArchiveColumnFiles::load(const Spec &s, const BeaconState &state, const 
     return list;
 }
 
-ArchiveColumns::ArchiveColumns(const Spec &s, const Root &genesis, fs::path path, const Kzg &setup)
-    : store(s, genesis, max_columns, max_bytes, max_blocks), kzg(setup), files(std::move(path)) {}
+ArchiveColumns::ArchiveColumns(const Spec &s, const Root &genesis, fs::path path, const Kzg &setup,
+                               usize byte_limit)
+    : store(s, genesis, max_columns, byte_limit, max_blocks), kzg(setup), files(std::move(path)) {
+    ensure(byte_limit <= max_bytes, "archive column byte limit exceeded");
+}
 
 void ArchiveColumns::add(const Spec &s, const BeaconState &state, const Root &head, View raw) {
     if (s.fork == Fork::Fulu && !raw.empty()) {

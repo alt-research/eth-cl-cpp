@@ -1,0 +1,70 @@
+{
+  "network": "hegota-devnet-1",
+  "start": 22336,
+  "end": 22624,
+  "block": "0xa5f84b34070bd04167c6142a913fb6abf24b33daa34d7c173d561ecabeea1060",
+  "state": "0xcb5a864a7ff11cfd7a9d268e935e3acf09d660f097f30eeacfaed0582439464d",
+  "beacon_sha256": "3da26335a0356a667656ac2bb7fee117f09ac7cf2ba425192568ef66fcaefdc2",
+  "eth_cpp_sha256": "7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd",
+  "anchor_sha256": "0697ce26de5859a2e930b294c237584cbe5cfe490d028d3ef93b93428c69bf61",
+  "last_canonical_execution": 22543,
+  "canonical_transactions": 33974,
+  "canonical_gas": 5093773152,
+  "canonical_transactions_sha256": "729302581c82c936825d22e32136419d54ed601589cf9e3d43f4c7667a51a994",
+  "transactions": 34076,
+  "gas": 5109120650,
+  "new_transactions": 15091,
+  "new_gas": 2264042582,
+  "output_sha256": "2f37e4ae22a48c8311c158e2f7beb826bdc83b4f806de2f8692621fb3948c785",
+  "blocks": 286,
+  "envelopes": 287,
+  "executed": 287,
+  "first_execution": 22258,
+  "last_execution": 22544,
+  "columns": 18176,
+  "cell_proofs": 148544,
+  "before": {
+    "latest": [
+      22257,
+      "0x24f5033f269f4d2c0d34d77582f3b46c1ae04e3cd4c06e2267f2e82d2a845533"
+    ],
+    "safe": [
+      22194,
+      "0x48203dee42c74dc49cc1bf7ea5a923da80fbf51d587b8fbbca37d5f3840ae31a"
+    ],
+    "finalized": [
+      22194,
+      "0x48203dee42c74dc49cc1bf7ea5a923da80fbf51d587b8fbbca37d5f3840ae31a"
+    ]
+  },
+  "after": {
+    "latest": [
+      22543,
+      "0x7006bcc3e495b5f3aa8127cce7c63567395e797118e41411d1413b4fd60031d7"
+    ],
+    "safe": [
+      22479,
+      "0xb105a8342eed0857323c3e379e547d2695910adfcc624724bff9cca1cdf6b501"
+    ],
+    "finalized": [
+      22479,
+      "0xb105a8342eed0857323c3e379e547d2695910adfcc624724bff9cca1cdf6b501"
+    ]
+  },
+  "terminal_execution_hash": "0x2b84e0f455b21d971bebdcfc5e02498b44ea5f16071260aafc70437e4997bebf",
+  "public_cl_match": true,
+  "public_el_labels_match": true,
+  "restart_match": true,
+  "block_root": "0xa5f84b34070bd04167c6142a913fb6abf24b33daa34d7c173d561ecabeea1060",
+  "new_blocks": 128,
+  "new_columns": 8064,
+  "new_cell_proofs": 65408,
+  "new_executed": 128,
+  "archive_checked": true,
+  "overlap_executed": 159,
+  "overlap_end_slot": 22496,
+  "overlap_rows_identical": true,
+  "sampled_head": 22719,
+  "closed_db_bytes": 12867411968,
+  "closed_db_sha256": "2d0e26220ff03075789c7479fd9fad00cefe28d82e8a25755aa7b461a98f3801"
+}

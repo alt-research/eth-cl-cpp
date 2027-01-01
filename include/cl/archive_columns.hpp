@@ -32,7 +32,10 @@ class ArchiveColumns {
     ArchiveColumnFiles files;
 
   public:
-    ArchiveColumns(const Spec &, const Root &genesis, fs::path directory, const Kzg &);
+    static constexpr usize default_bytes = 64u << 20;
+    static constexpr usize max_bytes = 512u << 20;
+    ArchiveColumns(const Spec &, const Root &genesis, fs::path directory, const Kzg &,
+                   usize byte_limit = default_bytes);
     ArchiveColumns(const ArchiveColumns &) = delete;
     ArchiveColumns &operator=(const ArchiveColumns &) = delete;
     // Only a signed replay supplies the block bytes required for Fulu custody.

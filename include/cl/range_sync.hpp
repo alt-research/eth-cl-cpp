@@ -90,6 +90,9 @@ struct RangeSyncOptions {
     // Use a verified sync committee update instead of caller-supplied
     // target roots. Each mode requires a clock and an empty RangeTarget.
     bool peer_finality = false;
+    // Replay through the sync committee's attested header. This is a
+    // candidate head only and cannot drive an Engine fork-choice update.
+    bool attested_head = false;
     FinalityReader read_finality;
     // In split mode reserve the first proof_peers identities for Status
     // and LightFinality only. Never request data from an unused proof peer.
@@ -142,6 +145,7 @@ struct RangeSyncResult {
         usize blocks = 0, columns = 0;
     };
     std::vector<Contribution> contributions;
+    std::optional<RangeTarget> attested;
 };
 // Replay a branch into a private state. Publish only after checking the
 // requested slot and both independently supplied target roots.

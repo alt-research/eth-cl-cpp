@@ -282,6 +282,43 @@ def finality_rounds(binary, peer, common, start, tmp, expected, verified):
     print("Native second round rejected stale finality and preserved the first checkpoint")
 
 
+def attested_head(build, peer, config, tmp, native, states, trusted, roots, verified):
+    # Block 39 signs 38 and proves finality at 16. Neither the Status
+    # head (39) nor the finalized checkpoint is the requested candidate.
+    def check(label, start, flags):
+        out = tmp / f"{label}.ssz"
+        history = tmp / f"{label}-history"
+        cmd = [build / "range-sync", "--config", config, "--threads", "2",
+               "--current-slot", "39", "--state-root", trusted[start], "--attested-head",
+               "--out", out, "--archive-dir", history, *flags, states[start]]
+        result = subprocess.run(cmd, text=True, capture_output=True, timeout=90)
+        root = "0x" + roots[38].hex()
+        require(result.returncode == 0 and result.stdout.splitlines()[:5] ==
+                [verified, f"attested_head 38 {root} unfinalized", "slot 38",
+                 f"block_root {root}", f"state_root {trusted[38]}"], result)
+        require(out.read_bytes() == states[38].read_bytes() and out.stat().st_nlink == 1,
+                "wrong attested post-state")
+        saved, = (history / "ranges").iterdir()
+        rows = (saved / "manifest.tsv").read_text().splitlines()[2:]
+        require([int(line.split()[0]) for line in rows] == list(range(start + 1, 39))
+                and rows[-1].split()[1:4] == [root, "0x" + roots[37].hex(), trusted[38]],
+                "wrong attested ancestry")
+
+    check("signed-forward", 15, ["--peer-finality", "--stream-socket", peer])
+    check("signed-reverse", 16, ["--peer-finality", "--by-head", "--stream-socket", peer])
+    if native:
+        from libp2p_replay import service
+        cmd = [native, peer, "637c25d280000038ffffffffffffffff", "--reciprocal"]
+        with service([*cmd, "--both"]) as proof, service([*cmd, "--mplex"]) as data:
+            check("signed-split", 16, ["--split-finality", "--allow-loopback",
+                                     "--peer-enr", proof[0].split()[2], "--peer-enr", data[0].split()[2]])
+        require(len(proof[1].result()) == 2 and "light_client_finality_update" in proof[1].result()[1]
+                and any("beacon_blocks_by_range" in line for line in data[1].result())
+                and any("execution_payload_envelopes_by_root" in line for line in data[1].result()),
+                "wrong split attested head streams")
+    print("Replayed the signed attested head at 38 separately from finalized 16 and advertised 39")
+
+
 def exercise(build, data, tmp, native=None):
     config = data / "config.yaml"
     states, trusted = {0: data / "states/start.ssz"}, {0: GENESIS}
@@ -293,7 +330,7 @@ def exercise(build, data, tmp, native=None):
             "signed block commitments changed")
     # Produce the expected post-state without using the light proof or the
     # requester. Each signed block commits to its own state root.
-    for slot in (15, 16, 17):
+    for slot in (15, 16, 17, 38):
         states[slot] = tmp / f"post-{slot}.ssz"
         trusted[slot] = "0x" + blocks[slot][148:180].hex()
         subprocess.run([build / "beacon", "blocks", "--quiet", "--config", config,
@@ -314,6 +351,7 @@ def exercise(build, data, tmp, native=None):
     with serve(cli, states[0], source, light=True) as peer:
         proof, participants = inspect_proof(peer, blocks)
         verified = f"verified_finality 16 {BLOCK16} signature_slot 39 participants {participants}"
+        attested_head(build, peer, config, tmp, native, states, trusted, roots, verified)
         if native:
             common = [build / "range-sync", "--config", config, "--threads", "2",
                       "--current-slot", "39", "--state-root", trusted[15]]
@@ -441,6 +479,20 @@ def exercise(build, data, tmp, native=None):
                 error=reason, alternate=True, fresh=name == "signature")
         minority = proof[:AGGREGATE] + u64((1 << 21) - 1)[:4] + proof[AGGREGATE + 4:]
         run("minority", [status(15), (0, FINAL, b"", packet(minority))], error="supermajority")
+        candidate = ("--attested-head",)
+        run("candidate-clobber", [], extra=candidate, error="new output path")
+        for flag in ("--update-forkchoice", "--finality-rounds"):
+            run(f"candidate-{flag}", [], fresh=True, error="--attested-head requires",
+                extra=(*candidate, flag, "2") if flag == "--finality-rounds" else (*candidate, flag))
+        run("candidate-stale", [status(17), proof_step], slot=17, fresh=True, extra=candidate,
+            error="stale or conflicting")
+        run("candidate-minority", [status(15), (0, FINAL, b"", packet(minority))],
+            fresh=True, extra=candidate, error="supermajority")
+        run("candidate-altered", [status(15), (0, FINAL, b"", packet(damaged(proof, 16)))],
+            fresh=True, extra=candidate, error="bad sync committee signature")
+        run("candidate-absent", [status(15), proof_step, (0, RANGE, interval(16, 16), b""),
+                                 (0, RANGE, interval(32, 7), b"")],
+            fresh=True, extra=candidate, error="range target mismatch")
         for name, reply in (
             ("empty", b""), ("unavailable", b"\3\0"), ("wrong-context", packet(proof, FULU)),
             ("truncated", packet(proof)[:-1]), ("bad-crc", damaged(packet(proof), -1)),

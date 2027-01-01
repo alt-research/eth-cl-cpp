@@ -109,10 +109,55 @@ latest was 893 and safe and finalized were 829. Canonical blocks included
 public state matched SHA-256
 `c55bebcbb44d6b01250c3ef4e1f23d9d4c78392b12014ba8f6265ab7f9dbc765`.
 
+The [replay to slot 1,024](results/orb-2-1024-paired.json) started at
+genesis when the sampled head was 1,116. The pair checked 1,022 signed
+blocks, 1,022 envelopes, 21,120 columns and 155,072 cell proofs. Eth-cpp
+executed 1,022 payloads including the previously checked prefix. After
+restart latest was 1,021 and safe and finalized were 957. The canonical
+branch contained 139,142 transactions using 39,707,479,554 gas. Offline
+replay matched the public state byte for byte, SHA-256
+`ee985d1106c60a23cc1d12b11cee500e11f0b94b3bd11935abdb845c18b16d2c`.
+
 Omit the two execution options and `--end-slot` to replay the latest
 finalized epoch with consensus and column checks only. The test requires
 the pinned KZG setup. Without `--setup` the Orb command only inspects
 the checkpoint. Posting attestations is outside these tests.
+
+### Public Orb 2 native peer replay
+
+The [API replay from genesis](results/orb-2-1120-paired.json) reached
+finalized slot 1,120 at a sampled head of 1,192. The CL checked 1,118
+blocks, 1,118 envelopes, 23,488 columns and 173,568 cell proofs.
+Eth-cpp executed 1,118 payloads. The canonical branch included 155,610
+transactions using 44,367,468,856 gas. After restart latest was 1,117
+and safe and finalized were 1,053.
+
+For the live peer test, `beacon-peers` imported the signed ENR from
+the [public node](https://beacon.orb-devnet-2.ethpandaops.io/eth/v1/node/identity).
+Its fork matched at epoch 37. Empty syncnets excluded this Prysm peer
+from automatic selection, so we selected the authenticated peer ID
+explicitly with `--peer-cache` and `--peer-id`, keeping `--wall-clock`,
+`--column-indices custody` and `--require-columns` enabled. The peer
+completed Status and advertised 136 topic subscriptions. A first
+consensus-only pass from 1,116 checked four blocks, five envelopes and
+128 columns. Its output matched the public and API replay states at
+1,120 with SHA-256
+`e23dea84eaceb5713bf99d4ef789d10458202b14bbe72c05e6b6dd076afa28b1`.
+
+The [paired native run](results/orb-2-1152-native.json) used that SSZ
+and a copy of the closed execution database. With the public head at
+1,216, the public API supplied the finalized target roots for
+[slot 1,152](https://beacon.orb-devnet-2.ethpandaops.io/eth/v1/beacon/headers/1152).
+The same peer served 32 blocks, 33 envelopes and 704 columns over
+17 exchanges including 11 column requests. Eth-cpp executed all 33
+payloads including the anchor overlap. Latest advanced to 1,149.
+Safe and finalized stayed at 1,053 because the short archive lacked
+the earlier checkpoint history. After restart the hashes matched
+public RPC at those heights. Offline replay reproduced the public SSZ
+with SHA-256
+`52d3e845e6ee8f5a4dfd37e7dc0eae85a5763483aadd66f7385b54a5f69f851a`.
+Both peer sessions closed after replay. Independent head selection,
+continuous peering and validator duties remain untested here.
 
 ### Orb 2 GossipSub and execution
 

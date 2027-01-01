@@ -153,6 +153,14 @@ void check_checkpoint_writer() {
         ensure(read_file(file) == expected, "streamed checkpoint differs from SSZ");
         check_checkpoint_reader(file, s, expected);
         if (fork == Fork::Phase0) {
+            const auto candidate = tmp.path / "candidate.ssz";
+            save_state(candidate, s, state, true);
+            ++state.slot;
+            rejects([&] { save_state(candidate, s, state, true); });
+            --state.slot;
+            ensure(read_file(candidate) == expected && fs::hard_link_count(candidate) == 1,
+                   "exclusive checkpoint replaced an existing file or leaked its staging link");
+            fs::remove(candidate);
             auto target = tmp.path / "directory";
             fs::create_directory(target);
             try {
