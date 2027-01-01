@@ -124,11 +124,12 @@ struct Engine {
     std::vector<std::string> methods;
     std::optional<u64> bogota_time;
     bool bogota(const Spec &s, u64 timestamp) const {
-        // Capabilities alone do not say when the EL activates a fork. The
-        // pinned Orb genesis has bogotaTime=0, but its original eth-cpp only
-        // understood the Amsterdam API. Explicit schedules are always strict.
+        // Both Orb networks activate Bogotá at genesis. Only Orb 1 needs
+        // compatibility with the original Amsterdam-only eth-cpp.
         if (bogota_time)
             return timestamp >= *bogota_time;
+        if (s.orb_devnet_2 && s.has(Fork::Izar))
+            return true;
         return s.deposit_chain_id == 708091751 && s.has(Fork::Izar) &&
                s.version(Fork::Izar) == Bytes<4>{0xa0, 0x88, 0x22, 0x95} &&
                s.start_of(Fork::Izar) == 0 && supports("engine_newPayloadV6");

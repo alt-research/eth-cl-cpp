@@ -37,6 +37,7 @@ beacon execution-target --state-root HASH [--threads N] STATE FORK:FINALITY_UPDA
   --prefetch-envelopes N  concurrent bid envelope reads with --by-root (1..4)
   --prefetch N          concurrent block downloads in follow (1..8, default 1)
   --require-columns FILE  check 64 columns for Fulu blocks and delivered Gloas+ bids with blobs
+  --column-dir DIR      read SSZ lists from DIR/SLOT.ssz (blocks, --require-columns)
   --column-indices LIST  comma-separated selection of 64 distinct indices (default 0..63)
   --recover-columns      recover a partial list using one extra request for other indices
   --prefetch-columns N  concurrent column reads with --by-root and --require-columns (1..4)
@@ -59,6 +60,18 @@ static u64 decimal(std::string_view arg, const char *error = "invalid numeric ar
     return n;
 }
 #ifdef CL_NETWORK
+static Buffer offline_columns(const fs::path &dir, u64 slot) {
+    const auto file = dir / (std::to_string(slot) + ".ssz");
+    std::ifstream in(file, std::ios::binary | std::ios::ate);
+    if (!in)
+        throw Invalid("cannot open data column list " + file.string());
+    const auto size = in.tellg();
+    ensure(size > 0 && size <= (64u << 20), "invalid data column list size");
+    Buffer data(static_cast<usize>(size));
+    in.seekg(0);
+    ensure(bool(in.read(reinterpret_cast<char *>(data.data()), size)), "short data column list");
+    return data;
+}
 static BeaconState mainnet_checkpoint(Spec &network, const fs::path &path, const Root &trusted) {
     auto state = load_state_file(network, path);
     ensure(state.genesis_time == 1606824023 &&
@@ -247,7 +260,8 @@ int main(int argc, char *argv[]) {
                 ensure(n && n <= Options::max_envelope_prefetch, "prefetch-envelopes must be 1..4");
                 opts.envelope_prefetch = n;
             } else if (flag == "--column-indices") {
-                ensure(mode == "follow" && !selected_columns, "expected one --column-indices in follow");
+                ensure((mode == "blocks" || mode == "follow") && !selected_columns,
+                       "expected one --column-indices in blocks or follow");
                 opts.column_indices = parse_column_indices(value());
                 selected_columns = true;
             } else if (flag == "--recover-columns") {
@@ -267,10 +281,14 @@ int main(int argc, char *argv[]) {
                 ensure(n && n <= Options::max_prefetch, "prefetch must be 1..8");
                 opts.prefetch = n;
             } else if (flag == "--require-columns") {
-                ensure(mode == "follow" && column_setup.empty(),
-                       "expected one --require-columns in follow");
+                ensure((mode == "blocks" || mode == "follow") && column_setup.empty(),
+                       "expected one --require-columns in blocks or follow");
                 column_setup = value();
                 ensure(!column_setup.empty(), "empty KZG setup path");
+            } else if (flag == "--column-dir") {
+                ensure(mode == "blocks" && opts.column_dir.empty(), "expected one --column-dir in blocks");
+                opts.column_dir = value();
+                ensure(!opts.column_dir.empty(), "empty column directory");
             } else if (flag == "--out")
                 opts.output = value();
             else if (flag == "--archive-dir") {
@@ -397,6 +415,8 @@ int main(int argc, char *argv[]) {
         ensure(!opts.ancestry_prefetch || opts.by_root, "--prefetch-ancestry requires --by-root");
         ensure(!selected_columns || !column_setup.empty(),
                "--column-indices requires --require-columns");
+        ensure(mode != "blocks" || opts.column_dir.empty() == column_setup.empty(),
+               "blocks requires both --column-dir and --require-columns");
         ensure(!recover_columns || !column_setup.empty(),
                "--recover-columns requires --require-columns");
         ensure(!opts.envelope_prefetch || opts.by_root, "--prefetch-envelopes requires --by-root");
@@ -429,6 +449,14 @@ int main(int argc, char *argv[]) {
         if (!column_setup.empty()) {
             ensure(s.has(Fork::Fulu) && s.number_of_columns == 128,
                    "--require-columns needs a Fulu or later checkpoint with 128 columns");
+            if (mode == "blocks") {
+                ensure(fs::is_directory(opts.column_dir), "expected column directory");
+                ensure(!s.has(Fork::Gloas) || !opts.envelopes.empty(),
+                       "Gloas column verification requires --payload-dir");
+                chain.fetch_columns = [&](u64 slot, const Root &) {
+                    return offline_columns(opts.column_dir, slot);
+                };
+            }
             chain.check_columns = require_columns(
                 chain.fetch_columns, std::make_shared<Kzg>(column_setup), opts.column_indices,
                 recover_columns ? opts.source : std::string{});
@@ -438,7 +466,8 @@ int main(int argc, char *argv[]) {
         if (mode == "follow")
             follow(chain, opts);
 #else
-        ensure(mode != "follow" && opts.engine.empty(), "build with networking enabled");
+        ensure(mode != "follow" && opts.engine.empty() && column_setup.empty(),
+               "build with networking enabled");
 #endif
         if (mode == "blocks") {
             for (usize i = 1; i < files.size(); ++i) {

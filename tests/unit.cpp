@@ -1212,7 +1212,9 @@ void check_network() {
                "Orb 2 deposit queue round trip");
         rejects([&] { decode<BeaconState>(orb1, encoded); });
         Shared cache;
-        rejects([&] { Step(orb2, state, cache).process_slots(1); });
+        Step(orb2, state, cache).process_slots(1);
+        ensure(state.slot == 1 && state.state_roots.at(0) == hash_tree_root(orb2, decoded),
+               "Orb 2 slot transition lost the pre-state root");
     }
     ensure(isolated.fork_at(FAR_FUTURE - 1) == Fork::Electra && isolated.gas_limit_schedule.empty() &&
                isolated.blob_schedule.empty(),

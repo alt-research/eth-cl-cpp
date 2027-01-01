@@ -29,6 +29,23 @@ files byte for byte. The standard Heze schema applies. The legacy
 
 ## January 1 public checks
 
+### Advancing execution and verifying the saved columns
+
+From checkpoint 21,491 the C++ clients followed the public finalized
+[header at 21,600](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/21600)
+on a copy of a closed eth-cpp database. They checked 108 signed blocks,
+109 envelopes, 6,912 columns and 55,168 cell proofs. Execution repeated
+height 21,418 and advanced through 21,526. The last bid lacked a child.
+Latest stayed at 21,525 across restart, with safe and finalized at 21,462.
+The output matched the public state byte for byte.
+
+A separate run at 21,536–21,568 re-executed heights 21,463–21,495
+on a copy of that database. Adding `--verify-archive` to the command
+below repeated consensus checks offline with all 33 signed envelopes,
+2,112 columns and 16,768 cell proofs. Both outputs matched SHA-256
+`0795aa8968652be6d1eccd1dde064e4d8b6a64b69b9ae64ccb2fbd23c30b67ad`.
+The offline pass made no Engine calls.
+
 ### Re-execution of a recent finalized epoch
 
 The C++ pair replayed public slots **21,440 through 21,472** on GCP,

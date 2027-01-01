@@ -15,11 +15,11 @@ from tempfile import TemporaryDirectory
 from hegota_checkpoints import CONFIG as HEGOTA, ROOT
 from hegota_pair import BOGOTA, EL_GENESIS, EL_HASH, SETUP, labels
 from orbit_engine import server
-from orb2_checkpoint import CONFIG as ORB
+import orb2_checkpoint as orb2
 from orbit import require
 
 NETWORKS = {
-    "orb-devnet-2": (ORB, "0x80aaec9d75ea1a408bb8a2c3c85d370c5582200dd3debfbf5e078d9749821063"),
+    "orb-devnet-2": (orb2.CONFIG, "0x80aaec9d75ea1a408bb8a2c3c85d370c5582200dd3debfbf5e078d9749821063"),
     "hegota-devnet-1": (HEGOTA, "0xc0150c68bf2042cb73f8ece7fffa2e6f8c8cbdc9a6b835f8d7f5de7367e4ded5"),
 }
 
@@ -63,14 +63,10 @@ def execution_count(port):
     return int(count[1])
 
 
-def replay_execution(args, tmp, cmd, result):
+def copy_snapshot(source, db):
     # A historical overlap test must never update forkchoice on the source DB.
     # Work from a disposable copy of a closed, checkpointed eth-cpp database.
-    require(sha256(args.execution_genesis.read_bytes()).hexdigest() == EL_GENESIS and
-            sha256(args.setup.read_bytes()).hexdigest() == SETUP, "wrong EL genesis or KZG setup")
-    db = tmp / "db"
     db.mkdir()
-    source = args.execution_snapshot
     wal = Path(str(source) + "-wal")
     journal = Path(str(source) + "-journal")
 
@@ -83,36 +79,92 @@ def replay_execution(args, tmp, cmd, result):
     before = identity()
     shutil.copyfile(source, db / "chain.sqlite")
     require(identity() == before, "execution snapshot changed during copy")
+
+
+def replay_execution(args, tmp, cmd, result):
+    fresh = args.network == "orb-devnet-2"
+    spec, genesis = (orb2.EL_SPEC, orb2.EL_BLOCK) if fresh else (EL_GENESIS, EL_HASH)
+    require(sha256(args.execution_genesis.read_bytes()).hexdigest() == spec, "wrong EL genesis")
+    db = tmp / "db"
+    if fresh:
+        options = ["--update-forkchoice"]
+    else:
+        copy_snapshot(args.execution_snapshot, db)
+        options = ["--bogota-time", str(BOGOTA)]
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     with server(args, db, args.execution_genesis, devnet=args.network, rpc_port=port) as (auth, read):
-        require(read("0x0")["hash"] == EL_HASH, "wrong execution network")
+        require(read("0x0")["hash"] == genesis, "wrong execution network")
         prior = labels(read)
         initial = execution_count(port)
         log = subprocess.check_output([args.beacon.resolve(), *cmd[:-1], "--trace-payloads",
-                                       "--bogota-time", str(BOGOTA), *auth, cmd[-1]], text=True, timeout=600)
+                                       *options, *auth, cmd[-1]], text=True, timeout=600)
         executed = execution_count(port) - initial
         rows = [line.split() for line in log.splitlines() if line.startswith("payload ")]
         require(rows and len(rows) == executed == len({row[3] for row in rows}),
                 "payload count differs from actual eth-cpp executions")
-        for row in rows:
+        after = labels(read)
+        if fresh:
+            require(prior["latest"] == [0, genesis] and after["latest"][0] > 0 and
+                    after["latest"][0] in (executed, executed - 1), "wrong execution head")
+        else:
+            require(after == prior, "replay moved execution forkchoice")
+        for i, row in enumerate(rows):
+            if fresh:
+                parent = rows[i - 1][3] if i else genesis
+                require(int(row[2]) == i + 1 and row[4] == parent, "disconnected execution chain")
+                # An envelope can be executed before its child confirms the bid.
+                if i + 1 > after["latest"][0]:
+                    continue
             el = read(hex(int(row[2])))
             require((el["hash"], el["parentHash"], el["stateRoot"]) == tuple(row[3:6]),
-                    "executed payload disagrees with canonical snapshot")
-        require(labels(read) == prior, "replay moved execution forkchoice")
+                    "executed payload disagrees with canonical chain")
     with server(args, db, args.execution_genesis, devnet=args.network) as (_, read):
-        require(labels(read) == prior, "execution restart changed labels")
+        require(labels(read) == after, "execution restart changed labels")
     result.update(engine_checked=True, executed=executed, first_execution=int(rows[0][2]),
-                  last_execution=int(rows[-1][2]), labels_after_restart=prior,
+                  last_execution=int(rows[-1][2]), labels_after_restart=after,
                   eth_cpp_sha256=sha256(args.execution.read_bytes()).hexdigest())
     return log
 
 
+def verify_archive(args, tmp, result, anchor, root, expected, log):
+    # Reopen exactly the range written by the follower. No HTTP or Engine
+    # endpoints are passed to this independent read of the archived SSZ.
+    branch, = (tmp / "archive" / "ranges").iterdir()
+    columns = branch / "columns"
+    if not columns.exists():  # A range without blobs has no sidecar files.
+        columns = tmp / "empty"
+        columns.mkdir()
+    out = tmp / "offline.ssz"
+    cmd = [args.beacon.resolve(), "blocks", "--config", args.config, "--threads", "4",
+           "--payload-dir", branch / "envelopes", "--column-dir", columns,
+           "--require-columns", args.setup, "--state-root", root, "--target-root",
+           result["block_root"], "--out", out, anchor, *sorted((branch / "blocks").glob("*.ssz"))]
+    replay = subprocess.check_output(cmd, text=True, timeout=300)
+    summary = f'blocks {result["blocks"]} envelopes {result["envelopes"]} engine unchecked'
+    require(summary in replay.splitlines() and out.read_bytes() == expected,
+            "offline archive replay differs from live checkpoint")
+    live = [r for r in log.splitlines() if r.startswith("verified_columns ")]
+    offline = [r for r in replay.splitlines() if r.startswith("verified_columns ")]
+    require(offline == live, "offline column coverage differs from live verification")
+    result["archive_checked"] = True
+
+
 def run(args, tmp):
+    orb = args.network == "orb-devnet-2"
     pair = (args.execution, args.execution_genesis, args.execution_snapshot)
-    require(not any(pair) or (all(pair) and args.network == "hegota-devnet-1"),
-            "paired replay requires Hegotá 1, eth-cpp, execution genesis and a closed snapshot")
+    require(not args.verify_archive or args.setup, "archive replay requires a trusted setup")
+    if any(pair):
+        require(args.execution and args.execution_genesis and args.setup,
+                "paired replay requires eth-cpp, execution genesis and a trusted setup")
+        if orb:
+            require(not args.execution_snapshot and args.end_slot is not None and args.end_slot > 0,
+                    "Orb 2 starts at genesis and requires an explicit positive --end-slot")
+        else:
+            require(args.execution_snapshot, "Hegotá 1 requires a closed execution snapshot")
+    if args.setup:
+        require(sha256(args.setup.read_bytes()).hexdigest() == SETUP, "wrong KZG setup")
     source = f"https://beacon.{args.network}.ethpandaops.io"
     digest, genesis = NETWORKS[args.network]
     require(sha256(args.config.read_bytes()).hexdigest() == digest, "wrong network configuration")
@@ -120,30 +172,39 @@ def run(args, tmp):
             "unexpected public network")
     end, block, state = header(source, args.end_slot if args.end_slot is not None else "finalized")
     target = tmp / "target.ssz"
-    expected = fetch(f"{source}/eth/v2/debug/beacon/states/{end}", True)
+    expected = fetch(f"{source}/eth/v2/debug/beacon/states/{state}", True)
     common = ["--config", args.config, "--threads", "4", "--out", target]
     result = dict(network=args.network, slot=end, block_root=block, state_root=state,
                   engine_checked=False, finality_source=source)
-    if args.network == "orb-devnet-2":
+    if orb and not args.setup:
         anchor = tmp / "public.ssz"
         anchor.write_bytes(expected)
         cmd = ["state", *common, "--state-root", state, anchor]
         result.update(mode="checkpoint_only")
     else:
-        require(args.setup is not None and end >= 32, "need a trusted setup and one finalized epoch")
-        for slot in range(end - 32, end):
-            try:
-                start, _, root = header(source, slot)
-                break
-            except FileNotFoundError:
-                continue
+        require(args.setup and end > 0, "need a trusted setup and a post-genesis finalized block")
+        if orb and args.execution:
+            start, block0, root = header(source, 0)
+            require((block0, root) == (orb2.BLOCK, orb2.STATE), "wrong Orb 2 genesis header")
         else:
-            raise ValueError("no canonical block in prior 32 slots")
+            require(end >= 32, "need one finalized epoch")
+            for slot in range(end - 32, end):
+                try:
+                    start, _, root = header(source, slot)
+                    break
+                except FileNotFoundError:
+                    continue
+            else:
+                raise ValueError("no canonical block in prior 32 slots")
         anchor = tmp / "start.ssz"
-        anchor.write_bytes(fetch(f"{source}/eth/v2/debug/beacon/states/{start}", True))
+        anchor.write_bytes(fetch(f"{source}/eth/v2/debug/beacon/states/{root}", True))
+        if orb and start == 0:
+            require(sha256(anchor.read_bytes()).hexdigest() == orb2.GENESIS, "wrong genesis bytes")
         cmd = ["follow", *common, "--state-root", root, "--source", source, "--by-root",
                "--finalized-slot", str(end), "--require-columns", args.setup, "--recover-columns",
                "--prefetch-ancestry", "3", "--prefetch-envelopes", "2", "--prefetch-columns", "2", anchor]
+        if args.verify_archive:
+            cmd[-1:-1] = ["--archive-dir", tmp / "archive"]
         result.update(mode="signed_replay", start=start)
     if args.execution:
         log = replay_execution(args, tmp, cmd, result)
@@ -162,6 +223,8 @@ def run(args, tmp):
         result.update(blocks=int(counts[1]), envelopes=int(counts[2]),
                       columns=sum(int(c) for c, _ in columns),
                       cell_proofs=sum(int(c) * int(b) for c, b in columns))
+        if args.verify_archive:
+            verify_archive(args, tmp, result, anchor, root, expected, log)
     print(json.dumps(dict(result, sha256=sha256(expected).hexdigest(),
                           beacon_sha256=sha256(args.beacon.read_bytes()).hexdigest())))
 
@@ -172,6 +235,8 @@ if __name__ == "__main__":
     parser.add_argument("network", choices=NETWORKS)
     parser.add_argument("config", type=Path)
     parser.add_argument("--setup", type=Path)
+    parser.add_argument("--verify-archive", action="store_true",
+                        help="repeat signed replay offline with the archived columns and envelopes")
     parser.add_argument("--end-slot", type=int, help="require this exact finalized slot instead of latest")
     parser.add_argument("--execution", type=Path, help="eth-cpp with named devnet support")
     parser.add_argument("--execution-genesis", type=Path)

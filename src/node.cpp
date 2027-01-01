@@ -281,7 +281,7 @@ Chain::Chain(const Spec &s, BeaconState &st, const Options &o) : opts(o), step(s
     // A post-block SSZ checkpoint records the bid, not whether this process
     // already checked its envelope. The synthetic upgrade bid and genesis
     // have no outstanding payload.
-    if (!opts.source.empty() && s.has(Fork::Gloas) && st.latest_block_header.slot &&
+    if (opts.check_anchor_bid() && s.has(Fork::Gloas) && st.latest_block_header.slot &&
         st.latest_execution_payload_bid.block_hash != st.latest_block_hash) {
         ensure(st.latest_block_header.slot == st.slot && st.latest_execution_payload_bid.slot == st.slot,
                "pending bid after missed slots requires --post-block-state");
@@ -326,7 +326,7 @@ void Chain::validate_execution(const NewPayloadRequest &req) {
     ensure(execution_hash(step.s, req) == p.block_hash, "execution block hash mismatch");
     if (execute) {
         execute(step.s, req);
-        if (opts.update_forkchoice && !opts.source.empty() && step.s.has(Fork::Gloas)) {
+        if (opts.update_forkchoice && opts.check_anchor_bid() && step.s.has(Fork::Gloas)) {
             awaiting_child = {p.block_hash, p.timestamp};
         } else {
             execution_head = p.block_hash;
@@ -368,7 +368,8 @@ void Chain::check_parent_payload(const BeaconBlock *next) {
         envelope = Envelope::None;
         return;
     }
-    ensure(bool(fetch) || (!execute && opts.source.empty() && !archive), "missing Gloas payload source");
+    ensure(bool(fetch) || (!execute && !check_columns && opts.source.empty() && !archive),
+           "missing Gloas payload source");
     if (fetch) {
         auto data = fetch(step.state.slot, head);
         // Only HTTP 404 at a terminal block may leave a bid undecided.

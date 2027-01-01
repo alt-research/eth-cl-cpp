@@ -25,7 +25,7 @@ the consensus state's `latest_block_hash` of
 `0x74e07e53738298628622b93e4fcda6da1652115b66bd4ac71674ad230e3c21bc`.
 The test used eth-cpp binary SHA-256
 `7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd`.
-This checks genesis and restart only. No post-genesis payload was executed.
+This command checks genesis and restart only.
 
 The third command checks the latest public finalized checkpoint against
 the header and re-encodes its state. It does not replay intervening blocks.
@@ -43,9 +43,48 @@ selection, PTC seats, reward eligibility and the 1,600-signature vote cap.
 Orb 2 retains the fork-choice and gossip pause on attester slashings from
 epoch zero. Its attestation budget counts only votes.
 
-Slot transitions remain disabled pending validation of the remaining
-fork rules and signed block replay. The following results apply only to
-devnet 1.
+## Orb devnet 2 signed replay
+
+The client selects Bogotá at genesis for the pinned Orb 2 network,
+including Engine `newPayloadV6`. The paired test checks the public
+genesis, starts an empty eth-cpp database and follows a finalized header
+by root. The header comes from the public Beacon API. Signed replay
+verifies its ancestry and state transitions. Supply a specific finalized
+slot to bound the work from genesis.
+
+```sh
+ETHCPP_NATIVE_BOGOTA=1 python3 -B tests/public_devnet_checkpoint.py \
+  build/beacon orb-devnet-2 "$network_config/config.yaml" --setup "$setup" \
+  --execution "$eth_cpp" --execution-genesis "$network_config/genesis.json" \
+  --end-slot 64 --verify-archive
+```
+
+The GCP run through [slot 64](https://beacon.orb-devnet-2.ethpandaops.io/eth/v1/beacon/headers/64)
+verified 64 blocks and 64 envelopes. The eth-cpp valid block counter
+increased by 64. Execution head remained at 63 across restart because
+the last bid still needed a child. The public state matched both the
+live run and the offline replay byte for byte (SHA-256
+`8e0a89cd9e14bb81da26ecc4ffaf9aa2e4bb9723a76d57e145acda8a9cfd870d`).
+This range had no blobs.
+An additional replay through slot 96 matched the public state and
+executed 96 payloads. Slot 96 was unfinalized when sampled.
+
+Omit the two execution options and `--end-slot` to replay the latest
+finalized epoch with consensus and column checks only. The test requires
+the pinned KZG setup. Without `--setup` the Orb command only inspects
+the checkpoint. Posting attestations is outside these tests.
+
+### Verifying a saved range
+
+Use `beacon blocks --require-columns "$setup" --column-dir "$range/columns"`
+with `--payload-dir "$range/envelopes"`, the starting state and ordered
+block files. Column lists use unpadded decimal slot names such as
+`21536.ssz`. Supply the same 64 indices used to record the range with
+`--column-indices` if they differ from 0 through 63. For a blob-free range
+use an empty directory. A delivered anchor bid needs its envelope and,
+if it contains blobs, its columns. Missing or invalid required lists
+prevent publication. In this mode an execution forkchoice update waits
+for a child to confirm the bid.
 
 ## Orbit devnet 1 replay
 

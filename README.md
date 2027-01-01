@@ -114,9 +114,10 @@ The [paired test](docs/HEGOTA-1.md) starts at genesis, crosses the Heze and Bogo
 
 ## Orbit devnet 2
 
-The [Orb 2 checkpoint test](docs/ORBIT.md#orb-devnet-2-checkpoint-inspection)
-checks the published Izar genesis state. Block processing and validator duties
-on Orb 2 remain unsupported.
+The [Orb 2 replay test](docs/ORBIT.md#orb-devnet-2-signed-replay)
+checks signed Izar blocks and envelopes from genesis, runs eth-cpp,
+restarts execution and repeats consensus verification from the archive.
+Live validator duties on Orb 2 remain unsupported.
 
 ## Replay Orbit devnet 1 with eth-cpp
 

@@ -57,6 +57,8 @@ struct Options {
     static constexpr unsigned max_forkchoice_timeout_ms = 300000;
     std::optional<unsigned> forkchoice_timeout_ms;
     FinalityReader read_finality;
+    fs::path column_dir;
+    bool check_anchor_bid() const { return !source.empty() || !column_dir.empty(); }
 };
 using FetchByRoot = std::function<Buffer(u64, const Root &)>;
 using FetchEnvelope = FetchByRoot;
@@ -110,7 +112,7 @@ class Chain {
     Root execution_head{}, finalized_execution{}, last_finalized{};
     u64 execution_time = 0;
     // With ePBS a signed envelope may be available but a child may skip it.
-    // The HTTP follower can promote it only after checking a child's bid.
+    // Follow and checked column replay wait for a child's bid before promotion.
     std::optional<std::pair<Root, u64>> awaiting_child;
     bool pending_update = false;
     void remember_checkpoint();
