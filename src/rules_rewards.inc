@@ -47,8 +47,19 @@ Brief Step::brief() {
     kinds.reserve(count);
     std::vector<u64> effective_balances;
     effective_balances.reserve(count);
+    const bool izar = s.has(Fork::Izar);
     {
         for (const auto &validator : this->state.validators) {
+            effective_balances.push_back(validator.effective_balance);
+            if (izar) {
+                // The attesting set below determines eligibility. A slashed
+                // validator remains liable even outside that set.
+                kinds.push_back(validator.slashed &&
+                                        saturating_add(previous, 1) < validator.withdrawable_epoch
+                                    ? ELIGIBLE
+                                    : 0);
+                continue;
+            }
             u64 kind = 0;
             if (this->is_eligible(validator)) {
                 kind |= ELIGIBLE;
@@ -62,16 +73,11 @@ Brief Step::brief() {
                 }
             }
             kinds.push_back(kind);
-            effective_balances.push_back(validator.effective_balance);
         }
     }
     u64 previous_balance = 0;
-    if (s.has(Fork::Izar)) {
+    if (izar) {
         const auto &set = attesting_set(previous);
-        for (usize i = 0; i < count; ++i) {
-            const auto &v = state.validators[i];
-            kinds[i] = v.slashed && saturating_add(previous, 1) < v.withdrawable_epoch ? ELIGIBLE : 0;
-        }
         auto mark = [&](u64 i, u8 flag) {
             auto index = place(i);
             kinds[index] |= ELIGIBLE;
@@ -84,6 +90,15 @@ Brief Step::brief() {
         for (auto i : set.orbit)
             mark(i, IN_ORBIT);
         previous_balance = at_least_one_increment(previous_balance);
+        if (s.orb_devnet_2) {
+            const auto &now = attesting_set(current);
+            for (const auto *members : {&now.core, &now.orbit})
+                for (auto i : *members) {
+                    const auto index = place(i);
+                    if (!state.validators[index].slashed)
+                        kinds[index] |= IN_CURRENT;
+                }
+        }
     }
     return Brief{.previous_balance = previous_balance,
                  .kinds = std::move(kinds),

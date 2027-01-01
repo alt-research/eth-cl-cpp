@@ -2,7 +2,7 @@
 void check_orb2_payload() {
     Spec s(true, Fork::Izar);
     s.orb_devnet_2 = true;
-    s.max_withdrawals_per_payload = 3;
+    s.max_withdrawals_per_payload = 4;
     Shared shared;
     auto state = zero<BeaconState>(s);
     state.slot = 6 * s.slots_per_epoch + 1;
@@ -65,4 +65,21 @@ void check_orb2_payload() {
     ensure(state.builders[0].balance == 20 &&
                state.builders[0].withdrawable_epoch == 6 + s.min_builder_withdrawability_delay,
            "withdrawn builder top-up did not restart withdrawal delay");
+
+    // Start on an active builder and wrap to the exiting one. Leave one
+    // payment queued and another unsettled outside this payload.
+    step.s.max_withdrawals_per_payload = 5;
+    step.add_builder({}, Address{8}, 55, state.slot, PqPubkey{8});
+    state.next_withdrawal_builder_index = 1;
+    state.builders.edit(0).withdrawable_epoch = 0;
+    state.builder_pending_withdrawals.push_back(BuilderPendingWithdrawal{{9}, 3, 0});
+    state.builder_pending_withdrawals.push_back(BuilderPendingWithdrawal{{9}, 4, 0});
+    state.builder_pending_payments.edit(0).withdrawal = BuilderPendingWithdrawal{{9}, 5, 0};
+    expected = step.expected_withdrawals();
+    ensure(expected.builder_payments == 2 && expected.withdrawals.size() == 3 &&
+               expected.withdrawals[2].validator_index == BUILDER_INDEX_FLAG &&
+               expected.withdrawals[2].amount == 8, "Orb 2 swept reserved builder payments");
+    step.apply_withdrawals(expected);
+    ensure(state.builders[0].balance == 9 && refunds.size() == 1 && step.builder_debt(0) == 9,
+           "Orb 2 remaining builder debt lost after sweep");
 }

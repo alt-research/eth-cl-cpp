@@ -9,6 +9,8 @@ namespace cl {
 namespace {
 u64 signature_budget(const Step &step, std::span<const AttesterSlashing> slashings) {
     const auto &s = step.s;
+    ensure(s.permits_attester_slashings(step.state.slot) || slashings.empty(),
+           "attester slashings disabled");
     bounds(Shape::AttesterSlashings, s).check(slashings.size());
     u64 used = 0;
     for (const auto &slashing : slashings) {
@@ -16,10 +18,12 @@ u64 signature_budget(const Step &step, std::span<const AttesterSlashing> slashin
             const auto &indices = att->attesting_indices;
             ensure(!indices.empty() && indices.size() == att->pq_signatures.size(),
                    "inconsistent Izar slashing signatures");
-            used = add(used, indices.size());
-            ensure(used <= s.max_attester_slashing_signatures_per_block &&
-                       used <= s.max_attestation_signatures_per_block,
-                   "Izar slashing budget exceeded");
+            if (!s.orb_devnet_2) {
+                used = add(used, indices.size());
+                ensure(used <= s.max_attester_slashing_signatures_per_block &&
+                           used <= s.max_attestation_signatures_per_block,
+                       "Izar slashing budget exceeded");
+            }
             for (usize i = 0; i < indices.size(); ++i)
                 ensure(indices[i] < step.state.validators.size() && (!i || indices[i - 1] < indices[i]),
                        "invalid Izar slashing indices");

@@ -125,10 +125,14 @@ void Step::process_operations(const BeaconBlockBody &body, u64 parent_slot) {
            "a block has the wrong number of deposits");
     if (s.has(Fork::Izar)) {
         u64 count = 0, orbit_votes = 0;
-        for (const auto &it : body.attester_slashings)
-            count +=
-                it.attestation_1.attesting_indices.size() + it.attestation_2.attesting_indices.size();
-        ensure(count <= s.max_attester_slashing_signatures_per_block, "too many slashing signatures");
+        // Orb 2 counts only aggregation bits. Indexed slashing witnesses
+        // still require one signature per index in check_indexed_attestation.
+        if (!s.orb_devnet_2) {
+            for (const auto &it : body.attester_slashings)
+                count += it.attestation_1.attesting_indices.size() +
+                         it.attestation_2.attesting_indices.size();
+            ensure(count <= s.max_attester_slashing_signatures_per_block, "too many slashing signatures");
+        }
         for (const auto &att : body.attestations) {
             count += att.aggregation_bits.count();
             ensure(count <= s.max_attestation_signatures_per_block, "too many attestation signatures");

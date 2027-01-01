@@ -23,6 +23,8 @@ template <class F> void rejects(F f) {
 #include "orb2_payload.inc"
 #include "orb2_pending.inc"
 #include "orb2_withdraw.inc"
+#include "orb2_committees.inc"
+#include "orb2_attestations.inc"
 
 void check_checkpoint_reader(const fs::path &file, const Spec &s, const Buffer &raw) {
     // The slot must determine the schema even if the caller last read another fork.
@@ -1180,6 +1182,11 @@ void check_network() {
     const auto orb1 = read_network(orbit + "0xa0882295").at(Fork::Izar);
     const auto orb2 = read_network(orbit + "0xa0335060").at(Fork::Izar);
     const auto profile = orbit + "0xa0335060\n";
+    const auto paused = read_network(profile + "ATTESTER_SLASHINGS_DISABLED_EPOCH: 2");
+    ensure(paused.permits_attester_slashings(63) && !paused.permits_attester_slashings(64) &&
+               bounds(Shape::AttesterSlashings, orb2).limit == 1 &&
+               bounds(Shape::AttesterSlashings, orb1).limit == 64,
+           "Orb 2 inherited slashing limit and pause");
     auto tuned = read_network(profile + "CORE_SIZE_CYCLE_EPOCHS: 7\nCORE_SIZE_HOLD_EPOCHS: 3\n"
                                       "CORE_SIZE_MAX: 8192\nACTIVATION_CHURN_LIMIT_QUOTIENT_IZAR: 128\n"
                                       "CORE_ENTRY_CHURN_LIMIT_QUOTIENT: 256");
@@ -1288,6 +1295,8 @@ int main() {
         check_orb2_payload();
         check_orb2_pending();
         check_orb2_withdraw();
+        check_orb2_committees();
+        check_orb2_attestations();
         check_wire();
         check_pq_signature_roots();
         check_izar();

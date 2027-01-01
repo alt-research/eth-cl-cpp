@@ -27,10 +27,12 @@ def enc(raw):
 
 
 @contextmanager
-def server(args, data, genesis, *, orbit=True, devnet=None):
+def server(args, data, genesis, *, orbit=True, devnet=None, rpc_port=None):
     network = ["--devnet", devnet] if devnet else (["--orbit"] if orbit else [])
     cmd = [args.execution, "serve", *network, "--genesis", genesis, "--data", data,
            "--jobs", str(args.jobs), "--port", "0"]
+    if rpc_port is not None:
+        cmd.extend(["--rpc-port", str(rpc_port)])
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True) as proc:
         try:
             line = proc.stdout.readline()

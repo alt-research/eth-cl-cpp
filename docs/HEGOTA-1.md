@@ -29,6 +29,37 @@ files byte for byte. The standard Heze schema applies. The legacy
 
 ## January 1 public checks
 
+### Re-execution of a recent finalized epoch
+
+The C++ pair replayed public slots **21,440 through 21,472** on GCP,
+starting from the post-state at 21,440. The consensus client verified
+32 signed blocks, 33 envelopes (including the outstanding anchor bid),
+2,112 columns and 18,048 cell proofs. Its output matched the separately
+downloaded [finalized checkpoint](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/21472)
+byte for byte (SHA-256 `cd48a11f0537fff8027dd0bfddd816f1907cbc4b86bc4e6c5454db1da2e15975`).
+
+The execution client started from a disposable copy of the
+[eth-cpp snapshot at height 21,418](https://github.com/alt-research/eth-cpp/blob/37bcf81cc0de950932753762a91cf35a4c6706d5/docs/hegota-devnet-1-peer-21418.json).
+Its `eth_cpp_valid_blocks_total` counter increased by 33. Each execution
+block from 21,367 to 21,399 matched its canonical block hash, parent hash
+and state root. The test sent no forkchoice updates. Latest, safe and
+finalized stayed at 21,418, 21,366 and 21,334 across restart. This checks
+an overlapping interval and leaves the continuous paired prefix at 2,624.
+
+Use a closed, checkpointed `chain.sqlite` retaining states for the requested
+range. The test makes a temporary copy, so allow space for a second database.
+Omit `--end-slot` to select the latest public finalized header with a current
+snapshot. All three execution options are required for paired verification.
+
+```sh
+ETHCPP_NATIVE_BOGOTA=1 python3 -B tests/public_devnet_checkpoint.py \
+  build/beacon hegota-devnet-1 "$config" --setup "$setup" --end-slot 21472 \
+  --execution "$eth_cpp" --execution-genesis "$genesis_json" \
+  --execution-snapshot "$chain_sqlite"
+```
+
+### Earlier checkpoint and restart checks
+
 The public [finalized header at 21,024](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/21024)
 was 64 slots behind head when sampled. From the canonical post-state at
 20,992, the HTTP follower processed 30 signed blocks and 31 envelopes,

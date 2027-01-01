@@ -1333,7 +1333,7 @@ struct Snapshot {
                 ensure(spec.permits_attester_slashings(slot), "attester slashings disabled");
                 const auto witnesses = item.attestation_1.attesting_indices.size() +
                                        item.attestation_2.attesting_indices.size();
-                ensure(!spec.has(Fork::Izar) ||
+                ensure(!spec.has(Fork::Izar) || spec.orb_devnet_2 ||
                            witnesses <= spec.max_attester_slashing_signatures_per_block,
                        "too many attester slashing signatures");
                 const auto previous = seen.size();

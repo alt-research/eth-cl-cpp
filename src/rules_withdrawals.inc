@@ -46,7 +46,10 @@ usize Step::shared_places() {
 }
 
 void Step::add_builder_payments(Expected &expected) {
-    auto limit = this->shared_places();
+    // EIP-8394 reserves at least half of each payload for later sweeps.
+    const auto limit = s.has(Fork::Izar) && s.orb_devnet_2
+                           ? s.max_withdrawals_per_payload / 2
+                           : shared_places();
     const auto &payments = this->state.builder_pending_withdrawals;
     auto count = payments.size();
     u64 done = 0;
@@ -93,13 +96,36 @@ void Step::sweep_builders(Expected &expected) {
     auto count = static_cast<u64>(this->state.builders.size());
     auto most = min(count, this->s.max_builders_per_withdrawals_sweep);
     auto index = this->state.next_withdrawal_builder_index;
+    // Exited builders may still owe payments beyond this payload. Only
+    // total debts if a builder can withdraw, and scan both queues once.
+    std::vector<u64> reserved;
+    auto reserve_payments = [&, start = index] {
+        reserved.resize(most);
+        auto reserve = [&](const BuilderPendingWithdrawal &payment) {
+            auto i = payment.builder_index;
+            if (i >= count)
+                return; // Includes the deposit refund sentinel.
+            auto offset = i >= start ? i - start : count - start + i;
+            if (offset < most)
+                reserved[offset] = add(reserved[offset], payment.amount);
+        };
+        for (const auto &payment : state.builder_pending_withdrawals)
+            reserve(payment);
+        for (const auto &pending : state.builder_pending_payments)
+            reserve(pending.withdrawal);
+    };
     u64 seen = 0;
     while ((seen < most) && (expected.withdrawals.size() < limit)) {
-        auto builder = this->builder(index);
+        const auto &builder = this->builder(index);
         auto name = (index | BUILDER_INDEX_FLAG);
-        auto balance = saturating_sub(builder.balance, expected.withdrawn(name));
-        if ((builder.withdrawable_epoch <= epoch) && (balance > 0)) {
-            expected.push(name, builder.execution_address, balance);
+        if (builder.withdrawable_epoch <= epoch && builder.balance) {
+            const bool orb2 = s.has(Fork::Izar) && s.orb_devnet_2;
+            if (orb2 && reserved.empty())
+                reserve_payments();
+            const auto debt = orb2 ? reserved[seen] : expected.withdrawn(name);
+            const auto balance = saturating_sub(builder.balance, debt);
+            if (balance)
+                expected.push(name, builder.execution_address, balance);
         }
         index = remainder(saturating_add(index, 1), count);
         seen += 1;

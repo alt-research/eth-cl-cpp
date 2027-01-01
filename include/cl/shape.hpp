@@ -97,9 +97,9 @@ inline Bounds bounds(Shape shape, const Spec &s) {
     case ProposerSlashings:
         return list(s.max_proposer_slashings);
     case AttesterSlashings:
-        return list(s.has(Fork::Izar) ? s.max_attester_slashings_izar
-                    : e               ? s.max_attester_slashings_electra
-                                      : s.max_attester_slashings);
+        if (s.has(Fork::Izar) && !s.orb_devnet_2)
+            return list(s.max_attester_slashings_izar);
+        return list(e ? s.max_attester_slashings_electra : s.max_attester_slashings);
     case Attestations:
         return list(s.has(Fork::Izar) ? s.max_attestations_izar
                     : e               ? s.max_attestations_electra

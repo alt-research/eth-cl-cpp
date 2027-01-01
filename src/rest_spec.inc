@@ -112,6 +112,8 @@ string render_spec(const Spec &s, const NetworkIdentity &identity) {
     data["CONSOLIDATION_REQUEST_TYPE"] = "0x02";
     data["BUILDER_DEPOSIT_REQUEST_TYPE"] = "0x03";
     if (s.orb_devnet_2) {
+        data.erase("MAX_ATTESTER_SLASHINGS_IZAR");
+        data.erase("MAX_ATTESTER_SLASHING_SIGNATURES_PER_BLOCK");
         for (auto [key, member] : Spec::orbit_settings)
             data[uppercase(key)] = to_string(s.*member);
         data["LEGACY_BUILDER_DEPOSIT_REQUEST_TYPE"] = "0x03";

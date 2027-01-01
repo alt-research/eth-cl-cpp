@@ -35,9 +35,15 @@ new builder deposits (8). It also exercises core rotation, hold epochs
 and stake-based churn. The public configuration rotates every two epochs
 from 4,096 to 19,456 core seats over 16 steps.
 
-Unit tests now apply the new validator and builder deposits, check refund
-ordering for legacy requests and exercise withdrawal and consolidation
-limits. Slot transitions remain disabled pending validation of the remaining
+Unit tests apply the new validator and builder deposits and check that
+legacy refunds and pending payments share half the withdrawal slots.
+The builder sweep reserves outstanding debt even when the corresponding
+payment will be included in a later payload. Tests also check proposer
+selection, PTC seats, reward eligibility and the 1,600-signature vote cap.
+Orb 2 retains the fork-choice and gossip pause on attester slashings from
+epoch zero. Its attestation budget counts only votes.
+
+Slot transitions remain disabled pending validation of the remaining
 fork rules and signed block replay. The following results apply only to
 devnet 1.
 

@@ -71,13 +71,18 @@ std::vector<u64> Step::next_core(u64 epoch) {
     std::vector<u64> core;
     std::vector<u8> in_core(state.validators.size());
     for (auto i : attesting_set(saturating_sub(epoch, 1)).core) {
-        if (is_active(validator(i), epoch)) {
+        if (is_active(validator(i), epoch) && (!s.orb_devnet_2 || !in_core[i])) {
             core.push_back(i);
             in_core[i] = 1;
         }
     }
-    if (is_leaking() && !core.empty())
+    if (is_leaking() && !core.empty()) {
+        // The fixed-size rule returns the surviving set in index order
+        // even when no entrants are admitted.
+        if (s.orb_devnet_2 && !std::is_sorted(core.begin(), core.end()))
+            std::sort(core.begin(), core.end());
         return core;
+    }
     auto limit = s.orb_devnet_2
                      ? core_churn(s.core_entry_churn_limit_quotient, s.min_per_epoch_churn_limit_electra)
                      : exit_churn();

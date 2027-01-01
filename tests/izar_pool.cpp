@@ -94,6 +94,12 @@ void check_inputs(Step &step, const SingleAttestation &a, const SingleAttestatio
     ensure(charged().attestations == one.attestations, "wrong residual slashing budget");
     step.s.max_attester_slashing_signatures_per_block = 1;
     reject(charged);
+    step.s.orb_devnet_2 = true;
+    step.s.attester_slashings_disabled_epoch = FAR_FUTURE;
+    step.s.max_attestation_signatures_per_block = 1;
+    ensure(charged().attestations == one.attestations, "Orb 2 charged slashing witnesses");
+    step.s.attester_slashings_disabled_epoch = 0;
+    reject(charged);
     step.s = original;
     charge.attestation_2.pq_signatures.pop();
     reject(charged);

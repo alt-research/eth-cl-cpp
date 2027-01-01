@@ -151,7 +151,8 @@ struct Spec {
     Root terminal_total_difficulty{0, 0, 0x38, 0xd7, 0x28, 0xa1, 0x08, 0xd8, 0x70, 0x0c};
     bool permits_attester_slashings(u64 slot) const {
         auto epoch = slot / slots_per_epoch;
-        return epoch < attester_slashings_disabled_epoch || epoch >= start_of(Fork::Izar);
+        return epoch < attester_slashings_disabled_epoch ||
+               (!orb_devnet_2 && epoch >= start_of(Fork::Izar));
     }
     u64 terminal_block_hash_activation_epoch = UINT64_MAX;
     u64 min_genesis_active_validator_count = 16384ULL;

@@ -72,7 +72,8 @@ u64 witnesses(const AttesterSlashing &a) {
 void signature_limits(const Spec &s, const BeaconBlockBody &b) {
     u64 count = 0;
     for (const auto &a : b.attester_slashings) {
-        count += witnesses(a);
+        if (!s.orb_devnet_2)
+            count += witnesses(a);
         for (auto *v : {&a.attestation_1, &a.attestation_2})
             ensure(v->attesting_indices.size() == v->pq_signatures.size(),
                    "wrong slashing signature count");
@@ -225,8 +226,9 @@ void Gossip::check(const ProposerSlashing &x) {
 }
 void Gossip::check(const AttesterSlashing &x) {
     auto active = !future(start(s.start_of(Fork::Izar)));
-    require(active || future(start(s.attester_slashings_disabled_epoch)), "attester slashings disabled");
-    ensure(!active || witnesses(x) <= s.max_attester_slashing_signatures_per_block,
+    require((active && !s.orb_devnet_2) || future(start(s.attester_slashings_disabled_epoch)),
+            "attester slashings disabled");
+    ensure(!active || s.orb_devnet_2 || witnesses(x) <= s.max_attester_slashing_signatures_per_block,
            "too many signatures");
     // Gossip checks for an unseen common index before rejecting malformed
     // indices. Sort a temporary view only if needed. The signed lists must
