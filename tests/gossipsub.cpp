@@ -199,7 +199,8 @@ void scheduled_topics(const gs::Codec &codec) {
         const std::array order{block, vote, block};
         return gs::SubscriptionStream(fulu, mainnet_genesis, epoch, order);
     };
-    const std::array excess{block, vote, exit_topic};
+    const wire::Topic change{exit_topic.digest, wire::Kind::Change};
+    const std::array excess{block, vote, exit_topic, change};
     reject([&] { (void)gs::SubscriptionStream(fulu, mainnet_genesis, epoch, excess); });
     const auto join = codec.encode({{{true, block}, {true, vote}}, {}});
     auto subscribe = [&](auto &stream) {
@@ -221,12 +222,28 @@ void scheduled_topics(const gs::Codec &codec) {
     for (usize n = 0; n <= frames.size(); ++n) {
         auto stream = make();
         subscribe(stream);
-        stream.receive(View(frames).first(n), false);
-        stream.receive(View(frames).subspan(n), true);
-        ensure(stream.pending() == 3 && stream.take() == packed && stream.take() == other &&
+        stream.receive(View(frames).first(n), false, 1000);
+        stream.receive(View(frames).subspan(n), true, 2000);
+        auto receipt = [&](usize end) { return n >= end ? 1000u : 2000u; };
+        ensure(stream.pending() == 3 && stream.receipt_ms() == receipt(proposal.size()) &&
+                   stream.take() == packed && stream.receipt_ms() == receipt(proposal.size() + aggregate.size()) &&
+                   stream.take() == other && stream.receipt_ms() == receipt(frames.size()) &&
                    stream.take() == packed && !stream.complete(),
-               "changed interleaved publications");
+               "changed interleaved publications or receipt times");
+        reject([&] { (void)stream.receipt_ms(); });
     }
+    const std::array three{block, vote, exit_topic};
+    gs::SubscriptionStream triple(fulu, mainnet_genesis, epoch, three);
+    const auto joined = triple.next_write();
+    triple.receive(joined, false);
+    ensure(codec.decode(triple.next_write()).control.value().graft == std::vector{block, vote, exit_topic},
+           "missing third GRAFT");
+    triple.receive(proposal, false, 10);
+    triple.receive(aggregate, false, 20);
+    triple.receive(one_msg(name, packed), true, 30);
+    ensure(triple.receipt_ms() == 10 && triple.take() == packed && triple.receipt_ms() == 20 &&
+               triple.take() == other && triple.receipt_ms() == 30 && triple.take() == packed,
+           "wrong receipt queue for three topics");
     auto wrong = make();
     subscribe(wrong);
     wrong.receive(proposal, false);

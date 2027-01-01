@@ -69,6 +69,22 @@ After restart latest was 22,257 and safe and finalized were 22,194,
 matching public RPC. Offline replay and the public state matched SHA-256
 `0697ce26de5859a2e930b294c237584cbe5cfe490d028d3ef93b93428c69bf61`.
 
+Starting from 22,336, a [paired replay](results/hegota-1-22496-paired.json)
+reached [finalized slot 22,496](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/22496)
+at sampled head 22,565. It checked 158 signed blocks, 159 envelopes,
+10,112 columns and 83,136 cell proofs. Eth-cpp executed heights
+22,258–22,416, repeating the first payload. The new payloads included
+18,855 transactions using 2,824,942,567 gas. After restart latest was
+22,415 and safe and finalized were 22,351, matching public RPC. Offline
+replay and the public state matched SHA-256
+`ee79a71370e77a6ded06d94f14a096959a872886bf3fff566cd08af394642230`.
+
+Separately, a loopback trial imported the signed anchor envelope at
+22,336 and received blocks and envelopes for 22,337 and 22,338 through
+[GossipSub](LIBP2P.md#receive-execution-payload-envelopes). Direct and
+routed peers on Yamux and Mplex matched file replay at all three slots.
+Each trial verified 192 columns from disk and ran without an Engine.
+
 The paired checkpoint test checks canonical block hashes, parent hashes,
 state roots, transaction counts and gas used before and after restart.
 Its transaction digest hashes the ordered sequence of raw 32-byte

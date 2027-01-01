@@ -422,7 +422,7 @@ SubscriptionStream::SubscriptionStream(const Spec &s, const Root &genesis, u64 e
         auto it = std::ranges::find(interests_, topic, &Interest::topic);
         const usize index = it - interests_.begin();
         if (it == interests_.end()) {
-            ensure(index < 2, "too many mesh topics");
+            ensure(index < 3, "too many mesh topics");
             topic.validate(s, epoch, genesis);
             interests_.push_back({topic});
         }
@@ -453,7 +453,7 @@ Buffer SubscriptionStream::next_write() {
     return codec_.encode(request);
 }
 
-void SubscriptionStream::receive(View bytes, bool eof) try {
+void SubscriptionStream::receive(View bytes, bool eof, u64 receipt_ms) try {
     ensure(!failed_, "failed mesh subscription");
     while (!bytes.empty()) {
         ensure(received_ < schedule_.size(), "unexpected data after mesh publication");
@@ -483,7 +483,7 @@ void SubscriptionStream::receive(View bytes, bool eof) try {
         }
         if (!rpc->publish.empty()) {
             ensure(expected.grafted, "mesh publication before GRAFT");
-            publications_.push_back(std::move(rpc->publish.front().data));
+            publications_.push_back({std::move(rpc->publish.front().data), receipt_ms});
             ++received_;
         }
     }
@@ -497,9 +497,14 @@ void SubscriptionStream::receive(View bytes, bool eof) try {
     throw;
 }
 
+u64 SubscriptionStream::receipt_ms() const {
+    ensure(complete(), "missing mesh publication");
+    return publications_.front().receipt_ms;
+}
+
 Buffer SubscriptionStream::take() {
     ensure(complete(), "missing mesh publication");
-    auto data = std::move(publications_.front());
+    auto data = std::move(publications_.front().data);
     publications_.pop_front();
     return data;
 }

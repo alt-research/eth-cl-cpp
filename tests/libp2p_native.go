@@ -485,10 +485,7 @@ func runRouter(ctx context.Context, server host.Host, names, files []string) {
 		}
 		fmt.Println("router", mesh, 1, "GRAFT")
 		for i, file := range files {
-			topic := topics[0]
-			if len(topics) > 1 {
-				topic = topics[i]
-			}
+			topic := topics[i%len(topics)]
 			if err := topic.Publish(ctx, meshData(file)); err != nil {
 				log.Fatal(err)
 			}
@@ -512,11 +509,12 @@ func (r *requests) meshHandler(names, files []string, fault string) network.Stre
 	// StrictNoSign message has only raw Snappy data and the topic.
 	// Apply a requested fault to the last publication on the existing stream.
 	var packets [][]byte
-	for _, file := range files[:len(files)-1] {
+	for i, file := range files[:len(files)-1] {
+		topic := []byte(names[i%len(names)])
 		data := field(2, meshData(file))
-		packets = append(packets, frame(2, append(data, field(4, []byte(names[0]))...)))
+		packets = append(packets, frame(2, append(data, field(4, topic)...)))
 	}
-	// In pair mode only the second file carries an aggregate.
+	// Each pair ends with an aggregate or an execution payload envelope.
 	topic := []byte(names[len(names)-1])
 	data := field(2, meshData(files[len(files)-1]))
 	var prefix []byte
@@ -530,6 +528,8 @@ func (r *requests) meshHandler(names, files []string, fault string) network.Stre
 		if len(names) == 2 {
 			// Valid subscription and digest, wrong topic for the next event.
 			topic = []byte(names[0])
+		} else if strings.HasSuffix(names[0], "/execution_payload/ssz_snappy") {
+			topic = []byte(strings.Replace(names[0], "/execution_payload/", "/beacon_block/", 1))
 		} else {
 			copy(topic[len("/eth2/"):], "00000000")
 		}
@@ -596,14 +596,14 @@ func (r *requests) meshHandler(names, files []string, fault string) network.Stre
 }
 
 func main() {
-	const usage = "libp2p-native ARCHIVE_SOCKET FORK_ID_HEX [--request-hashes] [--mplex | --both] [--ipv6] [--custody-groups COUNT] [--reciprocal [--announce-topics]] [--no-finality | --reset-finality | --partial-finality] [--reset-range | --goodbye-range | --partial-range] [--mesh FILE ... [--mesh-aggregate] [--router | --mesh-fault topic|from|prune|premature] | --mesh-pair --mesh BLOCK --mesh AGGREGATE [--router | --mesh-fault topic|from|prune]]"
+	const usage = "libp2p-native ARCHIVE_SOCKET FORK_ID_HEX [--request-hashes] [--mplex | --both] [--ipv6] [--custody-groups COUNT] [--reciprocal [--announce-topics]] [--no-finality | --reset-finality | --partial-finality] [--reset-range | --goodbye-range | --partial-range] [--mesh FILE ... [--mesh-aggregate | --mesh-envelope] [--router | --mesh-fault topic|from|prune|premature] | --mesh-pair (--mesh BLOCK --mesh AGGREGATE | --mesh-envelope --mesh BLOCK --mesh ENVELOPE ...) [--router | --mesh-fault topic|from|prune]]"
 	if len(os.Args) < 3 {
 		log.Fatal(usage)
 	}
 	flags := map[string]bool{"--request-hashes": false, "--mplex": false, "--both": false,
 		"--reset-range": false, "--goodbye-range": false, "--partial-range": false, "--announce-topics": false,
 		"--ipv6": false, "--reciprocal": false, "--mesh": false, "--mesh-aggregate": false,
-		"--mesh-pair": false, "--mesh-fault": false, "--router": false,
+		"--mesh-pair": false, "--mesh-envelope": false, "--mesh-fault": false, "--router": false,
 		"--custody-groups": false, "--no-finality": false, "--reset-finality": false, "--partial-finality": false}
 	values := make(map[string]string)
 	var files []string
@@ -639,8 +639,10 @@ func main() {
 	interrupt := flags["--goodbye-range"] || flags["--partial-range"]
 	resetProof := flags["--reset-finality"] || flags["--partial-finality"]
 	if flags["--mplex"] && flags["--both"] ||
-		(flags["--mesh-fault"] || flags["--mesh-aggregate"]) && !flags["--mesh"] ||
-		flags["--mesh-pair"] && (len(files) != 2 || flags["--mesh-aggregate"] || values["--mesh-fault"] == "premature") ||
+		(flags["--mesh-fault"] || flags["--mesh-aggregate"] || flags["--mesh-envelope"]) && !flags["--mesh"] ||
+		flags["--mesh-aggregate"] && (flags["--mesh-pair"] || flags["--mesh-envelope"]) ||
+		flags["--mesh-pair"] && (len(files) < 2 || len(files)%2 != 0 ||
+			!flags["--mesh-envelope"] && len(files) != 2 || values["--mesh-fault"] == "premature") ||
 		resetProof && flags["--no-finality"] || flags["--reset-finality"] && flags["--partial-finality"] ||
 		interrupt && flags["--reset-range"] || flags["--goodbye-range"] && flags["--partial-range"] ||
 		flags["--announce-topics"] && (!flags["--reciprocal"] || flags["--mesh"]) ||
@@ -710,10 +712,14 @@ func main() {
 			return fmt.Sprintf("/eth2/%x/%s/ssz_snappy", fork[:4], kind)
 		}
 		names := []string{topic("beacon_block")}
-		if flags["--mesh-aggregate"] {
-			names[0] = topic("beacon_aggregate_and_proof")
-		} else if flags["--mesh-pair"] {
-			names = append(names, topic("beacon_aggregate_and_proof"))
+		other := "beacon_aggregate_and_proof"
+		if flags["--mesh-envelope"] {
+			other = "execution_payload"
+		}
+		if flags["--mesh-pair"] {
+			names = append(names, topic(other))
+		} else if flags["--mesh-aggregate"] || flags["--mesh-envelope"] {
+			names[0] = topic(other)
 		}
 		if flags["--router"] {
 			runRouter(ctx, server, names, files)

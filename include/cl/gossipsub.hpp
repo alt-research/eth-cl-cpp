@@ -116,21 +116,28 @@ class SubscriptionStream {
     bool sent_ = false, partial_ = false;
     bool failed_ = false;
     usize frames_ = 0, received_ = 0;
-    std::deque<Buffer> publications_;
+    struct Publication {
+        Buffer data;
+        u64 receipt_ms;
+    };
+    std::deque<Publication> publications_;
 
   public:
     static constexpr usize max_blocks = 32;
     SubscriptionStream(const Spec &, const Root &genesis, u64 epoch, wire::Topic, usize count = 1);
-    // One publication per entry, at most two different topics, in first-use order.
+    // One publication per entry, at most three different topics, in first-use order.
     SubscriptionStream(const Spec &, const Root &genesis, u64 epoch, std::span<const wire::Topic>);
     // Poll after negotiation and between complete mux frames. An empty
     // result means there is no control traffic to write yet.
     Buffer next_write();
-    void receive(View, bool eof);
+    // Stamp each RPC when the last fragment arrives. Coalesced messages
+    // share a receipt time even if the caller drains them much later.
+    void receive(View, bool eof, u64 receipt_ms = 0);
     // A mux frame can end several RPCs. Keep them in order and count each
     // against the original schedule, including those already consumed.
     usize pending() const { return publications_.size(); }
     bool complete() const { return pending() != 0; }
+    u64 receipt_ms() const;
     Buffer take();
 };
 } // namespace cl::p2p::gossipsub

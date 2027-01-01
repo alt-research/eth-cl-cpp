@@ -27,9 +27,11 @@ consumed more CPU in every pair.
 ### Signed ranges before and after a native restart
 
 The C++ binary `3da26335a035` and Rattle v0.5.1 each replayed
-[the same 189 signed blocks](results/mainnet-16000064.sha256) in two
-separate commands. The first started at slot 15,999,872. Its output
-became the input for the second. Slots 15,999,887, 15,999,934 and
+317 signed blocks in three separate commands using identical
+inputs ([first 189](results/mainnet-16000064.sha256),
+[last 128](results/mainnet-16000192.sha256)). The first started at slot
+15,999,872. Each subsequent command used the preceding output as its
+input. Slots 15,999,887, 15,999,934 and
 16,000,042 were missed. The original [native sync](LIBP2P.md#restart-from-15999936-to-16000064)
 checked finality and columns. Only signed consensus replay from disk
 and writing the output state were timed here.
@@ -38,13 +40,15 @@ and writing the output state were timed here.
 | --- | ---: | ---: | ---: | ---: | ---: |
 | [15,999,936](results/mainnet-15999936-rattle.jsonl) | 62 | 11.548 / 11.704 | 62.63 / 40.05 | 587.67 / 1,161.71 | 3/4 |
 | [16,000,064](results/mainnet-16000064-rattle.jsonl) | 127 | 14.609 / 17.240 | 68.54 / 46.01 | 602.54 / 1,172.84 | 4/4 |
+| [16,000,192](results/mainnet-16000192-rattle.jsonl) | 128 | 14.305 / 17.005 | 68.50 / 45.42 | 642.46 / 1,157.31 | 4/4 |
 
 Each row shows medians from four alternating pairs on logical CPUs 0–7
 of one shared GCP guest. Both commands rejected substituted proposer
-signatures. All 16 outputs matched the corresponding native checkpoint
+signatures. All 24 outputs matched the corresponding native checkpoint
 byte for byte. C++ used less peak memory and more CPU time in every
 pair. The 62-block elapsed times were close. For 127 blocks, C++
-finished 15.3% sooner by median and used 49.0% more CPU time.
+finished 15.3% sooner by median and used 49.0% more CPU time. For 128
+blocks it finished 15.9% sooner and used 50.8% more CPU time.
 The [offline verifier](../tests/compare_mainnet.py) checks the manifest,
 linked checkpoints, binary hashes, controls, launch order and medians.
 

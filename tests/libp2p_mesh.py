@@ -47,6 +47,7 @@ def exercise(build, data, tmp):
                 "Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, result)
 
     invalid(line + end, targets, "mesh_block events require one explicit peer")
+    invalid("1 0 mesh_envelope\n" + end, [*peer_flags, *targets], "envelope requires Gloas or later")
     invalid(end, [*peer_flags, *targets], "mesh_block events require one explicit peer")
     invalid(line * 2 + end, observed, "one mesh_block event per slot")
     aggregate = "1 0 mesh_aggregate\n"
@@ -154,7 +155,7 @@ def exercise(build, data, tmp):
                                          ("premature", "before graft")):
                         exchange(peer, mux, slot, fault=fault, error=error)
     print("Yamux and Mplex with Go router, fragmented RPCs, 15 signed heads over one subscription, "
-          "16 wire and 17 CLI rejections passed")
+          "16 wire and 18 CLI rejections passed")
 
 
 if __name__ == "__main__":

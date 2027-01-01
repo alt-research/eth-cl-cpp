@@ -255,6 +255,27 @@ native output byte for byte (SHA-256
 The [block manifest](results/mainnet-16000064.sha256) lists the 189
 signed SSZ inputs across all three ranges in replay order.
 
+### Restart from 16,000,064 to 16,000,192
+
+The next native run resumed from the previous SSZ output. The first
+attempt stalled on columns at 16,000,089 and published no state. After
+further discovery, a signed update with 507 participants at signature
+slot 16,000,280 finalized 16,000,192. The requester verified
+[128 signed blocks](results/mainnet-16000192.sha256) and 7,424 columns
+using four block requests and 35 column requests. It recovered from a
+Goodbye, an incomplete response and a Yamux reset. Three peers supplied
+32, 0 and 96 blocks and 256, 768 and 6,400 columns respectively.
+
+The finalized block root was
+`0xbe283ee1c3cc2b8c079f9924cfb724c69a9829f7ee12891a26cb76a8e902984d`
+and the state root was
+`0xf187627050d8592dc795bd321ff6c8b9dcedaf63be7270a9233bf088b4e7e08c`.
+The HTTP follower and public Sigma Prime state independently matched
+the native SSZ output byte for byte, SHA-256
+`4b9f18884ffb0488d7bfd09b2b0f248aae19d6c1c10eadc649b5119e5f9be593`.
+This checks finalized consensus and availability. It excludes mainnet
+execution and continuous unfinalized head tracking.
+
 ### Two rounds from public Hegotá 1 archives
 
 On January 1, 2027 the [multi-round requester](RANGE-CLI.md#follow-consecutive-finalized-ranges)
@@ -350,7 +371,7 @@ preceding `mesh_block` on the same connection. The receiver subscribes
 to both topics once and checks GRAFT separately for each. Even when a
 read contains multiple complete RPCs, publication order must match the
 schedule. A PRUNE or unsubscribe on either topic stops the session.
-The slot and offset specify receipt time. A valid vote for that same
+The offset gives the earliest acceptable receipt in that slot. A valid vote for that same
 slot enters the pending queue until the next slot. The cumulative
 `mesh_aggregates` count measures acceptance, even while a vote is pending.
 Izar disables this topic.
@@ -366,6 +387,31 @@ and aggregates sent on the block topic failed without emitting observations.
 python3 -B tests/branch_aggregate_gossip.py build/beacon-forks \
   --vectors "$VECTORS" --native-libp2p build/libp2p-native
 ```
+
+### Receive execution payload envelopes
+
+On Gloas or later, schedule `SLOT OFFSET_MS mesh_envelope` to subscribe
+to `execution_payload`. Import the block first from disk or the same peer.
+Supply both target roots. The following example receives the proposal
+and envelope in slot 1 and observes the resulting branch.
+
+```text
+1 0 mesh_block
+1 1 mesh_envelope
+1 2000 observe_head
+```
+
+The receiver counts accepted envelopes in `mesh_envelopes`. It allows up
+to three distinct topics where the fork permits them. Each queued public
+publication retains the time its RPC completed, including when several
+RPCs arrive together. An early or out-of-slot receipt fails even if the
+client processes the message later. Loopback uses simulated event times.
+
+With the Go peer built as below, run the [historical Orb 1 test](../tests/mesh_envelope.py)
+with `python3 -B tests/mesh_envelope.py build "$orb1_capture"`. It compares
+direct and routed messages against file replay and rejects a corrupt or
+misrouted second envelope without publishing either observation. The
+[Orb 2 test](ORBIT.md#orb-2-gossipsub-and-execution) also checks execution.
 
 ### Loopback checks with signed blocks
 

@@ -1,0 +1,65 @@
+{
+  "network": "hegota-devnet-1",
+  "start": 22336,
+  "end": 22496,
+  "block": "0x053fdee1ad1e75cadd6266278e727d6a58dbc8dbaa6691766f19953a21a107d4",
+  "state": "0x2b98f0b8ac06ef930910906b9caab94223fe15dc7a3310440b49626c065b4110",
+  "beacon_sha256": "3da26335a0356a667656ac2bb7fee117f09ac7cf2ba425192568ef66fcaefdc2",
+  "eth_cpp_sha256": "7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd",
+  "anchor_sha256": "0697ce26de5859a2e930b294c237584cbe5cfe490d028d3ef93b93428c69bf61",
+  "last_canonical_execution": 22415,
+  "canonical_transactions": 18869,
+  "canonical_gas": 2826343992,
+  "canonical_transactions_sha256": "e9b66be76b0aaa224ab69b06aea5f3efc338bfc8684fe52a99d67c91e59c8921",
+  "transactions": 18985,
+  "gas": 2845078068,
+  "new_transactions": 18855,
+  "new_gas": 2824942567,
+  "output_sha256": "ee79a71370e77a6ded06d94f14a096959a872886bf3fff566cd08af394642230",
+  "blocks": 158,
+  "envelopes": 159,
+  "executed": 159,
+  "first_execution": 22258,
+  "last_execution": 22416,
+  "columns": 10112,
+  "cell_proofs": 83136,
+  "before": {
+    "latest": [
+      22257,
+      "0x24f5033f269f4d2c0d34d77582f3b46c1ae04e3cd4c06e2267f2e82d2a845533"
+    ],
+    "safe": [
+      22194,
+      "0x48203dee42c74dc49cc1bf7ea5a923da80fbf51d587b8fbbca37d5f3840ae31a"
+    ],
+    "finalized": [
+      22194,
+      "0x48203dee42c74dc49cc1bf7ea5a923da80fbf51d587b8fbbca37d5f3840ae31a"
+    ]
+  },
+  "after": {
+    "latest": [
+      22415,
+      "0xbc786f82ef4a6d39abd9813ffe21c556ee8aa8cd1d6c8e9496f3f1aaeb139903"
+    ],
+    "safe": [
+      22351,
+      "0x4eaf4842d9b86e52e19e4548f872d6cb8d1dfb4b93c96f88187351a98b9aabf3"
+    ],
+    "finalized": [
+      22351,
+      "0x4eaf4842d9b86e52e19e4548f872d6cb8d1dfb4b93c96f88187351a98b9aabf3"
+    ]
+  },
+  "terminal_execution_hash": "0x78bd866e7ddbc2f24f5b4f0db1fac318569e4a10f7aacbeed60ec50160b08a16",
+  "public_cl_match": true,
+  "public_el_labels_match": true,
+  "restart_match": true,
+  "block_root": "0x053fdee1ad1e75cadd6266278e727d6a58dbc8dbaa6691766f19953a21a107d4",
+  "archive_checked": true,
+  "mesh_slots": [
+    22337,
+    22338
+  ],
+  "sampled_head": 22565
+}

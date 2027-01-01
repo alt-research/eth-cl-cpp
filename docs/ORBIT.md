@@ -100,10 +100,38 @@ The offline archive and public state matched SHA-256
 `7473d6d5fc09aeab40dab75b55504c58629e039ff29c293c8ae8f0165d8b5227`.
 These totals include the earlier prefix.
 
+With a sampled head of 966, the [next replay](results/orb-2-896-paired.json)
+reached [finalized slot 896](https://beacon.orb-devnet-2.ethpandaops.io/eth/v1/beacon/headers/896).
+From genesis, the clients verified 894 blocks, 894 envelopes, 17,856 columns
+and 131,072 cell proofs. Eth-cpp executed 894 payloads. After restart,
+latest was 893 and safe and finalized were 829. Canonical blocks included
+116,476 transactions using 33,277,033,809 gas. Archive replay and the
+public state matched SHA-256
+`c55bebcbb44d6b01250c3ef4e1f23d9d4c78392b12014ba8f6265ab7f9dbc765`.
+
 Omit the two execution options and `--end-slot` to replay the latest
 finalized epoch with consensus and column checks only. The test requires
 the pinned KZG setup. Without `--setup` the Orb command only inspects
 the checkpoint. Posting attestations is outside these tests.
+
+### Orb 2 GossipSub and execution
+
+The [paired mesh test](../tests/orb2_mesh_engine.py) fetches signed blocks
+and envelopes for finalized slots 1 and 2 by root from the public API.
+Build `beacon-forks` and the [Go peer](LIBP2P.md#loopback-checks-with-signed-blocks)
+first. Each trial uses a fresh eth-cpp database.
+
+```sh
+ETHCPP_NATIVE_BOGOTA=1 python3 -B tests/orb2_mesh_engine.py \
+  build "$network_config" "$eth_cpp" "$setup"
+```
+
+On both [Yamux and Mplex](results/orb-2-mesh-engine.jsonl), the Go
+GossipSub router delivered both pairs on one authenticated loopback
+connection. The C++ client selected the full branch at each slot.
+Eth-cpp executed two payloads and retained both canonical blocks after
+restart, with latest at 2, safe at genesis and finalized unset. Both
+slots were blob-free. This test does not exercise live public gossip.
 
 ### Verifying a saved range
 

@@ -94,20 +94,26 @@ def verify_native_ranges():
 
 
 def verify_restart_replay():
-    """Check the linked signed ranges on either side of the native restart."""
+    """Check the linked signed ranges across two native restarts."""
     raw = LOG.with_name("mainnet-16000064.sha256").read_bytes()
     check(hashlib.sha256(raw).hexdigest() ==
           "bf9e49b35afa289e950deb67a480b43d163a574ed77bb306d9b81b1f5c7ce57f",
           "changed signed block manifest")
-    files = [line.split()[1] for line in raw.decode().splitlines()]
-    check(files == [f"{i:020}.ssz" for i in range(15999873, 16000065)
+    suffix = LOG.with_name("mainnet-16000192.sha256").read_bytes()
+    check(hashlib.sha256(suffix).hexdigest() ==
+          "1a6eef5e947cd3abca959c54df8599639d145c56dae5a83963bfc3f7b0b78779",
+          "changed signed block manifest after second restart")
+    files = [line.split()[1] for line in (raw + suffix).decode().splitlines()]
+    check(files == [f"{i:020}.ssz" for i in range(15999873, 16000193)
                     if i not in (15999887, 15999934, 16000042)], "wrong missing slots")
     anchor = "15b335e2d93cbd41224500c545d4ec948470ce34cb86a00759ef6bb11eca70d1"
     for end, inputs, digest, expected in (
         (15999936, files[:62], "4c0d57828bfba249c795aa641df76aa36428e63754365e4bc48a0891e6775f24",
          "4a38acd8ba6038759bb93de3edacf21917c2541745a2724881c2147dee5ac671"),
-        (16000064, files[62:], "d3c9a518cb3766ecd0c6ebd13ff3964a98ea60b2f1616dc5bf1c7c1b154ded6f",
+        (16000064, files[62:189], "d3c9a518cb3766ecd0c6ebd13ff3964a98ea60b2f1616dc5bf1c7c1b154ded6f",
          "2a9ec58c37fe26d72fe4ba129bcc3a719e0316d5133c24e0c0fa8a9536e3f813"),
+        (16000192, files[189:], "4c435d73b0b9149964b6fe5c9e5b5c1de548646402c87e4d3c29e6c714a8bcb1",
+         "4b9f18884ffb0488d7bfd09b2b0f248aae19d6c1c10eadc649b5119e5f9be593"),
     ):
         cfg, rows = verify_pairs(LOG.with_name(f"mainnet-{end}-rattle.jsonl"), digest, len(inputs), "BLS", 4)
         check(cfg["start"] == anchor and cfg["expected"] == expected and
@@ -120,7 +126,7 @@ def verify_restart_replay():
               }, "changed restart comparison")
         check(all(r["cpu_s"] > 0 and r["peak_bytes"] > 0 for r in rows), "missing resource measurements")
         anchor = expected
-    print("Verified 189 signed block digests, two connected replay inputs and 16 timed outputs")
+    print("Verified 317 signed block digests, three connected replay inputs and 24 timed outputs")
 
 
 def main():
