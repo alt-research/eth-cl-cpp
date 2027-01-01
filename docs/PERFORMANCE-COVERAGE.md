@@ -24,6 +24,30 @@ consumed more CPU in every pair.
 | [15,999,488](results/mainnet-15999488-rattle.jsonl) | 32 | 10.485 / 9.443 | 60.90 / 38.18 | 567.95 / 1,159.11 | 0/4 |
 | [15,982,656](results/mainnet-15982656-rattle.jsonl) | 64 | 12.057 / 12.263 | 64.64 / 42.00 | 588.49 / 1,156.19 | 4/4 |
 
+### Signed ranges before and after a native restart
+
+The C++ binary `3da26335a035` and Rattle v0.5.1 each replayed
+[the same 189 signed blocks](results/mainnet-16000064.sha256) in two
+separate commands. The first started at slot 15,999,872. Its output
+became the input for the second. Slots 15,999,887, 15,999,934 and
+16,000,042 were missed. The original [native sync](LIBP2P.md#restart-from-15999936-to-16000064)
+checked finality and columns. Only signed consensus replay from disk
+and writing the output state were timed here.
+
+| Final slot | Blocks | Wall s, C++ / Rattle | CPU s, C++ / Rattle | Peak MB, C++ / Rattle | C++ wall wins |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [15,999,936](results/mainnet-15999936-rattle.jsonl) | 62 | 11.548 / 11.704 | 62.63 / 40.05 | 587.67 / 1,161.71 | 3/4 |
+| [16,000,064](results/mainnet-16000064-rattle.jsonl) | 127 | 14.609 / 17.240 | 68.54 / 46.01 | 602.54 / 1,172.84 | 4/4 |
+
+Each row shows medians from four alternating pairs on logical CPUs 0–7
+of one shared GCP guest. Both commands rejected substituted proposer
+signatures. All 16 outputs matched the corresponding native checkpoint
+byte for byte. C++ used less peak memory and more CPU time in every
+pair. The 62-block elapsed times were close. For 127 blocks, C++
+finished 15.3% sooner by median and used 49.0% more CPU time.
+The [offline verifier](../tests/compare_mainnet.py) checks the manifest,
+linked checkpoints, binary hashes, controls, launch order and medians.
+
 ### Consecutive signed ranges in one C++ process
 
 On January 1, 2027 a GCP worker replayed two 32-block ranges from

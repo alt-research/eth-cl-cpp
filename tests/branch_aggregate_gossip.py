@@ -93,7 +93,7 @@ def observation(slot, head, retained, last):
                 availability="assumed", verified=last)
 
 
-def native_votes(binary, tmp, digest, version, signed, invoke, prefix, voted):
+def native_votes(binary, tmp, digest, version, second, signed, invoke, prefix, voted):
     from backfill_cli import bad_signature
     from libp2p_replay import service
     from range_light import frame, method, scripted_peers, u64
@@ -105,32 +105,56 @@ def native_votes(binary, tmp, digest, version, signed, invoke, prefix, voted):
     remote = frame(common + bytes.fromhex(SECOND[2:]) + u64(2) + u64(1))
     status = [(0, method("status", 2), local, b"\0" + remote)]
     fork_id = digest + version.hex() + "ff" * 8
+    block = tmp / "rival.ssz"
+    block.write_bytes(uncompressed(second.read_bytes()))
     vote = tmp / "aggregate.ssz"
     vote.write_bytes(signed)
     damaged = bad_signature(vote, tmp / "bad-aggregate.ssz")
-    events = [*prefix, "2 3001 mesh_aggregate", "2 3002 observe", "3 0 observe"]
+    tail = ["2 3001 mesh_aggregate", "2 3002 observe", "3 0 observe"]
+
+    def exchange(mux, *, pair=False, router=False, fault=None):
+        # In paired mode neither the rival block nor its vote comes from
+        # the event log. Both publications must use the same connection.
+        events = [*prefix[:-1], "2 3000 mesh_block" if pair else prefix[-1], *tail]
+        with scripted_peers(None, None, 0, status) as (socket, _):
+            host = [binary, socket, fork_id, mux, "--reciprocal"]
+            host.extend(["--mesh-pair", "--mesh", block] if pair else ["--mesh-aggregate"])
+            host.extend(["--mesh", damaged if fault == "signature" else vote])
+            if router:
+                host.append("--router")
+            if fault == "topic":
+                host.extend(["--mesh-fault", "topic"])
+            with service(host) as (ready, trace):
+                tag, _, enr, _ = ready.split()
+                require(tag == "ready" and enr.startswith("enr:"), ready)
+                error = {"signature": "invalid BLS signature", "topic": "unsolicited GossipSub topic"}
+                rows = invoke(events, SECOND, error.get(fault), enr=enr)
+        sender = "router" if router else "2"
+        require(trace.result() == ["1 /eth2/beacon_chain/req/status/2/ssz_snappy 1\n",
+                                   f"{sender} /meshsub/1.1.0 1 GRAFT\n"], trace.result())
+        if fault:
+            return
+        for row in rows:
+            count = int(row["slot"] >= 2)
+            aggregates = row.pop("mesh_aggregates", None if pair else 0)
+            require(type(aggregates) is int and aggregates == count, "wrong native aggregate count")
+            if pair:
+                blocks = row.pop("mesh_blocks", None)
+                require(type(blocks) is int and blocks == count, "wrong paired block count")
+            else:
+                require("mesh_blocks" not in row, "unexpected mesh block count")
+        require(rows == voted, "native aggregate changed receipt or fork-choice timing")
+
     for mux in ("--both", "--mplex"):
-        for router, corrupt in ((False, False), (True, False), (False, True)):
-            with scripted_peers(None, None, 0, status) as (socket, _):
-                host = [binary, socket, fork_id, mux, "--reciprocal", "--mesh-aggregate",
-                        "--mesh", damaged if corrupt else vote]
-                if router:
-                    host.append("--router")
-                with service(host) as (ready, trace):
-                    tag, _, enr, _ = ready.split()
-                    require(tag == "ready" and enr.startswith("enr:"), ready)
-                    rows = invoke(events, SECOND, "invalid BLS signature" if corrupt else None, enr=enr)
-            sender = "router" if router else "2"
-            require(trace.result() == ["1 /eth2/beacon_chain/req/status/2/ssz_snappy 1\n",
-                                       f"{sender} /meshsub/1.1.0 1 GRAFT\n"], trace.result())
-            if not corrupt:
-                for row in rows:
-                    count = row.pop("mesh_aggregates", 0)
-                    require(type(count) is int and count == int(row["slot"] >= 2) and
-                            "mesh_blocks" not in row, "wrong native aggregate count")
-                require(rows == voted, "native aggregate changed receipt or fork-choice timing")
-    print("Yamux and Mplex delivered signed aggregates through direct and router peers, "
-          "switched the head at slot 3 and rejected invalid signatures")
+        exchange(mux)
+        exchange(mux, router=True)
+        exchange(mux, fault="signature")
+        exchange(mux, pair=True)
+        exchange(mux, pair=True, router=True)
+        exchange(mux, pair=True, fault="signature")
+        exchange(mux, pair=True, fault="topic")
+    print("Yamux and Mplex delivered the slot-2 block and aggregate on one connection, "
+          "switched the head at slot 3 and rejected invalid signatures and wrong topics")
 
 
 def run(args, tmp):
@@ -190,7 +214,7 @@ def run(args, tmp):
     require(voted == direct == delayed == [*observations, observation(3, SECOND, 3, True)],
             "aggregate did not change the slot-3 head and execution hash")
     if args.native_libp2p:
-        native_votes(args.native_libp2p, tmp, digest, state[52:56], signed, invoke, prefix, voted)
+        native_votes(args.native_libp2p, tmp, digest, state[52:56], second, signed, invoke, prefix, voted)
     invoke([*prefix, packet, "2 3002 observe", "3 0 observe"], error="target block root mismatch")
     invoke([*prefix, packet, packet, "2 3002 observe"], error="gossip ignored: duplicate gossip")
     invoke([*prefix, f"2 3001 attestation {inner}", "2 3002 observe"], error="vote does not match branch")

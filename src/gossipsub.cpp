@@ -406,23 +406,47 @@ void RemoteSubscriptions::receive(View input, bool eof) try {
 
 SubscriptionStream::SubscriptionStream(const Spec &s, const Root &genesis, u64 epoch, wire::Topic topic,
                                        usize count)
-    : codec_(s, genesis, epoch), topic_(topic), remaining_(count) {
+    : codec_(s, genesis, epoch) {
     ensure(count && count <= max_blocks, "invalid mesh publication count");
-    topic_.validate(s, epoch, genesis);
+    topic.validate(s, epoch, genesis);
+    interests_.push_back({topic});
+    schedule_.resize(count);
+}
+
+SubscriptionStream::SubscriptionStream(const Spec &s, const Root &genesis, u64 epoch,
+                                       std::span<const wire::Topic> schedule)
+    : codec_(s, genesis, epoch) {
+    ensure(!schedule.empty() && schedule.size() <= max_blocks, "invalid mesh publication count");
+    schedule_.reserve(schedule.size());
+    for (const auto &topic : schedule) {
+        auto it = std::ranges::find(interests_, topic, &Interest::topic);
+        const usize index = it - interests_.begin();
+        if (it == interests_.end()) {
+            ensure(index < 2, "too many mesh topics");
+            topic.validate(s, epoch, genesis);
+            interests_.push_back({topic});
+        }
+        schedule_.push_back(index);
+    }
 }
 
 Buffer SubscriptionStream::next_write() {
     ensure(!failed_, "failed mesh subscription");
     Rpc request;
     if (!sent_) {
-        request.subscriptions.push_back({true, topic_});
+        for (const auto &entry : interests_)
+            request.subscriptions.push_back({true, entry.topic});
         sent_ = true;
     }
     // A peer can open its stream and advertise topics during Status. Never
     // GRAFT partway through an RPC that arrived before we joined.
-    if (remote_ && !grafted_ && !partial_) {
-        request.control.emplace().graft.push_back(topic_);
-        grafted_ = true;
+    for (auto &entry : interests_) {
+        if (!entry.remote || entry.grafted || partial_)
+            continue;
+        if (!request.control)
+            request.control.emplace();
+        request.control->graft.push_back(entry.topic);
+        entry.grafted = true;
     }
     if (request.subscriptions.empty() && !request.control)
         return {};
@@ -432,33 +456,40 @@ Buffer SubscriptionStream::next_write() {
 void SubscriptionStream::receive(View bytes, bool eof) try {
     ensure(!failed_, "failed mesh subscription");
     while (!bytes.empty()) {
-        ensure(remaining_, "unexpected data after mesh publication");
-        auto rpc = codec_.next(bytes, &topic_);
+        ensure(received_ < schedule_.size(), "unexpected data after mesh publication");
+        // Decode against the next scheduled topic even when multiple RPCs
+        // arrive in a single read and the caller has yet to take the first.
+        const auto &expected = interests_[schedule_[received_]];
+        auto rpc = codec_.next(bytes, &expected.topic);
         partial_ = !rpc;
         if (!rpc)
             break;
         ensure(++frames_ <= 64, "too many mesh RPCs");
         for (const auto &sub : rpc->subscriptions) {
-            if (sub.topic == topic_) {
+            auto it = std::ranges::find(interests_, sub.topic, &Interest::topic);
+            if (it != interests_.end()) {
                 ensure(sub.subscribe, "peer unsubscribed from mesh topic");
-                remote_ = true;
+                it->remote = true;
             }
         }
         if (rpc->control) {
             for (const auto &prune : rpc->control->prune)
-                ensure(prune.topic != topic_, "peer pruned mesh topic");
-            for (const auto &graft : rpc->control->graft)
-                ensure(sent_ && remote_ && graft == topic_, "unsolicited mesh GRAFT");
+                ensure(std::ranges::find(interests_, prune.topic, &Interest::topic) == interests_.end(),
+                       "peer pruned mesh topic");
+            for (const auto &graft : rpc->control->graft) {
+                auto it = std::ranges::find(interests_, graft, &Interest::topic);
+                ensure(sent_ && it != interests_.end() && it->remote, "unsolicited mesh GRAFT");
+            }
         }
         if (!rpc->publish.empty()) {
-            ensure(grafted_, "mesh publication before GRAFT");
+            ensure(expected.grafted, "mesh publication before GRAFT");
             publications_.push_back(std::move(rpc->publish.front().data));
-            --remaining_;
+            ++received_;
         }
     }
     if (eof) {
         codec_.finish();
-        ensure(!remaining_, "peer closed mesh stream before publication");
+        ensure(received_ == schedule_.size(), "peer closed mesh stream before publication");
     }
 } catch (...) {
     failed_ = true;

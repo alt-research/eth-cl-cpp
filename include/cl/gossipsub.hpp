@@ -59,7 +59,7 @@ class Codec {
     bool closed_ = false;
     friend class SubscriptionStream;
     friend class RemoteSubscriptions;
-    // Only the single-topic receiver can defer SSZ decoding to Gossip::receive.
+    // Only the scheduled receiver can defer SSZ decoding to Gossip::receive.
     Rpc decode(View, const wire::Topic *, bool subscriptions_only = false) const;
     std::optional<Rpc> next(View &, const wire::Topic *, bool subscriptions_only = false);
 
@@ -106,16 +106,23 @@ class RemoteSubscriptions {
 // A successful exchange supplies untrusted raw Snappy to Gossip::receive.
 // It neither validates consensus nor forwards traffic to another peer.
 class SubscriptionStream {
+    struct Interest {
+        wire::Topic topic;
+        bool remote = false, grafted = false;
+    };
     Codec codec_;
-    wire::Topic topic_;
-    bool sent_ = false, remote_ = false, grafted_ = false, partial_ = false;
+    std::vector<Interest> interests_;
+    std::vector<usize> schedule_;
+    bool sent_ = false, partial_ = false;
     bool failed_ = false;
-    usize frames_ = 0, remaining_;
+    usize frames_ = 0, received_ = 0;
     std::deque<Buffer> publications_;
 
   public:
     static constexpr usize max_blocks = 32;
     SubscriptionStream(const Spec &, const Root &genesis, u64 epoch, wire::Topic, usize count = 1);
+    // One publication per entry, at most two different topics, in first-use order.
+    SubscriptionStream(const Spec &, const Root &genesis, u64 epoch, std::span<const wire::Topic>);
     // Poll after negotiation and between complete mux frames. An empty
     // result means there is no control traffic to write yet.
     Buffer next_write();

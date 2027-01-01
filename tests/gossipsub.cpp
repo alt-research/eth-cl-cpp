@@ -191,6 +191,63 @@ void subscription_stream(const gs::Codec &codec) {
         flood.receive(join, false);
     reject([&] { flood.receive(join, false); });
 }
+void scheduled_topics(const gs::Codec &codec) {
+    const Spec fulu(false, Fork::Fulu);
+    const wire::Topic block{exit_topic.digest, wire::Kind::Block};
+    const wire::Topic vote{exit_topic.digest, wire::Kind::Aggregate};
+    auto make = [&] {
+        const std::array order{block, vote, block};
+        return gs::SubscriptionStream(fulu, mainnet_genesis, epoch, order);
+    };
+    const std::array excess{block, vote, exit_topic};
+    reject([&] { (void)gs::SubscriptionStream(fulu, mainnet_genesis, epoch, excess); });
+    const auto join = codec.encode({{{true, block}, {true, vote}}, {}});
+    auto subscribe = [&](auto &stream) {
+        ensure(stream.next_write() == join, "mesh topic order or duplicate subscription");
+        stream.receive(join, false);
+        gs::Rpc expected;
+        expected.control.emplace().graft = {block, vote};
+        ensure(codec.decode(stream.next_write()) == expected && stream.next_write().empty(),
+               "missing or repeated paired GRAFT");
+    };
+    // These deliberately stand in for signed messages. The stream check
+    // concerns routing and framing. Gossip validates SSZ at consumption.
+    const auto proposal = one_msg(block.name(), packed);
+    const Buffer other{1, 0, 7};
+    const auto aggregate = one_msg(vote.name(), other);
+    auto frames = proposal;
+    append(frames, aggregate);
+    append(frames, proposal);
+    for (usize n = 0; n <= frames.size(); ++n) {
+        auto stream = make();
+        subscribe(stream);
+        stream.receive(View(frames).first(n), false);
+        stream.receive(View(frames).subspan(n), true);
+        ensure(stream.pending() == 3 && stream.take() == packed && stream.take() == other &&
+                   stream.take() == packed && !stream.complete(),
+               "changed interleaved publications");
+    }
+    auto wrong = make();
+    subscribe(wrong);
+    wrong.receive(proposal, false);
+    reject([&] { wrong.receive(proposal, false); });
+    ensure(!wrong.complete(), "queued publication after wrong topic");
+    auto delayed = make();
+    (void)delayed.next_write();
+    delayed.receive(one_sub(block.name()), false);
+    ensure(codec.decode(delayed.next_write()).control.value().graft == std::vector{block},
+           "GRAFT before second subscription");
+    delayed.receive(proposal, false);
+    reject([&] { delayed.receive(aggregate, false); });
+    auto pruned = make();
+    subscribe(pruned);
+    gs::Rpc prune;
+    prune.control.emplace().prune.push_back({vote, {}});
+    reject([&] { pruned.receive(codec.encode(prune), false); });
+    auto left = make();
+    subscribe(left);
+    reject([&] { left.receive(codec.encode({{{false, vote}}, {}}), false); });
+}
 void interoperability(const gs::Codec &codec) {
     // Rattle bin/beacon/src/tests/waiting.rs, many_nodes_behind_a_private_address_are_heard:
     // a framed SubOpts followed by a separate anonymous publication of 112
@@ -605,6 +662,7 @@ int main() try {
     interoperability(codec);
     remote_subscriptions(codec);
     subscription_stream(codec);
+    scheduled_topics(codec);
     streaming(codec);
     controls(codec);
     malformed_controls(codec);

@@ -93,8 +93,39 @@ def verify_native_ranges():
     print("Seven linked mainnet ranges checked, 220 blocks, 12,224 columns and 105,152 cell proofs")
 
 
+def verify_restart_replay():
+    """Check the linked signed ranges on either side of the native restart."""
+    raw = LOG.with_name("mainnet-16000064.sha256").read_bytes()
+    check(hashlib.sha256(raw).hexdigest() ==
+          "bf9e49b35afa289e950deb67a480b43d163a574ed77bb306d9b81b1f5c7ce57f",
+          "changed signed block manifest")
+    files = [line.split()[1] for line in raw.decode().splitlines()]
+    check(files == [f"{i:020}.ssz" for i in range(15999873, 16000065)
+                    if i not in (15999887, 15999934, 16000042)], "wrong missing slots")
+    anchor = "15b335e2d93cbd41224500c545d4ec948470ce34cb86a00759ef6bb11eca70d1"
+    for end, inputs, digest, expected in (
+        (15999936, files[:62], "4c0d57828bfba249c795aa641df76aa36428e63754365e4bc48a0891e6775f24",
+         "4a38acd8ba6038759bb93de3edacf21917c2541745a2724881c2147dee5ac671"),
+        (16000064, files[62:], "d3c9a518cb3766ecd0c6ebd13ff3964a98ea60b2f1616dc5bf1c7c1b154ded6f",
+         "2a9ec58c37fe26d72fe4ba129bcc3a719e0316d5133c24e0c0fa8a9536e3f813"),
+    ):
+        cfg, rows = verify_pairs(LOG.with_name(f"mainnet-{end}-rattle.jsonl"), digest, len(inputs), "BLS", 4)
+        check(cfg["start"] == anchor and cfg["expected"] == expected and
+              cfg["first"] == inputs[0] and cfg["last"] == inputs[-1], "disconnected restart replay")
+        check(cfg["cpus"] == list(range(8)) and not cfg["envelopes"] and not cfg["hegota_devnet_0"]
+              and cfg["config"] == "018d5589e77de9732a03aa82f52ad8a62d19032c4cc7e134fc28b2cd604f3ed5"
+              and cfg["binaries"] == {
+                  "cpp": "3da26335a0356a667656ac2bb7fee117f09ac7cf2ba425192568ef66fcaefdc2",
+                  "rattle": "e249c9a80c130dd0797d652015dcf20c916890060b0df66215315ba6f4e3967c",
+              }, "changed restart comparison")
+        check(all(r["cpu_s"] > 0 and r["peak_bytes"] > 0 for r in rows), "missing resource measurements")
+        anchor = expected
+    print("Verified 189 signed block digests, two connected replay inputs and 16 timed outputs")
+
+
 def main():
     verify_native_ranges()
+    verify_restart_replay()
     tool = runpy.run_path(str(TOOL))
     reject = tool["rejected_signature"]
     for diagnostic in ("invalid BLS signature", "signature verification failed",

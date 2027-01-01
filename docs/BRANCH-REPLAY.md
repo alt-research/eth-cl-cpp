@@ -2,7 +2,7 @@
 
 To check multiple independent offline histories with one KZG initialization, use [batch replay](BRANCH-BATCH.md). Each command starts a fresh fork-choice store.
 
-`beacon-forks` reads a local event log in receipt order. It checks signed inputs, runs fork choice with an observation at the end of each recorded slot and [prunes finalized history](PRUNING.md). It starts no signer. Use a local schedule you trust. Optional [mesh events](#receiving-blocks-from-a-peer) receive signed proposals or aggregates over one authenticated subscription.
+`beacon-forks` reads a local event log in receipt order. It checks signed inputs, runs fork choice with an observation at the end of each recorded slot and [prunes finalized history](PRUNING.md). It starts no signer. Use a local schedule you trust. Optional [mesh events](#receiving-blocks-from-a-peer) receive signed proposals and aggregates over one authenticated connection.
 
 Build with `make -j6 build/beacon-forks`. The following one-slot example uses the [Orb sibling capture](ORB-SIBLINGS.md) including its signed anchor block.
 
@@ -61,7 +61,7 @@ The log accepts at most 8 MiB, 65,536 events, 4,096 bytes per line and 8,192 con
 
 ## Receiving blocks from a peer
 
-Pair one to 32 `SLOT OFFSET_MS mesh_block` lines with either `--peer-enr ENR` or `--peer-cache DIR --peer-id ID`. Use distinct slots with one fork digest. The command accepts one peer and disables peer access in batch mode. Supply a trusted start state. Each block's parent must be in fork choice before the event. The peer's Status establishes compatibility. Its advertised head supplies neither a trusted target nor a proof of finality.
+Pair one to 32 mesh events with either `--peer-enr ENR` or `--peer-cache DIR --peer-id ID`. Schedule at most one `mesh_block` and one `mesh_aggregate` per slot, with one fork digest throughout. The command accepts one peer and disables peer access in batch mode. Supply a trusted start state. Each block's parent must be in fork choice before the event. The peer's Status establishes compatibility. Its advertised head supplies neither a trusted target nor a proof of finality.
 
 For example, the [Fulu loopback fixture](../tests/libp2p_mesh.py) can receive the first two blocks from an authenticated local peer. Use the test network's genesis state and independently known roots for the slot-2 block and its post-state.
 
@@ -80,10 +80,20 @@ build/beacon-forks --config "$data/config.yaml" --events build/mesh.events \
 
 ### Exchange limits
 
-The [native libp2p connection](LIBP2P.md) negotiates `/meshsub/1.1.0` and subscribes to the scheduled `beacon_block` topic. The runner sends GRAFT after the peer advertises the topic. The first `mesh_block` opens the connection. Each subsequent event consumes the next anonymous publication in order. Local events can run between them. The connection closes after the last scheduled publication. The runner never relays messages.
+The first mesh event opens the [native libp2p connection](LIBP2P.md). It negotiates `/meshsub/1.1.0` and subscribes to each scheduled topic in order of first use. The runner sends GRAFT for a topic only after the peer advertises it. Each event consumes the next anonymous publication in order. Local events can run between them. The connection closes after the last scheduled publication. The runner never relays messages.
+
+For example, given a trusted parent in fork choice, these lines receive a late proposal and then a vote for it. The slot 2 observation sees the proposal before the vote takes effect. The slot 3 tick applies the queued vote. Both terminal roots are required whenever the schedule contains a `mesh_aggregate`.
+
+```text
+2 3000 mesh_block
+2 3001 mesh_aggregate
+2 3002 observe
+3 0 observe
+```
 
 * `--peer-timeout-ms` accepts 1 through 300,000 ms and defaults to 15,000 ms for the entire exchange, including Status and work between receives. Allow time for the requested number of slots.
 * All receives share 16 MiB of inbound stream data and at most 64 GossipSub RPCs, with one publication per publishing RPC. The receive loop processes up to 16,384 mux frames. Mplex also limits streaming data to 8,192 frames. The ordinary retained-state limits still apply.
+* Each publication must match the next scheduled topic. A public read that completes multiple publications fails because the runner cannot assign them distinct receipt times. Loopback fixtures can consume coalesced messages on their simulated clock.
 * The replay budget charges the larger of the raw Snappy payload and the declared SSZ size before decompression. Expansion is limited to 64 times the compressed size and the configured payload limit.
 
 ### Checking the selected head

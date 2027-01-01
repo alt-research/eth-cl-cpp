@@ -1,0 +1,66 @@
+{
+  "network": "hegota-devnet-1",
+  "start": 22048,
+  "end": 22336,
+  "block": "0x4cd26356409319040d49357e5fbdd805f61a08023cd2cd4239540eb1b8df8f56",
+  "state": "0x7275f36882c64284df7c2304aee5fa61899bbfb4e6be963ba3b0d31ef811946e",
+  "beacon_sha256": "3da26335a0356a667656ac2bb7fee117f09ac7cf2ba425192568ef66fcaefdc2",
+  "eth_cpp_sha256": "7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd",
+  "anchor_sha256": "9bfa984f1be050a8b57c48bace7fdfa9af4d8318460423b9ad07042213e88aa9",
+  "overlap_executions": 128,
+  "new_executions": 159,
+  "new_blocks": 159,
+  "new_columns": 10176,
+  "new_cell_proofs": 80576,
+  "sampled_head": 22417,
+  "last_canonical_execution": 22257,
+  "canonical_transactions": 33953,
+  "canonical_gas": 5083127260,
+  "canonical_transactions_sha256": "3c2b183e6e0805fa00f38efc2f27477cf57846332a0443b1d91e34cd58c5537f",
+  "transactions": 34083,
+  "gas": 5103262761,
+  "new_transactions": 18866,
+  "new_gas": 2824174771,
+  "output_sha256": "0697ce26de5859a2e930b294c237584cbe5cfe490d028d3ef93b93428c69bf61",
+  "blocks": 286,
+  "envelopes": 287,
+  "executed": 287,
+  "first_execution": 21972,
+  "last_execution": 22258,
+  "columns": 18240,
+  "cell_proofs": 148096,
+  "before": {
+    "latest": [
+      21971,
+      "0xb484f725390c408367eb7bb6f17ee57347709fe1c9a350fdb0c920449dddc748"
+    ],
+    "safe": [
+      21908,
+      "0x1def83869bbf64a18237503d76831e9eda91ba4ffb1577af4af0345ddda15094"
+    ],
+    "finalized": [
+      21908,
+      "0x1def83869bbf64a18237503d76831e9eda91ba4ffb1577af4af0345ddda15094"
+    ]
+  },
+  "after": {
+    "latest": [
+      22257,
+      "0x24f5033f269f4d2c0d34d77582f3b46c1ae04e3cd4c06e2267f2e82d2a845533"
+    ],
+    "safe": [
+      22194,
+      "0x48203dee42c74dc49cc1bf7ea5a923da80fbf51d587b8fbbca37d5f3840ae31a"
+    ],
+    "finalized": [
+      22194,
+      "0x48203dee42c74dc49cc1bf7ea5a923da80fbf51d587b8fbbca37d5f3840ae31a"
+    ]
+  },
+  "terminal_execution_hash": "0x5589220de44944c2fcdb796e3da8a716dde86bd3dd41631bcc2de7241003d28a",
+  "public_cl_match": true,
+  "public_el_labels_match": true,
+  "restart_match": true,
+  "block_root": "0x4cd26356409319040d49357e5fbdd805f61a08023cd2cd4239540eb1b8df8f56",
+  "archive_checked": true
+}

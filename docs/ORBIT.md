@@ -90,6 +90,16 @@ Canonical payloads contained 61,075 transactions and used 17,638,440,252
 gas. Offline archive replay and the public SSZ state matched SHA-256
 `9ae43b9e85b4e32c4204c3999cd5aee5f842aed4f1567e5f57e4f2bffb22cd5c`.
 
+A [fresh replay from genesis](results/orb-2-736-paired.json) reached
+[finalized slot 736](https://beacon.orb-devnet-2.ethpandaops.io/eth/v1/beacon/headers/736)
+when the sampled head was 817. The clients checked 734 signed blocks,
+734 envelopes, 13,568 columns and 100,224 cell proofs. Eth-cpp executed
+734 payloads. After restart, latest was 733 and safe and finalized were
+669. Canonical blocks covered 88,790 transactions and 25,464,086,212 gas.
+The offline archive and public state matched SHA-256
+`7473d6d5fc09aeab40dab75b55504c58629e039ff29c293c8ae8f0165d8b5227`.
+These totals include the earlier prefix.
+
 Omit the two execution options and `--end-slot` to replay the latest
 finalized epoch with consensus and column checks only. The test requires
 the pinned KZG setup. Without `--setup` the Orb command only inspects

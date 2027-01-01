@@ -59,6 +59,16 @@ These labels matched public RPC. Offline archive replay matched the
 public SSZ state byte for byte (SHA-256
 `1d5164c251cd4aa23c7608da2e25bc934bbb627e3e27285bfaa3d392de3d051d`).
 
+A [longer replay](results/hegota-1-22336-paired.json) from the same
+checkpoint reached [finalized slot 22,336](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/22336)
+with a sampled head of 22,417. Of 287 executions, 128 repeated the prior
+run. The 159 new payloads at heights 22,100–22,258 contained 18,866
+transactions and consumed 2,824,174,771 gas. The additional consensus
+checks covered 159 signed blocks, 10,176 columns and 80,576 cell proofs.
+After restart latest was 22,257 and safe and finalized were 22,194,
+matching public RPC. Offline replay and the public state matched SHA-256
+`0697ce26de5859a2e930b294c237584cbe5cfe490d028d3ef93b93428c69bf61`.
+
 The paired checkpoint test checks canonical block hashes, parent hashes,
 state roots, transaction counts and gas used before and after restart.
 Its transaction digest hashes the ordered sequence of raw 32-byte

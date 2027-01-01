@@ -235,6 +235,26 @@ keys. Both outputs matched the separate signed HTTP follower and public
 Sigma Prime states byte for byte. Execution remained unchecked. This
 bounded run stopped at finality and did not follow the unfinalized head.
 
+### Restart from 15,999,936 to 16,000,064
+
+The next GCP session used the previous native output directly. The first
+attempt exhausted usable column providers after a Goodbye and a failed
+Noise negotiation. It produced no checkpoint. After further discovery,
+the new range binary (`76bae3bbd695`) selected 14 fresh identities,
+including five proof candidates. Its proof at signature slot 16,000,140
+carried 510 participants. The selected data peer supplied 127 blocks
+and 6,912 columns in two block requests and 32 column requests. Slot
+16,000,042 was missed. Execution remained unchecked.
+
+The finalized block root at 16,000,064 was
+`0x3c63d49cb20c42ebc4d5df92fa27923867242f81a2c6a7fdfa5abac8f51d00f9`.
+The separate HTTP follower verified 511 participants at signature slot
+16,000,129. Its SSZ state and the public Sigma Prime state matched the
+native output byte for byte (SHA-256
+`2a9ec58c37fe26d72fe4ba129bcc3a719e0316d5133c24e0c0fa8a9536e3f813`).
+The [block manifest](results/mainnet-16000064.sha256) lists the 189
+signed SSZ inputs across all three ranges in replay order.
+
 ### Two rounds from public Hegotá 1 archives
 
 On January 1, 2027 the [multi-round requester](RANGE-CLI.md#follow-consecutive-finalized-ranges)
@@ -324,8 +344,12 @@ The subscription ends after the final scheduled publication. It does not relay p
 
 Use `SLOT OFFSET_MS mesh_aggregate` for a subscription to
 `beacon_aggregate_and_proof` on forks that allow it. Supply both target
-roots. Use one topic throughout the session, with at most one scheduled
-receive per slot. Import the referenced blocks from local events first.
+roots. Schedule at most one receive per topic per slot, with a total
+limit of 32 events. A referenced block can come from a local event or a
+preceding `mesh_block` on the same connection. The receiver subscribes
+to both topics once and checks GRAFT separately for each. Even when a
+read contains multiple complete RPCs, publication order must match the
+schedule. A PRUNE or unsubscribe on either topic stops the session.
 The slot and offset specify receipt time. A valid vote for that same
 slot enters the pending queue until the next slot. The cumulative
 `mesh_aggregates` count measures acceptance, even while a vote is pending.
@@ -334,8 +358,9 @@ Izar disables this topic.
 The [Fulu regression](../tests/branch_aggregate_gossip.py) compares all
 three observations against file replay. With both Yamux and Mplex, a
 direct peer and the Go router delivered the same signed aggregate at
-slot 2. The sibling became head at slot 3. Corrupt signatures caused
-the command to fail without emitting observations.
+slot 2. A second scenario supplied both the sibling block and its vote
+on one connection. The sibling became head at slot 3. Corrupt signatures
+and aggregates sent on the block topic failed without emitting observations.
 
 ```sh
 python3 -B tests/branch_aggregate_gossip.py build/beacon-forks \
