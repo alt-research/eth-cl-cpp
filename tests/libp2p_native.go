@@ -559,14 +559,14 @@ func (r *requests) meshHandler(fork []byte, files []string, fault string) networ
 }
 
 func main() {
-	const usage = "libp2p-native ARCHIVE_SOCKET FORK_ID_HEX [--request-hashes] [--mplex | --both] [--ipv6] [--custody-groups COUNT] [--reciprocal [--announce-topics]] [--no-finality] [--reset-range | --goodbye-range | --partial-range] [--mesh FILE ... [--router | --mesh-fault topic|from|prune|premature]]"
+	const usage = "libp2p-native ARCHIVE_SOCKET FORK_ID_HEX [--request-hashes] [--mplex | --both] [--ipv6] [--custody-groups COUNT] [--reciprocal [--announce-topics]] [--no-finality | --reset-finality | --partial-finality] [--reset-range | --goodbye-range | --partial-range] [--mesh FILE ... [--router | --mesh-fault topic|from|prune|premature]]"
 	if len(os.Args) < 3 {
 		log.Fatal(usage)
 	}
 	flags := map[string]bool{"--request-hashes": false, "--mplex": false, "--both": false,
 		"--reset-range": false, "--goodbye-range": false, "--partial-range": false, "--announce-topics": false,
 		"--ipv6": false, "--reciprocal": false, "--mesh": false, "--mesh-fault": false, "--router": false,
-		"--custody-groups": false, "--no-finality": false}
+		"--custody-groups": false, "--no-finality": false, "--reset-finality": false, "--partial-finality": false}
 	values := make(map[string]string)
 	var blocks []string
 	for args := os.Args[3:]; len(args) > 0; args = args[1:] {
@@ -599,7 +599,9 @@ func main() {
 		custody = count
 	}
 	interrupt := flags["--goodbye-range"] || flags["--partial-range"]
+	resetProof := flags["--reset-finality"] || flags["--partial-finality"]
 	if flags["--mplex"] && flags["--both"] || flags["--mesh-fault"] && !flags["--mesh"] ||
+		resetProof && flags["--no-finality"] || flags["--reset-finality"] && flags["--partial-finality"] ||
 		interrupt && flags["--reset-range"] || flags["--goodbye-range"] && flags["--partial-range"] ||
 		flags["--announce-topics"] && (!flags["--reciprocal"] || flags["--mesh"]) ||
 		flags["--router"] && (!flags["--mesh"] || flags["--mesh-fault"]) {
@@ -678,6 +680,31 @@ func main() {
 		}
 		method := protocol.ID(req + name + codec)
 		server.SetStreamHandler(method, func(stream network.Stream) {
+			if resetProof && method == req+"light_client_finality_update/1"+codec {
+				n, serial, first := r.accept(stream, method)
+				if first || stream.SetDeadline(time.Now().Add(15*time.Second)) != nil {
+					log.Fatal("expected finality request on the Status connection")
+				}
+				bounded(stream, 0, method)
+				fmt.Println(n, method, serial)
+				if flags["--partial-finality"] {
+					// Send only the success byte. Require a round trip on the
+					// same mux before resetting, without relying on sleeps.
+					if n, err := stream.Write([]byte{0}); err != nil || n != 1 {
+						log.Fatal("cannot write partial finality response")
+					}
+					ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+					defer cancel()
+					challenge := bytes.Repeat([]byte{42}, 32)
+					if !bytes.Equal(roundTrip(ctx, stream.Conn(), echo, challenge, 32), challenge) {
+						log.Fatal("missing ping after partial finality response")
+					}
+				}
+				if err := stream.Reset(); err != nil {
+					log.Fatalf("reset finality: %v", err)
+				}
+				return
+			}
 			if (interrupt || flags["--reset-range"]) && method == req+"beacon_blocks_by_range/2"+codec {
 				n, serial, _ := r.accept(stream, method)
 				bounded(stream, 128, method)

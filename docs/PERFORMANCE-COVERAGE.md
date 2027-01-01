@@ -11,6 +11,21 @@ The timing tables identify the binaries actually measured.
 
 ## Signed block replay
 
+On January 1, the C++ binary `5a89ee589839` and Rattle v0.5.1 replayed
+two mainnet ranges on the same eight GCP CPUs. Each comparison used
+four alternating pairs, rejected a substituted signature and required
+byte-identical states. Timings cover offline consensus replay, including
+file I/O. They exclude the original peer downloads, KZG checks and
+execution. C++ used about half the peak memory on both ranges, but
+consumed more CPU in every pair.
+
+| Final slot | Blocks | Wall s, C++ / Rattle | CPU s, C++ / Rattle | Peak MB, C++ / Rattle | C++ wall wins |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [15,999,488](results/mainnet-15999488-rattle.jsonl) | 32 | 10.485 / 9.443 | 60.90 / 38.18 | 567.95 / 1,159.11 | 0/4 |
+| [15,982,656](results/mainnet-15982656-rattle.jsonl) | 64 | 12.057 / 12.263 | 64.64 / 42.00 | 588.49 / 1,156.19 | 4/4 |
+
+### December comparisons
+
 The December 30 GCP runs below used the same public input and output state
 within each workload. Both executables had to reject a substituted proposer
 signature and return byte-identical post-state SSZ on every timed attempt.

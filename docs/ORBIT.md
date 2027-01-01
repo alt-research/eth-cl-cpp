@@ -66,8 +66,19 @@ the last bid still needed a child. The public state matched both the
 live run and the offline replay byte for byte (SHA-256
 `8e0a89cd9e14bb81da26ecc4ffaf9aa2e4bb9723a76d57e145acda8a9cfd870d`).
 This range had no blobs.
-An additional replay through slot 96 matched the public state and
-executed 96 payloads. Slot 96 was unfinalized when sampled.
+
+Using `--end-slot 191` covers two missed slots and checks execution
+against the [eth-cpp peer replay through height 188](https://github.com/alt-research/eth-cpp/blob/ef252b47b10fed8e6ea5dada65143c139585b11a/docs/orb-devnet-2-peer-188.json).
+The C++ clients verified 189 signed blocks and executed 189 envelopes.
+Height 189 still needed a child, so the canonical comparison ends at
+188. Across restart, both the ordered transaction hash digest and the
+totals matched the peer replay. That covers 1,876 transactions and
+660,801,332 gas. Both runs finalized execution height 95. The peer
+reported safe height 127 while this single-branch replay conservatively
+used 95. The [slot 191](https://beacon.orb-devnet-2.ethpandaops.io/eth/v1/beacon/headers/191)
+public state and both local outputs matched SHA-256
+`cf0c1e55a0a11127354f124fb141be1b40326389315930da7beb3c8fc83d703b`.
+There were no blobs in this range.
 
 Omit the two execution options and `--end-slot` to replay the latest
 finalized epoch with consensus and column checks only. The test requires

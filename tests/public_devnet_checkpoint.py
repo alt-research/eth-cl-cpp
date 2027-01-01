@@ -81,6 +81,29 @@ def copy_snapshot(source, db):
     require(identity() == before, "execution snapshot changed during copy")
 
 
+def canonical_payloads(read, rows):
+    # Only count the requested interval. A snapshot can contain history
+    # before or after it, and a fresh Engine can have a pending final bid.
+    digest = sha256()
+    transactions = gas = 0
+    for row in rows:
+        height = int(row[2])
+        el = read(hex(height))
+        require(int(el["number"], 16) == height and
+                (el["hash"], el["parentHash"], el["stateRoot"]) == tuple(row[3:6]),
+                f"canonical execution mismatch at {height}")
+        hashes = el["transactions"]
+        require(isinstance(hashes, list) and len(hashes) == int(row[6]) and
+                int(el["gasUsed"], 16) == int(row[7]), f"execution totals differ at {height}")
+        for tx in hashes:
+            require(isinstance(tx, str) and ROOT.fullmatch(tx), "invalid transaction hash")
+            digest.update(bytes.fromhex(tx[2:]))
+        transactions += len(hashes)
+        gas += int(row[7])
+    return dict(last_canonical_execution=int(rows[-1][2]), canonical_transactions=transactions,
+                canonical_gas=gas, canonical_transactions_sha256=digest.hexdigest())
+
+
 def replay_execution(args, tmp, cmd, result):
     fresh = args.network == "orb-devnet-2"
     spec, genesis = (orb2.EL_SPEC, orb2.EL_BLOCK) if fresh else (EL_GENESIS, EL_HASH)
@@ -102,27 +125,26 @@ def replay_execution(args, tmp, cmd, result):
                                        *options, *auth, cmd[-1]], text=True, timeout=600)
         executed = execution_count(port) - initial
         rows = [line.split() for line in log.splitlines() if line.startswith("payload ")]
-        require(rows and len(rows) == executed == len({row[3] for row in rows}),
+        require(rows and all(len(row) == 8 for row in rows) and
+                len(rows) == executed == len({row[3] for row in rows}),
                 "payload count differs from actual eth-cpp executions")
         after = labels(read)
+        canonical = rows
         if fresh:
             require(prior["latest"] == [0, genesis] and after["latest"][0] > 0 and
                     after["latest"][0] in (executed, executed - 1), "wrong execution head")
-        else:
-            require(after == prior, "replay moved execution forkchoice")
-        for i, row in enumerate(rows):
-            if fresh:
+            for i, row in enumerate(rows):
                 parent = rows[i - 1][3] if i else genesis
                 require(int(row[2]) == i + 1 and row[4] == parent, "disconnected execution chain")
-                # An envelope can be executed before its child confirms the bid.
-                if i + 1 > after["latest"][0]:
-                    continue
-            el = read(hex(int(row[2])))
-            require((el["hash"], el["parentHash"], el["stateRoot"]) == tuple(row[3:6]),
-                    "executed payload disagrees with canonical chain")
+            canonical = rows[:after["latest"][0]]
+            require(canonical[-1][3] == after["latest"][1], "execution head hash mismatch")
+        else:
+            require(after == prior, "replay moved execution forkchoice")
+        summary = canonical_payloads(read, canonical)
     with server(args, db, args.execution_genesis, devnet=args.network) as (_, read):
         require(labels(read) == after, "execution restart changed labels")
-    result.update(engine_checked=True, executed=executed, first_execution=int(rows[0][2]),
+        require(canonical_payloads(read, canonical) == summary, "execution restart changed transactions")
+    result.update(summary, engine_checked=True, executed=executed, first_execution=int(rows[0][2]),
                   last_execution=int(rows[-1][2]), labels_after_restart=after,
                   eth_cpp_sha256=sha256(args.execution.read_bytes()).hexdigest())
     return log

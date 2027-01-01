@@ -102,6 +102,7 @@ constexpr string_view validator_envelope_route = "/eth/v1/validator/execution_pa
 constexpr string_view blobs_route = "/eth/v1/beacon/blobs/";
 constexpr string_view columns_route = "/eth/v1/debug/beacon/data_column_sidecars/";
 constexpr string_view states_route = "/eth/v1/beacon/states/";
+constexpr string_view peer_route = "/eth/v1/node/peers/";
 constexpr string_view attester_route = "/eth/v1/validator/duties/attester/";
 constexpr string_view liveness_route = "/eth/v1/validator/liveness/";
 constexpr string_view prepare_route = "/eth/v1/validator/prepare_beacon_proposer";
@@ -3179,6 +3180,8 @@ struct Snapshot {
         }
         if (path == "/eth/v1/node/peers")
             return PeerSnapshot::list(peers, query);
+        if (path.starts_with(peer_route))
+            return PeerSnapshot::detail(peers, path.substr(peer_route.size()), query);
         if (path == "/eth/v1/node/peer_count") {
             ensure(query.empty(), "unexpected peer count query");
             if (!peers)

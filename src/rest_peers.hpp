@@ -10,6 +10,7 @@ struct PeerSnapshot {
     }
     Json rows;
     Json counts = Json::object();
+    std::map<string, usize, std::less<>> by_id;
 
     explicit PeerSnapshot(const fs::path &path) {
         ensure(fs::is_regular_file(path) && fs::file_size(path) <= 4 * 1024 * 1024,
@@ -32,7 +33,6 @@ struct PeerSnapshot {
                    input["meta"]["count"].get<u64>() == input["data"].size(),
                "invalid peer snapshot");
         rows = std::move(input["data"]);
-        std::set<string> ids;
         std::map<string, usize> totals;
         for (const auto &peer : rows) {
             ensure(peer.is_object() && peer.size() == 5, "invalid peer record");
@@ -41,7 +41,7 @@ struct PeerSnapshot {
             const auto enr = Enr::parse(peer["enr"].get_ref<const string &>());
             const auto id = enr.peer_id();
             const auto addresses = enr.multiaddrs();
-            ensure(peer["peer_id"] == id && ids.insert(id).second &&
+            ensure(peer["peer_id"] == id && by_id.emplace(id, by_id.size()).second &&
                        std::ranges::find(addresses, peer["last_seen_p2p_address"].get_ref<const string &>()) !=
                            addresses.end(), "duplicate or inconsistent peer identity");
             const auto &state = peer["state"].get_ref<const string &>();
@@ -51,6 +51,55 @@ struct PeerSnapshot {
         }
         for (auto state : states)
             counts[string(state)] = to_string(totals[string(state)]);
+    }
+
+    // Beacon APIs use bare base58btc libp2p multihashes. Distinguish an
+    // unknown but well-formed ID from a decoding error. Bound the conversion
+    // to a one-byte code, one-byte size, and at most 42 inline key bytes.
+    static bool valid_id(string_view id) {
+        constexpr string_view digits = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
+        if (id.empty() || id.size() > 61)
+            return false;
+        std::array<u8, 44> bytes{};
+        usize size = 0;
+        const auto zeros = id.find_first_not_of('1');
+        if (zeros == id.npos || zeros > 1)
+            return false;
+        id.remove_prefix(zeros);
+        for (const char ch : id) {
+            auto carry = digits.find(ch);
+            if (carry == digits.npos)
+                return false;
+            for (usize i = 0; i < size; ++i) {
+                carry += 58u * bytes[i];
+                bytes[i] = u8(carry);
+                carry >>= 8;
+            }
+            if (carry) {
+                if (size + zeros == bytes.size())
+                    return false;
+                bytes[size++] = u8(carry);
+            }
+        }
+        // Digits above produce little-endian bytes. A leading '1' adds
+        // the zero code of an identity multihash at the high end.
+        size += zeros;
+        if (size < 3 || bytes[size - 2] != size - 2)
+            return false;
+        return bytes[size - 1] == 0 || (bytes[size - 1] == 0x12 && size == 34);
+    }
+
+    static Response detail(const std::optional<PeerSnapshot> &snapshot, string_view id, string_view query) {
+        ensure(query.empty(), "unexpected peer query");
+        if (snapshot) {
+            // Indexed IDs were derived from signature-checked ENRs at load.
+            auto entry = snapshot->by_id.find(id);
+            if (entry != snapshot->by_id.end())
+                return Response::json({{"data", snapshot->rows.at(entry->second)}});
+        }
+        ensure(valid_id(id), "invalid peer ID");
+        return snapshot ? Response::error(404, "Peer not found")
+                        : Response::error(503, "Peer snapshot unavailable");
     }
 
     static Response list(const std::optional<PeerSnapshot> &snapshot, string_view query) {

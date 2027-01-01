@@ -162,7 +162,37 @@ The [offline test](../tests/compare_mainnet.py) derives the indices
 from the discovery node ID and checks the seven linked reports from
 15,985,920. This run succeeded in its first batch. The
 [loopback test](../tests/range_finality.py) covers automatic second-batch
-recovery and exhaustion without checkpoint publication.
+recovery and exhaustion without checkpoint publication. On Yamux and
+Mplex it also resets the first proof stream after Status. A reset before
+the response selects a second proof service and keeps the third peer
+for data. When the first service sends the success byte before resetting,
+the requester contacts neither alternate and writes no checkpoint.
+
+### Mainnet restart at slot 15,999,488
+
+Starting from a signed HTTP checkpoint at 15,999,456, a GCP requester
+obtained its next finality proof, all 32 blocks and 1,792 columns over
+native libp2p. Three earlier selections failed with a finality RPC error,
+insufficient custody after Status and exhausted proof candidates. None
+published a checkpoint.
+
+The fourth selection used four dedicated proof candidates. The first
+declined the protocol and the second supplied a proof with 511 participants
+at signature slot 15,999,567. The data provider supplied every block
+and 1,088 columns before sending Goodbye. A reserve supplied the remaining
+704 columns. The output matched the signed HTTP follower and Sigma Prime
+byte for byte (SHA-256
+`74109ab91e1f4fb18c54156771a835732b9de3fc065f12081247ac6824510ab4`).
+Execution was unchecked. The [offline comparison](PERFORMANCE-COVERAGE.md#signed-block-replay)
+uses the same signed blocks.
+
+A second process resumed from that file using a disjoint peer selection.
+It verified a proof with 511 participants at signature slot 15,999,587,
+then downloaded 32 blocks and 1,856 columns without a fallback. Its
+state at 15,999,520 matched the signed HTTP follower byte for byte
+(SHA-256 `31be3dd7315a861cc1b2de353275e01cf5e7f10b45db740f481e0721d961f282`).
+These were two separate finalized range requests. Both ran with the
+execution client disabled.
 
 ## Connection behavior
 

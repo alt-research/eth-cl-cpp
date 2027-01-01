@@ -112,14 +112,18 @@ def native_split(binary, peer, common, start, out, expected, verified, fault=Non
     print(f"Native {mux} {fault or 'split'} matched the expected peer trace and checkpoint outcome")
 
 
-def native_pool(binary, peer, common, start, out, expected, verified, mux):
+def native_pool(binary, peer, common, start, out, expected, verified, mux, fault):
     from libp2p_replay import service
 
-    # The first host has no LightFinality protocol. The second serves
-    # only the proof, and the third should never receive a proof request.
+    # Only a refusal or reset before the first response byte can move the
+    # proof to host two. Host three is exclusively a data provider.
+    partial = fault == "--partial-finality"
+    proof = ["status/2", "light_client_finality_update/1"]
+    data = ["status/2", "beacon_blocks_by_range/2", "execution_payload_envelopes_by_root/1"]
+    protocol = "/eth2/beacon_chain/req/light_client_finality_update/1/ssz_snappy"
     other = "--mplex" if mux == "--both" else "--both"
     cmd = [binary, peer, "637c25d280000038ffffffffffffffff", "--reciprocal"]
-    with service([*cmd, mux, "--no-finality"]) as one, service([*cmd, other]) as two, \
+    with service([*cmd, mux, fault]) as one, service([*cmd, other]) as two, \
             service([*cmd, mux]) as three:
         hosts = [h.split() for h, _ in (one, two, three)]
         require(len({h[1] for h in hosts}) == 3, "expected three different identities")
@@ -129,16 +133,26 @@ def native_pool(binary, peer, common, start, out, expected, verified, mux):
         result = subprocess.run([*args, "--out", out, start], text=True, capture_output=True,
                                 timeout=90)
         lines = result.stdout.splitlines()
-        require(result.returncode == 0 and verified in lines and out.read_bytes() == expected and
-                "status_requests 3 selected_peer 2" in lines and "rejected_peer 0" in result.stderr and
-                f"libp2p_finality_peer {hosts[1][1]}" in lines and f"libp2p_peer {hosts[2][1]}" in lines,
-                result)
-    for (_, trace), methods in ((one, ["status/2"]), (two, ["status/2", "light_client_finality_update/1"]),
-                                (three, ["status/2", "beacon_blocks_by_range/2",
-                                         "execution_payload_envelopes_by_root/1"])):
+        require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, result)
+        if fault != "--no-finality":
+            transport = "yamux" if mux == "--both" else "mplex"
+            require(f"libp2p response {protocol} {transport} stream reset" in result.stderr and
+                    "(accepted chunks 0)" in result.stderr, result)
+        if partial:
+            require(result.returncode == 1 and not result.stdout and not out.exists(), result)
+        else:
+            require(result.returncode == 0 and verified in lines and out.read_bytes() == expected and
+                    "status_requests 3 selected_peer 2" in lines and
+                    f"rejected_peer 0 protocol {protocol} " in result.stderr and
+                    f"libp2p_finality_peer {hosts[1][1]}" in lines and
+                    f"libp2p_peer {hosts[2][1]}" in lines, result)
+    first = ["status/2"] if fault == "--no-finality" else proof
+    for (_, trace), methods in ((one, first), (two, [] if partial else proof),
+                                (three, [] if partial else data)):
         require(trace.result() == [f"{i} /eth2/beacon_chain/req/{m}/ssz_snappy 1\n"
                                    for i, m in enumerate(methods, 1)], trace.result())
-    print(f"Native {mux} used the second proof service and a separate data peer")
+    outcome = "stopped before contacting alternatives" if partial else "used a second proof service"
+    print(f"Native {mux} {fault} {outcome}")
 
 
 def proof_batches(binary, peer, common, start, tmp, expected, verified):
@@ -250,7 +264,9 @@ def exercise(build, data, tmp, native=None):
                                  expected, verified, fault, mux)
                 native_split(native, peer, common, states[15], tmp / f"fixed{mux}.ssz",
                              expected, verified, "--no-finality", mux, fixed_proof=True)
-                native_pool(native, peer, common, states[15], tmp / f"pool{mux}.ssz", expected, verified, mux)
+                for fault in ("--no-finality", "--reset-finality", "--partial-finality"):
+                    native_pool(native, peer, common, states[15], tmp / f"pool{mux}{fault}.ssz",
+                                expected, verified, mux, fault)
         advertised = GLOAS + TARGET + u64(2) + bytes.fromhex(TIP[2:]) + u64(39) + u64(1)
         proof_step = (0, FINAL, b"", None)
         advance = (0, RANGE, interval(16, 1), None)

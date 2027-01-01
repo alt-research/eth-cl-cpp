@@ -39,6 +39,22 @@ height 21,418 and advanced through 21,526. The last bid lacked a child.
 Latest stayed at 21,525 across restart, with safe and finalized at 21,462.
 The output matched the public state byte for byte.
 
+Starting from that checkpoint, the client followed the public finalized
+[header at 21,728](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/21728).
+The next 128 signed blocks required 129 envelopes, including the
+previous tip. The clients verified 8,192 columns and 67,392 cell proofs
+and executed 128 new payloads containing 15,097 transactions. After
+restart the latest execution block was 21,653 and both safe and finalized
+were 21,589. The terminal execution at 21,654 still needed a child.
+Offline replay reproduced the public SSZ state exactly.
+
+The paired checkpoint test checks canonical block hashes, parent hashes,
+state roots, transaction counts and gas used before and after restart.
+Its transaction digest hashes the ordered sequence of raw 32-byte
+transaction hashes. A separate re-execution from 21,664 to 21,696
+covered execution heights 21,590 through 21,622 and matched all 3,991
+transactions in the same order after restart.
+
 A separate run at 21,536–21,568 re-executed heights 21,463–21,495
 on a copy of that database. Adding `--verify-archive` to the command
 below repeated consensus checks offline with all 33 signed envelopes,

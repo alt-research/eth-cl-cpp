@@ -158,8 +158,12 @@ proof candidates advertising fewer custody groups. Explicit peer IDs
 keep their given order.
 
 A failed initial Status or clean refusal to negotiate LightFinality can
-advance within the proof list. Exhaustion stops the run. Once a proof
-request goes out, errors are fatal. After verifying the update, the
+advance within the proof list. A reset, GOAWAY or Goodbye from a dedicated
+proof peer before the first response byte also moves to the next dedicated
+peer. Even a single response byte rules out that retry. A partial update,
+invalid proof or ordinary I/O error ends the run. If the proof list is
+exhausted, only the [batch rotation rules](#rotate-unavailable-proof-services)
+can start a new selection. After verifying the update, the
 client skips unused proof identities and negotiates a fresh Status
 with the first data candidate. Both accepted peers' finality claims are checked
 against replay when they fall in the range. Only the block provider's

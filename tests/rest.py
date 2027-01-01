@@ -1519,6 +1519,21 @@ with tempfile.TemporaryDirectory() as tmp:
         assert request(peers + "?direction=outbound&state=connected&state=disconnected")[0] == peer_list(quic)
         assert request(peers + "?direction=outbound&state=connected")[0] == peer_list()
         assert data("node/peer_count") == dict(connected="1", disconnected="1", connecting="0", disconnecting="0")
+        for row in (tcp, quic):
+            route = peers + "/" + row["peer_id"]
+            record, headers = request(route)
+            assert record == {"data": row}
+            assert request(route, method="HEAD")[1]["Content-Length"] == headers["Content-Length"]
+            request(route, 405, method="POST")
+            request(route, 406, Accept=binary_type)
+            request(route + "?state=connected", 400)
+        # The PeerId example and the two invalid forms are also in Nimbus
+        # ncli/resttest-rules.json. A valid SHA-256 ID need not be in this capture.
+        absent = "QmYyQSo1c1Ym7orWxLYvCrM2EmxFTANf8wXmmE7DWjhx5N"
+        request(peers + "/" + absent, 404)
+        for bad in (absent[:-1], absent[:-1] + "l", "", "localhost", "1", "1" + PEER,
+                    PEER[1:], PEER[:-1], PEER + "/extra", "z" * 61, "1" * 1024):
+            request(peers + "/" + bad, 400)
         for filt in ["state=invalid", "direction=", "state=connected,connected",
                      "direction=inbound&direction=inbound", "state=connected&", "other=1"]:
             request(peers + "?" + filt, 400)
@@ -1526,6 +1541,11 @@ with tempfile.TemporaryDirectory() as tmp:
         request(peers, 406, Accept="application/octet-stream")
         request(peers, method="HEAD")
         request(peers, 405, method="POST")
+    peer_file.write_text(json.dumps(peer_list()))
+    with serve(*peer_args) as port:
+        assert request(peers)[0] == peer_list()
+        request(peers + "/" + PEER, 404)
+        request(peers + "/" + quic_id, 404)
 
 assert b"trusted state root" in reject("--state-root", zero, before)
 with tempfile.TemporaryDirectory() as tmp:
@@ -1665,6 +1685,8 @@ with serve("--state-root", state_root, "--block", signed, before) as port:
     sync_rewards()
     assert data("node/version")["version"].startswith("eth-cl-cpp/")
     request("v1/node/peers", 503)
+    request("v1/node/peers/" + PEER, 503)
+    request("v1/node/peers/localhost", 400)
     request("v1/node/peer_count", 503)
     sync = data("node/syncing")
     assert sync["head_slot"] == "39" and sync["is_optimistic"] and sync["el_offline"]

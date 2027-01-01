@@ -696,9 +696,18 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                         throw;
                     continue;
                 } catch (const RangeDisconnected &failure) {
-                    if (!reply && proof_only && last_candidate && only_unavailable)
+                    // A dedicated proof service may reset its stream after
+                    // Status but before sending the first response byte.
+                    // Never promote a data peer or reuse this session.
+                    if (reply || !proof_only)
+                        throw;
+                    if (settings.rejected_peer)
+                        settings.rejected_peer(i, LightFinality, 0, 0, failure.what());
+                    if (last_candidate && only_unavailable)
                         throw ProofPeersExhausted(failure.what());
-                    throw;
+                    if (last_candidate)
+                        throw;
+                    continue;
                 }
                 ensure(reply.has_value(), "missing range finality update");
                 auto schema = spec.fork_at(reply->attested_header.beacon.slot / spec.slots_per_epoch);

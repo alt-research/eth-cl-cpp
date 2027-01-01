@@ -190,6 +190,7 @@ def dispatch(text):
                 add(constants[name] + "{id}")
 
     prefixes = {"bootstrap_route": ("GET", "parse_root(path.substr(bootstrap_route.size()))"),
+                "peer_route": ("GET", "return PeerSnapshot::detail(peers, path.substr(peer_route.size()), query);"),
                 "envelope_route": ("GET", "return execution_envelope("),
                 "block_rewards_route": ("GET", "return block_rewards("),
                 "sync_rewards_route": ("POST", "return sync_committee_rewards("),
