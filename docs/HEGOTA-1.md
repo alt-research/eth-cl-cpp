@@ -239,6 +239,12 @@ from 23,104 to finalized slot 23,264 at sampled head 23,329. It checked
 latest hash at 23,183 and safe and finalized hashes at 23,119. The archive
 again reproduced the public beacon state byte for byte.
 
+At head 23,471, the [resume through finalized slot 23,392](results/hegota-1-23392-resume.json)
+checked 128 blocks, 8,192 columns and 66,048 cell proofs. Eth-cpp executed
+129 envelopes at heights 23,184–23,312. Latest reached 23,311 and safe
+and finalized reached 23,247. The public execution hashes matched after
+restart and the offline replay reproduced the public state.
+
 ### Earlier checkpoint and restart checks
 
 The public [finalized header at 21,024](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/21024)

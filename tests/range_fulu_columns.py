@@ -97,7 +97,7 @@ def run(args, root):
              indices=None, fallbacks=2, range_peer=None, column_slots=None, reserves=(),
              selected=1, block_retries=0, split=False, native=(), defer=False,
              expected_statuses=None, failures=None, contributions=None, limit=None, custodians=1,
-             archive_bytes=None):
+             archive_bytes=None, reserved=None):
         with TemporaryDirectory(dir=root) as folder:
             dest, out = Path(folder) / "archive", Path(folder) / "received.ssz"
             out.write_bytes(anchor)
@@ -114,8 +114,11 @@ def run(args, root):
                 if limit:
                     listing, cache, log = (Path(folder) / f for f in ("records", "cache", "attempts"))
                     listing.write_text("".join(record + "\n" for _, record, _ in native))
-                    subprocess.run([args.build / "beacon-peers", "--cache", cache, listing],
-                                   check=True, timeout=30, stdout=subprocess.PIPE)
+                    report = json.loads(subprocess.check_output([
+                        args.build / "beacon-peers", "--cache", cache, "--config", cfg, "--epoch", "0",
+                        "--genesis-root", "0x" + anchor[8:40].hex(), "--role", "custody", listing
+                    ], timeout=30))
+                    nodes = {row["peer_id"]: row["node_id"] for row in report["peers"]}
                     argv += ["--peer-cache", cache, "--peer-attempt-log", log, "--peer-limit", str(limit)]
                 else:
                     for _, record, _ in native:
@@ -144,7 +147,12 @@ def run(args, root):
             problem = f"range requester exited {result.returncode} {result.stdout} {result.stderr}"
             if limit:
                 rows = log.read_text().splitlines()
-                require(len(rows) == len(set(rows)) == limit, problem)
+                if reserved is not None:
+                    # Provider indices refer to the resolved batch.
+                    require(rows == [nodes[p[0]] for p in reserved], problem)
+                    native = reserved
+                require(len(rows) == len(set(rows)) == len(native) <= limit and
+                        set(rows) == {nodes[identity] for identity, _, _ in native}, problem)
             require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, problem)
             if failures is not None:
                 seen = [line.split(" reason ")[0] for line in result.stderr.splitlines()
@@ -384,6 +392,43 @@ def run(args, root):
                     args.native_libp2p, path, fork_id, "--request-hashes", "--both",
                     "--custody-groups", str(groups)]))
                 return custody_peer(ready, groups), trace
+
+            # The largest two signed sets overlap too much. Only the third
+            # candidate can complete the primary's selection within the cap.
+            with ExitStack() as stack:
+                primary, primary_trace = host(stack, peer, 44)
+
+                def helper(groups, complete):
+                    for _ in range(64):
+                        with ExitStack() as candidate:
+                            entry, trace = host(candidate, peer, groups)
+                            if (len(primary[2] | entry[2]) >= 64) == complete:
+                                stack.enter_context(candidate.pop_all())
+                                return entry, trace
+                    raise AssertionError("could not construct overlapping custody sets")
+
+                overlap, overlap_trace = helper(32, False)
+                short, short_trace = helper(31, False)
+                spare, spare_trace = helper(31, True)
+                sync(native=[primary, overlap], limit=2, defer=True, column_slots=2,
+                     reserved=[], failures=[], error="insufficient custody coverage")
+                # Every pair falls short, even after searching beyond the cap.
+                sync(native=[primary, overlap, short], limit=2, defer=True, column_slots=2,
+                     reserved=[], failures=[], error="insufficient custody coverage within peer limit")
+                indices = sorted(primary[2] | spare[2])[:64]
+                retained = sorted(set(indices) & primary[2])
+                missing = sorted(set(indices) - primary[2])
+                sync(native=[primary, overlap, spare], reserved=[primary, spare], limit=2,
+                     defer=True, column_slots=2, indices=indices, custodians=2, selected=0,
+                     expected_statuses=2, failures=[], fallbacks=0,
+                     contributions=[(0, 2, 2 * len(retained)), (1, 0, 2 * len(missing))])
+            check_native_trace(primary_trace, [hello, blocks, (BY_RANGE, column_range(1, 2, retained))],
+                               "coverage primary")
+            check_native_trace(overlap_trace, [], "redundant custodian")
+            check_native_trace(short_trace, [], "insufficient replacement")
+            check_native_trace(spare_trace, [hello, (BY_RANGE, column_range(1, 2, missing))],
+                               "coverage replacement")
+            print("Insufficient coverage reserved no IDs and a smaller complementary peer restored coverage")
 
             # Only the surviving primary and the spare together cover the
             # fixed selection. Keep the primary session but discard its rows

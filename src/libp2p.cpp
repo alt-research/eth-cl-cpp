@@ -217,6 +217,50 @@ struct Session {
         }
     }
 };
+// Keep the original order whenever the ranked prefix can reconstruct.
+// Only an unusable prefix justifies computing masks for the rest of the
+// signed directory. Proof services and previously reserved IDs are absent.
+void cover_columns(const Spec &s, std::vector<const PeerRecord *> &data, usize limit) {
+    const auto slots = std::min(limit, data.size());
+    if (!slots)
+        return; // The caller diagnoses missing TCP peers or a proof-only batch.
+    std::vector<CustodyMask> masks;
+    masks.reserve(slots);
+    CustodyMask covered;
+    for (const auto *entry : data) {
+        const auto &e = entry->enr;
+        masks.push_back(custody_mask(s, e.node_id, *e.custody_group_count));
+        if (masks.size() <= slots) {
+            covered |= masks.back();
+            if (covered.count() >= follow_column_count)
+                return;
+        }
+    }
+
+    ensure(slots < data.size(), "insufficient custody coverage");
+    // Pick the largest contribution to the still-uncovered indices.
+    // Stable rotation retains the signed directory's tie break and leaves
+    // unused candidates in their original order for deferred replacement.
+    covered.reset();
+    for (usize i = 0; i < slots; ++i) {
+        usize best = i, gain = 0;
+        for (usize j = i; j < masks.size(); ++j) {
+            auto extra = (masks[j] & ~covered).count();
+            if (extra > gain) {
+                best = j;
+                gain = extra;
+            }
+        }
+        if (!gain)
+            break;
+        covered |= masks[best];
+        std::rotate(data.begin() + i, data.begin() + best, data.begin() + best + 1);
+        std::rotate(masks.begin() + i, masks.begin() + best, masks.begin() + best + 1);
+        if (covered.count() >= follow_column_count)
+            return;
+    }
+    throw Invalid("insufficient custody coverage within peer limit");
+}
 } // namespace
 
 void Targets::validate() const {
@@ -275,9 +319,11 @@ std::vector<Enr> Targets::resolve(const Spec &s, u64 epoch, const Root &genesis,
                 // Filter the entire directory before applying the connection
                 // limit. Keep directory order among equal custody counts.
                 candidates = dir.select(PeerRole::Custody, s, epoch, genesis);
+                std::erase_if(candidates, [&](const auto *entry) { return !available(entry->enr); });
                 std::stable_sort(candidates.begin(), candidates.end(), [](auto *a, auto *b) {
                     return a->enr.custody_group_count > b->enr.custody_group_count;
                 });
+                cover_columns(s, candidates, limit - result.size());
             }
             // The directory also admits QUIC-only records. Apply the TCP
             // policy before counting peers against the requester's limit.

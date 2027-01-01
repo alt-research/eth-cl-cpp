@@ -391,6 +391,47 @@ preceded a primary that supplied an incomplete column window. Two
 partial reserves then covered all 64 indices together. Both signed
 blocks and all 128 verified columns matched the fixture.
 
+[Lighthouse checks sampling subnet coverage](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/beacon_node/network/src/sync/range_sync/chain.rs#L1166-L1185)
+using connected peers with sufficient history. C++ also checks the
+signed directory before opening connections. When the highest custody
+counts overlap too heavily, it [searches for complementary providers](RANGE-CLI.md#select-column-indices)
+within the same dial budget. A signed advertisement alone cannot satisfy
+the subsequent Status and column proof checks.
+
+With a two-peer limit, the native regression generates providers with
+44, 32 and 31 groups. The first two overlap too much. The 31-group
+provider completes the set with the first peer. Only those two IDs
+enter the log. When every pair falls short, the log stays empty
+and no peer receives a connection.
+
+### Public mainnet restart through 16,001,120
+
+From the finalized state at 16,000,800 the [native requester](results/mainnet-16001120-native.txt)
+verified a 508-participant finality update signed at 16,001,189.
+The run took 96 seconds and checked [319 signed blocks](results/mainnet-16001120.sha256)
+and 17,920 columns. Slot 16,000,952 was missed. All 84 blocks shared
+with the earlier signed candidate matched byte for byte. Six peers
+contributed data across two block retries and three column retries.
+
+[PublicNode](results/mainnet-16001120-headers.json) confirmed the finalized
+block and state roots at head 16,001,196. The output matched
+[Sigma Prime's SSZ](https://mainnet.checkpoint.sigp.io/eth/v2/debug/beacon/states/16001120)
+byte for byte. Its SHA-256 was
+`44f4c49b639d97a27f25c1c9d21ea7bd2989b4b163a278f365b859f2b81d95f5`.
+The live run exercised provider replacement. The loopback fixture above
+isolates the new selection rule. Mainnet execution stayed unchecked.
+
+After restarting from that file, a [511-participant update](results/mainnet-16001204-native.txt)
+confirmed the same finalized checkpoint and signed the candidate at
+16,001,204. The requester replayed [83 blocks](results/mainnet-16001204.sha256)
+and verified 4,864 columns. It reproduced the starting checkpoint
+byte for byte and wrote the candidate separately.
+[PublicNode](results/mainnet-16001204-headers.json) confirmed both roots
+at head 16,001,212. The candidate was still unfinalized at that point.
+The second round ended after a block provider sent Goodbye 129 on
+the first request. Both first-round files were unchanged and no
+second checkpoint or partial archive was published.
+
 ### Two rounds from public Hegotá 1 archives
 
 On January 1, 2027 the [multi-round requester](RANGE-CLI.md#follow-consecutive-finalized-ranges)

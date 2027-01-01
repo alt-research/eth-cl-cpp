@@ -249,6 +249,11 @@ def verify_signed_restart(previous):
               any(line.startswith(f"verified_columns {columns} ") for line in lines),
               "wrong restart totals")
     check(len(seen) == 370, "wrong unique block count")
+    combined = b"".join(seen[k] + b"  " + k + b"\n" for k in sorted(seen))
+    check(hashlib.sha256(combined).hexdigest() ==
+          "31af5544c8836b51aa26d567326c5e05c340007a521cdea983f9693897b894eb",
+          "different combined replay archive")
+    verify_custody_restart(seen)
     observed = json.loads(LOG.with_name("mainnet-16000884-finalized.json").read_bytes())["headers"]
     for slot in ("16000800", "16000884"):
         check(observed[slot] == [*headers[slot][:3], True] and observed["finalized"][0] >= int(slot),
@@ -265,6 +270,12 @@ def verify_signed_restart(previous):
         "signature_control": {**previous["signature_control"],
                               "sha256": "e22a9b2c949bffc3c9afbf382f4b7b97999b6aa43f0fd2e4d31d6330f62ed8c9"},
     }, "different signed restart timing inputs")
+    first_range = {
+        "first": "00000000000016000513.ssz",
+        "start": "01bdd6e7197d0549daaa989ac3c9fd107c4dae44d88f4dde364b9cca1e95d607",
+        "signature_control": {**replay["signature_control"],
+                              "sha256": "0a655cf52faf25bbdbdb14d4de81f7a2b6d7a30e67d1fec4a953c92fe7b85e3f"},
+    }
     for workers, suffix, digest in (
         (8, "", "165c7cbdac380603fc8bad6d1fedda0c54e182f30a1f7fa0c66c468cc1184b96"),
         (4, "4", "f255d9679d1450ac1449465ff05e3f4d0de9a8e0c99fb886e3c35236622ec406"),
@@ -272,12 +283,9 @@ def verify_signed_restart(previous):
         config, _ = verify_pairs(LOG.with_name(f"mainnet-16000730-rattle{suffix}.jsonl"),
                                  digest, 216, "BLS", 4, threads=workers)
         check(config == {
-            **replay, "threads": workers, "cpus": list(range(workers)), "blocks": 216,
-            "first": "00000000000016000513.ssz", "last": "00000000000016000730.ssz",
-            "start": "01bdd6e7197d0549daaa989ac3c9fd107c4dae44d88f4dde364b9cca1e95d607",
+            **replay, **first_range, "threads": workers, "cpus": list(range(workers)), "blocks": 216,
+            "last": "00000000000016000730.ssz",
             "expected": "2571140571297b713d689d3c37a1a5595d134170ec0bc40624cc8c8ecbc2360b",
-            "signature_control": {**replay["signature_control"],
-                                  "sha256": "0a655cf52faf25bbdbdb14d4de81f7a2b6d7a30e67d1fec4a953c92fe7b85e3f"},
         }, "different thread scaling inputs or clients")
     next_replay, _ = verify_pairs(LOG.with_name("mainnet-16000884-rattle.jsonl"),
                                   "0c1023eca170661e4228d1a573d59eddd214880257aa0c55947650a3de1f2215",
@@ -289,6 +297,11 @@ def verify_signed_restart(previous):
         "signature_control": {**replay["signature_control"],
                               "sha256": "1ac605c6b2fbbc6e645da683ea894e88df62ea237ac5a7c491e6439e5404a363"},
     }, "different second restart inputs or clients")
+    joined, _ = verify_pairs(LOG.with_name("mainnet-16000884-combined.jsonl"),
+                             "824cb249586c9dc56b47a553a462549a8c17efc0b5141e227edb28603f3e08f0",
+                             len(seen), "BLS", 4)
+    check(joined == {**next_replay, **first_range, "blocks": len(seen)},
+          "combined replay changed inputs, control or output")
     raw = LOG.with_name("mainnet-15999776-stream.jsonl").read_bytes()
     check(hashlib.sha256(raw).hexdigest() == "eaa69da43a547584ecf88faeb2516551e57c1c15b9343568268d1b392bd0f96c",
           "changed requester benchmark")
@@ -301,6 +314,63 @@ def verify_signed_restart(previous):
               min(row[k] for k in ("wall_s", "user_s", "system_s", "max_rss_kib")) > 0,
               "bad requester timing or post-state")
     print("Verified signed restart overlap, three public header comparisons and requester pairs")
+
+
+def verify_custody_restart(seen):
+    raw = LOG.with_name("mainnet-16001120.sha256").read_bytes()
+    check(hashlib.sha256(raw).hexdigest() ==
+          "02106b4306a7e5fec2241b1a7ee1713a46a476c967d5db9780ba68f7fb489054",
+          "changed finalized restart manifest")
+    files = {name: h for h, name in map(bytes.split, raw.splitlines())}
+    overlap = files.keys() & seen.keys()
+    check(list(files) == [f"{i:020}.ssz".encode() for i in range(16000801, 16001121) if i != 16000952]
+          and len(overlap) == 84 and all(seen[k] == files[k] for k in overlap),
+          "wrong finalized restart blocks or changed signed candidate history")
+    headers = json.loads(LOG.with_name("mainnet-16001120-headers.json").read_bytes())["headers"]
+    slot, block, state, finalized = headers["16001120"]
+    log = LOG.with_name("mainnet-16001120-native.txt").read_text().splitlines()
+    check(slot == 16001120 and finalized and headers["finalized"] == headers[str(slot)]
+          and headers["head"][0] == 16001196 and f"slot {slot}" in log
+          and f"verified_finality {slot} {block} signature_slot 16001189 participants 508" in log
+          and f"block_root {block}" in log and f"state_root {state}" in log,
+          "native proof differs from public checkpoint")
+    providers = [line.split() for line in log if line.startswith("range_provider ")]
+    check(len(providers) == len({p[7] for p in providers}) == 6
+          and sum(int(p[3]) for p in providers) == len(files)
+          and sum(int(p[5]) for p in providers) == 17920
+          and "blocks 319 envelopes 0 engine unchecked" in log
+          and "verified_columns 17920 column_requests 83" in log
+          and "column_fallbacks 3 rejected_column_responses 3" in log
+          and "range_requests 12 range_fallbacks 2 rejected_range_responses 2" in log,
+          "wrong custody restart providers or retries")
+    print("Verified 319 blocks, 84 overlapping digests and five native provider changes")
+    verify_public_round(headers[str(slot)], 16001204, 16001131, 511, 4864, 1, 644057,
+                        "c73d141618384ad72fbf5d429d386c8323fcfaee6b64b3162983db58cef6eaa3")
+
+
+def verify_public_round(anchor, tip, missed, participants, columns, round_no, cached, digest):
+    raw = LOG.with_name(f"mainnet-{tip}.sha256").read_bytes()
+    slots = [int(Path(line.split()[1]).stem) for line in raw.decode().splitlines()]
+    check(hashlib.sha256(raw).hexdigest() == digest and
+          slots == [n for n in range(anchor[0] + 1, tip + 1) if n != missed], "different round blocks")
+    headers = json.loads(LOG.with_name(f"mainnet-{tip}-headers.json").read_bytes())["headers"]
+    log = LOG.with_name(f"mainnet-{tip}-native.txt").read_text().splitlines()
+    _, block, post, finalized = headers[str(tip)]
+    check(not finalized and headers["head"][0] >= tip and
+          f"attested_head {tip} {block} unfinalized" in log and f"block_root {block}" in log
+          and f"state_root {post}" in log and f"slot {tip}" in log, "different public candidate")
+    proof, = [row.split() for row in log if row.startswith("verified_finality ")]
+    final, root, state, done = headers[proof[1]]
+    check(done and (final > anchor[0] or (round_no == 1 and headers[proof[1]] == anchor))
+          and proof[2:] == [root, "signature_slot", str(tip + 1), "participants", str(participants)]
+          and f"finalized_state_root {state}" in log, "different public restart checkpoint")
+    providers = [line.split() for line in log if line.startswith("range_provider ")]
+    check(f"blocks {len(slots)} envelopes 0 engine unchecked" in log
+          and f"finality_round {round_no} cached_signers {cached}" in log
+          and sum(int(p[3]) for p in providers) == len(slots)
+          and sum(int(p[5]) for p in providers) == columns
+          and any(line.startswith(f"verified_columns {columns} ") for line in log),
+          "inconsistent public replay counters")
 
 
 def verify_attested_rounds():

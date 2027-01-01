@@ -231,6 +231,20 @@ Public RPC confirmed chain ID 708091751, genesis and execution hashes
 at 1,596, 1,660 and 1,691. Latest advanced to 1,691 while safe and
 finalized stayed at 1,596.
 
+The [resume from 1,696 to 1,792](results/orb-2-1792-resume.json)
+checked 96 signed blocks, 2,624 columns and 20,416 cell proofs at
+sampled head 1,866. Eth-cpp executed 97 envelopes from height 1,692
+through 1,788. Latest was 1,787 and safe and finalized were 1,723.
+Public RPC confirmed the restarted hashes. The offline archive
+reproduced the public SSZ.
+
+From that checkpoint a [public libp2p peer](results/orb-2-1824-native.json)
+served 32 blocks, 33 envelopes and 768 columns through finalized slot
+1,824. The public beacon service supplied the target roots at sampled
+head 1,888. Eth-cpp executed all 33 payloads. Latest reached 1,819 and
+safe and finalized reached 1,755. Public RPC matched both heights after
+restart and the final beacon state matched the public SSZ byte for byte.
+
 ```sh
 ETHCPP_NATIVE_BOGOTA=1 python3 -B tests/public_devnet_checkpoint.py \
   build/beacon orb-devnet-2 "$config" --setup "$setup" --verify-archive \

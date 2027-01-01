@@ -206,6 +206,27 @@ workers. Rattle used less CPU time in every pair. Halving the worker
 count left C++ using 43.5% more CPU time, close to the 44.5% gap at
 eight workers.
 
+### Replaying 370 distinct mainnet blocks
+
+The three overlapping [signed restart archives](LIBP2P.md#restarting-from-a-signed-finalized-state)
+covered slots 16,000,513–16,000,884. Before timing, the runner compared
+every duplicate file byte for byte, checked all three manifests and kept
+one copy of each block. The sorted, deduplicated manifest had SHA-256
+`31af5544c8836b51aa26d567326c5e05c340007a521cdea983f9693897b894eb`.
+Both clients loaded the state at 16,000,512, rejected the substituted
+signature and wrote the expected SSZ at 16,000,884 on all valid runs.
+
+| [Four alternating pairs](results/mainnet-16000884-combined.jsonl) | C++ | Rattle v0.5.1 | Lower in every pair |
+| --- | ---: | ---: | --- |
+| Median wall seconds | 25.225 | 37.442 | C++ |
+| Median CPU seconds | 92.95 | 66.59 | Rattle |
+| Median peak MB | 790.16 | 1,186.97 | C++ |
+
+On CPUs 0–7 C++ took 32.6% less elapsed time and used 33.4% less
+peak memory. Its CPU time was 39.6% higher. These are cold offline
+replays with file I/O. Live peer work on the guest used separate CPUs.
+The benchmark excludes networking, column verification and execution.
+
 ### Two signed candidate rounds
 
 Rattle's lower CPU cost on cold replay motivated a test of repeated

@@ -86,17 +86,6 @@ struct ColumnWindow {
 };
 } // namespace
 
-CustodyMask custody_mask(const Spec &s, Root discovery_id, u64 group_count) {
-    ensure(s.number_of_columns == follow_column_limit, "custody selection needs 128 columns");
-    // Discovery encodes uint256 in big-endian order. Fulu hashes SSZ bytes.
-    std::ranges::reverse(discovery_id);
-    CustodyMask mask;
-    for (auto group : custody_groups(s, discovery_id, group_count))
-        for (auto index : custody_columns(s, group))
-            mask.set(index);
-    return mask;
-}
-
 std::optional<ColumnSelection> custody_selection(const CustodyMask &mask) {
     if (mask.count() < follow_column_count)
         return std::nullopt;

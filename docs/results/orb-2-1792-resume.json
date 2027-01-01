@@ -1,0 +1,65 @@
+{
+  "network": "orb-devnet-2",
+  "slot": 1792,
+  "block_root": "0xa1b9d2437e3a987bc6d28cf49808b0f99cb49d070dd5cf0456e22866ef8d645a",
+  "state_root": "0xc537aa407a4036e80c180009db335e8cfc10667825091130c5464091cfd889a5",
+  "engine_checked": true,
+  "finality_source": "https://beacon.orb-devnet-2.ethpandaops.io",
+  "mode": "signed_replay",
+  "start": 1696,
+  "labels_before": {
+    "latest": [
+      1691,
+      "0x8435d35ae1af6a5777ab8ca2b5aa42b783fdfef6092c0b6666b8b288b5a6e43a"
+    ],
+    "safe": [
+      1596,
+      "0x2ea92118da3778295ccf8cca17bcb2d7b858afa70b23adb3a24b4e42d2be07cb"
+    ],
+    "finalized": [
+      1596,
+      "0x2ea92118da3778295ccf8cca17bcb2d7b858afa70b23adb3a24b4e42d2be07cb"
+    ]
+  },
+  "resume_slot": 1696,
+  "last_canonical_execution": 1787,
+  "canonical_transactions": 18771,
+  "canonical_gas": 5264670780,
+  "canonical_transactions_sha256": "54f5a79cc0d559b18dd028ddace7ccb9ab5b0f42bc73f1175dd349a0c1ca5664",
+  "executed": 97,
+  "first_execution": 1692,
+  "last_execution": 1788,
+  "labels_after_restart": {
+    "latest": [
+      1787,
+      "0xa24c1130d8caadabfa3cf9c7b0bff559482e4881496fb58045d0fb9e0dc5b648"
+    ],
+    "safe": [
+      1723,
+      "0x542745e0aa3da579e75c00a672a1d6a71ba212bf83b3d9703f6c452d007d3d58"
+    ],
+    "finalized": [
+      1723,
+      "0x542745e0aa3da579e75c00a672a1d6a71ba212bf83b3d9703f6c452d007d3d58"
+    ]
+  },
+  "eth_cpp_sha256": "7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd",
+  "blocks": 96,
+  "envelopes": 97,
+  "columns": 2624,
+  "cell_proofs": 20416,
+  "archive_checked": true,
+  "chain_id": 708091751,
+  "public_el_hashes_checked": [
+    0,
+    1596,
+    1691,
+    1723,
+    1787
+  ],
+  "sha256": "fd0b87617567711ca4e796e69b75ca2e406338041cf1d78a7a85956e6a49b53b",
+  "beacon_sha256": "373af1dcb6951726a94faf0c8258298b6d4d0e818c0014bba278a532d0850b6d",
+  "sampled_head": 1866,
+  "closed_db_sha256": "6c193334fdb2d4dd89c6f352a0ef7ba48bbbbe1f6f9079c38c3355dfcba6fee6",
+  "closed_db_bytes": 1061650432
+}

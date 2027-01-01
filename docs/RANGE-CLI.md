@@ -25,6 +25,8 @@ from `--wall-clock`, `--current-slot N` or, by default, the target slot.
 The default order prefers agreement on the next fork, then breaks ties by
 discovery node ID. In custody mode the data peers are first ranked by
 advertised group count. Address and port checks apply before the candidate limit.
+`--column-indices custody` also [checks distinct column coverage](#select-column-indices)
+before reserving identities.
 `--allow-loopback` restricts the entire selection to loopback for testing.
 An invalid snapshot or an empty selection fails before dialing.
 
@@ -536,7 +538,16 @@ When given a specific `--peer-enr` or `--peer-id`, the requester can
 derive indices from an Izar record with an obsolete zero `syncnets`
 field. [Automatic selection](ENR.md) still excludes such records.
 Automatic cache selection filters the signed directory before applying
-the eight-peer limit. A Status fallback or first-block handoff recomputes
+the peer limit. If the highest-ranked data peers together cover 64
+indices, their order stays unchanged. Otherwise the requester considers
+all eligible data peers and repeatedly chooses the peer adding the most
+uncovered indices. Ties keep the previous ranking. Unused candidates
+fill spare places in that same order. This greedy search may miss a
+combination that fits a tight limit. If it cannot assemble 64 indices,
+it stops before appending any IDs to the attempt log. A larger
+`--peer-limit` can admit more providers for deferred retries.
+
+Only the chosen peers receive requests. A Status fallback or first-block handoff recomputes
 the assignment. Each participant's finality claims remain subject to
 replay. A custody advertisement cannot establish availability.
 See the [public Orb run](ORBIT.md#native-continuation-from-14784).

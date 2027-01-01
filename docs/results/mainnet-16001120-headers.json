@@ -1,0 +1,24 @@
+{
+  "observed": "2027-01-01T21:19:47.482556+00:00",
+  "url": "https://ethereum-beacon-api.publicnode.com/eth/v1/beacon/headers/",
+  "headers": {
+    "16001120": [
+      16001120,
+      "0x94e8eb370c1306a23d3929335e62e58bcbb6bf2fcce3f3ebaecb4a6bf7112d12",
+      "0x6eb593ff19c47b1387ea179a7c7f29298a872f597afdfafaf7c7e794879afb15",
+      true
+    ],
+    "head": [
+      16001196,
+      "0xd9e5134a9213bd193146a0caa49b45f2df6d6bd582874439297c1755ac659e75",
+      "0x34bc30b1e302e530ae57facbeba7de168b3e59dfba1731568e85d3dccfee0611",
+      false
+    ],
+    "finalized": [
+      16001120,
+      "0x94e8eb370c1306a23d3929335e62e58bcbb6bf2fcce3f3ebaecb4a6bf7112d12",
+      "0x6eb593ff19c47b1387ea179a7c7f29298a872f597afdfafaf7c7e794879afb15",
+      true
+    ]
+  }
+}
