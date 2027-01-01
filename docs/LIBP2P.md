@@ -19,7 +19,7 @@ build/range-sync --config "$CONFIG" --peer-enr "$ENR" \
 
 Choose a new output path. The peer cannot supply the trust anchors. The requester verifies the starting state before dialing. It checks the signed transitions and both target roots before publishing the checkpoint. `--require-columns` adds KZG verification for 64 selected columns per blob-bearing block. Execution requires a separately configured Engine. See the [range verification rules](RANGE-SYNC.md#verification-and-persistence) for the checks and persistence order.
 
-* To use the [signed directory](PEER-DIRECTORY.md), replace `--peer-enr "$ENR"` with `--peer-cache "$DIR"`. Use the directory written by `beacon-peers --cache "$DIR"`. The range requester takes a read-only snapshot and rechecks the signatures, quarantine, consensus role and fork. It [selects up to eight eligible TCP peers by default](RANGE-CLI.md#select-peers-from-a-signed-directory). [Deferred custody retries](RANGE-CLI.md#retry-a-fulu-range-on-another-peer) support up to 32 automatic candidates. Add `--peer-id "$ID"` to restrict dialing to a specific identity.
+* To use the [signed directory](PEER-DIRECTORY.md), replace `--peer-enr "$ENR"` with `--peer-cache "$DIR"`. Use the directory written by `beacon-peers --cache "$DIR"`. The range requester takes a read-only snapshot and rechecks the signatures, quarantine, consensus role and fork. It [selects up to eight eligible TCP peers by default](RANGE-CLI.md#select-peers-from-a-signed-directory). [Deferred custody retries](RANGE-CLI.md#retry-a-fulu-range-on-another-peer) support up to 64 automatic candidates. Add `--peer-id "$ID"` to restrict dialing to a specific identity.
 * Repeat either `--peer-id` or `--peer-enr` to select up to eight distinct candidates in the order given. Use one source type per run. An invalid pinned record or endpoint fails input validation. A failed connection or Status exchange can advance to the next candidate. With `--peer-finality` or `--finality-source`, an explicit reset before the first block response starts or a clean empty first range spanning the proven target can also move block retrieval to a new Status peer. The verified proof stays fixed. For Fulu block and column ranges, [`--retry-ranges`](RANGE-CLI.md#retry-a-fulu-range-on-another-peer) preflights additional candidates and lets them take over later failed exchanges.
 * The clock defaults to the target slot. Supply `--current-slot N` to set a fixed ceiling for the peer's head. For a moving head, replace that option with `--wall-clock`. This option works with a native peer or `--stream-socket` in requester mode. It requires an accurate local system clock.
 * To derive the target from a signed sync committee update, use [`--peer-finality`, `--split-finality` or `--finality-source URL`](RANGE-CLI.md#select-a-target-using-signed-finality) with an independent clock in place of the three target arguments. In split mode reserve the first identity for the proof by default, or specify a larger proof pool with `--proof-peers N`. Select the block connection from the remaining identities. Both peers must pass Status.
@@ -365,6 +365,31 @@ with [mainnet archives](PERFORMANCE-COVERAGE.md#two-signed-candidate-rounds)
 and [Hegotá archives with eth-cpp](HEGOTA-1.md#two-signed-candidate-rounds)
 over native loopback. Two consecutive rounds on live mainnet peers
 remain unverified.
+
+At head 16,001,029, [PublicNode reported](results/mainnet-16000884-finalized.json)
+the earlier candidate at 16,000,884 finalized with unchanged block and
+state roots. A subsequent run from 16,000,800 rotated to a fresh pool
+after four peers reset before returning a multistream greeting. It
+reached column retrieval in the second pool, then stopped after a
+Goodbye 129 at 16,000,829. Four subsequent selections failed twice
+during RPC negotiation, once for insufficient custody after Status
+and once for insufficient advertised custody before dialing. All five
+runs left the earlier checkpoint intact and published no partial archive.
+
+### Selecting peers with enough history
+
+[Rattle checks a helper's retained history](https://github.com/alt-research/eth-cl-rattle/blob/v0.5.1/crates/peers/src/pool.rs#L1666-L1676)
+before assigning columns. The C++ range requester applies the same
+principle to the whole retry interval. Previously, a pruned primary
+could move the search cursor past a block that a standby still had.
+With `--retry-ranges`, each initial custodian now passes the same
+history check as a standby. The [Fulu regression](../tests/range_fulu_columns.py)
+checks both eager and deferred negotiation. It also checks that two
+pruned peers cannot publish an incomplete replay. With
+`--native-libp2p build/libp2p-native --pool-size 64`, 61 closed ports
+preceded a primary that supplied an incomplete column window. Two
+partial reserves then covered all 64 indices together. Both signed
+blocks and all 128 verified columns matched the fixture.
 
 ### Two rounds from public Hegotá 1 archives
 

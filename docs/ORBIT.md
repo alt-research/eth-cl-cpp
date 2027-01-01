@@ -211,10 +211,30 @@ payloads. Latest reached 1,500 and safe and finalized reached 1,437.
 The post-state matched the public SSZ and the restarted execution hashes
 matched public RPC at both heights.
 
+The [next HTTP replay](results/orb-2-1632-resume.json) reached finalized
+slot 1,632 from 1,504 at head 1,723. It verified 128 blocks, 3,200 columns
+and 24,896 cell proofs. Eth-cpp executed 129 payloads at heights
+1,501–1,629. After restart, latest was 1,628 and safe and finalized were
+1,564. The archive reproduced the public beacon state.
+
+From that snapshot a [public libp2p peer](results/orb-2-1664-native.json)
+served 32 blocks, 33 envelopes and 1,024 columns through finalized slot
+1,664 at sampled head 1,737. Eth-cpp executed all 33 payloads. The final
+SSZ matched the public state byte for byte. Public RPC confirmed latest
+at 1,660 and safe and finalized at 1,596 after restart. The public beacon
+endpoint supplied the target roots. No validator duties ran in this test.
+
+The [HTTP continuation to 1,696](results/orb-2-1696-resume.json)
+at head 1,766 exercised `--verify-public-el`. It verified 31 blocks,
+448 columns and 4,672 cell proofs. Eth-cpp executed all 32 envelopes.
+Public RPC confirmed chain ID 708091751, genesis and execution hashes
+at 1,596, 1,660 and 1,691. Latest advanced to 1,691 while safe and
+finalized stayed at 1,596.
+
 ```sh
 ETHCPP_NATIVE_BOGOTA=1 python3 -B tests/public_devnet_checkpoint.py \
   build/beacon orb-devnet-2 "$config" --setup "$setup" --verify-archive \
-  --resume-slot 1184 --end-slot 1216 --execution "$eth_cpp" \
+  --resume-slot 1184 --end-slot 1216 --execution "$eth_cpp" --verify-public-el \
   --execution-genesis "$genesis_json" --execution-snapshot "$chain_sqlite"
 ```
 

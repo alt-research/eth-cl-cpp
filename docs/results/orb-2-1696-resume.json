@@ -1,0 +1,64 @@
+{
+  "network": "orb-devnet-2",
+  "slot": 1696,
+  "block_root": "0x6a6e71079b155da320c3263def4a85d401d1b5850f45f2c3d3b2927f38c076a8",
+  "state_root": "0x7cf066dfe7e3fecf6745d26eafbe012113ddb898d507f873e55e205b097a459f",
+  "engine_checked": true,
+  "finality_source": "https://beacon.orb-devnet-2.ethpandaops.io",
+  "mode": "signed_replay",
+  "start": 1664,
+  "labels_before": {
+    "latest": [
+      1660,
+      "0x89c96d3e4592dc1861259cf7e79e523ae43cde31b2f105d75fc1829804725d89"
+    ],
+    "safe": [
+      1596,
+      "0x2ea92118da3778295ccf8cca17bcb2d7b858afa70b23adb3a24b4e42d2be07cb"
+    ],
+    "finalized": [
+      1596,
+      "0x2ea92118da3778295ccf8cca17bcb2d7b858afa70b23adb3a24b4e42d2be07cb"
+    ]
+  },
+  "resume_slot": 1664,
+  "last_canonical_execution": 1691,
+  "canonical_transactions": 5511,
+  "canonical_gas": 1550824650,
+  "canonical_transactions_sha256": "f57b45ace804912f435671bdeae93b19c87965a3e8dafdbb615abc7f8d78ac39",
+  "executed": 32,
+  "first_execution": 1661,
+  "last_execution": 1692,
+  "labels_after_restart": {
+    "latest": [
+      1691,
+      "0x8435d35ae1af6a5777ab8ca2b5aa42b783fdfef6092c0b6666b8b288b5a6e43a"
+    ],
+    "safe": [
+      1596,
+      "0x2ea92118da3778295ccf8cca17bcb2d7b858afa70b23adb3a24b4e42d2be07cb"
+    ],
+    "finalized": [
+      1596,
+      "0x2ea92118da3778295ccf8cca17bcb2d7b858afa70b23adb3a24b4e42d2be07cb"
+    ]
+  },
+  "eth_cpp_sha256": "7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd",
+  "blocks": 31,
+  "envelopes": 32,
+  "columns": 448,
+  "cell_proofs": 4672,
+  "archive_checked": true,
+  "chain_id": 708091751,
+  "public_el_hashes_checked": [
+    0,
+    1596,
+    1660,
+    1691
+  ],
+  "sha256": "f5bab139ad160b9860acfb16a6484927d89dcefe2dd1abcdec8c11e8a0dedb04",
+  "beacon_sha256": "373af1dcb6951726a94faf0c8258298b6d4d0e818c0014bba278a532d0850b6d",
+  "sampled_head": 1766,
+  "closed_db_sha256": "b7f47828f6bea78f4cd82e603be5eeb1be9648a15ab0016305417e77842f32c0",
+  "closed_db_bytes": 985821184
+}

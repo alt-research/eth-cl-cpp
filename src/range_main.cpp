@@ -186,7 +186,7 @@ range-sync [options] --peer-cache DIR [--peer-id ID ...] STATE
 range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --peer-enr ENR           signed TCP peer for Noise with Yamux or Mplex
   --peer-cache DIR         select compatible TCP peers from beacon-peers (default up to 8)
-  --peer-limit N           reserve 2..32 automatic candidates for deferred custody retries
+  --peer-limit N           reserve 2..64 automatic candidates for deferred custody retries
   --peer-id ID             cached libp2p ID (up to 8 peers, in Status order)
   --peer-attempt-log FILE  reserve all selected cache IDs before dialing
   --allow-loopback         restrict native libp2p to 127.0.0.1 or ::1
@@ -306,7 +306,7 @@ int main(int argc, char *argv[]) {
             else if (flag == "--peer-limit") {
                 auto count = number(value());
                 ensure(count >= 2 && count <= 1 + RangeSyncOptions::max_deferred_peers,
-                       "--peer-limit must be 2..32");
+                       "--peer-limit must be 2..64");
                 peer_limit = count;
             } else if (flag == "--peer-id")
                 targets.ids.emplace_back(value());

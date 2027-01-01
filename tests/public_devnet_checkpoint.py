@@ -49,6 +49,38 @@ def header(url, slot):
     return n, data["root"], msg["state_root"]
 
 
+def verify_public_execution(result):
+    """Compare fixed canonical heights, since the public head may have advanced."""
+    network = result["network"]
+    require(network in NETWORKS and result["engine_checked"], "missing paired devnet replay")
+    orb = network == "orb-devnet-2"
+    url = f"https://rpc.{network}.ethpandaops.io"
+
+    def rpc(method, params):
+        body = json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params))
+        raw = subprocess.check_output(["curl", "-q", "-fsS", "--max-time", "25",
+                                       "--max-filesize", "4000000", "-H", "Content-Type: application/json",
+                                       "-d", body, url])
+        reply = json.loads(raw)
+        require(reply.get("jsonrpc") == "2.0" and reply.get("id") == 1 and "error" not in reply
+                and reply.get("result") is not None, f"missing public {method} result")
+        return reply["result"]
+
+    chain = int(rpc("eth_chainId", []), 16)
+    require(chain == (708091751 if orb else 702633016), "wrong public execution chain")
+    checks = {0: orb2.EL_BLOCK if orb else EL_HASH}
+    for labels_at in (result.get("labels_before", {}), result["labels_after_restart"]):
+        for row in labels_at.values():
+            if row is not None:
+                height, block = row
+                require(checks.setdefault(height, block) == block, "conflicting execution labels")
+    for height, block in sorted(checks.items()):
+        data = rpc("eth_getBlockByNumber", [hex(height), False])
+        require(int(data["number"], 16) == height and data["hash"] == block,
+                f"public execution mismatch at {height}")
+    result.update(chain_id=chain, public_el_hashes_checked=sorted(checks))
+
+
 def execution_count(port):
     conn = HTTPConnection("127.0.0.1", port, timeout=15)
     try:
@@ -189,6 +221,9 @@ def run(args, tmp):
     orb = args.network == "orb-devnet-2"
     pair = (args.execution, args.execution_genesis, args.execution_snapshot)
     require(not args.verify_archive or args.setup, "archive replay requires a trusted setup")
+    if args.verify_public_el:
+        require(args.execution and (orb or args.resume_slot is not None),
+                "public EL verification requires an advancing eth-cpp replay")
     if args.resume_slot is not None:
         require(args.resume_slot > 0 and args.execution_snapshot and args.verify_archive,
                 "resume requires a positive slot, closed execution snapshot and archive verification")
@@ -267,6 +302,8 @@ def run(args, tmp):
                       cell_proofs=sum(int(c) * int(b) for c, b in columns))
         if args.verify_archive:
             verify_archive(args, tmp, result, anchor, root, expected, log)
+        if args.verify_public_el:
+            verify_public_execution(result)
     print(json.dumps(dict(result, sha256=sha256(expected).hexdigest(),
                           beacon_sha256=sha256(args.beacon.read_bytes()).hexdigest())))
 
@@ -279,6 +316,8 @@ if __name__ == "__main__":
     parser.add_argument("--setup", type=Path)
     parser.add_argument("--verify-archive", action="store_true",
                         help="repeat signed replay offline with the archived columns and envelopes")
+    parser.add_argument("--verify-public-el", action="store_true",
+                        help="check chain ID, genesis and restarted execution labels against public RPC")
     parser.add_argument("--end-slot", type=int, help="require this exact finalized slot instead of latest")
     parser.add_argument("--execution", type=Path, help="eth-cpp with named devnet support")
     parser.add_argument("--execution-genesis", type=Path)

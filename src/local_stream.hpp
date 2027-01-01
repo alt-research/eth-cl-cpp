@@ -48,7 +48,7 @@ class Stream {
     static bool retry() { return errno == EINTR || errno == EAGAIN || errno == EWOULDBLOCK; }
   public:
     void set_deadline(Clock::time_point end) { deadline = end; }
-    usize read(std::span<u8> dst) const {
+    template <class Reset = Invalid> usize read(std::span<u8> dst) const {
         for (;;) {
             ensure(Clock::now() < deadline, "range stream timed out");
             auto n = recv(fd, dst.data(), dst.size(), 0);
@@ -56,6 +56,8 @@ class Stream {
                 ready(POLLIN);
                 continue;
             }
+            if (n < 0 && errno == ECONNRESET)
+                throw Reset("range stream receive failed");
             ensure(n >= 0, "range stream receive failed");
             return usize(n);
         }
@@ -77,7 +79,7 @@ class Stream {
         ensure(setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, sizeof(on)) == 0, "socket setup failed");
 #endif
     }
-    void write(View bytes) const {
+    template <class Reset = Invalid> void write(View bytes) const {
         while (!bytes.empty()) {
             ensure(Clock::now() < deadline, "range stream timed out");
 #ifdef MSG_NOSIGNAL
@@ -89,6 +91,8 @@ class Stream {
                 ready(POLLOUT);
                 continue;
             }
+            if (n < 0 && (errno == ECONNRESET || errno == EPIPE))
+                throw Reset("range stream send failed");
             ensure(n > 0, "range stream send failed");
             bytes = bytes.subspan(usize(n));
         }

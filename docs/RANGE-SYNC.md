@@ -37,8 +37,10 @@ In `peer_finality` mode a clean multistream refusal of the optional proof
 method can move selection to another Status candidate before sending any
 request for the proof. In `split_finality` mode, `proof_peers` defaults
 to one. Raising the count reserves the first N providers for proofs.
-Only a failed Status or a clean protocol refusal can advance to another
-proof provider. Data peers cannot supply the proof in this mode.
+A failed Status, a clean protocol refusal or a recognized disconnect
+before the first proof response byte can advance to another proof
+provider. Data peers cannot supply the proof in this mode. The CLI can
+also [rotate unavailable proof pools](RANGE-CLI.md#rotate-unavailable-proof-services).
 
 ## Connect a request stream
 
@@ -81,7 +83,9 @@ publish a prefix if a later block or sidecar fails.
 
 Set `RangeSyncOptions::retry_ranges` to preflight [replacement peers](RANGE-CLI.md#retry-a-fulu-range-on-another-peer).
 With `defer_reserves` the client negotiates a replacement only on failure.
-With signed custody masks it accepts up to 31 alternatives in this mode.
+With signed custody masks it accepts up to 63 alternatives in this mode.
+Both primary and reserve providers must advertise history covering the
+first requested slot before they can contribute to custody coverage.
 After exhausting individual replacements it combines surviving sessions
 with untouched data peers. It excludes the failed provider, reuses the
 other peers' accepted Status only if they cover the original history

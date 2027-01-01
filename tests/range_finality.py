@@ -2,9 +2,13 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Verify a proof-selected range against the signed 39-block Fulu/Gloas archive."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 from hashlib import sha256
+import json
 from pathlib import Path
+import socket
+import struct
 import subprocess
 import tempfile
 
@@ -155,6 +159,23 @@ def native_pool(binary, peer, common, start, out, expected, verified, mux, fault
     print(f"Native {mux} {fault} {outcome}")
 
 
+def interrupt_greeting(listener, mode):
+    conn, _ = listener.accept()
+    with conn:
+        conn.settimeout(10)
+        greeting = b"\x13/multistream/1.0.0\n\x07/noise\n"
+        with conn.makefile("rb") as stream:
+            require(stream.read(len(greeting)) == greeting, "unexpected Noise offer")
+        if mode == "reset":
+            conn.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0))
+        elif mode == "partial":
+            conn.sendall(greeting[:1])
+        elif mode == "malformed":
+            conn.sendall(b"\x04bad\n")
+        else:
+            require(mode == "eof", mode)
+
+
 def proof_batches(binary, peer, common, start, tmp, expected, verified):
     from libp2p_replay import service
 
@@ -183,42 +204,77 @@ def proof_batches(binary, peer, common, start, tmp, expected, verified):
             "unexpected proof batch dials")
     print("Native automatic proof rotation exhausted two disjoint pools without publishing")
 
-    # Rank the eight hosts advertising custody ahead of two healthy peers.
+    # Rank the eight hosts advertising custody ahead of three healthy peers.
     # Keep the latter listening while the preferred hosts shut down so
     # their ports cannot be reassigned to the second batch.
     cache = tmp / "recovery-cache"
     with ExitStack() as stack, ExitStack() as preferred:
         hosts = [preferred.enter_context(service([*cmd, "--custody-groups", "4"])) for _ in range(8)]
-        healthy = [stack.enter_context(service(cmd[:-1])) for _ in range(2)]
+        healthy = [stack.enter_context(service(cmd[:-1])) for _ in range(3)]
         records.write_text("".join(h.split()[2] + "\n" for h, _ in hosts + healthy))
-        subprocess.run([common[0].parent / "beacon-peers", "--cache", cache, records],
-                       check=True, timeout=30, stdout=subprocess.PIPE)
+        # Read the genesis validators root from the prefix of the signed test state.
+        genesis = "0x" + start.read_bytes()[8:40].hex()
+        report = subprocess.check_output([common[0].parent / "beacon-peers", "--cache", cache,
+                                          "--config", common[common.index("--config") + 1],
+                                          "--role", "consensus", "--epoch", "4",
+                                          "--genesis-root", genesis, records], timeout=30)
+        ranked = json.loads(report)["peers"]
+        require(len(ranked) == 11 and {p["peer_id"] for p in ranked[:8]} ==
+                {h.split()[1] for h, _ in hosts}, "unexpected proof ranking")
+        listeners = []
+        workers = stack.enter_context(ThreadPoolExecutor(max_workers=2))
         for mode, reason in (("unsupported", "no mutual multistream protocol"),
-                             ("closed", "libp2p TCP connect /eth2/beacon_chain/req/status/2/")):
+                             ("closed", "libp2p TCP connect /eth2/beacon_chain/req/status/2/"),
+                             ("eof", "Noise negotiation"), ("reset", "Noise negotiation"),
+                             ("partial", "truncated range stream"),
+                             ("malformed", "wrong libp2p multistream version")):
             if mode == "closed":
                 preferred.close()
+            if mode == "eof":
+                # Only the first two reserved IDs may be dialed for proof.
+                for host in ranked[:2]:
+                    address, = host["multiaddrs"]
+                    require(address.startswith("/ip4/127.0.0.1/tcp/"), address)
+                    port = int(address.split("/")[4])
+                    server = stack.enter_context(socket.create_server(("127.0.0.1", port)))
+                    server.settimeout(10)
+                    listeners.append(server)
+            # A partial or invalid greeting on peer one must block rotation
+            # even if the final proof peer closes without sending any bytes.
+            reject = mode in ("partial", "malformed")
+            replies = [workers.submit(interrupt_greeting, server, fault)
+                       for server, fault in zip(listeners, (mode, "eof" if reject else mode))]
             log, out = tmp / f"{mode}.log", tmp / f"{mode}.ssz"
             result = subprocess.run([*common, "--peer-cache", cache, "--allow-loopback", "--split-finality",
-                                     "--peer-attempt-log", log, "--proof-batches", "2", "--out", out, start],
+                                     "--peer-attempt-log", log, "--proof-peers", "2", "--proof-batches", "2",
+                                     "--out", out, start],
                                     text=True, capture_output=True, timeout=60)
+            for reply in replies:
+                reply.result()
             lines = result.stdout.splitlines()
             exhausted = [s for s in result.stderr.splitlines() if s.startswith("exhausted_proof_batch ")]
+            rows = log.read_text().splitlines()
+            if reject:
+                rejected = [s for s in result.stderr.splitlines() if s.startswith("rejected_peer 0 ")]
+                require(result.returncode == 1 and not lines and not exhausted and not out.exists()
+                        and len(rejected) == 1 and reason in rejected[0]
+                        and rows == (tmp / "closed.log").read_text().splitlines()[:8], result)
+                continue
             require(result.returncode == 0 and len(exhausted) == 1 and reason in exhausted[0]
                     and "accepted chunks 0" in exhausted[0] and verified in lines
                     and out.read_bytes() == expected, result)
-            rows = log.read_text().splitlines()
             # IDs are sorted within each fork compatibility tier.
-            require(len(rows) == len(set(rows)) == 10 and
+            require(len(rows) == len(set(rows)) == 11 and
                     rows == sorted(rows[:8]) + sorted(rows[8:]), rows)
-            if mode == "closed":
+            if mode != "unsupported":
                 require(log.read_bytes() == (tmp / "unsupported.log").read_bytes(), rows)
             selected = {line.split()[1] for line in lines
                         if line.startswith(("libp2p_peer ", "libp2p_finality_peer "))}
-            require(selected == {h.split()[1] for h, _ in healthy}, result)
-    require(sum(len(trace.result()) for _, trace in hosts) == 1
-            and sorted(len(trace.result()) for _, trace in healthy) == [4, 6],
+            require(selected == {ranked[8]["peer_id"], ranked[10]["peer_id"]}, result)
+    require(sum(len(trace.result()) for _, trace in hosts) == 2
+            and sorted(len(trace.result()) for _, trace in healthy) == [0, 8, 12],
             "unexpected successful proof batch trace")
-    print("Native second batch recovered signed finality after unsupported proof and closed TCP hosts")
+    print("Native proof batches recovered from refusal, EOF and reset but stopped on partial or invalid greetings")
 
 
 def attested_rounds(args, start, tmp, expected, candidate, verified, attempts):

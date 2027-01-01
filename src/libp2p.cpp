@@ -86,6 +86,29 @@ std::string_view negotiate(const Transport &transport, std::initializer_list<std
     throw Invalid("no mutual libp2p transport protocol");
 }
 
+// Only the plaintext preface can establish that the remote endpoint
+// vanished without replying. A single inbound byte ends that distinction.
+struct Greeting {
+    const Stream &tcp;
+    mutable bool started = false;
+    void write(View bytes) const {
+        if (started)
+            tcp.write(bytes);
+        else
+            tcp.write<RangeGreetingClosed>(bytes);
+    }
+    void read_exact(std::span<u8> dst) const {
+        if (!started && !dst.empty()) {
+            auto n = tcp.read<RangeGreetingClosed>(dst);
+            if (!n)
+                throw RangeGreetingClosed("closed before multistream greeting");
+            started = true;
+            dst = dst.subspan(n);
+        }
+        tcp.read_exact(dst);
+    }
+};
+
 // The transport references point to earlier members. Keep this object at
 // one address for the session and destroy the layers in the reverse order.
 struct Connection {
@@ -98,7 +121,7 @@ struct Connection {
     IO upgrade(const Endpoint &endpoint, const char *&stage) {
         endpoint.connect(socket.fd, tcp);
         stage = "Noise negotiation";
-        negotiate(tcp, {"/noise"});
+        negotiate(Greeting{tcp}, {"/noise"});
         stage = "Noise handshake";
         return channel(tcp);
     }
@@ -179,6 +202,8 @@ struct Session {
                            error.what() + " (accepted chunks " + std::to_string(replies) + ")";
             if (!started && dynamic_cast<const RangeConnectUnavailable *>(&error))
                 throw RangeConnectUnavailable(message);
+            if (!started && dynamic_cast<const RangeGreetingClosed *>(&error))
+                throw RangeGreetingClosed(message);
             if (!started && dynamic_cast<const MuxDisconnect *>(&error))
                 throw RangeDisconnected(message);
             if (!started && dynamic_cast<const rpc::multistream::Unsupported *>(&error))

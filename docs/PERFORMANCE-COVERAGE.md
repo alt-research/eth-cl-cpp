@@ -186,6 +186,26 @@ different CPU set on the same guest.
 C++ finished 25.3% sooner and used 41.2% less peak memory. Rattle
 retained the CPU advantage. C++ used 45.1% more CPU time.
 
+### Four and eight workers on the same signed replay
+
+Both clients replayed [216 signed blocks](results/mainnet-16000730.sha256)
+from slot 16,000,512 to 16,000,730 on the same GCP guest. Each row
+summarizes four alternating pairs of fresh processes. Both clients
+rejected a substituted signature and produced identical post-state
+bytes on every valid run. The command included state I/O and excluded
+networking, columns and execution. Concurrent peer work used separate CPUs.
+
+| Workers and CPU set | C++ wall s | Rattle v0.5.1 wall s | C++ CPU s | Rattle CPU s | C++ peak MB | Rattle peak MB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| [4 on 0–3](results/mainnet-16000730-rattle4.jsonl) | 26.291 | 28.576 | 75.77 | 52.79 | 689.07 | 1,097.79 |
+| [8 on 0–7](results/mainnet-16000730-rattle.jsonl) | 17.762 | 24.529 | 76.41 | 52.88 | 689.07 | 1,182.27 |
+
+C++ finished sooner and used less peak memory in all eight pairs.
+The median elapsed time advantage grew from 8.0% to 27.6% with more
+workers. Rattle used less CPU time in every pair. Halving the worker
+count left C++ using 43.5% more CPU time, close to the 44.5% gap at
+eight workers.
+
 ### Two signed candidate rounds
 
 Rattle's lower CPU cost on cold replay motivated a test of repeated

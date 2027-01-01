@@ -26,6 +26,11 @@ struct RangeDisconnected : Invalid {
 struct RangeConnectUnavailable : Invalid {
     using Invalid::Invalid;
 };
+// The TCP endpoint closed before returning even the first byte of the
+// plaintext multistream greeting. Never covers a partial token or Noise.
+struct RangeGreetingClosed : Invalid {
+    using Invalid::Invalid;
+};
 // Every dedicated proof service was unreachable, declined or disconnected.
 // Never emitted for a failed proof validation or unclassified I/O error.
 struct ProofPeersExhausted : Invalid {
@@ -79,7 +84,7 @@ struct RangeSyncOptions {
     static constexpr usize max_sync_peers = 7;
     // A larger pool is allowed only with on-demand Fulu custody reserves.
     // Counts here exclude the primary exchange.
-    static constexpr usize max_deferred_peers = 31;
+    static constexpr usize max_deferred_peers = 63;
     std::vector<RangeExchange> sync_peers;
     // Optional live clock instead of a fixed current_slot. Sample again
     // when Status arrives, rejecting rollback or a change of network digest.

@@ -249,6 +249,10 @@ def verify_signed_restart(previous):
               any(line.startswith(f"verified_columns {columns} ") for line in lines),
               "wrong restart totals")
     check(len(seen) == 370, "wrong unique block count")
+    observed = json.loads(LOG.with_name("mainnet-16000884-finalized.json").read_bytes())["headers"]
+    for slot in ("16000800", "16000884"):
+        check(observed[slot] == [*headers[slot][:3], True] and observed["finalized"][0] >= int(slot),
+              "signed restart no longer matches finalized roots")
     replay, _ = verify_pairs(LOG.with_name("mainnet-16000759-rattle.jsonl"),
                              "cc5288879f7317f6f163053323b2c61198a0f0b6e2859d6d8bd2abd2c20ec13e",
                              119, "BLS", 4)
@@ -261,6 +265,20 @@ def verify_signed_restart(previous):
         "signature_control": {**previous["signature_control"],
                               "sha256": "e22a9b2c949bffc3c9afbf382f4b7b97999b6aa43f0fd2e4d31d6330f62ed8c9"},
     }, "different signed restart timing inputs")
+    for workers, suffix, digest in (
+        (8, "", "165c7cbdac380603fc8bad6d1fedda0c54e182f30a1f7fa0c66c468cc1184b96"),
+        (4, "4", "f255d9679d1450ac1449465ff05e3f4d0de9a8e0c99fb886e3c35236622ec406"),
+    ):
+        config, _ = verify_pairs(LOG.with_name(f"mainnet-16000730-rattle{suffix}.jsonl"),
+                                 digest, 216, "BLS", 4, threads=workers)
+        check(config == {
+            **replay, "threads": workers, "cpus": list(range(workers)), "blocks": 216,
+            "first": "00000000000016000513.ssz", "last": "00000000000016000730.ssz",
+            "start": "01bdd6e7197d0549daaa989ac3c9fd107c4dae44d88f4dde364b9cca1e95d607",
+            "expected": "2571140571297b713d689d3c37a1a5595d134170ec0bc40624cc8c8ecbc2360b",
+            "signature_control": {**replay["signature_control"],
+                                  "sha256": "0a655cf52faf25bbdbdb14d4de81f7a2b6d7a30e67d1fec4a953c92fe7b85e3f"},
+        }, "different thread scaling inputs or clients")
     next_replay, _ = verify_pairs(LOG.with_name("mainnet-16000884-rattle.jsonl"),
                                   "0c1023eca170661e4228d1a573d59eddd214880257aa0c55947650a3de1f2215",
                                   212, "BLS", 4)

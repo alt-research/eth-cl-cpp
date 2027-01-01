@@ -70,10 +70,12 @@ batch and the maximum is three. Each batch includes both proof and
 data candidates, up to eight identities by default. The log excludes
 the entire previous selection, including unused data peers.
 
-The requester rotates only when the proof pool ends in a recognized
-pre-response disconnect, refused or timed-out TCP connection attempt,
-or unsupported protocol and all previous
-proof candidates were unavailable. It closes the sessions, reloads
+The requester rotates only when every proof candidate was unavailable.
+It recognizes a refused or timed-out TCP dial, a close or reset before
+the first byte of the plaintext multistream greeting, an unsupported
+RPC or a recognized pre-response disconnect. A partial greeting,
+malformed token or failed Noise handshake prevents rotation even if the
+last candidate closes immediately. The requester closes the sessions, reloads
 the input and checks the same trusted state root. A malformed proof,
 stale target, generic I/O error or data transfer failure cannot trigger
 another batch. An `exhausted_proof_batch` diagnostic precedes each
@@ -455,8 +457,10 @@ first-block handoff. A dedicated proof peer does not count as a data peer.
 Do not combine this option with `--range-peer`.
 
 Before replay, the client negotiates Status with additional candidates in
-order. A reserve must have history back to the first requested slot.
-With `--column-indices custody`, its signed record must cover **all 64
+order. Every data provider must retain history back to the first requested
+slot. When the first choice has pruned that slot, the next candidate gets
+the original request. Dedicated proof peers need no block history.
+With `--column-indices custody`, a single reserve's signed record must cover **all 64
 selected indices** even if the initial group split them among several
 peers. This extra negotiation can increase startup latency. If no reserve
 qualifies, the original peers can still complete the run.
@@ -484,7 +488,7 @@ disconnects after one slot, the primary sends its partition again for
 the entire window and a standby can supply just the missing indices.
 
 Use `--peer-limit 12` to allow a larger automatic selection. The count
-can be 2 through 32 including any dedicated proof peers. Leave at least
+can be 2 through 64 including any dedicated proof peers. Leave at least
 two places for data. This option requires `--peer-cache` without pinned
 IDs, `--peer-attempt-log`, `--column-indices custody`, `--retry-ranges`
 and `--defer-reserves`. Each proof batch in each round reserves up to

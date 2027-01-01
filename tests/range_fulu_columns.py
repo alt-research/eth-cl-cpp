@@ -67,9 +67,9 @@ def check_arguments(binary):
     for flags in ([], [option, "2"], [option, "2", "--sync-peer", "other", "--range-peer", "third"]):
         reject(*forward, *flags, "--retry-ranges", reason="--retry-ranges")
     reject(*forward, option, "2", "--defer-reserves", reason="--defer-reserves requires")
-    for limit in ("1", "33"):
-        reject("--peer-limit", limit, reason="--peer-limit must be 2..32")
-    reject("--peer-limit", "12", reason="--peer-limit requires automatic")
+    for limit in ("1", "65"):
+        reject("--peer-limit", limit, reason="--peer-limit must be 2..64")
+    reject("--peer-limit", "64", reason="--peer-limit requires automatic")
     reject("--peer-limit", "5", "--peer-cache", "unused", "--peer-attempt-log", "unused",
            "--column-indices", "custody", "--split-finality", "--proof-peers", "4",
            "--defer-reserves", reason="--peer-limit must leave two data candidates")
@@ -266,6 +266,11 @@ def run(args, root):
         # A reserve that only retains slot 2 cannot restart at slot 1.
         # The target itself cannot be absent from a clean terminal interval.
         pruned = b"\0" + frame(context[1:] + bytes(40) + bytes.fromhex(HEAD[2:]) + pack("<QQ", 2, 2))
+        # A pruned first choice must not shift the cursor for the next peer.
+        for defer in (False, True):
+            retry([(1, *blocks, None), (1, *batch, None)], replies=(pruned, None),
+                  selected=1, count=1, fallbacks=0, failures=[(0, status, 0, 0)], defer=defer)
+        retry([], replies=(pruned, pruned), error="provider history pruned")
         retry([(0, *blocks, b""), (2, *blocks, None), (2, *batch, None)],
               replies=(None, pruned, None), selected=2, count=1, block_retries=1, fallbacks=0)
         # A valid primary can finish without a usable standby.
@@ -416,8 +421,9 @@ def run(args, root):
 
             script = []
             with scripted_peers(peer, BY_RANGE, 0, script) as (broken, _), ExitStack() as stack:
+                dead = args.pool_size - 3
                 with ExitStack() as closed:
-                    pool = [host(closed, peer, 128)[0] for _ in range(7)]
+                    pool = [host(closed, peer, 128)[0] for _ in range(dead)]
                     primary, first_trace = host(stack, broken, 127)
                     indices = sorted(primary[2])[:64]
                     # ENRs have random discovery IDs. Keep only proper
@@ -441,15 +447,17 @@ def run(args, root):
                 first_row = b"".join(context + frame(columns[1][i]) for i in indices)
                 script.append((0, column_range(1, 2, indices), first_row))
                 remaining = sorted(set(indices) - left_set)
-                sync(native=pool, indices=indices, column_slots=2, count=3, limit=10, custodians=2,
-                     fallbacks=1, rejected=1, selected=8, defer=True, expected_statuses=10,
-                     failures=[(i, status, 0, 0) for i in range(7)] + [(7, BY_RANGE, 1, 2)],
-                     contributions=[(7, 2, 0), (8, 0, 2 * len(left_set)), (9, 0, 2 * len(remaining))])
+                sync(native=pool, indices=indices, column_slots=2, count=3, limit=args.pool_size,
+                     custodians=2, fallbacks=1, rejected=1, selected=dead + 1, defer=True,
+                     expected_statuses=args.pool_size,
+                     failures=[(i, status, 0, 0) for i in range(dead)] + [(dead, BY_RANGE, 1, 2)],
+                     contributions=[(dead, 2, 0), (dead + 1, 0, 2 * len(left_set)),
+                                    (dead + 2, 0, 2 * len(remaining))])
             check_native_trace(first_trace, [hello, blocks, (BY_RANGE, column_range(1, 2, indices))],
                                "incomplete primary")
             for trace, part in ((left_trace, sorted(left_set)), (right_trace, remaining)):
                 check_native_trace(trace, [hello, (BY_RANGE, column_range(1, 2, part))], "joint standby")
-            print("Two partial reserves beyond the eighth candidate restored the full custody window")
+            print(f"Two partial reserves in a pool of {args.pool_size} restored the full custody window")
 
             # A spare cannot renegotiate a smaller selection. With no way
             # to cover the other 32 columns, it should see no Status either.
@@ -526,7 +534,11 @@ if __name__ == "__main__":
     parser.add_argument("--vectors", type=Path, required=True)
     parser.add_argument("--setup", type=Path, default=Path(".deps/c-kzg/src/trusted_setup.txt"))
     parser.add_argument("--native-libp2p", type=Path)
+    parser.add_argument("--pool-size", type=int, choices=(10, 64), default=10,
+                        help="size of the native joint reserve test, including closed hosts")
     args = parser.parse_args()
+    if args.pool_size != 10 and not args.native_libp2p:
+        parser.error("--pool-size 64 requires --native-libp2p")
     with TemporaryDirectory() as folder:
         run(args, Path(folder))
     print("Fulu sync passed with by-root and by-range columns, bounded requests and rollback")

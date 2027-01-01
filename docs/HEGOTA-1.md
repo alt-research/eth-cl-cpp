@@ -188,9 +188,16 @@ to the disposable copy and repeats the consensus replay offline.
 ```sh
 ETHCPP_NATIVE_BOGOTA=1 python3 -B tests/public_devnet_checkpoint.py \
   build/beacon hegota-devnet-1 "$config" --setup "$setup" --verify-archive \
-  --resume-slot 22624 --end-slot 22816 --execution "$eth_cpp" \
+  --resume-slot 22624 --end-slot 22816 --execution "$eth_cpp" --verify-public-el \
   --execution-genesis "$genesis_json" --execution-snapshot "$chain_sqlite"
 ```
+
+With `--verify-public-el`, the test checks the public execution chain ID
+and genesis block, then compares the hashes at the local latest, safe
+and finalized heights before replay and after restart. It queries each
+distinct height once so the public head can advance during the test.
+This option needs an advancing paired replay. A public RPC failure
+fails the check.
 
 The [paired resume](results/hegota-1-22816-resume.json) started from
 22,624 and reached [finalized slot 22,816](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/22816)
@@ -224,6 +231,13 @@ ran at sampled head 23,171 and verified 160 blocks, 161 envelopes,
 22,864–23,024. After restart, latest was 23,023 and safe and finalized
 were 22,959. Both heights matched public RPC. Replaying the archive
 produced the same SSZ as the public endpoint.
+
+The [next HTTP replay](results/hegota-1-23264-resume.json) advanced
+from 23,104 to finalized slot 23,264 at sampled head 23,329. It checked
+160 blocks, 10,240 columns and 82,752 cell proofs. Eth-cpp executed
+161 payloads at heights 23,024–23,184. Public RPC confirmed the restarted
+latest hash at 23,183 and safe and finalized hashes at 23,119. The archive
+again reproduced the public beacon state byte for byte.
 
 ### Earlier checkpoint and restart checks
 

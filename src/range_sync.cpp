@@ -705,12 +705,19 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                         },
                         &peer);
                 }
+                // Initial providers must cover the same interval as a
+                // standby. Otherwise cursor advancement can hide the first
+                // parent from every later retry, even on a complete peer.
+                if (settings.retry_ranges && !proof_only &&
+                    candidate.earliest_available_slot.value_or(0) > initial_slot + 1)
+                    throw Invalid(ready ? "reserve history pruned" : "provider history pruned");
             } catch (const Invalid &failure) {
                 if (settings.rejected_peer)
                     settings.rejected_peer(i, method, 0, 0, failure.what());
                 if (proof_only) {
                     only_unavailable &= !received_status &&
                         (dynamic_cast<const RangeConnectUnavailable *>(&failure) ||
+                         dynamic_cast<const RangeGreetingClosed *>(&failure) ||
                          dynamic_cast<const RangeDisconnected *>(&failure) ||
                          dynamic_cast<const rpc::multistream::Unsupported *>(&failure));
                     if (last_candidate && only_unavailable)
@@ -721,11 +728,6 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 continue;
             }
             if (ready) {
-                if (candidate.earliest_available_slot.value_or(0) > initial_slot + 1) {
-                    if (settings.rejected_peer)
-                        settings.rejected_peer(i, method, 0, 0, "reserve history pruned");
-                    continue;
-                }
                 claims.push_back({candidate, pending});
                 if (joint) {
                     accepted[i] = candidate;
