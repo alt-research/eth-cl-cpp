@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/node.hpp"
 #include "cl/execution.hpp"
+#include "checkpoint_file.hpp"
 #include <iostream>
 #include <unistd.h>
 #include <fcntl.h>
@@ -177,7 +178,8 @@ struct StateWriter : Gaps {
     }
 };
 } // namespace
-void save_state(const fs::path &path, const Spec &s, const BeaconState &state, bool exclusive) {
+CheckpointFile::CheckpointFile(const fs::path &dest, const Spec &s, const BeaconState &state)
+    : path(dest), tmp(path.string() + ".tmp.XXXXXX") {
     Buffer head;
     head.reserve(Codec<BeaconState>::layout(s, state).size);
     Writer fixed{{}, s, head, 0, false};
@@ -186,7 +188,6 @@ void save_state(const fs::path &path, const Spec &s, const BeaconState &state, b
     StateOffsets shape{{}, s, head, head.size()};
     BeaconState::visit(s, state, shape);
     ensure(shape.pos == head.size(), "wrong checkpoint header size");
-    auto tmp = path.string() + ".tmp.XXXXXX";
     int fd = mkstemp(tmp.data());
     if (fd < 0)
         throw std::runtime_error("cannot open temporary checkpoint");
@@ -199,20 +200,27 @@ void save_state(const fs::path &path, const Spec &s, const BeaconState &state, b
             throw std::runtime_error("checkpoint sync failed");
         if (close(std::exchange(fd, -1)) != 0)
             throw std::runtime_error("checkpoint close failed");
-        if (exclusive) {
-            // Never replace a finalized checkpoint, even if a competing
-            // writer created the destination during the replay.
-            ensure(link(tmp.c_str(), path.c_str()) == 0, "cannot create new checkpoint");
-            ensure(unlink(tmp.c_str()) == 0, "cannot unlink temporary checkpoint");
-        } else {
-            fs::rename(tmp, path);
-        }
     } catch (...) {
         if (fd >= 0)
             close(fd);
         unlink(tmp.c_str());
         throw;
     }
+}
+CheckpointFile::~CheckpointFile() {
+    if (!tmp.empty())
+        unlink(tmp.c_str());
+}
+void CheckpointFile::publish(bool exclusive) {
+    ensure(!tmp.empty(), "checkpoint already published");
+    if (exclusive) {
+        // A competing writer may have created the destination during replay.
+        ensure(link(tmp.c_str(), path.c_str()) == 0, "cannot create new checkpoint");
+        ensure(unlink(tmp.c_str()) == 0, "cannot unlink temporary checkpoint");
+    } else {
+        fs::rename(tmp, path);
+    }
+    tmp.clear();
     // Publish the directory entry durably as well as the file contents.
     // A late I/O error must not remove the already visible checkpoint.
     auto parent = path.has_parent_path() ? path.parent_path() : fs::path(".");
@@ -220,6 +228,9 @@ void save_state(const fs::path &path, const Spec &s, const BeaconState &state, b
     ensure(directory >= 0, "cannot open checkpoint directory");
     int synced = fsync(directory);
     ensure(close(directory) == 0 && synced == 0, "checkpoint directory sync failed");
+}
+void save_state(const fs::path &path, const Spec &s, const BeaconState &state, bool exclusive) {
+    CheckpointFile(path, s, state).publish(exclusive);
 }
 Root latest_root(const Spec &s, const BeaconState &state, const Root &root) {
     auto header = state.latest_block_header;

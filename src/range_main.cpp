@@ -220,6 +220,7 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --state-root HASH        trusted starting state root
   --peer-finality          verify a sync committee proof from the selected peer
   --attested-head          replay through the peer proof's unfinalized signed head
+  --finalized-out FILE     also save the proven restart state (requires --attested-head and --out)
   --split-finality         separate proof service from block and column peers
   --proof-peers N          reserve first N split proof candidates (1..7, default 1)
   --proof-batches N        try up to N automatic selections on proof service exhaustion
@@ -392,6 +393,8 @@ int main(int argc, char *argv[]) {
                 state_root = parse_root(value());
             else if (flag == "--out")
                 opts.output = value();
+            else if (flag == "--finalized-out")
+                opts.finalized_output = value();
             else if (flag == "--archive-dir")
                 opts.archive_dir = value();
             else if (flag == "--timeout-ms")
@@ -444,6 +447,15 @@ int main(int argc, char *argv[]) {
                "--column-range-slots requires a forward requester with --require-columns and "
                "no --column-peer or --column-source");
         const bool prove = opts.peer_finality || opts.split_finality || !proof_source.empty();
+        if (!opts.finalized_output.empty()) {
+            ensure(opts.attested_head && !opts.output.empty(),
+                   "--finalized-out requires --attested-head and --out");
+            ensure(!fs::exists(fs::symlink_status(opts.finalized_output)),
+                   "--finalized-out requires a new output path");
+            ensure(fs::weakly_canonical(fs::absolute(opts.output)) !=
+                       fs::weakly_canonical(fs::absolute(opts.finalized_output)),
+                   "finalized and candidate output paths must differ");
+        }
         if (opts.attested_head) {
             ensure((opts.peer_finality || opts.split_finality) && !engine.update_forkchoice &&
                        !seen.contains("--finality-rounds"),
@@ -553,8 +565,7 @@ int main(int argc, char *argv[]) {
         ensure(!engine.engine.empty() || (!engine.update_forkchoice && !engine.bogota_time),
                "execution options require an Engine endpoint");
         auto spec = config.empty() ? Spec{} : read_network(text(config));
-        auto initial = read_file(files.front());
-        auto state = load_state(spec, initial);
+        auto state = load_state_file(spec, files.front());
         if (wall_clock) {
             opts.slot_clock = [origin = state.genesis_time, duration = spec.slot_duration_ms] {
                 using namespace std::chrono;
@@ -566,7 +577,7 @@ int main(int argc, char *argv[]) {
         ensure(listener || prove || *slot > state.slot, "target must be after the checkpoint");
         auto ranges = std::span(files).subspan(1);
         auto protect = [&](const fs::path &source) {
-            for (const auto &path : {opts.output, opts.archive_dir}) {
+            for (const auto &path : {opts.output, opts.finalized_output, opts.archive_dir}) {
                 if (path.empty())
                     continue;
                 auto absolute = fs::absolute(path);
@@ -584,7 +595,7 @@ int main(int argc, char *argv[]) {
         if (!attempt_path.empty()) {
             const auto log = fs::weakly_canonical(fs::absolute(attempt_path));
             for (const auto &file : {files.front(), config, setup, engine.secret,
-                                     opts.post_block_state, opts.output})
+                                     opts.post_block_state, opts.output, opts.finalized_output})
                 ensure(file.empty() || log != fs::weakly_canonical(fs::absolute(file)),
                        "peer attempt log aliases input or output");
             for (const auto &dir : {targets.cache, opts.archive_dir}) {
@@ -613,7 +624,6 @@ int main(int argc, char *argv[]) {
         };
         std::optional<ArchiveResponder> peer;
         if (listener) {
-            Buffer{}.swap(initial);
             prepare_columns(spec, *trusted);
             auto *sidecars = columns ? &*columns : nullptr;
             if (collect_light) {
@@ -635,9 +645,10 @@ int main(int argc, char *argv[]) {
                                                  opts.max_gap);
             prepare_columns(source_spec, source_root);
             peer.emplace(source_spec, std::move(state), source_root, *head, ranges, observe);
-            state = load_state(spec, initial);
+            // The responder consumed the first state. Stream the checkpoint
+            // again for the requester, which checks the trusted root itself.
+            state = load_state_file(spec, files.front());
         }
-        Buffer{}.swap(initial);
         RangeExchange exchange = [&](rpc::Protocol method, View request,
                                      const std::function<void(View)> &receive) {
             if (peer)
@@ -755,7 +766,7 @@ int main(int argc, char *argv[]) {
                     // before resolving a disjoint batch. The next sync checks
                     // the checkpoint against the same trusted root again.
                     disconnect();
-                    state = load_state(spec, read_file(checkpoint));
+                    state = load_state_file(spec, checkpoint);
                     select_batch();
                 }
             }
@@ -770,6 +781,8 @@ int main(int argc, char *argv[]) {
                 std::cout << "verified_finality " << *slot << " " << hex(*head) << " signature_slot "
                           << cert.signature_slot << " participants " << cert.participants << "\n";
                 if (result.attested) {
+                    if (!opts.finalized_output.empty())
+                        std::cout << "finalized_state_root " << hex(*state_root) << "\n";
                     slot = result.attested->slot;
                     head = result.attested->block;
                     state_root = result.attested->state;

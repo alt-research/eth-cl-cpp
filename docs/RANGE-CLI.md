@@ -239,7 +239,8 @@ build/range-sync --config "$CONFIG" --peer-cache "$DIR" --wall-clock \
   --split-finality --proof-peers 5 --attested-head --peer-limit 16 \
   --peer-attempt-log "$WORK/attempts" --state-root "$TRUSTED_STATE_ROOT" \
   --require-columns "$SETUP" --column-indices custody --column-range-slots 4 \
-  --retry-ranges --defer-reserves --out "$WORK/candidate.ssz" checkpoint.ssz
+  --retry-ranges --defer-reserves --finalized-out "$WORK/finalized.ssz" \
+  --out "$WORK/candidate.ssz" checkpoint.ssz
 ```
 
 The sync committee must sign the attested header with a supermajority.
@@ -257,6 +258,17 @@ candidate requires a new output path and cannot overwrite an existing
 file. Replays may validate payloads with an Engine, but reject
 `--update-forkchoice` and `--finality-rounds`. A signed candidate can
 lag the network or lose fork choice.
+
+With `--finalized-out`, a successful run also prints `finalized_state_root`.
+Pass that value as the next `--state-root` and use `finalized.ssz` as the
+input. Choose fresh, distinct output paths on each run. The restart file
+contains the post-state at the proven block, even if the proof finalizes
+the input itself. Omitting the flag leaves only the candidate output.
+
+Verification failure publishes neither file. The candidate and archive
+are committed before the restart file. A late filesystem failure can
+leave a partial set of outputs. Only advance the restart point after a
+successful exit. Keep the previous verified checkpoint until then.
 
 The [regression](../tests/range_finality.py) distinguishes finalized slot
 16, attested slot 38 and advertised slot 39. It covers both sync directions

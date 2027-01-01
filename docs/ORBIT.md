@@ -183,6 +183,21 @@ both sets of label heights matched public RPC. The downloaded state and
 offline archive replay matched SHA-256
 `88ef3cd8994dad9fe90355d5344dfc9cb81b8b485dd0e38bc914660405096516`.
 
+From 1,216 a native column request ended with Goodbye 129. An isolated
+[HTTP replay to 1,344](results/orb-2-1344-resume.json) then checked 128
+blocks, 129 envelopes, 3,328 columns and 24,256 cell proofs, including
+offline archive verification. Eth-cpp executed heights 1,214–1,342.
+Latest advanced to 1,341 and safe and finalized to 1,277. All three
+labels survived restart and matched public RPC.
+
+A [new public libp2p session](results/orb-2-1376-native.json) used
+that snapshot and the [finalized 1,376 header](https://beacon.orb-devnet-2.ethpandaops.io/eth/v1/beacon/headers/1376)
+when head was 1,450. The peer served 32 blocks, 33 envelopes and 832
+columns. Eth-cpp executed all 33 payloads. Latest reached 1,373 and
+safe and finalized reached 1,309. Restart preserved the public execution
+hashes, and the C++ post-state matched the public SSZ byte for byte.
+This was a bounded join without validator duties.
+
 ```sh
 ETHCPP_NATIVE_BOGOTA=1 python3 -B tests/public_devnet_checkpoint.py \
   build/beacon orb-devnet-2 "$config" --setup "$setup" --verify-archive \

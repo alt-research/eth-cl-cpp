@@ -154,6 +154,7 @@ def verify_restart_replay():
               "changed dense attester inputs or control")
     verify_attester_lookup()
     verify_candidate_ranges(cfg)
+    verify_signed_restart(cfg)
     print("Verified 317 signed block digests, three connected replay inputs and committee lookup trials")
 
 
@@ -212,6 +213,63 @@ def verify_candidate_ranges(previous):
                   " unfinalized" in lines and any(l.startswith("verified_finality 16000544 ") for l in lines),
                   "candidate and finalized checkpoint must remain distinct")
     print("Verified native records for 317 finalized blocks and 111 blocks to a signed candidate")
+
+
+def verify_signed_restart(previous):
+    seen = {}
+    for first, final, tip, columns, digest in (
+        (16000513, 16000640, 16000730, 11264,
+         "22668f3df14d150a2274840ac83bb136b3d0d2e999eaae33ede41bbcb3647417"),
+        (16000641, 16000672, 16000759, 6272,
+         "625dd7b834814f9b344dbbb7775bf1f658799fb5c5dccb655cd27ae3aff3305d"),
+    ):
+        raw = LOG.with_name(f"mainnet-{tip}.sha256").read_bytes()
+        check(hashlib.sha256(raw).hexdigest() == digest, "changed restart manifest")
+        files = {name: h for h, name in map(bytes.split, raw.splitlines())}
+        check(list(files) == [f"{i:020}.ssz".encode() for i in range(first, tip + 1)
+                              if i not in (16000539, 16000613)], "wrong restart slots")
+        check(all(seen[k] == files[k] for k in seen.keys() & files.keys()), "different overlap")
+        seen.update(files)
+        lines = LOG.with_name(f"mainnet-{tip}-native.txt").read_text().splitlines()
+        headers = json.loads(LOG.with_name(f"mainnet-{tip}-headers.json").read_bytes())["headers"]
+        _, block, state, finalized = headers[str(final)]
+        _, head, post, candidate_final = headers[str(tip)]
+        check(finalized and not candidate_final and headers["head"][0] >= tip and
+              f"verified_finality {final} {block} signature_slot {tip + 1} participants 511" in lines and
+              f"finalized_state_root {state}" in lines and f"attested_head {tip} {head} unfinalized" in lines
+              and f"slot {tip}" in lines and f"block_root {head}" in lines and f"state_root {post}" in lines,
+              "wrong checkpoint or candidate")
+        providers = [line.split() for line in lines if line.startswith("range_provider ")]
+        check(f"blocks {len(files)} envelopes 0 engine unchecked" in lines and
+              sum(int(p[3]) for p in providers) == len(files) and
+              sum(int(p[5]) for p in providers) == columns and
+              any(line.startswith(f"verified_columns {columns} ") for line in lines),
+              "wrong restart totals")
+    check(len(seen) == 245, "wrong unique block count")
+    replay, _ = verify_pairs(LOG.with_name("mainnet-16000759-rattle.jsonl"),
+                             "cc5288879f7317f6f163053323b2c61198a0f0b6e2859d6d8bd2abd2c20ec13e",
+                             119, "BLS", 4)
+    check(replay == {
+        **previous, "blocks": 119, "first": "00000000000016000641.ssz", "last": "00000000000016000759.ssz",
+        "start": "f10f86c95aefa80e4eec2f84eca11ff5810d6d5c67b611d361d749030293980a",
+        "expected": "fb51b48c2ce6377aba9065e8d0e33f6ad8c0fdc08c903ae135cd42526bf66b61",
+        "binaries": {**previous["binaries"],
+                     "cpp": "373af1dcb6951726a94faf0c8258298b6d4d0e818c0014bba278a532d0850b6d"},
+        "signature_control": {**previous["signature_control"],
+                              "sha256": "e22a9b2c949bffc3c9afbf382f4b7b97999b6aa43f0fd2e4d31d6330f62ed8c9"},
+    }, "different signed restart timing inputs")
+    raw = LOG.with_name("mainnet-15999776-stream.jsonl").read_bytes()
+    check(hashlib.sha256(raw).hexdigest() == "eaa69da43a547584ecf88faeb2516551e57c1c15b9343568268d1b392bd0f96c",
+          "changed requester benchmark")
+    config, *rows = map(json.loads, raw.splitlines())
+    check((config["start"], config["end"], config["blocks"], config["threads"], len(rows)) ==
+          (15999744, 15999776, 32, 8, 8), "different requester benchmark")
+    for i, row in enumerate(rows):
+        expected = "baseline" if i % 4 in (0, 3) else "candidate"
+        check(row["pair"] == i // 2 + 1 and row["requester"] == expected and row["exact"] and
+              min(row[k] for k in ("wall_s", "user_s", "system_s", "max_rss_kib")) > 0,
+              "bad requester timing or post-state")
+    print("Verified signed restart overlap, both public header comparisons and requester pairs")
 
 
 def main():

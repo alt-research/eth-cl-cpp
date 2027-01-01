@@ -9,6 +9,27 @@ live peer, execution, validator and API load. The later watch-mode fix
 has a [separate restart record](RESULTS.md#resuming-after-an-update-below-the-participation-threshold).
 The timing tables identify the binaries actually measured.
 
+## Range requester memory
+
+The range command now uses the beacon command's
+[streaming checkpoint reader](RESULTS.md#reading-the-mainnet-checkpoint)
+for uncompressed SSZ. A [paired test](../tests/range_checkpoint_bench.py)
+replayed 32 signed mainnet blocks from 15,999,744 through 15,999,776
+over one Unix socket. Both builds rejected a wrong trusted root.
+Each timed requester wrote the exact expected SSZ. The shared GCP guest
+used CPUs 0–7 for the requester and the same untimed archive server.
+This test excludes public networking, KZG columns and execution.
+
+| [Four alternating pairs](results/mainnet-15999776-stream.jsonl) | Median wall s | Median CPU s | Median peak MB |
+| --- | ---: | ---: | ---: |
+| Buffered `67226feb5740` | 11.065 | 60.130 | 880.06 |
+| Streaming `8b2beee0827e` | 10.450 | 59.755 | 576.44 |
+
+Streaming used 34.5% less peak memory and finished 5.6% sooner by
+median. It won all four pairs on both measures and three on CPU time.
+This comparison isolates the C++ requester change. The cross-client
+benchmarks below use different commands.
+
 ## Signed block replay
 
 On January 1, the C++ binary `5a89ee589839` and Rattle v0.5.1 replayed
@@ -126,6 +147,26 @@ Throughput was 1.47× higher and peak memory was 34.3% lower for C++.
 It used 38.2% more CPU time. This range is longer than the 128-block
 comparison, so the difference between the two speedups cannot be
 attributed to bitmap ordering.
+
+### Replaying the finalized restart through 16,000,759
+
+Starting with the [restart file at 16,000,640](LIBP2P.md#restarting-from-a-signed-finalized-state),
+both beacon commands replayed the same 119 signed blocks and produced
+the exact native candidate SSZ. Both rejected a substituted signature.
+The [four alternating pairs](results/mainnet-16000759-rattle.jsonl)
+used CPUs 0–7 on the same shared guest, including startup and the SSZ
+write. The timer excluded networking, column checks and execution.
+
+| Median | C++ `373af1dcb695` | Rattle v0.5.1 | Lower in all four pairs |
+| --- | ---: | ---: | --- |
+| Wall seconds | 13.544 | 15.910 | C++ |
+| CPU seconds | 66.88 | 44.21 | Rattle |
+| Peak MB | 605.97 | 1,162.20 | C++ |
+
+C++ finished 14.9% sooner and used 47.9% less peak memory. It consumed
+51.3% more CPU time. [Rattle batches public key checks](https://github.com/alt-research/eth-cl-rattle/blob/v0.5.1/crates/bls/src/signatures.rs#L71-L95).
+C++ still validates each new key with blst. This comparison measures
+the full commands and cannot attribute the CPU gap to one function.
 
 ### Consecutive signed ranges in one C++ process
 

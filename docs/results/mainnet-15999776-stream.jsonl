@@ -1,0 +1,9 @@
+{"start": 15999744, "end": 15999776, "anchor": "0x1d1eef89e6b6b2eb7a80c663a196147c6c59f14d6f30eddbc038222da41f5c79", "blocks": 32, "block_root": "0xd09c32c2f9c48a5d150d3c67854c9fd2b52a8859862840bd65ac671b2075e8a7", "state_root": "0x6052e7a726c5186d0850d9dab6d4d38fefef393c97f32bba877d373e61a6ecce", "threads": 8, "expected_sha256": "f8d96a4ce76e4ea7df72433ea9b99f62d9eea5ff94a82b7c5bdc705b7f2844f9", "start_sha256": "43378526ee47fbc99b34562c6fb537cb61442ffc07dba5571329da7d2eacac93", "binaries": {"baseline": "67226feb574090d62540b4f5204a5c6ed74f6358f6a659c84ee7f816a57ef609", "candidate": "8b2beee0827ee9cb4fbc7fbfae130b07b0582a322f9c65aa38f183e9f594b86c"}}
+{"pair": 1, "requester": "baseline", "wall_s": 11.13, "user_s": 59.25, "system_s": 1.19, "max_rss_kib": 859356, "exact": true}
+{"pair": 1, "requester": "candidate", "wall_s": 10.52, "user_s": 59.39, "system_s": 0.73, "max_rss_kib": 562712, "exact": true}
+{"pair": 2, "requester": "candidate", "wall_s": 10.38, "user_s": 58.7, "system_s": 0.69, "max_rss_kib": 562948, "exact": true}
+{"pair": 2, "requester": "baseline", "wall_s": 11.0, "user_s": 58.5, "system_s": 1.18, "max_rss_kib": 859676, "exact": true}
+{"pair": 3, "requester": "baseline", "wall_s": 11.21, "user_s": 59.92, "system_s": 1.14, "max_rss_kib": 859368, "exact": true}
+{"pair": 3, "requester": "candidate", "wall_s": 10.37, "user_s": 58.5, "system_s": 0.67, "max_rss_kib": 562908, "exact": true}
+{"pair": 4, "requester": "candidate", "wall_s": 10.57, "user_s": 59.65, "system_s": 0.75, "max_rss_kib": 563024, "exact": true}
+{"pair": 4, "requester": "baseline", "wall_s": 10.98, "user_s": 58.73, "system_s": 1.09, "max_rss_kib": 859500, "exact": true}

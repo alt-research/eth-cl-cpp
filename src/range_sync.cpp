@@ -6,6 +6,7 @@
 #include "cl/multistream.hpp"
 #include "cl/sidecars.hpp"
 #include "block_spool.hpp"
+#include "checkpoint_file.hpp"
 #include "follow_columns.hpp"
 
 namespace cl {
@@ -176,6 +177,20 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     for (const auto &peer : settings.range_peers)
         ensure(bool(peer), "missing range exchange");
     ensure(settings.output.extension() != ".ssz_snappy", "range checkpoint is uncompressed SSZ");
+    if (!settings.finalized_output.empty()) {
+        const auto &file = settings.finalized_output;
+        ensure(settings.attested_head && !settings.output.empty(),
+               "finalized output requires attested head and candidate output");
+        ensure(file.extension() != ".ssz_snappy", "range checkpoint is uncompressed SSZ");
+        const auto dest = fs::weakly_canonical(fs::absolute(file));
+        ensure(dest != fs::weakly_canonical(fs::absolute(settings.output)),
+               "finalized and candidate output paths must differ");
+        ensure(!fs::exists(fs::symlink_status(file)), "finalized checkpoint requires a new output path");
+        if (!settings.archive_dir.empty()) {
+            auto rel = dest.lexically_relative(fs::weakly_canonical(fs::absolute(settings.archive_dir)));
+            ensure(!rel.empty() && *rel.begin() == "..", "checkpoint must be outside archive directory");
+        }
+    }
     // Negotiate under the trusted clock's fork and request bounds. Each
     // response still uses the fork digest and schema at its own slot.
     ensure(!settings.slot_clock || !settings.current_slot, "conflicting negotiation clocks");
@@ -818,6 +833,17 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             if (used == reserves.size() && !advertised.empty())
                 select_peer(first, true, failed);
         };
+    std::optional<CheckpointFile> restart;
+    auto stage_restart = [&] {
+        if (settings.finalized_output.empty() || !proof || state.slot != proof->header.slot)
+            return;
+        ensure(chain.head == hash_tree_root(spec, proof->header) && chain.root == proof->header.state_root,
+               "finalized restart checkpoint mismatch");
+        // The signed header may precede a missed epoch boundary or a fork.
+        // Write its exact post-state before the next transition mutates it.
+        restart.emplace(settings.finalized_output, chain.step.s, state);
+    };
+    stage_restart();
     if (settings.signers)
         chain.step.shared.swap_signers(*settings.signers);
     const auto target_spec = spec.at(spec.fork_at(target.slot / spec.slots_per_epoch));
@@ -1163,6 +1189,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                     boundary.reset();
                 }
             chain.apply(block.bytes, block.slot);
+            stage_restart();
             unapplied = unapplied.subspan(1);
         }
         unapplied = {};
@@ -1196,7 +1223,10 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         }
         ensure(blocks == chain.blocks && columns == verified_columns, "range provider count mismatch");
     }
+    ensure(settings.finalized_output.empty() || restart.has_value(), "missing finalized restart state");
     chain.persist();
+    if (restart)
+        restart->publish(true);
     if (settings.signers)
         chain.step.shared.swap_signers(*settings.signers);
     return {std::move(state),

@@ -93,6 +93,9 @@ struct RangeSyncOptions {
     // Replay through the sync committee's attested header. This is a
     // candidate head only and cannot drive an Engine fork-choice update.
     bool attested_head = false;
+    // Also save the proven finalized post-state for a later restart.
+    // Both paths must be new and distinct in attested mode.
+    fs::path finalized_output;
     FinalityReader read_finality;
     // In split mode reserve the first proof_peers identities for Status
     // and LightFinality only. Never request data from an unused proof peer.

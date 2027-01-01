@@ -184,6 +184,20 @@ preserved the labels and transaction digest. Offline and public SSZ
 matched SHA-256
 `77e7ef72a059831c258b7c07d5937c53c674688e17509f12e6a5b6d39ff70cc8`.
 
+An [HTTP resume to 22,944](results/hegota-1-22944-resume.json) checked
+128 signed blocks, 129 envelopes, 8,064 columns and 66,304 cell proofs.
+The observed head was 23,022. Eth-cpp executed heights 22,736–22,864.
+After restart latest was 22,863 and safe and finalized were 22,799.
+The labels matched public RPC and the archive reproduced the public SSZ.
+
+In a [separate replay](results/hegota-1-22943-head.json) two native
+loopback peers served the same archive from 22,816. A 512-participant
+proof at 22,944 finalized 22,848 and attested to 22,943. Both files
+from `--attested-head --finalized-out` matched the corresponding public
+SSZ downloads. The requester verified 127 blocks and 8,000 columns.
+Eth-cpp executed 128 payloads and kept its original canonical labels
+through restart, as required for an unfinalized candidate.
+
 ### Earlier checkpoint and restart checks
 
 The public [finalized header at 21,024](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/21024)

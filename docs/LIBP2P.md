@@ -322,6 +322,33 @@ and data availability without an Engine. The candidate is separate from
 the finalized restart point. This was a bounded replay without continuous
 fork choice.
 
+### Restarting from a signed finalized state
+
+PublicNode subsequently marked 16,000,625 finalized with the same roots.
+On January 1, 2027, two more public mainnet sessions used
+[`--finalized-out`](RANGE-CLI.md#replay-a-signed-candidate-head) with
+split proof and data peers, 64 custody indices and a wall clock. Each
+update had 511 participants. Independent HTTP comparisons followed the
+native runs.
+
+| Start | Proven restart | Signed candidate | Blocks | Columns | Column retries | Public head when checked |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 16,000,512 | 16,000,640 | [16,000,730](results/mainnet-16000730-native.txt) | [216](results/mainnet-16000730.sha256) | 11,264 | 3 | [16,000,757](results/mainnet-16000730-headers.json) |
+| 16,000,640 | 16,000,672 | [16,000,759](results/mainnet-16000759-native.txt) | [119](results/mainnet-16000759.sha256) | 6,272 | 2 | [16,000,765](results/mainnet-16000759-headers.json) |
+
+The first attempt to restart at 16,000,640 failed after a peer sent
+Goodbye 129 on a column request. It published neither output. Fresh
+peers completed the second row in 55 seconds. Both runs checked the
+same bytes for all 90 overlapping blocks, covering 245 distinct blocks.
+The second used the [streaming checkpoint reader](PERFORMANCE-COVERAGE.md#range-requester-memory).
+
+PublicNode confirmed all four block and state roots. Both candidates
+were unfinalized at comparison time. The finalized files matched
+Sigma Prime's checkpoint service byte for byte. Their SHA-256 digests
+in order were `f10f86c95aefa80e4eec2f84eca11ff5810d6d5c67b611d361d749030293980a`
+and `c446d77992a12ca95b04922349f65badf5168f997e4ae3e85013a0ff2247c790`.
+Neither run used a mainnet Engine or maintained live fork choice.
+
 ### Two rounds from public Hegotá 1 archives
 
 On January 1, 2027 the [multi-round requester](RANGE-CLI.md#follow-consecutive-finalized-ranges)

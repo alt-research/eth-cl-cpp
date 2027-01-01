@@ -17,6 +17,15 @@ can receive the candidate SSZ. All checkpoint writes sync the parent
 directory after publication. A directory sync error is reported even
 though the new file may already be visible.
 
+`RangeSyncOptions::finalized_output` also requires `output` and
+`attested_head`. Like [Lighthouse's state cache](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/beacon_node/store/src/state_cache.rs#L127-L180),
+the requester keeps a separate finalized state. Here the restart file
+tracks the exact block named by the proof. A missed epoch boundary can
+put that block before the boundary. The requester stages the SSZ on disk
+before mutating the state again, so it can continue with one in-memory
+state. Each file is published exclusively after verification. The two
+publications are separate filesystem operations.
+
 In `peer_finality` mode a clean multistream refusal of the optional proof
 method can move selection to another Status candidate before sending any
 request for the proof. In `split_finality` mode, `proof_peers` defaults

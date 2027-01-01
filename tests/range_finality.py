@@ -285,33 +285,45 @@ def finality_rounds(binary, peer, common, start, tmp, expected, verified):
 def attested_head(build, peer, config, tmp, native, states, trusted, roots, verified):
     # Block 39 signs 38 and proves finality at 16. Neither the Status
     # head (39) nor the finalized checkpoint is the requested candidate.
-    def check(label, start, flags):
+    def check(label, start, flags, *, save_final=False):
         out = tmp / f"{label}.ssz"
+        final = tmp / f"{label}-final.ssz"
         history = tmp / f"{label}-history"
+        if save_final:
+            flags = [*flags, "--finalized-out", final]
         cmd = [build / "range-sync", "--config", config, "--threads", "2",
                "--current-slot", "39", "--state-root", trusted[start], "--attested-head",
                "--out", out, "--archive-dir", history, *flags, states[start]]
         result = subprocess.run(cmd, text=True, capture_output=True, timeout=90)
         root = "0x" + roots[38].hex()
-        require(result.returncode == 0 and result.stdout.splitlines()[:5] ==
+        lines = result.stdout.splitlines()
+        reports = [line for line in lines if line.startswith("finalized_state_root ")]
+        require(reports == ([f"finalized_state_root {POST16}"] if save_final else []), result)
+        require(result.returncode == 0 and [line for line in lines if line not in reports][:5] ==
                 [verified, f"attested_head 38 {root} unfinalized", "slot 38",
                  f"block_root {root}", f"state_root {trusted[38]}"], result)
         require(out.read_bytes() == states[38].read_bytes() and out.stat().st_nlink == 1,
                 "wrong attested post-state")
+        if save_final:
+            require(final.read_bytes() == states[16].read_bytes() and final.stat().st_nlink == 1,
+                    "wrong finalized restart state")
         saved, = (history / "ranges").iterdir()
         rows = (saved / "manifest.tsv").read_text().splitlines()[2:]
         require([int(line.split()[0]) for line in rows] == list(range(start + 1, 39))
                 and rows[-1].split()[1:4] == [root, "0x" + roots[37].hex(), trusted[38]],
                 "wrong attested ancestry")
 
-    check("signed-forward", 15, ["--peer-finality", "--stream-socket", peer])
-    check("signed-reverse", 16, ["--peer-finality", "--by-head", "--stream-socket", peer])
+    forward = ["--peer-finality", "--stream-socket", peer]
+    check("signed-forward", 15, forward)
+    check("signed-both", 15, forward, save_final=True)
+    check("signed-reverse", 16, [*forward, "--by-head"], save_final=True)
     if native:
         from libp2p_replay import service
         cmd = [native, peer, "637c25d280000038ffffffffffffffff", "--reciprocal"]
         with service([*cmd, "--both"]) as proof, service([*cmd, "--mplex"]) as data:
             check("signed-split", 16, ["--split-finality", "--allow-loopback",
-                                     "--peer-enr", proof[0].split()[2], "--peer-enr", data[0].split()[2]])
+                                       "--peer-enr", proof[0].split()[2], "--peer-enr", data[0].split()[2]],
+                  save_final=True)
         require(len(proof[1].result()) == 2 and "light_client_finality_update" in proof[1].result()[1]
                 and any("beacon_blocks_by_range" in line for line in data[1].result())
                 and any("execution_payload_envelopes_by_root" in line for line in data[1].result()),
@@ -387,8 +399,10 @@ def exercise(build, data, tmp, native=None):
             # reply forwards that exact request to the real archive listener.
             with scripted_peers(peer, None, int(alternate), steps) as (primary, others):
                 mode = "--split-finality" if split else "--peer-finality"
-                cmd = [build / "range-sync", "--config", config, "--threads", "2",
-                       mode, "--out", out, "--archive-dir", store]
+                cmd = [build / "range-sync", "--config", config, "--threads", "2", mode,
+                       "--archive-dir", store]
+                if omit != "--out":
+                    cmd.extend(["--out", out])
                 if omit != "--stream-socket":
                     cmd.extend(["--stream-socket", primary])
                 if omit != "--state-root":
@@ -481,6 +495,22 @@ def exercise(build, data, tmp, native=None):
         run("minority", [status(15), (0, FINAL, b"", packet(minority))], error="supermajority")
         candidate = ("--attested-head",)
         run("candidate-clobber", [], extra=candidate, error="new output path")
+        # Reject invalid output combinations before any peer I/O. The
+        # snapshot check in run() includes both files and any staging links.
+        for label, flags, omit in (("no-candidate", (), None), ("no-out", candidate, "--out"),
+                                   ("same-path", candidate, None)):
+            final = tmp / label / ("checkpoint.ssz" if label == "same-path" else "final.ssz")
+            run(label, [], fresh=True, omit=omit, extra=(*flags, "--finalized-out", final))
+        existing = tmp / "existing-final.ssz"
+        existing.write_bytes(b"prior checkpoint")
+        run("final-clobber", [], fresh=True, extra=(*candidate, "--finalized-out", existing))
+        require(existing.read_bytes() == b"prior checkpoint", "replaced existing finalized output")
+        run("tip-clobber", [], extra=(*candidate, "--finalized-out", tmp / "tip-clobber/final.ssz"))
+        # Replay the proven slot in a complete window, then lose the
+        # next stream. Neither checkpoint may become visible.
+        run("late-failure", [status(15), proof_step, advance, (0, RANGE, interval(17, 1), b"\3\0")],
+            fresh=True, extra=(*candidate, "--slots-per-request", "1", "--finalized-out",
+                               tmp / "late-failure/final.ssz"))
         for flag in ("--update-forkchoice", "--finality-rounds"):
             run(f"candidate-{flag}", [], fresh=True, error="--attested-head requires",
                 extra=(*candidate, flag, "2") if flag == "--finality-rounds" else (*candidate, flag))
