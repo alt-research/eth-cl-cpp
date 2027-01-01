@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools/compare-mainnet.py"
 LOG = ROOT / "docs/results/mainnet-15976033-x86_64.jsonl"
 SYNC_CPP = "2ea604543611e23eea0a7d3743c3a913d0239ae4b67000167ee8d9b569c9efa9"
+DENSE_CPP = "761d4e84c41305fd84d0a169d20be2a950e4c248ff1f64856c605c431bddfde9"
 
 
 def check(ok, why):
@@ -145,7 +146,72 @@ def verify_restart_replay():
         check(observed == {**cfg, "blocks": count, "last": inputs[count - 1], "expected": post,
                            "binaries": trial, "signature_control": control},
               "changed committee lookup inputs or control")
+        dense = ("bcf7fc1daef2540611e131ff13860444bba2adff791080d89e9511a732dc407c" if count == 2
+                 else "68a2c6480e38234a7ec5dd6bf57154bab6b50328a67ef36d82b7ae24def70063")
+        path = LOG.with_name(f"mainnet-{16000064 + count}-dense.jsonl")
+        updated, _ = verify_pairs(path, dense, count, "BLS", 6)
+        check(updated == {**observed, "binaries": {**trial, "cpp": DENSE_CPP}},
+              "changed dense attester inputs or control")
+    verify_attester_lookup()
+    verify_candidate_ranges(cfg)
     print("Verified 317 signed block digests, three connected replay inputs and committee lookup trials")
+
+
+def verify_attester_lookup():
+    raw = LOG.with_name("mainnet-16000095-attesters.jsonl").read_bytes()
+    check(hashlib.sha256(raw).hexdigest() ==
+          "5503df3ce731346c25401474c756a3a19185c917cdadd7c5917010cc3490620e",
+          "changed attester benchmark")
+    cfg, *rows, summary = map(json.loads, raw.splitlines())
+    check((cfg["slot"], cfg["end"], cfg["votes"], cfg["members"], len(rows)) ==
+          (16000064, 16000095, 87, 664715, 12), "wrong attester workload")
+    times = {"trial": [], "baseline": []}
+    for i, row in enumerate(rows):
+        name = "trial" if i % 4 in (0, 3) else "baseline"
+        check(row["pair"] == i // 2 + 1 and row["version"] == name and row["seconds"] > 0,
+              "wrong attester pair")
+        times[name].append(row["seconds"])
+    check(all(summary[k] == statistics.median(v) for k, v in times.items()) and
+          summary["wins"] == sum(a < b for a, b in zip(times["trial"], times["baseline"])),
+          "wrong attester summary")
+
+
+def verify_candidate_ranges(previous):
+    for first, last, missed, digest, columns in (
+        (16000193, 16000512, {16000267, 16000416, 16000484},
+         "378e764c611a14c993ca21bc79ad7ab73b6bab62849bcfdeb6682704a9f2ac7b", 17216),
+        (16000513, 16000625, {16000539, 16000613},
+         "905670e4b37f2e2979c9af7766addaae11a6b7f20195d7d5fb09ae890635305d", 5824),
+    ):
+        raw = LOG.with_name(f"mainnet-{last}.sha256").read_bytes()
+        files = [line.split()[1] for line in raw.decode().splitlines()]
+        check(hashlib.sha256(raw).hexdigest() == digest and
+              files == [f"{i:020}.ssz" for i in range(first, last + 1) if i not in missed],
+              "changed signed range")
+        lines = LOG.with_name(f"mainnet-{last}-native.txt").read_text().splitlines()
+        providers = [line.split() for line in lines if line.startswith("range_provider ")]
+        check(f"slot {last}" in lines and f"blocks {len(files)} envelopes 0 engine unchecked" in lines
+              and sum(int(p[3]) for p in providers) == len(files)
+              and sum(int(p[5]) for p in providers) == columns, "wrong native provider totals")
+        if last == 16000512:
+            replay, _ = verify_pairs(LOG.with_name("mainnet-16000512-rattle.jsonl"),
+                                     "8a7f5c9a615db9730a278ad1da9745ed9e5e719c0854ecd2b0166903dfb2d935",
+                                     len(files), "BLS", 4)
+            check(replay == {
+                **previous, "start": previous["expected"], "blocks": len(files),
+                "first": files[0], "last": files[-1],
+                "expected": "01bdd6e7197d0549daaa989ac3c9fd107c4dae44d88f4dde364b9cca1e95d607",
+                "binaries": {**previous["binaries"], "cpp": DENSE_CPP},
+                "signature_control": {
+                    **previous["signature_control"],
+                    "sha256": "593dc88397c82fc6b65ef18fee752200496f8d69a2f12bb45e8cff07c16fe36b",
+                },
+            }, "different native replay inputs, Rattle build or control")
+        else:
+            check("attested_head 16000625 0xbf7a320fa0e6dea6635ecc3242cbace767a35871eb5fa5f79639c7a485e0605f"
+                  " unfinalized" in lines and any(l.startswith("verified_finality 16000544 ") for l in lines),
+                  "candidate and finalized checkpoint must remain distinct")
+    print("Verified native records for 317 finalized blocks and 111 blocks to a signed candidate")
 
 
 def main():

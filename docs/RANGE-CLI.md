@@ -445,12 +445,15 @@ the locally available history and rejects a previously checkable epoch
 that has since fallen outside the retained history.
 
 With deferred custody retries, the client tries single reserves first.
-If none can take over, it checks whether the unused data peers jointly
-advertise the original 64 indices. It skips this step when the set is
-incomplete. Otherwise it negotiates Status only with peers that can fill
-an outstanding gap. Every member must pass the same history, fork and
-finality checks. The first member supplies blocks and all members split
-the selected indices in order of acceptance.
+If none can take over, it keeps healthy sessions in the current group
+whose accepted Status covers the original history floor. It excludes the
+failed provider and checks whether the remaining sessions and unused
+data peers together advertise the original 64 indices. If coverage is
+possible, it negotiates Status only with new peers that can fill a gap.
+The first member supplies blocks and all members split the selected
+indices in order of acceptance. For example, when a secondary custodian
+disconnects after one slot, the primary sends its partition again for
+the entire window and a standby can supply just the missing indices.
 
 Use `--peer-limit 12` to allow a larger automatic selection. The count
 can be 2 through 32 including any dedicated proof peers. Leave at least

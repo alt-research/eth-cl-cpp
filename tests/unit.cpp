@@ -284,6 +284,37 @@ void check_committee_selection() {
     }
 }
 
+void check_dense_attesters() {
+    const Spec s(true, Fork::Fulu);
+    auto state = zero<BeaconState>(s);
+    constexpr usize count = 2049;
+    const auto validators = count * s.slots_per_epoch + 1;
+    state.validators = Validators(std::vector<Validator>(validators));
+    Shared shared;
+    Committees group{0, state.genesis_validators_root, 1, {}};
+    group.members.resize(validators - 1);
+    std::iota(group.members.rbegin(), group.members.rend(), u64{1});
+    shared.cache.push_back(std::move(group));
+    Step step(s, state, shared);
+    Attestation vote{};
+    vote.committee_bits = Bits<Shape::CommitteeBits>::zeros(s.max_committees_per_slot);
+    vote.committee_bits.set(0, true);
+    vote.aggregation_bits = Bits<Shape::AggregationBits>::zeros(count);
+    for (usize i = 0; i < count; ++i)
+        vote.aggregation_bits.set(i, true);
+    auto &members = shared.cache.front().members;
+    auto check = [&] {
+        std::vector<u64> expected(members.begin(), members.begin() + count);
+        std::sort(expected.begin(), expected.end());
+        ensure(step.attesters(vote) == expected, "dense attester ordering changed");
+    };
+    check();
+    members[count - 1] = members[0];
+    check();
+    members[count - 1] = validators;
+    check();
+}
+
 void check_signer_cache() {
     Pubkey key;
     blst_p1_affine_compress(key.data(), blst_p1_affine_generator());
@@ -1331,6 +1362,7 @@ int main() {
         check_epoch_snapshots();
         check_checkpoint_writer();
         check_committee_selection();
+        check_dense_attesters();
         check_signer_cache();
         check_signer_reduction();
         std::cout << "Execution headers, SSZ, hashing, workers, shuffle and rejection checks passed\n";

@@ -257,10 +257,10 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     };
     std::vector<std::vector<usize>> reserves;
     usize used = 0;
-    std::function<void()> prepare_reserve;
-    auto replace_source = [&] {
+    std::function<void(usize)> prepare_reserve;
+    auto replace_source = [&](usize failed) {
         if (used == reserves.size() && prepare_reserve)
-            prepare_reserve();
+            prepare_reserve(failed);
         if (used == reserves.size())
             return false;
         auto &group = reserves[used++];
@@ -359,7 +359,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                         // members of the old custody group. Charge a fresh
                         // budget only after releasing the previous window.
                         window = {};
-                        if (!replace_source())
+                        if (!replace_source(provider))
                             throw;
                         ++rejected;
                         ++fallbacks;
@@ -529,7 +529,9 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     const auto initial_head_slot = state.latest_block_header.slot;
     const auto initial_finality = state.finalized_checkpoint;
     usize next_reserve = 0;
-    auto select_peer = [&](usize first, bool reserve_only = false, bool joint = false) {
+    auto select_peer = [&](usize first, bool reserve_only = false,
+                           std::optional<usize> failed = std::nullopt) {
+        const bool joint = failed.has_value();
         const auto &genesis = state.genesis_validators_root;
         const auto &cp = initial_finality;
         auto method = network.has(Fork::Fulu) ? StatusV2 : StatusV1;
@@ -615,6 +617,20 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             // peer. Avoid opening streams for an impossible replacement.
             for (auto c : opts.column_indices)
                 outstanding.set(c);
+            // A failed stream invalidates the entire window, but the other
+            // live sessions can still serve a fresh, disjoint partition.
+            // Use only accepted Status claims from the current data group.
+            for (auto i : custodians) {
+                if (i == *failed || !accepted[i] || (advertised[i] & outstanding).none() ||
+                    accepted[i]->earliest_available_slot.value_or(0) > initial_slot + 1)
+                    continue;
+                group.push_back(i);
+                outstanding &= ~advertised[i];
+            }
+            if (outstanding.none()) {
+                reserves.push_back(std::move(group));
+                return;
+            }
             CustodyMask available;
             for (usize i = first; i < advertised.size(); ++i)
                 if (!attempted[i])
@@ -694,6 +710,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 }
                 claims.push_back({candidate, pending});
                 if (joint) {
+                    accepted[i] = candidate;
                     group.push_back(i);
                     outstanding &= ~advertised[i];
                     if (outstanding.any())
@@ -796,10 +813,10 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         !settings.sync_peers.empty() || !advertised.empty())
         select_peer(0);
     if (settings.defer_reserves)
-        prepare_reserve = [&, first = next_reserve] {
+        prepare_reserve = [&, first = next_reserve](usize failed) {
             select_peer(next_reserve, true);
             if (used == reserves.size() && !advertised.empty())
-                select_peer(first, true, true);
+                select_peer(first, true, failed);
         };
     if (settings.signers)
         chain.step.shared.swap_signers(*settings.signers);
@@ -988,7 +1005,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                                 settings.rejected_peer(selected_peer, BlocksByRange, cursor + 1,
                                                        count, failure.what());
                             fresh.clear();
-                            if (!replace_source())
+                            if (!replace_source(selected_peer))
                                 throw;
                             valid_target = true;
                             ++range_requests;

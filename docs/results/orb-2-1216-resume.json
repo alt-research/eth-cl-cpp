@@ -1,0 +1,64 @@
+{
+  "network": "orb-devnet-2",
+  "slot": 1216,
+  "block_root": "0x45057549bf9972f32f2becd965f1d0a4064a804284f6671796887adb003bf27e",
+  "state_root": "0x67a429d7a3c0cca1a33c2e82fd1fd5f8bb94a87658b239a6c4d8793d19d49b37",
+  "engine_checked": true,
+  "finality_source": "https://beacon.orb-devnet-2.ethpandaops.io",
+  "mode": "signed_replay",
+  "start": 1184,
+  "labels_before": {
+    "latest": [
+      1181,
+      "0xe33e32c0c420e8a6b016fc2912a2de064bcd1dd7f1bc44fa873e4d1852598fe8"
+    ],
+    "safe": [
+      1117,
+      "0x40d6bbf650a55ffcdb1bb625eb76f5d192e7f3525835877657420bb269a7d878"
+    ],
+    "finalized": [
+      1117,
+      "0x40d6bbf650a55ffcdb1bb625eb76f5d192e7f3525835877657420bb269a7d878"
+    ]
+  },
+  "resume_slot": 1184,
+  "last_canonical_execution": 1213,
+  "canonical_transactions": 4861,
+  "canonical_gas": 1381276160,
+  "canonical_transactions_sha256": "a29786fd6a3af99521c3d68aff9a64011753b9311f746fbb166bba8956f70457",
+  "executed": 33,
+  "first_execution": 1182,
+  "last_execution": 1214,
+  "labels_after_restart": {
+    "latest": [
+      1213,
+      "0x30c4d38e526b7dede399ce3ed6dcbf8fbaa0a6da9ca0d8e28b6db44912f29224"
+    ],
+    "safe": [
+      1117,
+      "0x40d6bbf650a55ffcdb1bb625eb76f5d192e7f3525835877657420bb269a7d878"
+    ],
+    "finalized": [
+      1117,
+      "0x40d6bbf650a55ffcdb1bb625eb76f5d192e7f3525835877657420bb269a7d878"
+    ]
+  },
+  "eth_cpp_sha256": "7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd",
+  "blocks": 32,
+  "envelopes": 33,
+  "columns": 768,
+  "cell_proofs": 6656,
+  "archive_checked": true,
+  "sha256": "88ef3cd8994dad9fe90355d5344dfc9cb81b8b485dd0e38bc914660405096516",
+  "beacon_sha256": "761d4e84c41305fd84d0a169d20be2a950e4c248ff1f64856c605c431bddfde9",
+  "chain_id": 708091751,
+  "public_el_hashes_checked": [
+    0,
+    1117,
+    1181,
+    1213
+  ],
+  "sampled_head": 1283,
+  "closed_db_sha256": "b9743cb0fa3a139aabea4d09ea6fea6069b288443e624b5bee53bef40cb95888",
+  "closed_db_bytes": 653950976
+}

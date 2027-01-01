@@ -156,6 +156,34 @@ ETHCPP_NATIVE_BOGOTA=1 python3 -B tests/public_devnet_checkpoint.py \
   --execution-snapshot "$chain_sqlite"
 ```
 
+### Resume from a paired checkpoint
+
+To advance execution beyond the copied database, use `--resume-slot`.
+Start at the finalized beacon slot that produced the snapshot. The first
+selected envelope must extend its canonical execution head. A pending
+bid at the anchor can be executed again. The test checks the parent of
+every payload, counts actual executions, sends fork-choice updates only
+to the disposable copy and repeats the consensus replay offline.
+
+```sh
+ETHCPP_NATIVE_BOGOTA=1 python3 -B tests/public_devnet_checkpoint.py \
+  build/beacon hegota-devnet-1 "$config" --setup "$setup" --verify-archive \
+  --resume-slot 22624 --end-slot 22816 --execution "$eth_cpp" \
+  --execution-genesis "$genesis_json" --execution-snapshot "$chain_sqlite"
+```
+
+The [paired resume](results/hegota-1-22816-resume.json) started from
+22,624 and reached [finalized slot 22,816](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/22816)
+when the sampled head was 22,885. The C++ pair checked 192 blocks,
+193 envelopes, 12,224 columns and 100,480 cell proofs. Eth-cpp executed
+heights 22,544 through 22,736 including one overlap. The canonical
+interval contained 22,663 transactions using 3,409,500,154 gas. Latest
+advanced from 22,543 to 22,735 and safe and finalized from 22,479 to
+22,671. Both sets of hashes matched public RPC by height. Restart
+preserved the labels and transaction digest. Offline and public SSZ
+matched SHA-256
+`77e7ef72a059831c258b7c07d5937c53c674688e17509f12e6a5b6d39ff70cc8`.
+
 ### Earlier checkpoint and restart checks
 
 The public [finalized header at 21,024](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/21024)

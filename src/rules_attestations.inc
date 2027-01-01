@@ -7,6 +7,31 @@ std::vector<u64> Step::committee(u64 slot, u64 index) {
     return copy_vector(committees.get(s, slot, index));
 }
 
+// Rattle's Ordered uses a bit per validator to order large aggregates.
+// Limit scratch space to eight words per participant. For small or sparse
+// votes, comparison sorting avoids scanning most of an empty bitmap.
+static bool order_dense_attesters(std::vector<u64> &indices, usize validators) {
+    if (indices.size() < 2048 || ceil_div(validators, 512) > indices.size())
+        return false;
+    std::vector<u64> words(ceil_div(validators, 64));
+    for (auto i : indices) {
+        if (i >= validators)
+            return false;
+        auto &word = words[i / 64];
+        const auto bit = u64{1} << (i % 64);
+        // Keep every occurrence for downstream checks, even if the
+        // supplied committee contains a duplicate.
+        if (word & bit)
+            return false;
+        word |= bit;
+    }
+    usize out = 0;
+    for (usize j = 0; j < words.size(); ++j)
+        for (auto word = words[j]; word; word &= word - 1)
+            indices[out++] = j * 64 + std::countr_zero(word);
+    return true;
+}
+
 std::vector<u64> Step::attesters(const Attestation &attestation) {
     const auto &data = attestation.data;
     const auto &bits = attestation.aggregation_bits;
@@ -43,7 +68,8 @@ std::vector<u64> Step::attesters(const Attestation &attestation) {
         select(data.index);
     }
     ensure(bits.size() == offset, "an attestation's bits don't fit its committees");
-    sort_unique(attesters);
+    if (!order_dense_attesters(attesters, state.validators.size()))
+        sort_unique(attesters);
     return attesters;
 }
 

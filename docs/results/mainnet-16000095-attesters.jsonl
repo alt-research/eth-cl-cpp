@@ -1,0 +1,14 @@
+{"slot": 16000064, "end": 16000095, "votes": 87, "members": 664715, "largest": 20156, "sha256": "0x5a1cc5240de51cb0fe4d1b7263bee8331574cb0d4b7a657467aeb95533307336"}
+{"pair": 1, "version": "trial", "seconds": 0.0116823}
+{"pair": 1, "version": "baseline", "seconds": 0.0478325}
+{"pair": 2, "version": "baseline", "seconds": 0.0479214}
+{"pair": 2, "version": "trial", "seconds": 0.0111424}
+{"pair": 3, "version": "trial", "seconds": 0.0110376}
+{"pair": 3, "version": "baseline", "seconds": 0.0473394}
+{"pair": 4, "version": "baseline", "seconds": 0.0480039}
+{"pair": 4, "version": "trial", "seconds": 0.011028}
+{"pair": 5, "version": "trial", "seconds": 0.0112391}
+{"pair": 5, "version": "baseline", "seconds": 0.0477616}
+{"pair": 6, "version": "baseline", "seconds": 0.047621}
+{"pair": 6, "version": "trial", "seconds": 0.0111316}
+{"trial": 0.011137000000000001, "baseline": 0.04779705, "wins": 6}

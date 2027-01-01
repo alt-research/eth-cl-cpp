@@ -159,6 +159,42 @@ with SHA-256
 Both peer sessions closed after replay. Independent head selection,
 continuous peering and validator duties remain untested here.
 
+The [next public peer session](results/orb-2-1184-native.json) started
+from 1,152 with the prior two archive ranges available. It reached
+[finalized slot 1,184](https://beacon.orb-devnet-2.ethpandaops.io/eth/v1/beacon/headers/1184)
+when the sampled head was 1,269. The peer supplied 32 blocks, 33 envelopes
+and 1,088 columns over 23 exchanges. Eth-cpp executed 33 payloads. This
+time the CL could recover the earlier finalized execution hash from the
+archive. Latest advanced to 1,181 and safe and finalized advanced from
+1,053 to 1,117. The labels survived restart and matched public RPC at
+those heights. The CL output matched the public SSZ.
+
+### Resume Orb 2 execution from a snapshot
+
+The [paired HTTP resume](results/orb-2-1216-resume.json) used the
+closed database from that peer run and the public state at 1,184.
+The public head was 1,283. The CL verified 32 blocks, 33 envelopes,
+768 columns and 6,656 cell proofs through [finalized slot 1,216](https://beacon.orb-devnet-2.ethpandaops.io/eth/v1/beacon/headers/1216).
+Eth-cpp executed heights 1,182 through 1,214 including one overlap.
+Latest advanced to 1,213 and safe and finalized remained at 1,117.
+The canonical interval contained 4,861 transactions using 1,381,276,160
+gas. Restart preserved the labels and transaction digest. The hashes at
+both sets of label heights matched public RPC. The downloaded state and
+offline archive replay matched SHA-256
+`88ef3cd8994dad9fe90355d5344dfc9cb81b8b485dd0e38bc914660405096516`.
+
+```sh
+ETHCPP_NATIVE_BOGOTA=1 python3 -B tests/public_devnet_checkpoint.py \
+  build/beacon orb-devnet-2 "$config" --setup "$setup" --verify-archive \
+  --resume-slot 1184 --end-slot 1216 --execution "$eth_cpp" \
+  --execution-genesis "$genesis_json" --execution-snapshot "$chain_sqlite"
+```
+
+The [resume checks](HEGOTA-1.md#resume-from-a-paired-checkpoint) require
+a closed snapshot at the starting slot. Omit `--end-slot` to use the
+latest finalized target. A fresh run from genesis still needs an
+explicit end slot.
+
 ### Orb 2 GossipSub and execution
 
 The [paired mesh test](../tests/orb2_mesh_engine.py) fetches signed blocks

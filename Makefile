@@ -126,6 +126,8 @@ $(BUILD)/unit: $(BASE) $(EXECUTION) $(BUILD)/src/node.o $(BUILD)/tests/unit.o $(
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 $(BUILD)/registry-bench: $(BASE) $(EXECUTION) $(BUILD)/src/node.o $(BUILD)/tests/registry_bench.o $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
+$(BUILD)/attesters-bench: $(BASE) $(EXECUTION) $(BUILD)/src/node.o $(BUILD)/tests/attesters_bench.o $(LIBS)
+	$(CXX) $(LDFLAGS) -pthread $^ $(CRYPTO_LIBS) -o $@
 $(BUILD)/%.o: %.cpp $(RECOMPILE_DEP) | .deps/blst.ready
 	@mkdir -p $(@D)
 	$(COMPILER_CACHE) $(CXX) $(CPPFLAGS) $(CXXFLAGS) -std=c++20 -pthread -MMD -MP -c $< -o $@

@@ -66,15 +66,17 @@ publish a prefix if a later block or sidecar fails.
 Set `RangeSyncOptions::retry_ranges` to preflight [replacement peers](RANGE-CLI.md#retry-a-fulu-range-on-another-peer).
 With `defer_reserves` the client negotiates a replacement only on failure.
 With signed custody masks it accepts up to 31 alternatives in this mode.
-After exhausting individual replacements it can assemble a new group
-from untouched data peers that jointly cover the entire original selection.
+After exhausting individual replacements it combines surviving sessions
+with untouched data peers. It excludes the failed provider, reuses the
+other peers' accepted Status only if they cover the original history
+floor, and requests fresh rows from every member of the replacement group.
 Until all 64 indices are covered, the group receives no data requests.
 The optional `rejected_peer` callback reports each failed Status or staged
 range exchange before advancing to another candidate.
 The client stages the full block response and retries a failed exchange
 before updating the parent cursor. For a failed column window it releases
 all rows before allocating the replacement window. Each reserve gets one
-turn for the rest of the replay. A complete response that fails binding
+connection attempt. A complete response that fails binding
 to the signed block or fails KZG verification ends the run.
 
 Set `RangeSyncOptions::require_columns` to a pointer to a [cl::Kzg](../include/cl/kzg.hpp) instance loaded with the trusted setup. Keep it alive for the entire synchronous call. The default null pointer disables column retrieval. The effective starting checkpoint must be Fulu or later on a 128-column network. For an in-process exchange, route `cl::rpc::Protocol::ColumnsByRoot` to a [ColumnResponder or ArchiveColumns](COLUMN-RESPONDER.md) on the same verified branch. The block responder alone cannot answer this method.

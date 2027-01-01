@@ -79,6 +79,54 @@ CPU increased from 6.71 to 7.00 seconds and elapsed from 2.501 to 2.621
 seconds. The trial lost three of four short pairs. We retained the
 original lookup pending a consistent improvement.
 
+### Ordering dense attester lists
+
+The C++ implementation adapts [Rattle's ordered bitmap](https://github.com/alt-research/eth-cl-rattle/blob/v0.5.1/crates/transition/src/attestations.rs)
+for aggregates with at least 2,048 members. It limits scratch space
+to eight 64-bit words per participant. Sparse lists, duplicates and
+out-of-range indices retain comparison sorting and the same downstream
+validation.
+
+The [lookup benchmark](../tests/attesters_bench.cpp) uses the checkpoint
+at 16,000,064 and the first 31 [archived blocks](results/mainnet-16000192.sha256)
+in that epoch. With a warm committee cache, 87 attestations selected
+664,715 indices. On one CPU, [six alternating pairs](results/mainnet-16000095-attesters.jsonl)
+reduced the median from 47.80 to 11.14 ms (4.29×). All six pairs favored
+the bitmap and returned the same ordered index digest. Each sample
+averaged 12 passes. Build `build/attesters-bench` against the baseline
+and candidate transition objects and run each with the same config,
+checkpoint and ordered block files. Loading, shuffling, signature checks
+and applying blocks are outside the lookup timer.
+
+**Full replay was effectively tied.** With eight CPUs and signature
+checks, [128 blocks](results/mainnet-16000192-dense.jsonl) took 14.407
+vs 14.401 seconds, with CPU time of 68.97 vs 68.57 seconds. The bitmap
+won four elapsed pairs but only one CPU pair out of six. The [two-block
+prefix](results/mainnet-16000066-dense.jsonl) took 2.544 vs 2.550
+seconds, three wins each, with median peak RSS up 0.25 MB. The isolated
+lookup improvement does not close the full replay CPU gap.
+
+### Signed replay across ten epochs
+
+After the [native restart](LIBP2P.md#restart-from-16000192-to-16000512),
+we replayed [317 signed blocks](results/mainnet-16000512.sha256) from
+16,000,192 to 16,000,512. The bitmap build and Rattle v0.5.1 each
+rejected the modified signature. All eight timed outputs matched the
+native checkpoint byte for byte. The [four alternating pairs](results/mainnet-16000512-rattle.jsonl)
+ran on CPUs 0–7 of a shared GCP guest. They include loading, replay
+and saving, and exclude networking, KZG and execution.
+
+| Median | C++ | Rattle | Lower in all four pairs |
+| --- | ---: | ---: | --- |
+| Elapsed seconds | 23.147 | 34.016 | C++ |
+| Peak RSS (MB) | 781.31 | 1,189.15 | C++ |
+| CPU seconds | 86.56 | 62.64 | Rattle |
+
+Throughput was 1.47× higher and peak memory was 34.3% lower for C++.
+It used 38.2% more CPU time. This range is longer than the 128-block
+comparison, so the difference between the two speedups cannot be
+attributed to bitmap ordering.
+
 ### Consecutive signed ranges in one C++ process
 
 On January 1, 2027 a GCP worker replayed two 32-block ranges from

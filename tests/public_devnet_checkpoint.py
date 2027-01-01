@@ -105,15 +105,16 @@ def canonical_payloads(read, rows):
 
 
 def replay_execution(args, tmp, cmd, result):
-    fresh = args.network == "orb-devnet-2"
-    spec, genesis = (orb2.EL_SPEC, orb2.EL_BLOCK) if fresh else (EL_GENESIS, EL_HASH)
+    orb = args.network == "orb-devnet-2"
+    advance = orb or args.resume_slot is not None
+    spec, genesis = (orb2.EL_SPEC, orb2.EL_BLOCK) if orb else (EL_GENESIS, EL_HASH)
     require(sha256(args.execution_genesis.read_bytes()).hexdigest() == spec, "wrong EL genesis")
     db = tmp / "db"
-    if fresh:
-        options = ["--update-forkchoice"]
-    else:
+    if args.execution_snapshot:
         copy_snapshot(args.execution_snapshot, db)
-        options = ["--bogota-time", str(BOGOTA)]
+    options = [] if orb else ["--bogota-time", str(BOGOTA)]
+    if advance:
+        options += ["--update-forkchoice", "--forkchoice-timeout-ms", "120000"]
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -130,14 +131,25 @@ def replay_execution(args, tmp, cmd, result):
                 "payload count differs from actual eth-cpp executions")
         after = labels(read)
         canonical = rows
-        if fresh:
-            require(prior["latest"] == [0, genesis] and after["latest"][0] > 0 and
-                    after["latest"][0] in (executed, executed - 1), "wrong execution head")
+        if advance:
+            base, parent = prior["latest"]
+            if args.resume_slot is None:
+                require([base, parent] == [0, genesis], "wrong initial execution head")
+            else:
+                require(base > 0, "empty execution snapshot")
+                result.update(labels_before=prior, resume_slot=args.resume_slot)
+            count = after["latest"][0] - base
+            require(count > 0 and count in (executed, executed - 1), "wrong execution head")
             for i, row in enumerate(rows):
-                parent = rows[i - 1][3] if i else genesis
-                require(int(row[2]) == i + 1 and row[4] == parent, "disconnected execution chain")
-            canonical = rows[:after["latest"][0]]
+                require(int(row[2]) == base + i + 1 and row[4] == parent, "disconnected execution chain")
+                parent = row[3]
+            canonical = rows[:count]
             require(canonical[-1][3] == after["latest"][1], "execution head hash mismatch")
+            for tag in ("safe", "finalized"):
+                if prior[tag]:
+                    require(after[tag] and after[tag][0] >= prior[tag][0] and
+                            read(hex(prior[tag][0]))["hash"] == prior[tag][1],
+                            f"lost previous {tag} block")
         else:
             require(after == prior, "replay moved execution forkchoice")
         summary = canonical_payloads(read, canonical)
@@ -177,13 +189,16 @@ def run(args, tmp):
     orb = args.network == "orb-devnet-2"
     pair = (args.execution, args.execution_genesis, args.execution_snapshot)
     require(not args.verify_archive or args.setup, "archive replay requires a trusted setup")
+    if args.resume_slot is not None:
+        require(args.resume_slot > 0 and args.execution_snapshot and args.verify_archive,
+                "resume requires a positive slot, closed execution snapshot and archive verification")
     if any(pair):
         require(args.execution and args.execution_genesis and args.setup,
                 "paired replay requires eth-cpp, execution genesis and a trusted setup")
-        if orb:
+        if orb and args.resume_slot is None:
             require(not args.execution_snapshot and args.end_slot is not None and args.end_slot > 0,
                     "Orb 2 starts at genesis and requires an explicit positive --end-slot")
-        else:
+        elif not orb:
             require(args.execution_snapshot, "Hegotá 1 requires a closed execution snapshot")
     if args.setup:
         require(sha256(args.setup.read_bytes()).hexdigest() == SETUP, "wrong KZG setup")
@@ -205,7 +220,10 @@ def run(args, tmp):
         result.update(mode="checkpoint_only")
     else:
         require(args.setup and end > 0, "need a trusted setup and a post-genesis finalized block")
-        if orb and args.execution:
+        if args.resume_slot is not None:
+            require(args.resume_slot < end, "resume slot must precede finalized target")
+            start, _, root = header(source, args.resume_slot)
+        elif orb and args.execution:
             start, block0, root = header(source, 0)
             require((block0, root) == (orb2.BLOCK, orb2.STATE), "wrong Orb 2 genesis header")
         else:
@@ -225,6 +243,8 @@ def run(args, tmp):
         cmd = ["follow", *common, "--state-root", root, "--source", source, "--by-root",
                "--finalized-slot", str(end), "--require-columns", args.setup, "--recover-columns",
                "--prefetch-ancestry", "3", "--prefetch-envelopes", "2", "--prefetch-columns", "2", anchor]
+        if args.resume_slot is not None:
+            cmd[-1:-1] = ["--retry-root-reads", "--retry-envelopes"]
         if args.verify_archive:
             cmd[-1:-1] = ["--archive-dir", tmp / "archive"]
         result.update(mode="signed_replay", start=start)
@@ -263,7 +283,9 @@ if __name__ == "__main__":
     parser.add_argument("--execution", type=Path, help="eth-cpp with named devnet support")
     parser.add_argument("--execution-genesis", type=Path)
     parser.add_argument("--execution-snapshot", type=Path,
-                        help="closed Hegotá chain.sqlite covering the finalized epoch")
+                        help="closed chain.sqlite for a Hegotá overlap check or a paired resume")
+    parser.add_argument("--resume-slot", type=int,
+                        help="advance a copy of the execution snapshot from this finalized beacon slot")
     parser.set_defaults(jobs=4)
     with TemporaryDirectory() as tmp:
         run(parser.parse_args(), Path(tmp))

@@ -276,6 +276,52 @@ the native SSZ output byte for byte, SHA-256
 This checks finalized consensus and availability. It excludes mainnet
 execution and continuous unfinalized head tracking.
 
+### Restart from 16,000,192 to 16,000,512
+
+On January 1, 2027 the C++ client restarted from the preceding native
+checkpoint. One attempt exhausted its proof providers before replay.
+After further discovery, a [public peer run](results/mainnet-16000512-native.txt)
+verified a 511-participant update at signature slot 16,000,607. The
+proof finalized 16,000,512. Four data providers served [317 signed
+blocks](results/mainnet-16000512.sha256) and 17,216 columns. Slots
+16,000,267, 16,000,416 and 16,000,484 were missed. Three peers closed
+column streams with Goodbye. Deferred replacements completed the range
+in 11 block requests and 82 column requests. These were full replacements.
+The [split custody test](../tests/range_fulu_columns.py) separately
+exercises keeping a healthy session while replacing a partial provider.
+
+The state root was
+`0xef2bf3e21522c78364bccf3f4e6e912e4682feb90e67b6a09cdf73e20e7c6e5e`.
+The independent HTTP follower reported the same finalized block root
+under a different signature at 16,000,577. The native SSZ matched
+[Sigma Prime](https://mainnet.checkpoint.sigp.io/eth/v2/debug/beacon/states/16000512)
+byte for byte, SHA-256
+`01bdd6e7197d0549daaa989ac3c9fd107c4dae44d88f4dde364b9cca1e95d607`.
+
+### Signed mainnet candidate at 16,000,625
+
+The next restart used that finalized SSZ with `--split-finality`,
+`--attested-head`, a wall clock and 64 custody columns. The first
+attempt failed on a Goodbye at 16,000,518 and published no checkpoint.
+After rotating candidates, [a proof peer](results/mainnet-16000625-native.txt)
+supplied an update with 511 participants at signature slot 16,000,626.
+It finalized 16,000,544 and attested to 16,000,625. A separate data
+peer served [111 signed blocks](results/mainnet-16000625.sha256) and
+5,824 columns in four block requests and 20 column requests. Two slots
+were missed. The run took 55 seconds including negotiation and replay.
+
+Only after the run did we compare the result to PublicNode. Its
+[header at 16,000,625](https://ethereum-beacon-api.publicnode.com/eth/v1/beacon/headers/16000625)
+was canonical and unfinalized, with head at 16,000,633. Both roots
+matched, as did the finalized checkpoint at 16,000,544. The candidate
+SSZ had SHA-256
+`b0072ed41a69535dc720c5e15891f95ae3beb4f94155d7b3b402dc019237a77c`.
+PublicNode returned HTTP 501 for the full state, so the external
+comparison covers header roots only. Both native runs checked consensus
+and data availability without an Engine. The candidate is separate from
+the finalized restart point. This was a bounded replay without continuous
+fork choice.
+
 ### Two rounds from public Hegotá 1 archives
 
 On January 1, 2027 the [multi-round requester](RANGE-CLI.md#follow-consecutive-finalized-ranges)

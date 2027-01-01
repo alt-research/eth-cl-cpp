@@ -49,8 +49,11 @@ range did not check execution or follow the unfinalized head.
 [sync committee's signed candidate](docs/RANGE-CLI.md#replay-a-signed-candidate-head).
 On a [Hegotá 1 archive](docs/HEGOTA-1.md#signed-candidate-head), two
 loopback peers supplied the proof and data. The C++ pair verified 285
-blocks and executed 286 payloads. Public mainnet attempts still failed
-before completing the range. Continuous live fork choice remains open.
+blocks and executed 286 payloads. On [public mainnet](docs/LIBP2P.md#signed-mainnet-candidate-at-16000625)
+the CL verified a peer-selected candidate at 16,000,625 after syncing
+317 blocks to a finalized checkpoint and restarting. The block and state
+roots matched the public header. Continuous fork choice and mainnet
+execution sync remain open.
 
 In a separate [stateless mainnet replay](docs/MAINNET-ENGINE.md), the
 C++ client authenticated the beacon history between slots 15,985,600
@@ -126,7 +129,9 @@ checks signed Izar blocks and envelopes from genesis, runs eth-cpp,
 restarts execution and repeats consensus verification from the archive.
 A [public peer run](docs/ORBIT.md#public-orb-2-native-peer-replay)
 then downloaded 32 more blocks through finalized slot 1,152 over
-native libp2p. Eth-cpp executed 33 payloads including the overlap.
+native libp2p. A second session reached 1,184 and recovered the finalized
+execution hash from the archive. An [HTTP resume](docs/ORBIT.md#resume-orb-2-execution-from-a-snapshot)
+reached 1,216. Eth-cpp executed 33 payloads per range including the overlap.
 Live validator duties on Orb 2 remain unsupported.
 
 ## Replay Orbit devnet 1 with eth-cpp
