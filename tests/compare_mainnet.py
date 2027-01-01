@@ -11,6 +11,7 @@ import statistics
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools/compare-mainnet.py"
 LOG = ROOT / "docs/results/mainnet-15976033-x86_64.jsonl"
+SYNC_CPP = "2ea604543611e23eea0a7d3743c3a913d0239ae4b67000167ee8d9b569c9efa9"
 
 
 def check(ok, why):
@@ -126,7 +127,25 @@ def verify_restart_replay():
               }, "changed restart comparison")
         check(all(r["cpu_s"] > 0 and r["peak_bytes"] > 0 for r in rows), "missing resource measurements")
         anchor = expected
-    print("Verified 317 signed block digests, three connected replay inputs and 24 timed outputs")
+    current, _ = verify_pairs(LOG.with_name("mainnet-16000192-sync-rattle.jsonl"),
+                              "f5e1a5ff95dd88a9d8a67f8851a40ac821ea5e66991529fa95a4db80bb51440d",
+                              128, "BLS", 4)
+    check(current == {**cfg, "binaries": {**cfg["binaries"], "cpp": SYNC_CPP}},
+          "changed Rattle reference, control or restart inputs")
+    trial = {"cpp": "1a677c977ca90b399a848b3446ae761e09e9c13f0357280a9ab5e26590efb94a",
+             "previous_cpp": SYNC_CPP}
+    control = {**cfg["signature_control"], "outcomes": dict.fromkeys(trial, "rejected")}
+    for count, rounds, digest, post in (
+        (2, 4, "07897eeee972d0333cd6a1fcd2e92c938d1b5fcd9cf0f1a0ee0c6aa6bbcc0cdb",
+         "c9d1203fe315579c767e2eb3cfee35505e357ea2d6a59060490a48ea776305cc"),
+        (128, 4, "b483cbdcecb1aa9bd36a532a24c963911e249804eee8e653b75e746cf04c29a0", anchor),
+    ):
+        path = LOG.with_name(f"mainnet-{16000064 + count}-committee-lookup.jsonl")
+        observed, _ = verify_pairs(path, digest, count, "BLS", rounds)
+        check(observed == {**cfg, "blocks": count, "last": inputs[count - 1], "expected": post,
+                           "binaries": trial, "signature_control": control},
+              "changed committee lookup inputs or control")
+    print("Verified 317 signed block digests, three connected replay inputs and committee lookup trials")
 
 
 def main():
@@ -174,6 +193,7 @@ def main():
         ("orb-13441-13472", "450c146cece12c0a16dbb3db97818b5862e42e0775e55c7300fe14bf48d4aa7b", 32, "XMSS"),
         ("mainnet-15982656", "3f0d2fc4c292b222ccb207b5f031f99f53b800435cfeff972f706734511b18d9", 64, "BLS"),
         ("mainnet-15982656-prysm", "c30fe08ffda67631ee7773edf21217a1f02eafcec79b5e7cd35b8b00eeb505bb", 64, "BLS"),
+        ("mainnet-15982656-sync-prysm", "aec6160372bc9a5644e5a53dc38882dc0e44ede70e5dcd8e9dd37c5f6b9d85e2", 64, "BLS"),
         ("mainnet-15976065-stream", "fded0c7e3130257fc1300b612476819156b9859334e77b69ec49e1bff90c983f", 33, "BLS"),
         ("mainnet-15982656-stream-rattle", "5e97c2ecbc68842a23b92d9ff631ffb5ce5456e8339eff542617c5dc1727d688", 64, "BLS"),
         ("mainnet-15982656-stream", "185d5394f82be1470cec7741867078b47103db077bb88f52c86af16771db8e01", 64, "BLS"),
@@ -208,6 +228,10 @@ def main():
             if mainnet is None:
                 mainnet = inputs
             check(inputs == mainnet, "different mainnet replay inputs or control")
+    prysm = configs["mainnet-15982656-prysm"]
+    check(configs["mainnet-15982656-sync-prysm"] ==
+          {**prysm, "binaries": {**prysm["binaries"], "cpp": SYNC_CPP}},
+          "changed Prysm reference, control or inputs")
     candidate = "a0e263f61e84ca0a94edc55732191d1c34a637307a8db34155f4ae2a8420c6a6"
     check(configs["mainnet-committee-previous"]["binaries"] ==
           {"cpp": candidate, "previous_cpp": packed["binaries"]["cpp"]}, "wrong previous build")

@@ -16,6 +16,26 @@ from orbit import require
 RESULTS = Path(__file__).resolve().parents[1] / "docs/results"
 # SHA-256 of each complete JSONL, keyed by (rounds per process, CPU count).
 LOGS = {
+    "ethrex-light-sync": {
+        (1, 1): "70ec6abb22a9ad51ce56495c70f224e1832b58e60f1f5e073bbc528919434e58",
+        (1, 8): "52fbedb9ceedae0fa34caf98c2b62120a1ebe2142a6b7cb1b439581fc670c40b",
+        (8, 1): "610417824a7d11966d5b792ef4055e6104d3fc653f8086ad31e09aed69eb58cc",
+        (8, 8): "6e3eb7f1501b57926fd31f8ee03eb3fabdce052d914515d10ded6ce68330530b",
+    },
+    "ethrex-light-sync-advance": {
+        (1, 1): "467eec2898597c47d85bbaa5a4ed50bb52a491d5b7f6f46688253a963b6a4ec9",
+        (1, 8): "d7d5457ee307f49bc91559c98c7a44ace4fb0dfd591a64e04c2dad9023faf003",
+    },
+    "ethrex-light-synccompact": {
+        (1, 1): "5f99368b9dba69d00bd39a10421cf3076668608d27b9c4d672ea001852dd8f9f",
+        (1, 8): "64b43232ee7443d573dd09818dd5c27d2c8b14f69db67d39a82ea7384be81da9",
+        (8, 1): "06d656539c4ba345e96910e867dc575a148344a56a76ef0b1af1828c0bbb843e",
+        (8, 8): "65d09874159e42317d576b15ee8b741de45b3086cd08e1c5fb2292e222a3db2d",
+    },
+    "ethrex-light-synccompact-advance": {
+        (1, 1): "69c0ad67f8b30a754505c0cd80b9ed742340d28b2efc5c53ffb9e4ec020ef2da",
+        (1, 8): "c2aaa0fe99e35847a29aad0dedf509d9727a0849a56ecd5612e2e336460899df",
+    },
     "ethrex-light": {
         (1, 1): "4c83278aa7b739f63d2767cdbb26cc9fc5799a4649604bfa2a42782fefd4a070",
         (1, 8): "a93045206c8260ba1fb97215c6ca0da0c105c727dfb01261fb5939b4fe7481ce",

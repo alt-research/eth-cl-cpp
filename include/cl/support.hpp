@@ -198,9 +198,6 @@ class Shared {
     std::unordered_map<Pubkey, blst_p1_affine, KeyHash> keys;
     // Open-addressed validator indices. Resolve collisions against the registry.
     std::vector<u32> registry;
-    // Last sync committee in seat order. Validate against the current
-    // registry before reuse, including after a branch or committee change.
-    std::vector<usize> committee_places;
     SignerPoints signers;
     usize scanned = 0;
     bool pq_registry = false;
