@@ -115,8 +115,19 @@ rounds, the requester divides the number of peers advertising at least
 64 columns by the number of remaining rounds, rounding up. It takes
 that many of the strongest providers and fills remaining places with
 smaller custodians. If every provider offers at least 64 columns, it
-keeps at least two for retries when available. Proof retries recalculate
-the share without advancing the round. The last round has no such limit.
+keeps at least two for retries when available.
+
+When the eligible TCP identities can cover the proof budget and two
+data peers per remaining round, the requester also divides the total
+identity budget. It caps data reservations at the smaller of the
+per-round TCP share minus the proof budget and the per-round share of
+remaining custodians, rounding both shares up. It still keeps at least
+two data peers when available and enough of the selected prefix to cover
+64 columns. For example, with 15 eligible custodians, two proof peers
+and a six-peer limit, three rounds can reserve five identities each.
+Reserving six twice would leave only one data peer for the last round.
+Proof retries recalculate the share without advancing the round. The
+last round has no such limit.
 
 The last committed state and its verified root anchor the next round.
 Proof retries reload that checkpoint from disk. A stale proof, exhausted

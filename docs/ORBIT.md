@@ -309,6 +309,15 @@ and 5,120 cell proofs. Eth-cpp executed 33 payloads. After restart latest
 reached 2,297 while safe and finalized remained 2,201. The public
 execution hashes and archive replay matched.
 
+The [HTTP continuation through 2,400](results/orb-2-2400-resume.json)
+sampled head 2,469. It verified 96 signed blocks, 2,688 columns and
+20,736 cell proofs. Eth-cpp executed 97 payloads at heights 2,298–2,394.
+After restart latest reached 2,393 and safe and finalized reached 2,329.
+The public execution hashes and offline replay state bytes matched.
+At finalized slot 2,432, the next native attempt used 36 signed records.
+With the 24 previous reservations excluded, the remaining peers did
+not cover 64 columns. No range was committed from that attempt.
+
 To repeat a native session, use a signed peer cache, an explicit peer ID
 and a paired checkpoint. The [runner](../tests/orb2_native.py) copies the
 closed database into a new private directory. Supply earlier archive

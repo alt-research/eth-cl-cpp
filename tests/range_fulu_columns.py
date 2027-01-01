@@ -394,10 +394,10 @@ def run(args, root):
             # Reserve the batch before proof exchange. With no finality
             # handler, only the two smallest custodians should see Status.
             # Unique group counts make the expected order independent of IDs.
-            cache, listing = root / "balanced-cache", root / "balanced.enr"
-            ids, logs, enrs = {}, {}, []
-            with ExitStack() as stack:
-                for groups in (4, 5, 128, 96, 80, 64, 63, 32):
+            def proof_pool(stack, name, counts):
+                cache, listing = root / f"{name}-cache", root / f"{name}.enr"
+                ids, logs, enrs = {}, {}, []
+                for groups in counts:
                     ready, logs[groups] = stack.enter_context(service([
                         args.native_libp2p, peer, fork_id, "--both", "--no-finality",
                         "--custody-groups", str(groups)]))
@@ -406,33 +406,59 @@ def run(args, root):
                 listing.write_text("".join(record + "\n" for record in enrs))
                 subprocess.run([args.build / "beacon-peers", "--cache", cache, listing],
                                check=True, timeout=30, stdout=subprocess.PIPE)
+                return cache, ids, logs
+
+            def reserve(cache, log, out, rounds):
+                result = subprocess.run([
+                    args.build / "range-sync", "--config", cfg, "--current-slot", "2",
+                    "--peer-cache", cache, "--peer-attempt-log", log, "--allow-loopback",
+                    "--split-finality", "--proof-peers", "2", "--proof-batches", "1",
+                    "--peer-limit", "6", "--finality-rounds", str(rounds), "--retry-ranges",
+                    "--defer-reserves", "--column-indices", "custody", "--column-range-slots", "2",
+                    "--require-columns", args.setup, "--out", out, "--state-root", ANCHOR, initial
+                ], text=True, capture_output=True, timeout=30)
+                require(result.returncode == 1 and "no mutual multistream protocol" in result.stderr
+                        and not result.stdout and not out.exists(), result)
+                return log.read_text().splitlines()
+
+            with ExitStack() as stack:
+                cache, ids, logs = proof_pool(stack, "balanced", (4, 5, 128, 96, 80, 64, 63, 32))
                 # Rounds, previously reserved IDs, expected data providers.
                 cases = [(1, (), (128, 96, 80, 64)),
-                         (2, (), (128, 96, 63, 32)),
+                         (2, (), (128, 96)),             # Leave four identities for the next round.
                          (2, (128,), (96, 80, 63, 32)),  # Round up three remaining.
                          (4, (), (128, 63, 32)),         # Leave one slot unused.
                          (4, (63, 32), (128, 96))]       # Retry needs two providers.
                 for i, (rounds, excluded, data) in enumerate(cases):
                     log, out = root / f"balanced-{i}.log", root / f"balanced-{i}.ssz"
                     log.write_text("".join(ids[g] + "\n" for g in excluded))
-                    result = subprocess.run([
-                        args.build / "range-sync", "--config", cfg, "--current-slot", "2",
-                        "--peer-cache", cache, "--peer-attempt-log", log, "--allow-loopback",
-                        "--split-finality", "--proof-peers", "2", "--proof-batches", "1",
-                        "--peer-limit", "6", "--finality-rounds", str(rounds), "--retry-ranges",
-                        "--defer-reserves", "--column-indices", "custody", "--column-range-slots", "2",
-                        "--require-columns", args.setup, "--out", out, "--state-root", ANCHOR, initial
-                    ], text=True, capture_output=True, timeout=30)
-                    require(result.returncode == 1 and "no mutual multistream protocol" in result.stderr
-                            and not result.stdout and not out.exists(), result)
                     expected = [ids[g] for g in (*excluded, 4, 5, *data)]
-                    rows = log.read_text().splitlines()
+                    rows = reserve(cache, log, out, rounds)
                     require(rows == expected, (rounds, excluded, expected, rows))
             for groups, trace in logs.items():
                 rows = trace.result()
                 require(len(rows) == (len(cases) if groups in (4, 5) else 0)
                         and all("/status/2/" in row for row in rows), (groups, rows))
             print("Split rounds preserved reconstructing custodians and dialed only proof peers")
+
+            # Reopen one attempt log with three, two and one rounds left.
+            # A greedy 6+6+3 split would leave no standby in the last batch.
+            with ExitStack() as stack:
+                counts = (4, 5, 6, 7, 8, 9, 128, 96, 80, 63, 62, 61, 60, 59, 58)
+                cache, ids, logs = proof_pool(stack, "shared", counts)
+                log = root / "shared.log"
+                expected = []
+                for rounds, batch in ((3, (4, 5, 128, 63, 62)),
+                                      (2, (6, 7, 96, 61, 60)),
+                                      (1, (8, 9, 80, 59, 58))):
+                    expected.extend(ids[g] for g in batch)
+                    rows = reserve(cache, log, root / f"shared-{rounds}.ssz", rounds)
+                    require(rows == expected, (rounds, expected, rows))
+            for groups, trace in logs.items():
+                rows = trace.result()
+                require(len(rows) == (1 if groups <= 9 else 0)
+                        and all("/status/2/" in row for row in rows), (groups, rows))
+            print("Three disjoint batches each reserved two proof peers, a full provider and two partials")
 
             # Seven closed full-custody hosts precede a working block peer
             # with an incomplete column response. Two partial reserves must

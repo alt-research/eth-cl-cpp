@@ -244,10 +244,10 @@ void share_custodians(const Spec &s, std::vector<const PeerRecord *> &data, usiz
 // Keep the original order whenever the ranked prefix can reconstruct.
 // Only an unusable prefix justifies computing masks for the rest of the
 // signed directory. Proof services and previously reserved IDs are absent.
-void cover_columns(const Spec &s, std::vector<const PeerRecord *> &data, usize limit) {
+usize cover_columns(const Spec &s, std::vector<const PeerRecord *> &data, usize limit) {
     const auto slots = std::min(limit, data.size());
     if (!slots)
-        return; // The caller diagnoses missing TCP peers or a proof-only batch.
+        return 0; // The caller diagnoses missing TCP peers or a proof-only batch.
     std::vector<CustodyMask> masks;
     masks.reserve(slots);
     CustodyMask covered;
@@ -257,7 +257,7 @@ void cover_columns(const Spec &s, std::vector<const PeerRecord *> &data, usize l
         if (masks.size() <= slots) {
             covered |= masks.back();
             if (covered.count() >= follow_column_count)
-                return;
+                return masks.size();
         }
     }
 
@@ -281,7 +281,7 @@ void cover_columns(const Spec &s, std::vector<const PeerRecord *> &data, usize l
         std::rotate(data.begin() + i, data.begin() + best, data.begin() + best + 1);
         std::rotate(masks.begin() + i, masks.begin() + best, masks.begin() + best + 1);
         if (covered.count() >= follow_column_count)
-            return;
+            return i + 1;
     }
     throw Invalid("insufficient custody coverage within peer limit");
 }
@@ -325,6 +325,10 @@ std::vector<Enr> Targets::resolve(const Spec &s, u64 epoch, const Root &genesis,
                        !Endpoint::problem(enr, loopback);
             };
             if (policy != Selection::Consensus) {
+                usize eligible = 0;
+                if (custody_rounds > 1)
+                    for (const auto *entry : candidates)
+                        eligible += available(entry->enr);
                 if (policy == Selection::ProofThenCustody) {
                     // Preserve the single-service policy. With an explicit
                     // pool, leave the largest custody advertisements for data.
@@ -347,8 +351,18 @@ std::vector<Enr> Targets::resolve(const Spec &s, u64 epoch, const Root &genesis,
                 std::stable_sort(candidates.begin(), candidates.end(), [](auto *a, auto *b) {
                     return a->enr.custody_group_count > b->enr.custody_group_count;
                 });
+                const usize proofs = result.size(), custodians = candidates.size();
                 share_custodians(s, candidates, custody_rounds);
-                cover_columns(s, candidates, limit - result.size());
+                const auto needed = cover_columns(s, candidates, limit - proofs);
+                // Reserving a standby consumes its identity even without a
+                // dial. Budget both proof and custody services across rounds,
+                // but never truncate the reconstructible prefix or leave a
+                // round without the two data peers needed for deferred retry.
+                if (custody_rounds > 1 && eligible / custody_rounds >= proofs + 2) {
+                    const auto share = std::min(ceil_div(eligible, custody_rounds) - proofs,
+                                                ceil_div(custodians, custody_rounds));
+                    limit = std::min(limit, proofs + std::max<usize>({2, needed, share}));
+                }
             }
             // The directory also admits QUIC-only records. Apply the TCP
             // policy before counting peers against the requester's limit.

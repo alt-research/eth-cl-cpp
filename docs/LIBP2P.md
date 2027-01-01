@@ -537,6 +537,18 @@ The process exited without publishing a third range. Both previous
 restart files retained their original hashes. These are bounded signed
 replays with no mainnet Engine or continuous head tracking.
 
+PublicNode later reported both [16,001,666](results/mainnet-16001666-finalized.json)
+and [16,001,701](results/mainnet-16001701-finalized.json) finalized with
+unchanged block and state roots. After discovery, the requester divided
+the remaining identities across three rounds, reserving 50 in the first.
+Starting from 16,001,632, a [511-participant proof](results/mainnet-16001803-native.txt)
+advanced finality to 16,001,728. Four data providers served
+[171 blocks](results/mainnet-16001803.sha256) and 9,600 columns.
+The client recovered from two failed column streams and a failed block
+stream. All 69 overlapping signed blocks matched the previous run.
+Sigma Prime matched the checkpoint bytes and [PublicNode](results/mainnet-16001803-headers.json)
+confirmed the unfinalized candidate at 16,001,803 at head 16,001,808.
+
 ### Two rounds from public Hegotá 1 archives
 
 On January 1, 2027 the [multi-round requester](RANGE-CLI.md#follow-consecutive-finalized-ranges)

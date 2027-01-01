@@ -427,7 +427,7 @@ def verify_custody_restart(seen):
     overlap = LOG.with_name("mainnet-16001378.sha256").read_bytes().splitlines()[-66:]
     check(overlap == LOG.with_name("mainnet-16001410.sha256").read_bytes().splitlines()[:66],
           "second public round changed signed history")
-    for tip in (16001378, 16001410, 16001507, 16001539):
+    for tip in (16001378, 16001410, 16001507, 16001539, 16001666, 16001701):
         now = json.loads(LOG.with_name(f"mainnet-{tip}-finalized.json").read_bytes())["headers"]
         then = json.loads(LOG.with_name(f"mainnet-{tip}-headers.json").read_bytes())["headers"]
         check(now[str(tip)] == [*then[str(tip)][:3], True], "signed candidate changed at finalization")
@@ -463,6 +463,18 @@ def verify_custody_restart(seen):
     check(LOG.with_name("mainnet-16001666.sha256").read_bytes().splitlines()[-65:] ==
           LOG.with_name("mainnet-16001701.sha256").read_bytes().splitlines()[:65],
           "second custody selection changed overlapping blocks")
+    recovered, services = verify_public_round(
+        later, 16001803, set(), 511, 9600, 1, 644079,
+        "0f00b53b5439c025c5fd490f42b927218991ca8ccd731125f478bd353b0a917e")
+    previous = spares | peers | fresh | providers | first | second
+    check(recovered[0] == 16001728 and len(services) == 5 and services.isdisjoint(previous),
+          "unexpected checkpoint or provider after live stream failures")
+    check(LOG.with_name("mainnet-16001701.sha256").read_bytes().splitlines()[-69:] ==
+          LOG.with_name("mainnet-16001803.sha256").read_bytes().splitlines()[:69],
+          "recovery changed previously attested blocks")
+    recovery = LOG.with_name("mainnet-16001803-native.txt").read_text().splitlines()
+    check("column_fallbacks 2 rejected_column_responses 2" in recovery,
+          "unexpected live custody recovery count")
     sets = []
     for tip in (16001666, 16001701):
         lines = LOG.with_name(f"mainnet-{tip}-native.txt").read_text().splitlines()
