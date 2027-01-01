@@ -187,7 +187,13 @@ struct SignatureSet {
 // compares the full compressed key against the current validator registry.
 class SignerPoints {
     friend class Shared;
-    std::vector<blst_p1_affine> points;
+    // Like eth-cl-rattle's HalfKey, keep the validated y beside the original bytes.
+    struct Entry {
+        Pubkey encoded;
+        blst_fp y;
+    };
+    static_assert(sizeof(Entry) == sizeof(blst_p1_affine));
+    std::vector<Entry> points;
     // Zero means unseen. Only keys which passed unpack have a one-based slot.
     std::vector<u32> point_slots;
 

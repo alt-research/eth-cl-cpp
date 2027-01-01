@@ -49,12 +49,13 @@ range did not check execution or follow the unfinalized head.
 [sync committee's signed candidate](docs/RANGE-CLI.md#replay-a-signed-candidate-head).
 On a [Hegotá 1 archive](docs/HEGOTA-1.md#signed-candidate-head), two
 loopback peers supplied the proof and data. The C++ pair verified 285
-blocks and executed 286 payloads. On [public mainnet](docs/LIBP2P.md#restarting-from-a-signed-finalized-state),
-`--finalized-out` saved the proven state at 16,000,640 while replay
-continued to 16,000,730. Restarting from that file with fresh peers
-reached a signed candidate at 16,000,759. Both finalized states matched
-independent SSZ downloads. Combining `--finality-rounds 2` with both
-outputs now automates that restart. It reduced requester CPU time
+blocks and executed 286 payloads. On [public mainnet](docs/LIBP2P.md#two-signed-rounds-on-live-mainnet-peers),
+one process completed two rounds with disjoint peer sets. Starting at
+16,001,248, it saved the finalized state at 16,001,312 and followed the
+signed candidate to 16,001,378. It then resumed from the finalized file,
+advanced finality to 16,001,344 and reached 16,001,410. Both finalized
+states matched independent SSZ downloads. In a separate benchmark,
+combining `--finality-rounds 2` with both outputs reduced requester CPU time
 by [37.5% on two overlapping archive replays](docs/PERFORMANCE-COVERAGE.md#two-signed-candidate-rounds).
 Continuous fork choice and mainnet execution sync remain open.
 

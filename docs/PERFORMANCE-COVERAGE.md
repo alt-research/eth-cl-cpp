@@ -227,6 +227,40 @@ peak memory. Its CPU time was 39.6% higher. These are cold offline
 replays with file I/O. Live peer work on the guest used separate CPUs.
 The benchmark excludes networking, column verification and execution.
 
+### Reusing validated signer keys
+
+To address the CPU gap we adapted [Rattle's HalfKey layout](https://github.com/alt-research/eth-cl-rattle/blob/v0.5.1/crates/bls/src/signatures.rs#L35-L59).
+Each 96-byte entry stores the original compressed key and the validated
+y coordinate. On a full byte match, including the sign bit, blst converts
+the encoded x coordinate to field form. This saves the work of compressing
+the cached point on each lookup. New and changed keys still undergo full
+validation. The [unit tests](../tests/unit.cpp) compare both signs of 32
+points with blst before and after reuse.
+
+On the same 370 signed blocks, the [four alternating pairs](results/mainnet-16000884-half-key.jsonl)
+gave lower elapsed and CPU time in every pair against the preceding C++
+build. Median elapsed time fell from 24.893 to 24.174 seconds (2.9%) and
+median CPU time from 96.35 to 93.42 seconds (3.0%). Median peak memory
+was effectively unchanged at 789.86 and 789.80 MB, with two wins each.
+Both builds rejected the altered signature and reproduced the same SSZ.
+
+The [32-block comparison](results/mainnet-15999488-half-key.jsonl)
+showed little change. The new build took 9.552 seconds against 9.584,
+and median CPU time rose slightly from 59.61 to 59.66 seconds.
+
+We then compared the updated C++ binary directly with Rattle v0.5.1
+on each workload. Each row gives medians over four alternating pairs on
+CPUs 0–7. Each pair used identical inputs and required identical output.
+
+| Signed blocks | Wall s, C++ / Rattle | CPU s, C++ / Rattle | Peak MB, C++ / Rattle | C++ wall wins |
+| --- | ---: | ---: | ---: | ---: |
+| [32](results/mainnet-15999488-half-key-rattle.jsonl) | 9.937 / 9.599 | 61.99 / 38.93 | 567.60 / 1,158.71 | 1/4 |
+| [370](results/mainnet-16000884-half-key-rattle.jsonl) | 24.053 / 37.527 | 90.21 / 66.54 | 789.76 / 1,183.81 | 4/4 |
+
+C++ finished the long replay 35.9% sooner. Rattle remained faster on
+the short replay by median. C++ used less peak memory in all eight pairs
+and Rattle used less CPU time in all eight.
+
 ### Two signed candidate rounds
 
 Rattle's lower CPU cost on cold replay motivated a test of repeated

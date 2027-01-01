@@ -217,6 +217,25 @@ struct Session {
         }
     }
 };
+// An entire batch is reserved, even if its first provider succeeds. Share
+// peers that can supply a whole reconstructible set across the remaining
+// rounds. The directory is already sorted by descending group count.
+void share_custodians(const Spec &s, std::vector<const PeerRecord *> &data, usize rounds) {
+    if (rounds <= 1 || data.size() <= 2)
+        return;
+    const auto per_group = s.number_of_columns / s.number_of_custody_groups;
+    const auto partial = std::find_if(data.begin(), data.end(), [&](const auto *entry) {
+        return *entry->enr.custody_group_count * per_group < follow_column_count;
+    });
+    const usize whole = partial - data.begin();
+    if (whole < 2)
+        return;
+    // Deferred retry needs at least two data identities. With no partial
+    // providers the second one must also come from the stronger pool.
+    const usize keep = std::max<usize>(partial == data.end() ? 2 : 1, ceil_div(whole, rounds));
+    data.erase(data.begin() + keep, partial);
+}
+
 // Keep the original order whenever the ranked prefix can reconstruct.
 // Only an unusable prefix justifies computing masks for the rest of the
 // signed directory. Proof services and previously reserved IDs are absent.
@@ -273,7 +292,7 @@ void Targets::validate() const {
 
 std::vector<Enr> Targets::resolve(const Spec &s, u64 epoch, const Root &genesis,
                                   Selection policy, usize proof_peers,
-                                  const std::set<Root> &excluded, usize limit) const {
+                                  const std::set<Root> &excluded, usize limit, usize custody_rounds) const {
     validate();
     ensure(proof_peers && proof_peers <= RangeSyncOptions::max_sync_peers,
            "invalid proof peer count");
@@ -323,6 +342,7 @@ std::vector<Enr> Targets::resolve(const Spec &s, u64 epoch, const Root &genesis,
                 std::stable_sort(candidates.begin(), candidates.end(), [](auto *a, auto *b) {
                     return a->enr.custody_group_count > b->enr.custody_group_count;
                 });
+                share_custodians(s, candidates, custody_rounds);
                 cover_columns(s, candidates, limit - result.size());
             }
             // The directory also admits QUIC-only records. Apply the TCP

@@ -1,0 +1,51 @@
+{
+  "network": "orb-devnet-2",
+  "source": "native libp2p",
+  "target_from": "https://beacon.orb-devnet-2.ethpandaops.io",
+  "sampled_head": 2048,
+  "anchor": 1952,
+  "end": 1984,
+  "block_root": "0xfc7c7d92c77b0e13bd715685c0fa7b46c61d1354debcbcc1033fc1587d7ae2b7",
+  "state_root": "0xbca0fe3a2174d12c4520aca5b9502b6d0225615400d7379a01aabd8b155a2d78",
+  "sha256": "14bec98a5a779a9b17e56346e303a9e095938c68dc2d633c78ccfdf7eb10ba6b",
+  "peer_id": "16Uiu2HAkyUTHauPuAfcSCd8zfMUFTgAtpTBWYgTA4NcN3YJ4U9Mv",
+  "blocks": 31,
+  "envelopes": 32,
+  "columns": 576,
+  "executed": 32,
+  "status_requests": 1,
+  "exchanges": 15,
+  "column_requests": 9,
+  "prior": {
+    "latest": [
+      1947,
+      "0x8461917b978309205d35079bf6bd1b6689d4c915825210bbb8bdfdbd9cb9b707"
+    ],
+    "safe": [
+      1883,
+      "0x8ec704c08298b62c5ee50690d902962d24d9fbccac44b7198402f0700a188806"
+    ],
+    "finalized": [
+      1883,
+      "0x8ec704c08298b62c5ee50690d902962d24d9fbccac44b7198402f0700a188806"
+    ]
+  },
+  "after_restart": {
+    "latest": [
+      1978,
+      "0x0a3fef632f8a4b96e39d8cec673e98e6eebeff36406bf4ca8fb171cc7baff36c"
+    ],
+    "safe": [
+      1915,
+      "0xe4c45983a4315d91d7421adf798bb8b7284214e657de89e66820a892eabdb99e"
+    ],
+    "finalized": [
+      1915,
+      "0xe4c45983a4315d91d7421adf798bb8b7284214e657de89e66820a892eabdb99e"
+    ]
+  },
+  "public_cl_match": true,
+  "public_el_match": true,
+  "range_sync_sha256": "d884762e9f97388fcde58e8dd278c52b277021256ad6e5360168564247a20170",
+  "eth_cpp_sha256": "7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd"
+}

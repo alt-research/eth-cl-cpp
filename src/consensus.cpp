@@ -193,17 +193,19 @@ blst_p1_affine Shared::sum_indices(const Validators &vals, std::span<const u64> 
             const usize end = std::min(count, (j + 1) * chunk);
             for (usize k = j * chunk; k < end; ++k) {
                 auto i = indices[k];
-                auto &point = points[slots[k]];
+                auto &entry = points[slots[k]];
                 const auto &encoded = vals[i].pubkey;
-                if (slots[k] >= cached) {
+                blst_p1_affine point;
+                if (slots[k] >= cached || entry.encoded != encoded) {
                     point = unpack(encoded);
+                    entry = {encoded, point.y};
                 } else {
-                    // A reused cache must never substitute a different key
-                    // at this index after a registry change.
-                    Pubkey prior;
-                    blst_p1_affine_compress(prior.data(), &point);
-                    if (prior != encoded)
-                        point = unpack(encoded);
+                    // The full encoding, including its sign, matched a validated
+                    // key. Clear the three encoding flags only for conversion.
+                    Pubkey x = entry.encoded;
+                    x[0] &= 0x1f;
+                    blst_fp_from_bendian(&point.x, x.data());
+                    point.y = entry.y;
                 }
                 blst_p1_add_or_double_affine(&acc, &acc, &point);
             }

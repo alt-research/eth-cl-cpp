@@ -1,0 +1,20 @@
+rejected_peer 7 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p Noise negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)
+verified_finality 16001344 0x04ea04f71bbb5aaa97312daf37557ec105cbbe00872d54013d0b1e66f141aab9 signature_slot 16001411 participants 511
+finalized_state_root 0x1841d48f054acadba99502bd7df1e069f6c81196f91dc8a28c623156a35f56b4
+attested_head 16001410 0xc0b15bed6928253bd1942f27313b7d8c0872486ab53779666713b9e924f9853f unfinalized
+slot 16001410
+block_root 0xc0b15bed6928253bd1942f27313b7d8c0872486ab53779666713b9e924f9853f
+state_root 0x71e41be8f7d199b9b4bc44b0e8cc59783328a9fe8925dc384cd2d942a5cfe62e
+blocks 96 envelopes 0 engine unchecked
+exchanges 33 peak_buffered_bytes 11781868
+libp2p_finality_peer 16Uiu2HAm2uBNUsHgXbn95NbXooVTvBDcNfEhxqarJzTQGJtYAQDj
+libp2p_peer 16Uiu2HAkupVct8PnWV5tjk6qTNLduEXMWuHbgDqPfAib3bgUgKwc
+libp2p_remote_topics 139 frames 1
+status_requests 3 selected_peer 8
+custody_indices 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63
+custody_providers 1
+verified_columns 5440 column_requests 25
+column_fallbacks 0 rejected_column_responses 0
+range_requests 4 range_fallbacks 0 rejected_range_responses 0
+range_provider 8 blocks 96 columns 5440 peer_id 16Uiu2HAkupVct8PnWV5tjk6qTNLduEXMWuHbgDqPfAib3bgUgKwc
+finality_round 2 cached_signers 644123

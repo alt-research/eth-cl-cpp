@@ -24,7 +24,8 @@ struct Targets {
     std::vector<Enr> resolve(const Spec &, u64 epoch, const Root &genesis,
                              Selection = Selection::Consensus, usize proof_peers = 1,
                              const std::set<Root> &excluded = {},
-                             usize limit = 1 + RangeSyncOptions::max_sync_peers) const;
+                             usize limit = 1 + RangeSyncOptions::max_sync_peers,
+                             usize custody_rounds = 1) const;
 };
 
 // A lazy, single-connection requester. sync_range validates the trusted

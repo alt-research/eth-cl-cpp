@@ -384,6 +384,49 @@ def run(args, root):
                         and not out.exists() and log.read_text() == reserved, result)
             print("Split selection excluded reserved proof and custody identities before dialing")
 
+            # Reserve the batch before proof exchange. With no finality
+            # handler, only the two smallest custodians should see Status.
+            # Unique group counts make the expected order independent of IDs.
+            cache, listing = root / "balanced-cache", root / "balanced.enr"
+            ids, logs, enrs = {}, {}, []
+            with ExitStack() as stack:
+                for groups in (4, 5, 128, 96, 80, 64, 63, 32):
+                    ready, logs[groups] = stack.enter_context(service([
+                        args.native_libp2p, peer, fork_id, "--both", "--no-finality",
+                        "--custody-groups", str(groups)]))
+                    enrs.append(ready.split()[2])
+                    ids[groups] = "0x" + ready.split()[4]
+                listing.write_text("".join(record + "\n" for record in enrs))
+                subprocess.run([args.build / "beacon-peers", "--cache", cache, listing],
+                               check=True, timeout=30, stdout=subprocess.PIPE)
+                # Rounds, previously reserved IDs, expected data providers.
+                cases = [(1, (), (128, 96, 80, 64)),
+                         (2, (), (128, 96, 63, 32)),
+                         (2, (128,), (96, 80, 63, 32)),  # Round up three remaining.
+                         (4, (), (128, 63, 32)),         # Leave one slot unused.
+                         (4, (63, 32), (128, 96))]       # Retry needs two providers.
+                for i, (rounds, excluded, data) in enumerate(cases):
+                    log, out = root / f"balanced-{i}.log", root / f"balanced-{i}.ssz"
+                    log.write_text("".join(ids[g] + "\n" for g in excluded))
+                    result = subprocess.run([
+                        args.build / "range-sync", "--config", cfg, "--current-slot", "2",
+                        "--peer-cache", cache, "--peer-attempt-log", log, "--allow-loopback",
+                        "--split-finality", "--proof-peers", "2", "--proof-batches", "1",
+                        "--peer-limit", "6", "--finality-rounds", str(rounds), "--retry-ranges",
+                        "--defer-reserves", "--column-indices", "custody", "--column-range-slots", "2",
+                        "--require-columns", args.setup, "--out", out, "--state-root", ANCHOR, initial
+                    ], text=True, capture_output=True, timeout=30)
+                    require(result.returncode == 1 and "no mutual multistream protocol" in result.stderr
+                            and not result.stdout and not out.exists(), result)
+                    expected = [ids[g] for g in (*excluded, 4, 5, *data)]
+                    rows = log.read_text().splitlines()
+                    require(rows == expected, (rounds, excluded, expected, rows))
+            for groups, trace in logs.items():
+                rows = trace.result()
+                require(len(rows) == (len(cases) if groups in (4, 5) else 0)
+                        and all("/status/2/" in row for row in rows), (groups, rows))
+            print("Split rounds preserved reconstructing custodians and dialed only proof peers")
+
             # Seven closed full-custody hosts precede a working block peer
             # with an incomplete column response. Two partial reserves must
             # jointly reproduce its exact 64 indices, including the first row.

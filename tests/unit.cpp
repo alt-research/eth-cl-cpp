@@ -320,6 +320,29 @@ void check_signer_cache() {
     blst_p1_affine_compress(key.data(), blst_p1_affine_generator());
     Validator validator;
     validator.pubkey = key;
+    {
+        // Compare one cold or replaced point and its warm hit against blst.
+        Validators single(std::vector<Validator>(1, validator));
+        constexpr std::array<u64, 1> index{0};
+        Shared cache;
+        auto point = *blst_p1_generator();
+        for (unsigned i = 0; i < 32; ++i) {
+            Pubkey encoded;
+            blst_p1_compress(encoded.data(), &point);
+            for (unsigned sign = 0; sign < 2; ++sign) {
+                encoded[0] ^= 0x20;
+                single.edit(0).pubkey = encoded;
+                blst_p1_affine reference;
+                ensure(blst_p1_uncompress(&reference, encoded.data()) == BLST_SUCCESS,
+                       "invalid signer cache fixture");
+                for (unsigned hit = 0; hit < 2; ++hit) {
+                    const auto actual = cache.sum_indices(single, index);
+                    ensure(blst_p1_affine_is_equal(&actual, &reference), "wrong cached signer point");
+                }
+            }
+            blst_p1_double(&point, &point);
+        }
+    }
     for (unsigned threads : {1, 4}) {
         set_threads(threads);
         Validators vals(std::vector<Validator>(2048, validator));

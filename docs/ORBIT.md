@@ -245,6 +245,52 @@ head 1,888. Eth-cpp executed all 33 payloads. Latest reached 1,819 and
 safe and finalized reached 1,755. Public RPC matched both heights after
 restart and the final beacon state matched the public SSZ byte for byte.
 
+At head 2,015 the [HTTP resume through finalized slot 1,952](results/orb-2-1952-resume.json)
+used the paired state at 1,824. C++ verified 128 blocks, 3,328 columns
+and 25,216 cell proofs. Eth-cpp executed 129 envelopes at heights
+1,820–1,948. After restart, latest was 1,947 and safe and finalized
+were 1,883. Public RPC confirmed both hashes. Offline archive replay
+reproduced the public beacon state.
+
+With the resulting checkpoint the [native requester](results/orb-2-1984-native.json)
+connected to a public Orb 2 peer at sampled head 2,048. The peer
+supplied 31 blocks, 32 envelopes and 576 columns through finalized slot
+1,984. The public beacon endpoint supplied the target roots and a
+byte-identical state for comparison. Eth-cpp executed all 32 payloads.
+After restart latest was 1,978 and safe and finalized were 1,915.
+Public RPC confirmed both hashes.
+
+The [next session](results/orb-2-2016-native.json) ran the updated
+signer cache through finalized slot 2,016 at head 2,080. The peer
+served 32 blocks, 33 envelopes and 640 columns. Eth-cpp executed all
+33 payloads. After restart latest was 2,010 and safe and finalized
+were 1,947. The state bytes and execution hashes matched public data.
+
+The [run through finalized slot 2,048](results/orb-2-2048-native.json)
+started at 2,016 with a sampled head of 2,112. A public peer supplied
+31 blocks, 32 envelopes and 768 columns. Eth-cpp executed 32 payloads.
+After restart latest was 2,041 and safe and finalized were 1,978.
+Public RPC confirmed the pre- and post-restart heights. A separate
+offline replay checked 7,168 cell proofs and reproduced the same SSZ.
+
+To repeat a native session, use a signed peer cache, an explicit peer ID
+and a paired checkpoint. The [runner](../tests/orb2_native.py) copies the
+closed database into a new private directory. Supply earlier archive
+range directories with repeated `--history` options so fork choice can
+resolve older safe and finalized checkpoints. The public beacon service
+provides the finalized roots and comparison states. The peer supplies the
+range data.
+
+```sh
+ETHCPP_NATIVE_BOGOTA=1 python3 -B tests/orb2_native.py build/range-sync \
+  --config "$config" --setup "$setup" --anchor "$anchor" --resume-slot "$slot" \
+  --peer-cache "$cache" --peer-id "$peer" --execution "$eth_cpp" \
+  --execution-genesis "$genesis_json" --execution-snapshot "$chain_sqlite" \
+  --snapshot-sha256 "$snapshot_sha256" --work-dir "$new_dir" --history "$range"
+```
+
+For HTTP replay with an independent offline archive check, run
+
 ```sh
 ETHCPP_NATIVE_BOGOTA=1 python3 -B tests/public_devnet_checkpoint.py \
   build/beacon orb-devnet-2 "$config" --setup "$setup" --verify-archive \

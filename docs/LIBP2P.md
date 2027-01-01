@@ -363,8 +363,8 @@ column retrieval, block retrieval, proof negotiation or custody selection.
 None published a state. Two consecutive candidate rounds succeeded
 with [mainnet archives](PERFORMANCE-COVERAGE.md#two-signed-candidate-rounds)
 and [Hegotá archives with eth-cpp](HEGOTA-1.md#two-signed-candidate-rounds)
-over native loopback. Two consecutive rounds on live mainnet peers
-remain unverified.
+over native loopback. A [later run](#two-signed-rounds-on-live-mainnet-peers)
+also completed both rounds with live mainnet peers.
 
 At head 16,001,029, [PublicNode reported](results/mainnet-16000884-finalized.json)
 the earlier candidate at 16,000,884 finalized with unchanged block and
@@ -431,6 +431,45 @@ at head 16,001,212. The candidate was still unfinalized at that point.
 The second round ended after a block provider sent Goodbye 129 on
 the first request. Both first-round files were unchanged and no
 second checkpoint or partial archive was published.
+
+[PublicNode later confirmed](results/mainnet-16001204-finalized.json)
+16,001,204 finalized with unchanged roots. With the new
+[custody allocation](RANGE-CLI.md#follow-consecutive-finalized-ranges),
+the next run started from the same trusted checkpoint at 16,001,120.
+The first five proof providers failed Status. A fresh batch supplied a
+[511-participant proof](results/mainnet-16001340-native.txt). Two data
+providers served [219 blocks](results/mainnet-16001340.sha256) and
+12,864 columns. The first 83 blocks matched the earlier run byte for
+byte. The finalized state at 16,001,248 matched Sigma Prime and
+[PublicNode confirmed both roots](results/mainnet-16001340-headers.json)
+of the candidate at 16,001,340 at head 16,001,347. A Yamux reset on a
+column request starting at 16,001,294 stopped round two. Both first-round
+files remained intact. At head 16,001,408, [PublicNode reported](results/mainnet-16001340-finalized.json)
+16,001,340 finalized with unchanged roots. Mainnet execution was unchecked.
+
+### Two signed rounds on live mainnet peers
+
+With the [revised signer cache](PERFORMANCE-COVERAGE.md#reusing-validated-signer-keys),
+the first selection from 16,001,248 stopped during proof negotiation.
+The next run used seven proof candidates and a pool of 32. A
+[511-participant update](results/mainnet-16001378-native.txt) confirmed
+16,001,312 and signed 16,001,378. Three providers served
+[130 blocks](results/mainnet-16001378.sha256) and 7,488 columns, with
+two column retries. All 92 overlapping blocks matched the preceding
+archive. The restart file matched Sigma Prime byte for byte.
+[PublicNode](results/mainnet-16001378-headers.json) matched the candidate
+at head 16,001,385.
+
+The same process resumed from 16,001,312 and selected 32 fresh peer
+identities. Another [511-participant update](results/mainnet-16001410-native.txt)
+advanced finality to 16,001,344. One provider served
+[96 blocks](results/mainnet-16001410.sha256) and 5,440 columns. Slots
+16,001,383 and 16,001,387 had no canonical block. All 66
+overlapping blocks matched the first round. The second finalized state
+matched Sigma Prime byte for byte. At head 16,001,414,
+[PublicNode confirmed](results/mainnet-16001410-headers.json) the roots
+of the signed candidate at 16,001,410. Both candidates were unfinalized
+when sampled. The run stopped after two rounds without a mainnet Engine.
 
 ### Two rounds from public Hegotá 1 archives
 

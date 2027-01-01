@@ -106,6 +106,15 @@ and waits until at least the third slot after the next epoch boundary
 relative to the proof's signature slot. A historical proof can put that
 deadline in the past. Selection then excludes all prior reservations.
 
+With automatic custody selection and `--defer-reserves`, even unused
+reserves count as attempted. To keep providers available for later
+rounds, the requester divides the number of peers advertising at least
+64 columns by the number of remaining rounds, rounding up. It takes
+that many of the strongest providers and fills remaining places with
+smaller custodians. If every provider offers at least 64 columns, it
+keeps at least two for retries when available. Proof retries recalculate
+the share without advancing the round. The last round has no such limit.
+
 The last committed state and its verified root anchor the next round.
 Proof retries reload that checkpoint from disk. A stale proof, exhausted
 directory or failed replay stops the process with a nonzero exit code.

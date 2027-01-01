@@ -677,7 +677,7 @@ int main(int argc, char *argv[]) {
         std::vector<Enr> peers;
         peer_cache::AttemptLog attempt_log;
         std::vector<std::shared_ptr<p2p::gossipsub::RemoteSubscriptions>> subscriptions;
-        auto select_batch = [&] {
+        auto select_batch = [&](u64 round) {
             ensure(spec.slots_per_epoch, "invalid epoch length");
             auto now = opts.slot_clock ? opts.slot_clock() : opts.current_slot.value_or(slot.value_or(0));
             auto epoch = now / spec.slots_per_epoch;
@@ -686,8 +686,9 @@ int main(int argc, char *argv[]) {
             auto policy = !custody ? Selection::Consensus
                           : opts.split_finality ? Selection::ProofThenCustody
                                                 : Selection::Custody;
+            auto custody_rounds = opts.defer_reserves ? finality_rounds - round + 1 : 1;
             peers = targets.resolve(network, epoch, genesis, policy, opts.proof_peers,
-                                    attempt_log.ids, peer_limit);
+                                    attempt_log.ids, peer_limit, custody_rounds);
             if (custody) {
                 const auto usable = targets.automatic() ? enr_custody_eligible : enr_explicit_custody_hint;
                 for (usize i = 0; i < peers.size(); ++i) {
@@ -726,7 +727,7 @@ int main(int argc, char *argv[]) {
         };
         if (targets.enabled()) {
             attempt_log.load(attempt_path);
-            select_batch();
+            select_batch(1);
         }
         auto fallback = [&](const fs::path &path, std::optional<rpc::Protocol> allowed) {
             return [path, allowed, timeout, &spec, genesis](rpc::Protocol method, View request,
@@ -769,7 +770,7 @@ int main(int argc, char *argv[]) {
         };
         // Native requesters are lazy. Reserve the entire selection before
         // sync_range can start Status, including deferred fallback peers.
-        auto run = [&](const fs::path &checkpoint) {
+        auto run = [&](const fs::path &checkpoint, u64 round) {
             for (u64 batch = 1;; ++batch) {
                 attempt_log.reserve(peers);
                 try {
@@ -784,7 +785,7 @@ int main(int argc, char *argv[]) {
                     // the checkpoint against the same trusted root again.
                     disconnect();
                     state = load_state_file(spec, checkpoint);
-                    select_batch();
+                    select_batch(round);
                 }
             }
         };
@@ -869,7 +870,7 @@ int main(int argc, char *argv[]) {
                 opts.output = round_path(candidate_path, round);
                 opts.finalized_output = round_path(restart_path, round);
             }
-            auto result = run(checkpoint);
+            auto result = run(checkpoint, round);
             report(result);
             if (finality_rounds > 1)
                 std::cout << "finality_round " << round << " cached_signers " << signers.size()
@@ -907,7 +908,7 @@ int main(int argc, char *argv[]) {
                     ensure(opts.slot_clock() >= next, "range clock moved backwards between rounds");
                 }
             }
-            select_batch();
+            select_batch(round + 1);
         }
     } catch (const std::exception &e) {
         std::cerr << "range-sync " << e.what() << "\n";

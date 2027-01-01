@@ -302,6 +302,7 @@ def verify_signed_restart(previous):
                              len(seen), "BLS", 4)
     check(joined == {**next_replay, **first_range, "blocks": len(seen)},
           "combined replay changed inputs, control or output")
+    verify_signer_cache(joined)
     raw = LOG.with_name("mainnet-15999776-stream.jsonl").read_bytes()
     check(hashlib.sha256(raw).hexdigest() == "eaa69da43a547584ecf88faeb2516551e57c1c15b9343568268d1b392bd0f96c",
           "changed requester benchmark")
@@ -314,6 +315,28 @@ def verify_signed_restart(previous):
               min(row[k] for k in ("wall_s", "user_s", "system_s", "max_rss_kib")) > 0,
               "bad requester timing or post-state")
     print("Verified signed restart overlap, three public header comparisons and requester pairs")
+
+
+def verify_signer_cache(joined):
+    short, _ = verify_pairs(LOG.with_name("mainnet-15999488-rattle.jsonl"),
+                            "5d6f8f1a6f76aa66edf9756f85e0ea07b54262443c79b13cb09d3eecd93202e6",
+                            32, "BLS", 4)
+    half = "1c7ee07d94d628b4ab423be1d38be9c830056805cea3adbca6f34c6659c4bdf8"
+    for base, previous, rattle in (
+            (short, "fa9df947907ef9c7f57493be083bab7041a28ba27bddd4c6b968bfc5272a9fed",
+             "f1de7464039bd0df364b2da4910713075473e9de803a629353dea879b2da2754"),
+            (joined, "5ffcde6bd2394b6f6d205340b7630a6d0467aab2d76c40a3e27433a7ce1ac990",
+             "03e8b531d29dd79be57030189b9bafea109a6abacb82354061ffb3f020cf0e97")):
+        prefix = f'mainnet-{int(Path(base["last"]).stem)}-half-key'
+        for label, suffix, digest, key in (("previous_cpp", "", previous, "cpp"),
+                                           ("rattle", "-rattle", rattle, "rattle")):
+            cfg, _ = verify_pairs(LOG.with_name(prefix + suffix + ".jsonl"), digest, base["blocks"], "BLS", 4)
+            check(cfg == {
+                **base, "binaries": {"cpp": half, label: joined["binaries"][key]},
+                "signature_control": {**base["signature_control"],
+                                      "outcomes": {"cpp": "rejected", label: "rejected"}},
+            }, "different signer cache inputs, binaries or control")
+    print("Verified 32 paired signer cache outputs against previous C++ and Rattle")
 
 
 def verify_custody_restart(seen):
@@ -344,15 +367,42 @@ def verify_custody_restart(seen):
           and "range_requests 12 range_fallbacks 2 rejected_range_responses 2" in log,
           "wrong custody restart providers or retries")
     print("Verified 319 blocks, 84 overlapping digests and five native provider changes")
-    verify_public_round(headers[str(slot)], 16001204, 16001131, 511, 4864, 1, 644057,
+    verify_public_round(headers[str(slot)], 16001204, {16001131}, 511, 4864, 1, 644057,
                         "c73d141618384ad72fbf5d429d386c8323fcfaee6b64b3162983db58cef6eaa3")
+    verify_public_round(headers[str(slot)], 16001340, {16001131}, 511, 12864, 1, 644118,
+                        "31dc831e6115aa2e6bab3af9ed7aafafd042059314e377584d72e244c94967f3")
+    old = LOG.with_name("mainnet-16001204.sha256").read_bytes()
+    check(LOG.with_name("mainnet-16001340.sha256").read_bytes().startswith(old),
+          "different signed blocks after restart")
+    later = json.loads(LOG.with_name("mainnet-16001204-finalized.json").read_bytes())["headers"]
+    earlier = json.loads(LOG.with_name("mainnet-16001204-headers.json").read_bytes())["headers"]
+    current = json.loads(LOG.with_name("mainnet-16001340-headers.json").read_bytes())["headers"]
+    check(later["16001204"] == [*earlier["16001204"][:3], True]
+          and later["finalized"] == current["16001248"], "public finalization changed roots")
+    confirmed = json.loads(LOG.with_name("mainnet-16001340-finalized.json").read_bytes())["headers"]
+    check(confirmed["16001340"] == [*current["16001340"][:3], True]
+          and confirmed["16001248"] == current["16001248"], "different finalized candidate")
+    restart, first = verify_public_round(
+        current["16001248"], 16001378, set(), 511, 7488, 1, 644090,
+        "a050cd8b884b55d726bac1e42461a2c00f39a8753ecd5ac646daad834d746dc1")
+    final, second = verify_public_round(
+        restart, 16001410, {16001383, 16001387}, 511, 5440, 2, 644123,
+        "b044eddf7f686a1f99051339e380846597dec37071dc739098830073b6f62867")
+    check(restart[0] == 16001312 and final == confirmed["finalized"] and first.isdisjoint(second),
+          "wrong public restart or reused proof or data provider")
+    prefix = LOG.with_name("mainnet-16001340.sha256").read_bytes().splitlines()[-92:]
+    check(prefix == LOG.with_name("mainnet-16001378.sha256").read_bytes().splitlines()[:92],
+          "new cache replay changed overlapping signed history")
+    overlap = LOG.with_name("mainnet-16001378.sha256").read_bytes().splitlines()[-66:]
+    check(overlap == LOG.with_name("mainnet-16001410.sha256").read_bytes().splitlines()[:66],
+          "second public round changed signed history")
 
 
 def verify_public_round(anchor, tip, missed, participants, columns, round_no, cached, digest):
     raw = LOG.with_name(f"mainnet-{tip}.sha256").read_bytes()
     slots = [int(Path(line.split()[1]).stem) for line in raw.decode().splitlines()]
     check(hashlib.sha256(raw).hexdigest() == digest and
-          slots == [n for n in range(anchor[0] + 1, tip + 1) if n != missed], "different round blocks")
+          slots == [n for n in range(anchor[0] + 1, tip + 1) if n not in missed], "different round blocks")
     headers = json.loads(LOG.with_name(f"mainnet-{tip}-headers.json").read_bytes())["headers"]
     log = LOG.with_name(f"mainnet-{tip}-native.txt").read_text().splitlines()
     _, block, post, finalized = headers[str(tip)]
@@ -371,6 +421,10 @@ def verify_public_round(anchor, tip, missed, participants, columns, round_no, ca
           and sum(int(p[5]) for p in providers) == columns
           and any(line.startswith(f"verified_columns {columns} ") for line in log),
           "inconsistent public replay counters")
+    signer, = [line.split()[1] for line in log if line.startswith("libp2p_finality_peer ")]
+    ids = {p[7] for p in providers}
+    check(signer not in ids and len(ids) == len(providers), "repeated proof or data provider")
+    return headers[proof[1]], ids | {signer}
 
 
 def verify_attested_rounds():

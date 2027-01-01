@@ -1,0 +1,30 @@
+rejected_peer 0 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p Noise negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)
+rejected_peer 1 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p Noise negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)
+rejected_peer 2 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p Noise negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)
+rejected_peer 3 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p Noise negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)
+rejected_peer 4 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p Noise negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)
+exhausted_proof_batch 1 reason libp2p Noise negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)
+rejected_peer 0 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p RPC negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)
+rejected_peer 1 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p Noise negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)
+rejected_peer 5 protocol /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy start 16001149 count 4 reason libp2p RPC negotiation /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy peer Goodbye (reason 3) (accepted chunks 0)
+rejected_peer 6 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p response /eth2/beacon_chain/req/status/2/ssz_snappy peer Goodbye (reason 129) (accepted chunks 0)
+verified_finality 16001248 0xedd6e55f3be677247b7dac5309a026e9309b28ba601a74de20b2d7b6dde2c4f3 signature_slot 16001341 participants 511
+finalized_state_root 0x9f9d149c804c176df6f02ccc8c15ee73ee997607b9b9b7806f734e0e39b45c1f
+attested_head 16001340 0xb344cebbe996a7ea23b8b014b45ec0380ad0bfbb1466f2528b3fe46f4e8e7139 unfinalized
+slot 16001340
+block_root 0xb344cebbe996a7ea23b8b014b45ec0380ad0bfbb1466f2528b3fe46f4e8e7139
+state_root 0xb21559571512250a34c302b4c1586e524545a8dc5d757612df86c2cc8bdf294b
+blocks 219 envelopes 0 engine unchecked
+exchanges 70 peak_buffered_bytes 17042079
+libp2p_finality_peer 16Uiu2HAmRx6u1cJKFXTV3eYwjuBYiR5Z3TC1uzqthXFazcHccc9o
+libp2p_peer 16Uiu2HAmGm6WAp6GXKzEAco5aHP6gf3bCuGRXqgEL6YP2td92Hcx
+libp2p_remote_topics 137 frames 1
+status_requests 6 selected_peer 7
+custody_indices 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39,40,41,42,43,44,45,46,47,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63
+custody_providers 1
+verified_columns 12864 column_requests 56
+column_fallbacks 1 rejected_column_responses 1
+range_requests 7 range_fallbacks 0 rejected_range_responses 0
+range_provider 5 blocks 31 columns 1600 peer_id 16Uiu2HAkxQrUiMvxBeqfeMtiV6FV8VAopKjGUokVf9BhQCpUGTsp
+range_provider 7 blocks 188 columns 11264 peer_id 16Uiu2HAmGm6WAp6GXKzEAco5aHP6gf3bCuGRXqgEL6YP2td92Hcx
+finality_round 1 cached_signers 644118
