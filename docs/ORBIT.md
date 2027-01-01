@@ -8,15 +8,26 @@ The [published network files](https://github.com/ethpandaops/ethereum-devnets/tr
 use the [Orbit measurements v1.7.5 schema](https://github.com/ethereum/consensus-specs/blob/3da78e0f1886539ed991758d1f278d6370a19f4d/specs/izar/beacon-chain.md).
 The two Orb networks share execution chain ID 708091751. Devnet 2 activates
 Izar version `0xa0335060` at genesis, uses 64 PTC seats and moves validator
-deposits to the last field of the state. The test pins both input digests
-and requires byte-identical re-encoding.
+deposits to the last field of the state. The offline test pins the input
+digests and requires byte-identical re-encoding. The optional execution
+check also needs the published `genesis.json` and an
+[eth-cpp with named devnet support](https://github.com/alt-research/eth-cpp/commit/d362f7f1c061a51560e2c6d395ee3b66190810f9).
 
 ```sh
 python3 -B tests/orb2_checkpoint.py build/beacon "$network_config"
+ETHCPP_NATIVE_BOGOTA=1 python3 -B tests/orb2_checkpoint.py build/beacon "$network_config" --execution "$eth_cpp"
 python3 -B tests/public_devnet_checkpoint.py build/beacon orb-devnet-2 "$network_config/config.yaml"
 ```
 
-The second command checks the latest public finalized checkpoint against
+On GCP, the second command started eth-cpp with `--devnet orb-devnet-2`
+and reopened its database. Both times the execution genesis hash matched
+the consensus state's `latest_block_hash` of
+`0x74e07e53738298628622b93e4fcda6da1652115b66bd4ac71674ad230e3c21bc`.
+The test used eth-cpp binary SHA-256
+`7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd`.
+This checks genesis and restart only. No post-genesis payload was executed.
+
+The third command checks the latest public finalized checkpoint against
 the header and re-encodes its state. It does not replay intervening blocks.
 The C++ unit suite checks the nine-field execution request layout and
 Engine tags for legacy builder deposits (3), validator deposits (7) and
@@ -24,10 +35,11 @@ new builder deposits (8). It also exercises core rotation, hold epochs
 and stake-based churn. The public configuration rotates every two epochs
 from 4,096 to 19,456 core seats over 16 steps.
 
-Slot transitions remain disabled on Orb 2. Applying the new deposits,
-handling legacy refunds and checking the remaining fork rules against
-live blocks are still pending. The tested devnet 1 eth-cpp server rejected
-the new allocation. The following results apply only to devnet 1.
+Unit tests now apply the new validator and builder deposits, check refund
+ordering for legacy requests and exercise withdrawal and consolidation
+limits. Slot transitions remain disabled pending validation of the remaining
+fork rules and signed block replay. The following results apply only to
+devnet 1.
 
 ## Orbit devnet 1 replay
 

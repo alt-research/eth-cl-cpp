@@ -58,6 +58,18 @@ After an eth-cpp restart, latest was height 2,687 and both safe and finalized
 were 2,623. All three hashes matched public execution RPC. This interval is
 excluded from the column-verified totals above.
 
+The next run used eth-cpp with `--devnet hegota-devnet-1` on a copy of
+the closed slot 2,688 database. It replayed 64 blocks and 65 envelopes to
+[slot 2,752](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/2752).
+After restart the public execution hashes matched latest at height 2,751
+and safe and finalized at 2,687. This run also omitted column checks.
+
+The same CL binary separately replayed the public finalized range from
+21,280 to [21,312](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/21312)
+without an execution client. It verified 32 blocks, 33 envelopes, 2,112
+columns and 16,640 cell proofs. The resulting bytes matched the public
+checkpoint (SHA-256 `9d506514f299a62e671b570a20806daa6016467a83e8fc60238449834666ef06`).
+
 ## What the runs checked
 
 The first ten ranges reached 32, 64, 160, 256, 352, 448, 544, 639,

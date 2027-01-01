@@ -70,6 +70,20 @@ usize Step::add_builder(const Pubkey &pubkey, const Address &execution_address, 
     return count;
 }
 
+void Step::credit_builder(usize index, u64 amount) {
+    auto &builder = state.builders.edit_in_step(index);
+    if (builder.withdrawable_epoch != FAR_FUTURE && builder.balance == 0)
+        builder.withdrawable_epoch = add(current_epoch(), s.min_builder_withdrawability_delay);
+    builder.balance = add(builder.balance, amount);
+}
+
+void Step::process_pq_builder_deposit(const PqBuilderDepositRequest &request) {
+    if (auto existing = find_builder(as_pubkey(request.pubkey)))
+        credit_builder(*existing, request.amount);
+    else
+        add_builder({}, request.execution_address, request.amount, state.slot, request.pubkey);
+}
+
 void Step::process_builder_deposit_request(const BuilderDepositRequest &request) {
     if (request.withdrawal_credentials[0] != BUILDER_WITHDRAWAL) {
         return;
@@ -81,13 +95,7 @@ void Step::process_builder_deposit_request(const BuilderDepositRequest &request)
     if (auto opt = find_builder(pq ? as_pubkey(key) : request.pubkey); opt.has_value()) {
         if (legacy && state.builders[*opt].execution_address != address)
             return;
-        auto place = *opt;
-        auto epoch = add(this->current_epoch(), this->s.min_builder_withdrawability_delay);
-        auto &builder = this->state.builders.edit_in_step(place);
-        if ((builder.withdrawable_epoch != FAR_FUTURE) && (builder.balance == 0)) {
-            builder.withdrawable_epoch = epoch;
-        }
-        builder.balance = add(builder.balance, request.amount);
+        credit_builder(*opt, request.amount);
         return;
     }
     if (pq) {

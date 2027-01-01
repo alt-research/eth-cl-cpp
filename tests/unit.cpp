@@ -20,6 +20,9 @@ template <class F> void rejects(F f) {
 
 #include "orb2_requests.inc"
 #include "orb2_core.inc"
+#include "orb2_payload.inc"
+#include "orb2_pending.inc"
+#include "orb2_withdraw.inc"
 
 void check_checkpoint_reader(const fs::path &file, const Spec &s, const Buffer &raw) {
     // The slot must determine the schema even if the caller last read another fork.
@@ -1282,6 +1285,9 @@ int main() {
         check_network();
         check_orb2_requests();
         check_orb2_core();
+        check_orb2_payload();
+        check_orb2_pending();
+        check_orb2_withdraw();
         check_wire();
         check_pq_signature_roots();
         check_izar();

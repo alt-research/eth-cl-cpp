@@ -134,8 +134,20 @@ void Step::apply_parent_execution_payload(const ExecutionRequests &requests) {
 }
 
 void Step::process_requests(const ExecutionRequests &requests) {
+    const bool orb2 = s.has(Fork::Izar) && s.orb_devnet_2;
+    // EIP-8394 refunds both legacy request types in payload order. Only
+    // credentials with an execution address have a refund destination.
+    auto refund = [&](const Root &credentials, u64 amount) {
+        const auto prefix = credentials[0];
+        if (prefix == ETH1_WITHDRAWAL || prefix == COMPOUNDING_WITHDRAWAL || prefix == BUILDER_WITHDRAWAL)
+            state.builder_pending_withdrawals.push_back(
+                BuilderPendingWithdrawal{address_of(credentials), amount, BUILDER_INDEX_DEPOSIT_REFUND});
+    };
     for (const auto &request : requests.deposits) {
-        this->process_deposit_request(request);
+        if (orb2)
+            refund(request.withdrawal_credentials, request.amount);
+        else
+            process_deposit_request(request);
     }
     for (const auto &request : requests.withdrawals) {
         this->process_withdrawal_request(request);
@@ -144,10 +156,20 @@ void Step::process_requests(const ExecutionRequests &requests) {
         this->process_consolidation_request(request);
     }
     for (const auto &request : requests.builder_deposits) {
-        this->process_builder_deposit_request(request);
+        if (orb2)
+            refund(request.withdrawal_credentials, request.amount);
+        else
+            process_builder_deposit_request(request);
     }
     for (const auto &request : requests.builder_exits) {
         this->process_builder_exit_request(request);
+    }
+    if (orb2) {
+        for (const auto &r : requests.validator_deposits)
+            state.pending_validator_deposits.push_back(PendingValidatorDeposit{
+                r.pubkey, r.vrf_root, r.execution_address, r.max_effective_balance, r.amount, state.slot});
+        for (const auto &r : requests.pq_builder_deposits)
+            process_pq_builder_deposit(r);
     }
     if (s.has(Fork::Izar))
         return;

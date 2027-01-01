@@ -115,6 +115,7 @@ string render_spec(const Spec &s, const NetworkIdentity &identity) {
         for (auto [key, member] : Spec::orbit_settings)
             data[uppercase(key)] = to_string(s.*member);
         data["LEGACY_BUILDER_DEPOSIT_REQUEST_TYPE"] = "0x03";
+        data["BUILDER_INDEX_DEPOSIT_REFUND"] = to_string(BUILDER_INDEX_DEPOSIT_REFUND);
         data["VALIDATOR_DEPOSIT_REQUEST_TYPE"] = "0x07";
         data["BUILDER_DEPOSIT_REQUEST_TYPE"] = "0x08";
     }

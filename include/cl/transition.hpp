@@ -37,6 +37,7 @@ constexpr u64 WEIGHT_DENOMINATOR = 64;
 constexpr u64 UNSET_DEPOSIT_REQUESTS_START = UINT64_MAX;
 constexpr u64 FULL_EXIT_REQUEST_AMOUNT = 0;
 constexpr u64 BUILDER_INDEX_FLAG = (1ULL << 40);
+constexpr u64 BUILDER_INDEX_DEPOSIT_REFUND = BUILDER_INDEX_FLAG - 1;
 constexpr u64 SELF_BUILD = UINT64_MAX;
 constexpr std::pair<u64, u64> BUILDER_PAYMENT_THRESHOLD = std::pair{6, 10};
 constexpr u8 PAYLOAD_BUILDER_VERSION = 0;
@@ -293,6 +294,8 @@ struct Step {
     usize add_builder(const Pubkey &pubkey, const Address &execution_address, u64 amount, u64 slot,
                       const PqPubkey &pq_key = {});
     void process_builder_deposit_request(const BuilderDepositRequest &request);
+    void credit_builder(usize index, u64 amount);
+    void process_pq_builder_deposit(const PqBuilderDepositRequest &request);
     void process_builder_exit_request(const BuilderExitRequest &request);
     void settle_payment(usize place);
     void clear_payment(usize place);

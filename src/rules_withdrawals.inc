@@ -142,6 +142,8 @@ void Step::apply_withdrawals(const Expected &expected) {
         auto amount = withdrawal.amount;
         if (this->s.has(Fork::Gloas) && ((index & BUILDER_INDEX_FLAG) != 0)) {
             index &= ~BUILDER_INDEX_FLAG;
+            if (s.has(Fork::Izar) && s.orb_devnet_2 && index == BUILDER_INDEX_DEPOSIT_REFUND)
+                continue;
             auto balance = saturating_sub(this->builder(index).balance, amount);
             this->state.builders.edit_in_step(static_cast<usize>(index)).balance = balance;
         } else {

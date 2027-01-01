@@ -27,8 +27,9 @@ def enc(raw):
 
 
 @contextmanager
-def server(args, data, genesis, *, orbit=True):
-    cmd = [args.execution, "serve", *(["--orbit"] if orbit else []), "--genesis", genesis, "--data", data,
+def server(args, data, genesis, *, orbit=True, devnet=None):
+    network = ["--devnet", devnet] if devnet else (["--orbit"] if orbit else [])
+    cmd = [args.execution, "serve", *network, "--genesis", genesis, "--data", data,
            "--jobs", str(args.jobs), "--port", "0"]
     with subprocess.Popen(cmd, stdout=subprocess.PIPE, text=True) as proc:
         try:

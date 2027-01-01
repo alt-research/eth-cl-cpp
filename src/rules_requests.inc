@@ -110,15 +110,16 @@ void Step::process_consolidation_request(const ConsolidationRequest &request) {
     if (s.has(Fork::Izar)) {
         if (request.source_pubkey == request.target_pubkey ||
             state.pending_consolidations.size() == s.pending_consolidations_limit ||
-            consolidation_churn() <= s.min_activation_balance ||
             validator.pq().execution_address != request.source_address)
             return;
         auto target = find(request.target_pubkey);
         if (!target || !is_staying(*target) || !is_staying(source) || !has_served(source) ||
-            pending_withdrawal(source))
+            consolidation_churn() <= s.min_activation_balance || pending_withdrawal(source))
             return;
-        if (add(state.balances[source], state.balances[*target]) >
-            add(state.validators[*target].pq().max_effective_balance, s.effective_balance_increment))
+        // Orbit measurements v1.7.5 removes the combined balance cap at admission.
+        if (!s.orb_devnet_2 &&
+            add(state.balances[source], state.balances[*target]) >
+                add(state.validators[*target].pq().max_effective_balance, s.effective_balance_increment))
             return;
         return initiate_consolidation(source, *target);
     }

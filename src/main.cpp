@@ -476,6 +476,8 @@ int main(int argc, char *argv[]) {
                   << chain.verified_envelopes << " engine " << (chain.execute ? "enabled" : "unchecked")
                   << "\nload_s " << elapsed(start, loaded) << " process_s "
                   << elapsed(loaded, std::chrono::steady_clock::now()) << "\n";
+        if (mode == "state" && chain.step.s.has(Fork::Gloas))
+            std::cout << "latest_block_hash " << hex(state.latest_block_hash) << "\n";
         return 0;
     } catch (const std::exception &error) {
         std::cerr << "beacon " << where << ": " << error.what() << "\n";

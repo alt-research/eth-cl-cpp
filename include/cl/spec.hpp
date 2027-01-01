@@ -232,6 +232,7 @@ struct Spec {
     u64 activation_churn_limit_quotient_izar = 2048;
     u64 max_legacy_builder_deposit_requests_per_payload = 64;
     u64 max_validator_deposit_requests_per_payload = 64;
+    u64 max_pending_deposits_per_epoch_izar = 128;
     u64 orbit_size = 1024ULL;
     u64 attestation_subnet_count_izar = 1ULL;
     u64 subnets_per_node_izar = 1ULL;
@@ -343,6 +344,7 @@ struct Spec {
         {"max_legacy_builder_deposit_requests_per_payload",
          &Spec::max_legacy_builder_deposit_requests_per_payload},
         {"max_validator_deposit_requests_per_payload", &Spec::max_validator_deposit_requests_per_payload},
+        {"max_pending_deposits_per_epoch_izar", &Spec::max_pending_deposits_per_epoch_izar},
     };
     static constexpr NumericSetting numeric_settings[] = {
         {"attester_slashings_disabled_epoch", &Spec::attester_slashings_disabled_epoch},

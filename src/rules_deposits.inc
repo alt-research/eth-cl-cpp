@@ -99,52 +99,76 @@ void Step::apply_pending_deposit(const PendingDeposit &deposit) {
     }
 }
 
+static Validator orb2_validator(const Spec &s, const PendingValidatorDeposit &deposit) {
+    constexpr u8 pq_validator_version = 3;
+    auto maximum = deposit.max_effective_balance;
+    if (maximum < s.min_activation_balance || maximum > s.max_effective_balance_izar)
+        maximum = s.max_effective_balance_izar;
+    else
+        maximum -= remainder(maximum, s.effective_balance_increment);
+    Validator v{};
+    v.izar.data = std::make_shared<IzarValidator>(IzarValidator{
+        pq_validator_version, deposit.pubkey, deposit.vrf_root, deposit.execution_address, maximum});
+    v.effective_balance =
+        min(maximum, deposit.amount - remainder(deposit.amount, s.effective_balance_increment));
+    v.activation_eligibility_epoch = v.activation_epoch = v.exit_epoch = v.withdrawable_epoch =
+        FAR_FUTURE;
+    return v;
+}
+
 void Step::process_pending_deposits() {
-    auto next_epoch = saturating_add(this->current_epoch(), 1);
-    auto available = add(this->state.deposit_balance_to_consume, this->activation_churn());
-    auto finalized_slot = this->start_of(this->state.finalized_checkpoint.epoch);
-    auto waits_for_bridge = (!this->s.has(Fork::Fulu) && (this->state.eth1_deposit_index <
-                                                          this->state.deposit_requests_start_index));
-    auto deposits = this->state.pending_deposits.to_vec();
-    u64 processed = 0;
-    auto is_full = false;
-    std::vector<PendingDeposit> postponed;
-    u64 next = 0;
-    while ((next < deposits.size()) &&
-           ((static_cast<u64>(next)) < this->s.max_pending_deposits_per_epoch)) {
-        const auto &deposit = deposits[next];
-        if ((waits_for_bridge && (deposit.slot > GENESIS_SLOT)) || (deposit.slot > finalized_slot)) {
-            break;
-        }
-        auto [is_exited, is_withdrawn] = ([&]() {
-            if (auto opt = find_depositor(deposit); opt.has_value()) {
-                auto place = *opt;
-                {
-                    const auto &validator = this->state.validators.at(place);
-                    return std::pair{(validator.exit_epoch < FAR_FUTURE),
-                                     (validator.withdrawable_epoch < next_epoch)};
+    const auto next_epoch = saturating_add(current_epoch(), 1);
+    const auto available = add(state.deposit_balance_to_consume, activation_churn());
+    const auto finalized_slot = start_of(state.finalized_checkpoint.epoch);
+    const auto waits_for_bridge = !s.has(Fork::Fulu) &&
+                                  state.eth1_deposit_index < state.deposit_requests_start_index;
+    auto process = [&]<class D, Shape S>(Tracked<D, S> &queue, u64 limit, auto lookup) {
+        u64 processed = 0;
+        bool full = false;
+        std::vector<D> postponed;
+        usize next = 0;
+        for (; next < queue.size() && next < limit; ++next) {
+            const auto &deposit = queue[next];
+            if ((waits_for_bridge && deposit.slot > GENESIS_SLOT) || deposit.slot > finalized_slot)
+                break;
+            const auto index = lookup(deposit);
+            if (index) {
+                const auto &v = state.validators[*index];
+                if (v.withdrawable_epoch < next_epoch) {
+                    increase_balance(*index, deposit.amount);
+                    continue;
                 }
-            } else {
-                return std::pair{false, false};
+                if (v.exit_epoch < FAR_FUTURE) {
+                    postponed.push_back(deposit);
+                    continue;
+                }
             }
-        }());
-        if (is_withdrawn) {
-            this->apply_pending_deposit(deposit);
-        } else if (is_exited) {
-            postponed.push_back(deposit);
-        } else {
-            auto sum = add(processed, deposit.amount);
+            const auto sum = add(processed, deposit.amount);
             if (sum > available) {
-                is_full = true;
+                full = true;
                 break;
             }
             processed = sum;
-            this->apply_pending_deposit(deposit);
+            if (index)
+                increase_balance(*index, deposit.amount);
+            else if constexpr (std::is_same_v<D, PendingValidatorDeposit>)
+                register_validator(orb2_validator(s, deposit), deposit.amount);
+            else
+                apply_pending_deposit(deposit);
         }
-        next += 1;
-    }
-    auto left = rest(deposits, next);
-    extend(left, postponed);
-    this->state.pending_deposits.replace_in_step(left);
-    this->state.deposit_balance_to_consume = (is_full ? saturating_sub(available, processed) : 0);
+        if (next) {
+            std::vector<D> left;
+            left.reserve(queue.size() - next + postponed.size());
+            left.insert(left.end(), queue.begin() + next, queue.end());
+            extend(left, postponed);
+            queue.replace_in_step(std::move(left));
+        }
+        state.deposit_balance_to_consume = full ? available - processed : 0;
+    };
+    if (s.has(Fork::Izar) && s.orb_devnet_2)
+        process(state.pending_validator_deposits, s.max_pending_deposits_per_epoch_izar,
+                [&](const auto &deposit) { return find(as_pubkey(deposit.pubkey)); });
+    else
+        process(state.pending_deposits, s.max_pending_deposits_per_epoch,
+                [&](const auto &deposit) { return find_depositor(deposit); });
 }
