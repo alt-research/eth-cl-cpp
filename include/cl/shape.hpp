@@ -33,6 +33,8 @@ enum class Shape {
     WithdrawalRequests,
     ConsolidationRequests,
     BuilderDepositRequests,
+    ValidatorDepositRequests,
+    PqBuilderDepositRequests,
     BuilderExitRequests,
     ValidatorPqRequests,
     BuilderPqRequests,
@@ -141,6 +143,12 @@ inline Bounds bounds(Shape shape, const Spec &s) {
     case ConsolidationRequests:
         return list(s.max_consolidation_requests_per_payload);
     case BuilderDepositRequests:
+        if (s.has(Fork::Izar) && s.orb_devnet_2)
+            return {s.max_legacy_builder_deposit_requests_per_payload, false, true};
+        return {s.max_builder_deposit_requests_per_payload, false, true};
+    case ValidatorDepositRequests:
+        return {s.max_validator_deposit_requests_per_payload, false, true};
+    case PqBuilderDepositRequests:
         return {s.max_builder_deposit_requests_per_payload, false, true};
     case BuilderExitRequests:
         return {s.max_builder_exit_requests_per_payload, false, true};

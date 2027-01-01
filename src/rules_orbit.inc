@@ -1,6 +1,32 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // EIP-8558. Adapted from eth-cl-rattle, crates/transition/src/orbit.rs.
-std::vector<u64> Step::rank_core(u64 epoch, const std::vector<u8> &incumbents) {
+u64 Step::core_size(u64 epoch) const {
+    if (!s.orb_devnet_2)
+        return s.core_size;
+    const auto cycle = s.core_size_cycle_epochs;
+    ensure(cycle && s.core_size_hold_epochs, "invalid core size schedule");
+    if (cycle == 1)
+        return s.core_size;
+    const auto slots = s.slots_per_epoch;
+    ensure(slots && s.core_size <= s.core_size_max && !(s.core_size % slots) &&
+               !(s.core_size_max % slots),
+           "invalid core size range");
+    // Interpolate per slot before scaling back to a whole epoch.
+    const auto phase = (epoch / s.core_size_hold_epochs) % cycle;
+    const auto span = (s.core_size_max - s.core_size) / slots;
+    return s.core_size + scale(span, phase, cycle - 1) * slots;
+}
+
+u64 Step::core_churn(u64 quotient, u64 least) {
+    u64 stake = 0;
+    for (auto i : attesting_set(current_epoch()).core)
+        stake = add(stake, validator(i).effective_balance);
+    const auto churn = max(least, divide(at_least_one_increment(stake), quotient));
+    return churn - remainder(churn, s.effective_balance_increment);
+}
+
+std::vector<u64> Step::rank_core(u64 epoch, const std::vector<u8> &incumbents,
+                                 std::optional<u64> select) {
     auto salt = seed(epoch, DOMAIN_ORBIT);
     struct Rank {
         u64 deficit, lot, index;
@@ -18,15 +44,30 @@ std::vector<u64> Step::rank_core(u64 epoch, const std::vector<u8> &incumbents) {
         std::memcpy(&lot, digest.data(), 8);
         ranks.push_back({saturating_sub(s.max_effective_balance_izar, v.effective_balance), lot, i});
     }
-    std::sort(ranks.begin(), ranks.end());
+    // Cyclic selection needs the best subset in index order. Churn processing
+    // instead needs the complete rank order to price each displacement.
+    if (select) {
+        if (*select < ranks.size()) {
+            std::nth_element(ranks.begin(), ranks.begin() + *select, ranks.end());
+            ranks.resize(*select);
+        }
+    } else
+        std::sort(ranks.begin(), ranks.end());
     std::vector<u64> ordered;
     ordered.reserve(ranks.size());
     for (auto r : ranks)
         ordered.push_back(r.index);
+    if (select)
+        std::sort(ordered.begin(), ordered.end());
     return ordered;
 }
 
 std::vector<u64> Step::next_core(u64 epoch) {
+    if (s.orb_devnet_2 && s.core_size_cycle_epochs != 1) {
+        if (remainder(epoch, s.core_size_hold_epochs))
+            return attesting_set(subtract(epoch, 1)).core.to_vec();
+        return rank_core(epoch, {}, core_size(epoch));
+    }
     std::vector<u64> core;
     std::vector<u8> in_core(state.validators.size());
     for (auto i : attesting_set(saturating_sub(epoch, 1)).core) {
@@ -37,7 +78,10 @@ std::vector<u64> Step::next_core(u64 epoch) {
     }
     if (is_leaking() && !core.empty())
         return core;
-    auto budget = add(state.core_entry_balance, exit_churn());
+    auto limit = s.orb_devnet_2
+                     ? core_churn(s.core_entry_churn_limit_quotient, s.min_per_epoch_churn_limit_electra)
+                     : exit_churn();
+    auto budget = add(state.core_entry_balance, limit);
     auto order = rank_core(epoch, in_core);
     std::vector<u64> staying;
     for (auto i : order)
@@ -72,6 +116,8 @@ std::vector<u64> Step::next_core(u64 epoch) {
     for (auto i : order)
         if (in_core[i])
             core.push_back(i);
+    if (s.orb_devnet_2)
+        std::sort(core.begin(), core.end());
     return core;
 }
 void Step::assign_orbit(u64 epoch, const std::vector<u64> &core) {

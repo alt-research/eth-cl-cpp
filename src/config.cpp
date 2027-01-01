@@ -179,6 +179,8 @@ Spec parse(std::string_view input, const Spec *overlay, NetworkIdentity *identit
         if (s.deposit_chain_id == 708091751 && s.start_of(Fork::Izar) == 0 &&
             s.version(Fork::Izar) == Bytes<4>{0xa0, 0x33, 0x50, 0x60}) {
             s.orb_devnet_2 = true;
+            if (!config.contains("core_size"))
+                s.core_size = 4096;
             s.ptc_size_izar = 64;
             s.attesting_set_limit = 32768;
             s.max_attestation_signatures_per_block = 1600;
@@ -189,6 +191,10 @@ Spec parse(std::string_view input, const Spec *overlay, NetworkIdentity *identit
         ensure(s.epochs[0] == 0 && std::is_sorted(s.epochs.begin(), s.epochs.end()),
                "invalid fork schedule");
     }
+    if (s.orb_devnet_2)
+        for (auto [name, member] : Spec::orbit_settings)
+            if (auto it = config.find(std::string(name)); it != config.end())
+                s.*member = number(it->second);
     for (auto [epoch, limit] : s.blob_schedule)
         ensure(limit <= s.max_blob_commitments_per_block, "blob limit exceeds commitment capacity");
     ensure(s.confirmation_byzantine_threshold <= 100, "invalid confirmation threshold");
@@ -202,6 +208,18 @@ Spec parse(std::string_view input, const Spec *overlay, NetworkIdentity *identit
         ensure(s.attesting_set_epochs == 3 && s.min_seed_lookahead == 1 && s.ptc_size_izar &&
                    s.core_size <= s.attesting_set_limit && s.orbit_size <= s.attesting_set_limit,
                "invalid Izar preset");
+    if (s.orb_devnet_2) {
+        ensure(s.core_size_cycle_epochs && s.core_size_hold_epochs &&
+                   s.core_entry_churn_limit_quotient && s.activation_churn_limit_quotient_izar &&
+                   s.churn_limit_quotient_gloas && s.consolidation_churn_limit_quotient &&
+                   s.core_size <= s.attesting_set_limit - s.orbit_size,
+               "invalid Orb 2 churn or cycle configuration");
+        if (s.core_size_cycle_epochs > 1)
+            ensure(s.core_size <= s.core_size_max &&
+                       s.core_size_max <= s.attesting_set_limit - s.orbit_size &&
+                       s.core_size % s.slots_per_epoch == 0 && s.core_size_max % s.slots_per_epoch == 0,
+                   "invalid Orb 2 core size range");
+    }
     return s;
 }
 } // namespace

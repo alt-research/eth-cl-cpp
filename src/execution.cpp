@@ -149,6 +149,12 @@ std::vector<Buffer> encoded_requests(const Spec &s, const ExecutionRequests &r) 
     put(4, r.builder_exits);
     put(5, r.validator_pq_registrations);
     put(6, r.builder_pq_registrations);
+    if (s.has(Fork::Izar) && s.orb_devnet_2) {
+        put(7, r.validator_deposits);
+        put(8, r.pq_builder_deposits);
+    } else
+        ensure(r.validator_deposits.empty() && r.pq_builder_deposits.empty(),
+               "unexpected Orb 2 execution requests");
     return output;
 }
 Root execution_hash(const Spec &s, const NewPayloadRequest &req) {

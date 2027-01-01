@@ -225,6 +225,13 @@ struct Spec {
     u64 max_attester_slashings_izar = 64ULL;
     u64 unregistered_validator_withdrawability_delay = 16384ULL;
     u64 core_size = 7168ULL;
+    u64 core_size_max = 19456;
+    u64 core_size_cycle_epochs = 16;
+    u64 core_size_hold_epochs = 2;
+    u64 core_entry_churn_limit_quotient = 32768;
+    u64 activation_churn_limit_quotient_izar = 2048;
+    u64 max_legacy_builder_deposit_requests_per_payload = 64;
+    u64 max_validator_deposit_requests_per_payload = 64;
     u64 orbit_size = 1024ULL;
     u64 attestation_subnet_count_izar = 1ULL;
     u64 subnets_per_node_izar = 1ULL;
@@ -326,6 +333,16 @@ struct Spec {
     struct NumericSetting {
         std::string_view name;
         u64 Spec::*member;
+    };
+    static constexpr NumericSetting orbit_settings[] = {
+        {"core_size_max", &Spec::core_size_max},
+        {"core_size_cycle_epochs", &Spec::core_size_cycle_epochs},
+        {"core_size_hold_epochs", &Spec::core_size_hold_epochs},
+        {"core_entry_churn_limit_quotient", &Spec::core_entry_churn_limit_quotient},
+        {"activation_churn_limit_quotient_izar", &Spec::activation_churn_limit_quotient_izar},
+        {"max_legacy_builder_deposit_requests_per_payload",
+         &Spec::max_legacy_builder_deposit_requests_per_payload},
+        {"max_validator_deposit_requests_per_payload", &Spec::max_validator_deposit_requests_per_payload},
     };
     static constexpr NumericSetting numeric_settings[] = {
         {"attester_slashings_disabled_epoch", &Spec::attester_slashings_disabled_epoch},

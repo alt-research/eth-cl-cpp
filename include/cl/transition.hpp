@@ -217,7 +217,9 @@ struct Step {
     void process_participation_record_updates();
     void process_participation_flag_updates();
     void process_sync_committee_updates();
-    std::vector<u64> rank_core(u64, const std::vector<u8> &);
+    u64 core_size(u64 epoch) const;
+    u64 core_churn(u64 quotient, u64 least);
+    std::vector<u64> rank_core(u64, const std::vector<u8> &, std::optional<u64> select = {});
     std::vector<u64> next_core(u64);
     void assign_orbit(u64, const std::vector<u64> &);
     void process_attesting_set_update();

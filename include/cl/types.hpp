@@ -611,6 +611,36 @@ struct BuilderPqRegistrationRequest {
         v(x.pq_data, "pq_data");
     }
 };
+// EIP-8394 adds two new request types after the existing seven. Type 3
+// keeps its signed BLS layout even after it becomes a legacy deposit.
+struct ValidatorDepositRequest {
+    PqPubkey pubkey{}, vrf_root{};
+    Address execution_address{};
+    u64 max_effective_balance{}, amount{};
+    bool operator==(const ValidatorDepositRequest &) const = default;
+    static constexpr bool progressive = false;
+    template <class Self, class Visitor>
+    static void visit(const Spec &, Self &x, Visitor &v) {
+        v(x.pubkey, "pubkey");
+        v(x.vrf_root, "vrf_root");
+        v(x.execution_address, "execution_address");
+        v(x.max_effective_balance, "max_effective_balance");
+        v(x.amount, "amount");
+    }
+};
+struct PqBuilderDepositRequest {
+    PqPubkey pubkey{};
+    Address execution_address{};
+    u64 amount{};
+    bool operator==(const PqBuilderDepositRequest &) const = default;
+    static constexpr bool progressive = false;
+    template <class Self, class Visitor>
+    static void visit(const Spec &, Self &x, Visitor &v) {
+        v(x.pubkey, "pubkey");
+        v(x.execution_address, "execution_address");
+        v(x.amount, "amount");
+    }
+};
 struct ExecutionRequests {
     Seq<DepositRequest, Shape::DepositRequests> deposits{};
     Seq<WithdrawalRequest, Shape::WithdrawalRequests> withdrawals{};
@@ -619,15 +649,18 @@ struct ExecutionRequests {
     Seq<BuilderExitRequest, Shape::BuilderExitRequests> builder_exits{};
     Seq<ValidatorPqRegistrationRequest, Shape::ValidatorPqRequests> validator_pq_registrations{};
     Seq<BuilderPqRegistrationRequest, Shape::BuilderPqRequests> builder_pq_registrations{};
+    Seq<ValidatorDepositRequest, Shape::ValidatorDepositRequests> validator_deposits{};
+    Seq<PqBuilderDepositRequest, Shape::PqBuilderDepositRequests> pq_builder_deposits{};
     bool operator==(const ExecutionRequests &) const = default;
     static constexpr bool progressive = true;
     template <class Self, class Visitor>
     static void visit([[maybe_unused]] const Spec &s, Self &x, Visitor &v) {
+        const bool orb2 = s.has(Fork::Izar) && s.orb_devnet_2;
         v(x.deposits, "deposits");
         v(x.withdrawals, "withdrawals");
         v(x.consolidations, "consolidations");
         if (s.has(Fork::Gloas)) {
-            v(x.builder_deposits, "builder_deposits");
+            v(x.builder_deposits, orb2 ? "legacy_builder_deposits" : "builder_deposits");
         }
         if (s.has(Fork::Gloas)) {
             v(x.builder_exits, "builder_exits");
@@ -637,6 +670,10 @@ struct ExecutionRequests {
         }
         if (s.has(Fork::Heze)) {
             v(x.builder_pq_registrations, "builder_pq_registrations");
+        }
+        if (orb2) {
+            v(x.validator_deposits, "validator_deposits");
+            v(x.pq_builder_deposits, "builder_deposits");
         }
     }
 };

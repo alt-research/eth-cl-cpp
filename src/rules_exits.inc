@@ -12,6 +12,8 @@ u64 Step::balance_churn(u64 quotient, u64 least) {
 
 u64 Step::activation_churn() {
     auto least = this->s.min_per_epoch_churn_limit_electra;
+    if (s.has(Fork::Izar) && s.orb_devnet_2)
+        return core_churn(s.activation_churn_limit_quotient_izar, least);
     if (this->s.has(Fork::Gloas)) {
         auto churn = this->balance_churn(this->s.churn_limit_quotient_gloas, least);
         return min(churn, this->s.max_per_epoch_activation_churn_limit_gloas);
@@ -21,6 +23,8 @@ u64 Step::activation_churn() {
 }
 
 u64 Step::exit_churn() {
+    if (s.has(Fork::Izar) && s.orb_devnet_2)
+        return core_churn(s.churn_limit_quotient_gloas, s.min_per_epoch_churn_limit_electra);
     if (this->s.has(Fork::Gloas)) {
         auto least = this->s.min_per_epoch_churn_limit_electra;
         return this->balance_churn(this->s.churn_limit_quotient_gloas, least);
@@ -29,6 +33,8 @@ u64 Step::exit_churn() {
 }
 
 u64 Step::consolidation_churn() {
+    if (s.has(Fork::Izar) && s.orb_devnet_2)
+        return core_churn(s.consolidation_churn_limit_quotient, 0);
     if (this->s.has(Fork::Gloas)) {
         return this->balance_churn(this->s.consolidation_churn_limit_quotient, 0);
     }

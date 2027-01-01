@@ -74,7 +74,8 @@ ExecutionPayload decode_payload(const Spec &s, const Json &j) {
 }
 ExecutionRequests requests(const Spec &s, const Json &list) {
     ExecutionRequests out;
-    ensure(list.is_array() && list.size() <= 7, "bad execution request list");
+    const bool orb2 = s.has(Fork::Izar) && s.orb_devnet_2;
+    ensure(list.is_array() && list.size() <= (orb2 ? 9 : 7), "bad execution request list");
     int last = -1;
     for (auto &item : list) {
         auto raw = data(item, s.max_payload_size);
@@ -106,6 +107,14 @@ ExecutionRequests requests(const Spec &s, const Json &list) {
         case 6:
             ensure(s.has(Fork::Heze), "unexpected PQ requests");
             assign(out.builder_pq_registrations);
+            break;
+        case 7:
+            ensure(orb2, "unexpected validator deposits");
+            assign(out.validator_deposits);
+            break;
+        case 8:
+            ensure(orb2, "unexpected PQ builder deposits");
+            assign(out.pq_builder_deposits);
             break;
         default:
             throw Invalid("unknown execution request type");

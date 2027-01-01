@@ -18,6 +18,9 @@ template <class F> void rejects(F f) {
     throw Invalid("bad input was accepted");
 }
 
+#include "orb2_requests.inc"
+#include "orb2_core.inc"
+
 void check_checkpoint_reader(const fs::path &file, const Spec &s, const Buffer &raw) {
     // The slot must determine the schema even if the caller last read another fork.
     const auto initial = s.at(s.fork == Fork::Phase0 ? Fork::Izar : Fork::Phase0);
@@ -1173,6 +1176,18 @@ void check_network() {
                              "IZAR_FORK_EPOCH: 0\nDEPOSIT_CHAIN_ID: 708091751\nIZAR_FORK_VERSION: ";
     const auto orb1 = read_network(orbit + "0xa0882295").at(Fork::Izar);
     const auto orb2 = read_network(orbit + "0xa0335060").at(Fork::Izar);
+    const auto profile = orbit + "0xa0335060\n";
+    auto tuned = read_network(profile + "CORE_SIZE_CYCLE_EPOCHS: 7\nCORE_SIZE_HOLD_EPOCHS: 3\n"
+                                      "CORE_SIZE_MAX: 8192\nACTIVATION_CHURN_LIMIT_QUOTIENT_IZAR: 128\n"
+                                      "CORE_ENTRY_CHURN_LIMIT_QUOTIENT: 256");
+    ensure(tuned.core_size == 4096 && tuned.core_size_cycle_epochs == 7 &&
+               tuned.core_size_hold_epochs == 3 && tuned.core_size_max == 8192 &&
+               tuned.activation_churn_limit_quotient_izar == 128 &&
+               tuned.core_entry_churn_limit_quotient == 256, "Orb 2 configuration overrides");
+    for (auto invalid : {"CORE_SIZE_CYCLE_EPOCHS: 0", "CORE_SIZE_HOLD_EPOCHS: 0",
+                         "CORE_SIZE_MAX: 4097", "CORE_SIZE_MAX: 2048", "CORE_SIZE_MAX: 32768",
+                         "CORE_ENTRY_CHURN_LIMIT_QUOTIENT: 0", "ACTIVATION_CHURN_LIMIT_QUOTIENT_IZAR: 0"})
+        rejects([&] { read_network(profile + invalid); });
     ensure(!orb1.orb_devnet_2 && orb1.ptc_seats() == 32 && orb2.orb_devnet_2 &&
                orb2.ptc_seats() == 64 && orb2.attesting_set_limit == 32768,
            "wrong Orbit schema for shared chain ID");
@@ -1265,6 +1280,8 @@ int main() {
     try {
         check_execution();
         check_network();
+        check_orb2_requests();
+        check_orb2_core();
         check_wire();
         check_pq_signature_roots();
         check_izar();

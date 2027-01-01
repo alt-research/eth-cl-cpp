@@ -111,6 +111,13 @@ string render_spec(const Spec &s, const NetworkIdentity &identity) {
     data["WITHDRAWAL_REQUEST_TYPE"] = "0x01";
     data["CONSOLIDATION_REQUEST_TYPE"] = "0x02";
     data["BUILDER_DEPOSIT_REQUEST_TYPE"] = "0x03";
+    if (s.orb_devnet_2) {
+        for (auto [key, member] : Spec::orbit_settings)
+            data[uppercase(key)] = to_string(s.*member);
+        data["LEGACY_BUILDER_DEPOSIT_REQUEST_TYPE"] = "0x03";
+        data["VALIDATOR_DEPOSIT_REQUEST_TYPE"] = "0x07";
+        data["BUILDER_DEPOSIT_REQUEST_TYPE"] = "0x08";
+    }
     data["BUILDER_EXIT_REQUEST_TYPE"] = "0x04";
     data["VALIDATOR_PQ_REGISTRATION_REQUEST_TYPE"] = "0x05";
     data["BUILDER_PQ_REGISTRATION_REQUEST_TYPE"] = "0x06";

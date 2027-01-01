@@ -18,10 +18,16 @@ python3 -B tests/public_devnet_checkpoint.py build/beacon orb-devnet-2 "$network
 
 The second command checks the latest public finalized checkpoint against
 the header and re-encodes its state. It does not replay intervening blocks.
-Slot transitions remain disabled for this profile pending support for its
-changed execution requests, churn and committee rules. The tested devnet 1
-eth-cpp server rejected the new allocation. The following devnet 1 results
-apply only to the older network.
+The C++ unit suite checks the nine-field execution request layout and
+Engine tags for legacy builder deposits (3), validator deposits (7) and
+new builder deposits (8). It also exercises core rotation, hold epochs
+and stake-based churn. The public configuration rotates every two epochs
+from 4,096 to 19,456 core seats over 16 steps.
+
+Slot transitions remain disabled on Orb 2. Applying the new deposits,
+handling legacy refunds and checking the remaining fork rules against
+live blocks are still pending. The tested devnet 1 eth-cpp server rejected
+the new allocation. The following results apply only to devnet 1.
 
 ## Orbit devnet 1 replay
 
