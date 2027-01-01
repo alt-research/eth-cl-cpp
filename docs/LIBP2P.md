@@ -194,6 +194,22 @@ state at 15,999,520 matched the signed HTTP follower byte for byte
 These were two separate finalized range requests. Both ran with the
 execution client disabled.
 
+### Two rounds from public Hegotá 1 archives
+
+On January 1, 2027 the [multi-round requester](RANGE-CLI.md#follow-consecutive-finalized-ranges)
+started from slot 21,600. Go libp2p hosts on loopback served two signed
+C++ archives ending at 21,728 and 21,888. The first proof finalized 21,632
+and the second finalized 21,792. Both carried 512 participants. The
+requester replayed 32 then 160 blocks and retained 4,409 signer keys.
+Both public block and state roots matched, and the final SSZ matched
+the public beacon state byte for byte.
+
+A wall-clock replay also exhausted a batch of unavailable hosts in
+round two. It reloaded the committed 21,632 checkpoint and finished
+with the same state using the next two peers. Both runs used local
+transport and archived public chain data without KZG or Engine checks.
+They did not measure public peer availability or live head sync.
+
 ## Connection behavior
 
 The [TCP implementation](../src/libp2p.cpp) follows the [consensus networking specification](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/phase0/p2p-interface.md#encryption-and-identification).

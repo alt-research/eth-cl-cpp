@@ -221,6 +221,8 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --proof-peers N          reserve first N split proof candidates (1..7, default 1)
   --proof-batches N        try up to N automatic selections on proof service exhaustion
                            (1..3, default 1, requires --peer-attempt-log)
+  --finality-rounds N      commit 1..16 consecutive signed ranges with fresh native peers
+                           (requires automatic split selection, attempt log and --out)
   --finality-source URL    instead verify the proof from a separate Beacon API
                            (all require a clock and replace all --target-* flags)
   --target-slot N          required final block slot
@@ -265,7 +267,7 @@ int main(int argc, char *argv[]) {
         std::optional<Root> trusted, head, state_root;
         std::optional<u64> slot;
         u64 timeout = 30000;
-        u64 proof_batches = 1;
+        u64 proof_batches = 1, finality_rounds = 1;
         std::set<std::string_view> seen;
         for (int i = 1; i < argc; ++i) {
             std::string_view flag = argv[i];
@@ -314,6 +316,9 @@ int main(int argc, char *argv[]) {
             } else if (flag == "--proof-batches") {
                 proof_batches = number(value());
                 ensure(proof_batches && proof_batches <= 3, "--proof-batches must be 1..3");
+            } else if (flag == "--finality-rounds") {
+                finality_rounds = number(value());
+                ensure(finality_rounds && finality_rounds <= 16, "--finality-rounds must be 1..16");
             } else if (flag == "--finality-source")
                 proof_source = value();
             else if (flag == "--sync-peer")
@@ -418,6 +423,11 @@ int main(int argc, char *argv[]) {
         ensure(!seen.contains("--proof-batches") ||
                    (opts.split_finality && targets.automatic() && !attempt_path.empty()),
                "--proof-batches requires --split-finality, automatic --peer-cache and --peer-attempt-log");
+        ensure(!seen.contains("--finality-rounds") ||
+                   (opts.split_finality && targets.automatic() && !attempt_path.empty() &&
+                    !opts.output.empty() && (wall_clock || (targets.loopback && opts.current_slot))),
+               "--finality-rounds requires --split-finality, automatic --peer-cache, --peer-attempt-log, "
+               "--out and --wall-clock (or --current-slot on loopback)");
         if (opts.split_finality)
             ensure(!opts.peer_finality && proof_source.empty() &&
                        (targets.automatic() || targets.records.size() + targets.ids.size() > opts.proof_peers ||
@@ -687,9 +697,15 @@ int main(int argc, char *argv[]) {
         if (!engine.engine.empty())
             opts.execute =
                 engine_client(engine, false, engine.update_forkchoice ? &opts.notify : nullptr);
+        auto disconnect = [&] {
+            exchange = {};
+            opts.sync_peers.clear();
+            opts.peer_custody.clear();
+            subscriptions.clear();
+        };
         // Native requesters are lazy. Reserve the entire selection before
         // sync_range can start Status, including deferred fallback peers.
-        auto result = [&] {
+        auto run = [&](const fs::path &checkpoint) {
             for (u64 batch = 1;; ++batch) {
                 attempt_log.reserve(peers);
                 try {
@@ -702,76 +718,110 @@ int main(int argc, char *argv[]) {
                     // No block or Engine work has started. Drop all sessions
                     // before resolving a disjoint batch. The next sync checks
                     // the checkpoint against the same trusted root again.
-                    exchange = {};
-                    opts.sync_peers.clear();
-                    opts.peer_custody.clear();
-                    subscriptions.clear();
-                    state = load_state(spec, read_file(files.front()));
+                    disconnect();
+                    state = load_state(spec, read_file(checkpoint));
                     select_batch();
                 }
             }
-        }();
-        if (prove) {
-            ensure(result.finality.has_value(), "missing verified range finality");
-            const auto &cert = *result.finality;
-            slot = cert.header.slot;
-            head = hash_tree_root(spec, cert.header);
-            state_root = cert.header.state_root;
-            std::cout << "verified_finality " << *slot << " " << hex(*head) << " signature_slot "
-                      << cert.signature_slot << " participants " << cert.participants << "\n";
+        };
+        auto report = [&](const RangeSyncResult &result) {
+            if (prove) {
+                ensure(result.finality.has_value(), "missing verified range finality");
+                const auto &cert = *result.finality;
+                slot = cert.header.slot;
+                head = hash_tree_root(spec, cert.header);
+                state_root = cert.header.state_root;
+                std::cout << "verified_finality " << *slot << " " << hex(*head) << " signature_slot "
+                          << cert.signature_slot << " participants " << cert.participants << "\n";
+            }
+            std::cout << "slot " << result.state.slot << "\nblock_root " << hex(*head) << "\nstate_root "
+                      << hex(*state_root) << "\nblocks " << result.blocks << " envelopes "
+                      << result.envelopes << " engine " << (opts.execute ? "enabled" : "unchecked")
+                      << "\nexchanges " << result.requests << " peak_buffered_bytes "
+                      << result.peak_buffered_bytes << "\n";
+            if (!peers.empty() && result.finality_peer && *result.finality_peer != result.selected_peer)
+                std::cout << "libp2p_finality_peer " << peers.at(*result.finality_peer).peer_id() << "\n";
+            if (!peers.empty()) {
+                std::cout << "libp2p_peer " << peers.at(result.selected_peer).peer_id() << "\n";
+                const auto &topics = *subscriptions.at(result.selected_peer);
+                if (topics.frames())
+                    std::cout << "libp2p_remote_topics " << topics.size() << " frames " << topics.frames()
+                              << "\n";
+            }
+            if (!opts.sync_peers.empty() || !peers.empty())
+                std::cout << "status_requests " << result.status_requests << " selected_peer "
+                          << result.selected_peer << "\n";
+            if (custody) {
+                const auto &indices = result.custody_indices.value();
+                std::cout << "custody_indices ";
+                for (usize i = 0; i < indices.size(); ++i)
+                    std::cout << (i ? "," : "") << indices[i];
+                std::cout << "\ncustody_providers " << result.custody_providers.size() << "\n";
+            }
+            if (opts.require_columns)
+                std::cout << "verified_columns " << result.verified_columns << " column_requests "
+                          << result.column_requests << "\n";
+            if (!opts.column_peers.empty() || opts.retry_ranges)
+                std::cout << "column_fallbacks " << result.column_fallbacks << " rejected_column_responses "
+                          << result.rejected_column_responses << "\n";
+            if (!opts.head_peers.empty())
+                std::cout << "head_requests " << result.head_requests << " head_fallbacks "
+                          << result.head_fallbacks << " rejected_head_responses "
+                          << result.rejected_head_responses << "\n";
+            if (!opts.range_peers.empty() || opts.retry_ranges)
+                std::cout << "range_requests " << result.range_requests << " range_fallbacks "
+                          << result.range_fallbacks << " rejected_range_responses "
+                          << result.rejected_range_responses << "\n";
+            for (usize i = 0; i < result.contributions.size(); ++i) {
+                const auto &entry = result.contributions[i];
+                if (!entry.blocks && !entry.columns)
+                    continue;
+                std::cout << "range_provider " << i << " blocks " << entry.blocks << " columns "
+                          << entry.columns;
+                if (!peers.empty())
+                    std::cout << " peer_id " << peers.at(i).peer_id();
+                std::cout << "\n";
+            }
+            if (!opts.envelope_peers.empty())
+                std::cout << "envelope_requests " << result.envelope_requests << " envelope_fallbacks "
+                          << result.envelope_fallbacks << " rejected_envelope_responses "
+                          << result.rejected_envelope_responses << "\n";
+        };
+
+        SignerPoints signers;
+        if (finality_rounds > 1)
+            opts.signers = &signers;
+        for (u64 round = 1;; ++round) {
+            auto result = run(round == 1 ? files.front() : opts.output);
+            report(result);
+            if (finality_rounds > 1)
+                std::cout << "finality_round " << round << " cached_signers " << signers.size()
+                          << std::endl;
+            if (round == finality_rounds)
+                break;
+            disconnect();
+            // The output just committed by sync_range is the only anchor
+            // for the next round, including a retry after proof exhaustion.
+            trusted = result.finality->header.state_root;
+            state = std::move(result.state);
+            spec.fork = spec.fork_at(state.slot / spec.slots_per_epoch);
+            if (wall_clock) {
+                // Give peers three slots in the next signature epoch to
+                // publish the next update. Never wait on a stale response.
+                const auto signature = result.finality->signature_slot;
+                const auto next = add(multiply(add(signature / spec.slots_per_epoch, 1),
+                                               spec.slots_per_epoch), 3);
+                const auto now = opts.slot_clock();
+                ensure(now >= signature, "range clock precedes verified signature");
+                if (now < next) {
+                    auto delay = multiply(next - now, spec.slot_duration_ms);
+                    ensure(delay <= 3600000, "excessive finality wait");
+                    std::this_thread::sleep_for(std::chrono::milliseconds(delay));
+                    ensure(opts.slot_clock() >= next, "range clock moved backwards between rounds");
+                }
+            }
+            select_batch();
         }
-        std::cout << "slot " << result.state.slot << "\nblock_root " << hex(*head) << "\nstate_root "
-                  << hex(*state_root) << "\nblocks " << result.blocks << " envelopes "
-                  << result.envelopes << " engine " << (opts.execute ? "enabled" : "unchecked")
-                  << "\nexchanges " << result.requests << " peak_buffered_bytes "
-                  << result.peak_buffered_bytes << "\n";
-        if (!peers.empty() && result.finality_peer && *result.finality_peer != result.selected_peer)
-            std::cout << "libp2p_finality_peer " << peers.at(*result.finality_peer).peer_id() << "\n";
-        if (!peers.empty()) {
-            std::cout << "libp2p_peer " << peers.at(result.selected_peer).peer_id() << "\n";
-            const auto &topics = *subscriptions.at(result.selected_peer);
-            if (topics.frames())
-                std::cout << "libp2p_remote_topics " << topics.size() << " frames " << topics.frames()
-                          << "\n";
-        }
-        if (!opts.sync_peers.empty() || !peers.empty())
-            std::cout << "status_requests " << result.status_requests << " selected_peer "
-                      << result.selected_peer << "\n";
-        if (custody) {
-            const auto &indices = result.custody_indices.value();
-            std::cout << "custody_indices ";
-            for (usize i = 0; i < indices.size(); ++i)
-                std::cout << (i ? "," : "") << indices[i];
-            std::cout << "\ncustody_providers " << result.custody_providers.size() << "\n";
-        }
-        if (opts.require_columns)
-            std::cout << "verified_columns " << result.verified_columns << " column_requests "
-                      << result.column_requests << "\n";
-        if (!opts.column_peers.empty() || opts.retry_ranges)
-            std::cout << "column_fallbacks " << result.column_fallbacks << " rejected_column_responses "
-                      << result.rejected_column_responses << "\n";
-        if (!opts.head_peers.empty())
-            std::cout << "head_requests " << result.head_requests << " head_fallbacks "
-                      << result.head_fallbacks << " rejected_head_responses "
-                      << result.rejected_head_responses << "\n";
-        if (!opts.range_peers.empty() || opts.retry_ranges)
-            std::cout << "range_requests " << result.range_requests << " range_fallbacks "
-                      << result.range_fallbacks << " rejected_range_responses "
-                      << result.rejected_range_responses << "\n";
-        for (usize i = 0; i < result.contributions.size(); ++i) {
-            const auto &entry = result.contributions[i];
-            if (!entry.blocks && !entry.columns)
-                continue;
-            std::cout << "range_provider " << i << " blocks " << entry.blocks << " columns "
-                      << entry.columns;
-            if (!peers.empty())
-                std::cout << " peer_id " << peers.at(i).peer_id();
-            std::cout << "\n";
-        }
-        if (!opts.envelope_peers.empty())
-            std::cout << "envelope_requests " << result.envelope_requests << " envelope_fallbacks "
-                      << result.envelope_fallbacks << " rejected_envelope_responses "
-                      << result.rejected_envelope_responses << "\n";
     } catch (const std::exception &e) {
         std::cerr << "range-sync " << e.what() << "\n";
         return 1;

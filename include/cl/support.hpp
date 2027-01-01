@@ -183,19 +183,29 @@ struct SignatureSet {
     Signature signature;
     bool valid() const;
 };
+// Only decoded signer points can cross replay boundaries. Each use still
+// compares the full compressed key against the current validator registry.
+class SignerPoints {
+    friend class Shared;
+    std::vector<blst_p1_affine> points;
+    // Zero means unseen. Only keys which passed unpack have a one-based slot.
+    std::vector<u32> point_slots;
+
+  public:
+    usize size() const { return points.size(); }
+};
 class Shared {
     std::unordered_map<Pubkey, blst_p1_affine, KeyHash> keys;
     // Open-addressed validator indices. Resolve collisions against the registry.
     std::vector<u32> registry;
-    std::vector<blst_p1_affine> points;
-    // Zero means unseen. Only keys which passed unpack have a one-based slot.
-    std::vector<u32> point_slots;
+    SignerPoints signers;
     usize scanned = 0;
     bool pq_registry = false;
     blst_p1_affine sum(std::span<const Pubkey>);
 
   public:
     std::deque<Committees> cache;
+    void swap_signers(SignerPoints &other) noexcept { std::swap(signers, other); }
     blst_p1_affine sum_indices(const Validators &, std::span<const u64>);
     std::optional<usize> place(const Validators &, const Pubkey &, bool pq = false);
     std::vector<usize> places(const Validators &, std::span<const Pubkey>);

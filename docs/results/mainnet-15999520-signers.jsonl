@@ -1,0 +1,4 @@
+{"mode":"off","wall1":9.29520016,"wall2":9.34946103,"wall":18.6446612,"cpu1":60.542995,"cpu2":59.253148,"cpu":119.796143,"peak_kib":895948,"points1":0,"points2":0,"final_ssz":true}
+{"mode":"on","wall1":9.2863282,"wall2":2.21697333,"wall":11.5033015,"cpu1":60.979024,"cpu2":3.957102,"cpu":64.936126,"peak_kib":897916,"points1":644883,"points2":644915,"final_ssz":true}
+{"mode":"on","wall1":9.0623043,"wall2":2.33607506,"wall":11.3983794,"cpu1":59.160084,"cpu2":4.033283,"cpu":63.193367,"peak_kib":897816,"points1":644883,"points2":644915,"final_ssz":true}
+{"mode":"off","wall1":9.31491042,"wall2":9.23441122,"wall":18.5493216,"cpu1":60.807605,"cpu2":58.125291,"cpu":118.932896,"peak_kib":895952,"points1":0,"points2":0,"final_ssz":true}

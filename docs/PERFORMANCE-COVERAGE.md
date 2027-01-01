@@ -24,6 +24,32 @@ consumed more CPU in every pair.
 | [15,999,488](results/mainnet-15999488-rattle.jsonl) | 32 | 10.485 / 9.443 | 60.90 / 38.18 | 567.95 / 1,159.11 | 0/4 |
 | [15,982,656](results/mainnet-15982656-rattle.jsonl) | 64 | 12.057 / 12.263 | 64.64 / 42.00 | 588.49 / 1,156.19 | 4/4 |
 
+### Consecutive signed ranges in one C++ process
+
+On January 1, 2027 a GCP worker replayed two 32-block ranges from
+15,999,456 through 15,999,520. The [four trials](results/mainnet-15999520-signers.jsonl)
+used the same executable with eight threads pinned to CPUs 0–7. Two
+calls to `sync_range` shared one `SignerPoints` instance in the enabled
+trials. The other calls used the default empty cache. Trial order was
+off, on, on, off. Each row below is a median of two observations.
+
+| Cache between ranges | First wall s | Second wall s | Total wall s | Total CPU s | Peak KiB |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Off | 9.305 | 9.292 | 18.597 | 119.365 | 895,950 |
+| On | 9.174 | 2.277 | 11.451 | 64.065 | 897,866 |
+
+The second range reused most of the 644,883 decoded keys retained after
+the first range. Total wall time fell 38.4% and peak RSS rose 0.21%.
+Every trial checked both target roots at both boundaries and produced
+identical final SSZ. A separate run corrupted the signature of block
+15,999,489 and failed verification with the cache enabled.
+
+The timer covers signed replay from in-memory BlocksByRange frames.
+It excludes loading the anchor, network I/O, Status, KZG, execution and
+the final SSZ byte comparison. Peak RSS includes setup. These numbers
+measure C++ cache reuse only. The cold process comparisons above remain
+the relevant measurements against Rattle.
+
 ### December comparisons
 
 The December 30 GCP runs below used the same public input and output state

@@ -221,6 +221,67 @@ def proof_batches(binary, peer, common, start, tmp, expected, verified):
     print("Native second batch recovered signed finality after unsupported proof and closed TCP hosts")
 
 
+def finality_rounds(binary, peer, common, start, tmp, expected, verified):
+    from libp2p_replay import service
+
+    cache, records = tmp / "round-cache", tmp / "rounds.enr"
+    log, out = tmp / "rounds.log", tmp / "rounds.ssz"
+    cmd = [binary, peer, "637c25d280000038ffffffffffffffff", "--both"]
+    with ExitStack() as stack:
+        first = [stack.enter_context(service([*cmd, "--custody-groups", "4"])) for _ in range(8)]
+        # Close the first eight current-fork-only hosts in directory order.
+        # The retry must reopen round one's committed output, not the input.
+        second, listeners = [], {}
+        for _ in range(10):
+            owner = stack.enter_context(ExitStack())
+            host = owner.enter_context(service(cmd))
+            second.append(host)
+            listeners[host[0].split()[2]] = owner
+        records.write_text("".join(h.split()[2] + "\n" for h, _ in first + second))
+        subprocess.run([common[0].parent / "beacon-peers", "--cache", cache, records],
+                       check=True, timeout=30, stdout=subprocess.PIPE)
+        current = [listeners[line] for line in (cache / "peers.enr").read_text().splitlines()
+                   if line in listeners]
+        require(len(current) == 10, "missing current-fork-only peers")
+        for owner in current[:8]:
+            owner.close()
+        args = [*common, "--peer-cache", cache, "--allow-loopback", "--split-finality",
+                "--peer-attempt-log", log, "--out", out]
+        for count, omit in (("0", None), ("17", None), ("2", "--out"), ("2", "--peer-attempt-log"),
+                            ("2", "--split-finality"), ("2", "--allow-loopback")):
+            flags = args.copy()
+            if omit:
+                i = flags.index(omit)
+                del flags[i:i + (2 if omit in ("--out", "--peer-attempt-log") else 1)]
+            bad = subprocess.run([*flags, "--finality-rounds", count, start],
+                                 text=True, capture_output=True, timeout=30)
+            error = "--finality-rounds requires" if omit else "--finality-rounds must be 1..16"
+            require(bad.returncode == 1 and error in bad.stderr and not bad.stdout and
+                    not out.exists() and not log.exists(), bad)
+
+        # Both disjoint pools serve the same valid certificate. Round two
+        # must reject it against the committed slot-16 state before block I/O.
+        result = subprocess.run([*args, "--finality-rounds", "2", "--proof-batches", "2", start], text=True,
+                                capture_output=True, timeout=90)
+        lines = result.stdout.splitlines()
+        require(result.returncode == 1 and "signed finality does not advance" in result.stderr and
+                result.stderr.count("exhausted_proof_batch") == 1 and
+                [s for s in lines if s.startswith("verified_finality ")] == [verified] and
+                [s for s in lines if s.startswith("slot ")] == ["slot 16"] and
+                [s for s in lines if s.startswith("state_root ")] == [f"state_root {POST16}"] and
+                out.read_bytes() == expected, result)
+        rounds = [s.split() for s in lines if s.startswith("finality_round ")]
+        require(len(rounds) == 1 and rounds[0][:3] == ["finality_round", "1", "cached_signers"]
+                and len(rounds[0]) == 4 and rounds[0][3].isdigit(), result)
+        rows = log.read_text().splitlines()
+        require(len(rows) == len(set(rows)) == 18 and
+                rows == sorted(rows[:8]) + sorted(rows[8:]), rows)
+    require(sorted(len(trace.result()) for _, trace in first) == [0] * 6 + [2, 3] and
+            sorted(len(trace.result()) for _, trace in second) == [0] * 9 + [2],
+            "unexpected finality round requests")
+    print("Native second round rejected stale finality and preserved the first checkpoint")
+
+
 def exercise(build, data, tmp, native=None):
     config = data / "config.yaml"
     states, trusted = {0: data / "states/start.ssz"}, {0: GENESIS}
@@ -258,6 +319,7 @@ def exercise(build, data, tmp, native=None):
                       "--current-slot", "39", "--state-root", trusted[15]]
             native_split(native, peer, common, states[15], tmp / "native.ssz", expected, verified)
             proof_batches(native, peer, common, states[15], tmp, expected, verified)
+            finality_rounds(native, peer, common, states[15], tmp, expected, verified)
             for mux in ("--both", "--mplex"):
                 for fault in ("--reset-range", "--goodbye-range", "--partial-range", "--no-finality"):
                     native_split(native, peer, common, states[15], tmp / f"{fault}{mux}.ssz",

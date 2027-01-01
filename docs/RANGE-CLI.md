@@ -80,6 +80,39 @@ another batch. An `exhausted_proof_batch` diagnostic precedes each
 new selection. Successful peer indices and counters describe the
 last batch. Keep the log and stderr for earlier attempts.
 
+### Follow consecutive finalized ranges
+
+Use `--finality-rounds 2` to advance twice in one process. For a Fulu
+checkpoint with a signed peer directory and a trusted KZG setup, run
+
+```sh
+build/range-sync --config "$CONFIG" --peer-cache "$DIR" --wall-clock \
+  --split-finality --proof-peers 4 --proof-batches 2 --finality-rounds 2 \
+  --peer-attempt-log "$WORK/tcp-attempts.log" --state-root "$TRUSTED_STATE_ROOT" \
+  --require-columns "$SETUP" --column-indices custody --column-range-slots 4 \
+  --retry-ranges --defer-reserves --out "$WORK/latest.ssz" checkpoint.ssz
+```
+
+The default is one round. An explicit count of 1 through 16 requires
+automatic split selection, a dedicated attempt log, an output file and a
+wall clock. Only loopback fixtures can substitute a fixed current slot.
+Each round verifies a fresh committee proof, replays the signed range,
+commits the checkpoint and prints a summary. The client closes all sessions
+and waits until at least the third slot after the next epoch boundary
+relative to the proof's signature slot. A historical proof can put that
+deadline in the past. Selection then excludes all prior reservations.
+
+The last committed state and its verified root anchor the next round.
+Proof retries reload that checkpoint from disk. A stale proof, exhausted
+directory or failed replay stops the process with a nonzero exit code.
+Earlier commits remain valid. The `finality_round` line counts completed
+rounds and reports how many decoded signer keys the process retained.
+Every reuse checks the current registry's full compressed key. Committee
+assignments, peer claims and branch state are rebuilt each round.
+
+This mode follows finalized checkpoints. It does not subscribe to head
+gossip. The example leaves execution unchecked.
+
 ## Run a capture
 
 Build the CLI and create the example archive from the [archive guide](ARCHIVE.md). With the single Gloas range from slots 1 through 39, run

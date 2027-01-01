@@ -746,12 +746,16 @@ void exercise(const fs::path &data, bool orb) {
         last = request.execution_payload.block_hash;
     };
     config.notify = [&](const Spec &, const ForkchoiceUpdate &choice) { updates.push_back(choice); };
+    SignerPoints signers;
+    config.signers = &signers;
     for (auto fault : {"", "prefix", "last first", "beyond target"}) {
         peer.fault = fault;
         config.current_slot = end + (peer.fault == "beyond target" ? spec.slots_per_epoch : 0);
         const auto handshakes = peer.status_calls;
         const auto count = updates.size();
         auto part = sync(middle, resume_root, near);
+        // Izar uses PQ attesters and must leave the BLS point cache empty.
+        ensure(orb ? signers.size() == 0 : signers.size() > 0, "unexpected retained signer points");
         ensure(peer.status_calls == handshakes + 1 && part.state.finalized_checkpoint == near_finality &&
                    part.blocks == (orb ? 3 : 5) && part.envelopes == (orb ? 3 : 5) &&
                    peer.missing.empty(),
@@ -761,6 +765,7 @@ void exercise(const fs::path &data, bool orb) {
                    updates.back().finalized == updates.front().finalized,
                "advertised checkpoint changed execution labels");
     }
+    config.signers = nullptr;
     config.execute = {};
     config.notify = {};
     config.current_slot = end;

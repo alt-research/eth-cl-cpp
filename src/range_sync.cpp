@@ -755,6 +755,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         select_peer(0);
     if (settings.defer_reserves)
         prepare_reserve = [&] { select_peer(next_reserve, true); };
+    if (settings.signers)
+        chain.step.shared.swap_signers(*settings.signers);
     const auto target_spec = spec.at(spec.fork_at(target.slot / spec.slots_per_epoch));
     ensure(!settings.column_range_slots ||
                (anchor_spec.fork == Fork::Fulu && target_spec.fork == Fork::Fulu),
@@ -1126,6 +1128,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         ensure(blocks == chain.blocks && columns == verified_columns, "range provider count mismatch");
     }
     chain.persist();
+    if (settings.signers)
+        chain.step.shared.swap_signers(*settings.signers);
     return {std::move(state),
             chain.blocks,
             chain.verified_envelopes,

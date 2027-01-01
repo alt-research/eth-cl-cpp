@@ -308,6 +308,12 @@ void check_signer_cache() {
         vals.edit(last).pubkey = key;
         auto answer = expected();
         ensure(aggregate() == answer && aggregate() == answer, "cold or warm signer cache");
+        SignerPoints saved;
+        cache.swap_signers(saved);
+        ensure(saved.size() == indices.size(), "signer cache export");
+        cache = Shared{};
+        cache.swap_signers(saved);
+        ensure(!saved.size() && aggregate() == answer, "signer cache import");
         // The opposite point has the same KeyHash and differs in only one bit.
         auto first = indices.front();
         auto replacement = key;

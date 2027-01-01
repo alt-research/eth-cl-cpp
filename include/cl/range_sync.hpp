@@ -114,6 +114,9 @@ struct RangeSyncOptions {
     // Rejected Status and staged range exchanges, including the last
     // failure when no replacement remains. Slot and count are zero for Status.
     std::function<void(usize, rpc::Protocol, u64, u64, std::string_view)> rejected_peer;
+    // Optional exclusive cache for sequential replays. Taken after Status
+    // selection and returned on successful commit. A failure can clear it.
+    SignerPoints *signers = nullptr;
 };
 struct RangeSyncResult {
     BeaconState state;

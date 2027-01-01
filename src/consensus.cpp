@@ -158,6 +158,8 @@ static blst_p1_affine unpack(const Pubkey &encoded) {
 blst_p1_affine Shared::sum_indices(const Validators &vals, std::span<const u64> indices) {
     ensure(!indices.empty(), "no signers");
     ensure(vals.size() < UINT32_MAX, "validator index capacity");
+    auto &points = signers.points;
+    auto &point_slots = signers.point_slots;
     if (point_slots.size() < vals.size())
         point_slots.resize(vals.size());
     // A registry may have many retired validators. Store their index only,
