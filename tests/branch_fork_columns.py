@@ -37,10 +37,12 @@ def transition(args, config, start, trusted, head, state, out, *blocks):
 
 
 def replay(args, tmp, config, head, state, start, events, *, error=None, mode="--assume-valid",
-           assumed=False, setup=None):
+           assumed=False, setup=None, indices=None):
     log = tmp / "events"
     flags = (["--assume-available"] if assumed else
              ["--require-columns", setup or args.setup, "--column-dir", tmp / "columns"])
+    if indices is not None:
+        flags.extend(["--column-indices", ",".join(map(str, indices))])
     cmd = [args.build / "beacon-forks", "--config", config, "--target-block-root", head,
            "--target-state-root", state, "--events", log, mode, *flags, *start]
     return execute(cmd, log, events, error)
@@ -66,6 +68,20 @@ def fulu(args, tmp):
     checked = replay(*common, start, wire)
     require(checked == [dict(row, availability="verified", verified_columns=64 * row["slot"])
                         for row in control], "Fulu availability changed observations")
+    # A native requester can select a reconstructible set outside 0..63.
+    odd = range(127, 0, -2)
+    replay(*common, start, wire, indices=odd, error="unrequested or repeated column response")
+    replay(*common, start, wire, indices=odd, assumed=True, error="--column-indices requires --require-columns")
+    replay(*common, start, wire, indices=[1] * 64, error="column indices must be distinct and increasing in 0..127")
+    replay(*common, start, wire, indices=range(63), error="expected 64 distinct comma-separated column indices in 0..127")
+    for slot, head in ((1, FIRST), (2, HEAD)):
+        (directory / (head + ".ssz")).write_bytes(encoded(columns[slot][1::2]))
+    require(replay(*common, start, wire, indices=odd) == checked, "odd column replay changed observations")
+    override = ["--anchor-column-indices", ",".join(map(str, odd))]
+    replay(*common, [*override, *start], wire,
+           error="--anchor-column-indices requires --require-columns and a signed checkpoint")
+    for slot, head in ((1, FIRST), (2, HEAD)):
+        (directory / (head + ".ssz")).write_bytes(encoded(columns[slot][:64][::-1]))
     # Withhold slots 3..8 and authenticate the earlier signed anchor. The
     # lookup must still use slot 2 and the original signed header.
     boundary = tmp / "boundary.ssz"
@@ -76,6 +92,10 @@ def fulu(args, tmp):
     require(row["slot"] == 8 and row["head_slot"] == 2 and row["head"] == HEAD == row["target_root"]
             and row["verified_columns"] == 64 and row["verified"], "wrong missed Fulu anchor")
     terminal = directory / (HEAD + ".ssz")
+    terminal.write_bytes(encoded(columns[2][1::2]))
+    replay(*common, anchor, ["8 2 observe"], error="unrequested or repeated column response")
+    require(replay(*common, [*override, *anchor], ["8 2 observe"]) == [row],
+            "anchor column selection changed checkpoint observation")
     terminal.unlink()
     replay(*common, anchor, ["8 2 observe"], error="expected regular input file")
     replay(*common, start, direct, error="expected regular input file", mode="--consensus-only")

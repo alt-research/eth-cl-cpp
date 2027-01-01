@@ -289,6 +289,26 @@ matched. An independent offline replay verified 12,224 cell proofs and
 reproduced the same state. These are bounded checkpoint runs. The public
 beacon node supplies the target and finality.
 
+The [HTTP continuation through 2,240](results/orb-2-2240-resume.json)
+sampled head 2,322. It verified 96 blocks, 2,176 columns and 18,048
+cell proofs. Eth-cpp executed 97 payloads at heights 2,138–2,234.
+Latest was 2,233 and safe and finalized were 2,169 after restart.
+Public execution hashes and archived replay state bytes matched.
+
+The [next native peer session](results/orb-2-2272-native.json) reached
+2,272 at head 2,349 using one of 39 signed records. The peer delivered
+32 blocks, 33 envelopes and 640 columns. Eth-cpp executed all 33 payloads
+and retained latest 2,265 and safe and finalized 2,201 after restart.
+Public CL and EL comparisons passed. Offline replay checked 6,080 cell
+proofs and produced the same state bytes.
+
+With 24 identities already reserved, the next native pool had
+insufficient remaining custody coverage. A [separate HTTP replay](results/orb-2-2304-resume.json)
+reached 2,304 at sampled head 2,389. It checked 32 blocks, 576 columns
+and 5,120 cell proofs. Eth-cpp executed 33 payloads. After restart latest
+reached 2,297 while safe and finalized remained 2,201. The public
+execution hashes and archive replay matched.
+
 To repeat a native session, use a signed peer cache, an explicit peer ID
 and a paired checkpoint. The [runner](../tests/orb2_native.py) copies the
 closed database into a new private directory. Supply earlier archive

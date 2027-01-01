@@ -12,6 +12,7 @@ namespace cl {
 // Only the opt-in pass inspects internal indices. Run the official timeline
 // unchanged before comparing its store with a compacted copy.
 struct PruneFixture {
+    static usize signer_count(const ForkChoice &store) { return store.block_signers.size(); }
     static auto observation(const Confirmation &c) {
         return std::tie(c.previous, c.current, c.greatest, c.previous_head, c.current_head, c.confirmed,
                         c.safe);
@@ -185,6 +186,7 @@ struct PruneFixture {
         const auto removed = copy.prune();
         ensure(removed && copy.size() + removed == original.size() && copy.prune() == 0,
                "wrong prune count or non-idempotent prune");
+        ensure(signer_count(copy) == signer_count(original), "pruning changed the signer cache");
         ensure(copy.head() == tip && copy.leaves() == original.leaves() &&
                    copy.proposer_head() == original.proposer_head() &&
                    copy.boost_root() == original.boost_root() && copy.time_ms() == original.time_ms() &&
@@ -494,7 +496,16 @@ void spec_case(Spec s, const fs::path &dir, bool check_attestations, bool prune 
                 auto signed_block = load<SignedBeaconBlock>(s, dir, row.at("block"));
                 const auto &b = signed_block.message;
                 bool ok = available(s, row, dir, hash_tree_root(s, b), b.body.blob_kzg_commitments);
-                return store.block(signed_block, ok, valid);
+                const auto before = prune ? PruneFixture::signer_count(store) : 0;
+                const auto prior = store.size();
+                store.block(signed_block, ok, valid);
+                if (prune && prior != store.size() && s.checks_signatures && !s.has(Fork::Izar) &&
+                    s.fork_at(b.slot / s.slots_per_epoch) == s.fork) {
+                    const auto count = PruneFixture::signer_count(store);
+                    ensure(count >= before && (b.body.attestations.empty() || count),
+                           "lost validated signer points on block import");
+                }
+                return;
             }
             if (row.contains("attestation"))
                 return store.attest(load<Attestation>(s, dir, row.at("attestation")));

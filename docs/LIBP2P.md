@@ -499,6 +499,44 @@ any chunks for that window. No replacement covered the request. The
 process exited with both earlier checkpoints unchanged and published
 no third range. Mainnet execution and live fork choice remain unchecked.
 
+### Keeping a path through smaller custodians
+
+[Lighthouse](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/beacon_node/network/src/sync/network_context.rs#L579-L615)
+checks each requested column against the custody of the available peers.
+For C++ deferred retries we use signed custody records to choose a set
+that smaller standbys could serve together, while preserving full
+replacements. The selection stays fixed throughout a run. The
+[loopback regression](../tests/range_fulu_columns.py) lost a primary with
+128 groups and an offline standby with 127. Two peers with 40 and 39
+groups supplied the original selection after the partial window was discarded.
+
+Public checks confirmed both [16,001,507](results/mainnet-16001507-finalized.json)
+and [16,001,539](results/mainnet-16001539-finalized.json) finalized unchanged.
+Our first restart from 16,001,472 exhausted its providers at 16,001,561.
+After further discovery the [next signed update](results/mainnet-16001666-native.txt)
+had 509 participants and advanced finality to 16,001,600.
+One provider served [193 blocks](results/mainnet-16001666.sha256) and
+10,688 columns without a retry. The selected indices spanned 0 through
+71. Slot 16,001,601 had no canonical block. The finalized snapshot
+matched Sigma Prime byte for byte. [PublicNode](results/mainnet-16001666-headers.json)
+confirmed the unfinalized candidate at 16,001,666 at head 16,001,673.
+This run exercised the new selection on live peers. The two-peer
+recovery above was a controlled test.
+
+In the same process a [second signed update](results/mainnet-16001701-native.txt)
+with 511 participants advanced finality to 16,001,632. A new peer served
+[100 blocks](results/mainnet-16001701.sha256) and 5,568 columns under a
+different selection. All 65 overlapping signed blocks matched. The new
+restart state matched Sigma Prime and [PublicNode](results/mainnet-16001701-headers.json)
+confirmed the unfinalized tip at 16,001,701 at head 16,001,705.
+
+Only 28 fresh identities remained for the third batch. After a failed
+Status exchange the next block provider sent Goodbye 129 on a column
+request starting at 16,001,641. No replacement covered that selection.
+The process exited without publishing a third range. Both previous
+restart files retained their original hashes. These are bounded signed
+replays with no mainnet Engine or continuous head tracking.
+
 ### Two rounds from public Hegotá 1 archives
 
 On January 1, 2027 the [multi-round requester](RANGE-CLI.md#follow-consecutive-finalized-ranges)

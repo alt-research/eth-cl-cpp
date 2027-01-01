@@ -412,6 +412,9 @@ void ForkChoice::block(const SignedBeaconBlock &signed_block, bool available,
     }
     Shared shared;
     auto state = transition_state(parent);
+    // Unlike shuffles, validated points are reusable across sibling branches.
+    // sum_indices compares the entire compressed key, including its sign.
+    shared.swap_signers(block_signers);
     // Only lend the last successful block's shuffles to a direct child.
     // Step::committees still checks the epoch and decision root on every hit.
     if (shuffle_parent == b.parent_root)
@@ -470,6 +473,7 @@ void ForkChoice::block(const SignedBeaconBlock &signed_block, bool available,
             shared.cache.pop_front();
         recent_shuffles.swap(shared.cache);
         shuffle_parent = root;
+        shared.swap_signers(block_signers);
     }
 }
 void ForkChoice::remember(const Root &root, const BeaconBlock &block, BeaconState &&state, usize parent,

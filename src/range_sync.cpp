@@ -823,6 +823,25 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 selection = custody_selection(covered);
                 if (!selection)
                     continue;
+                if (settings.defer_reserves && custodians.size() == 1) {
+                    // Keep every whole standby that could cover the default
+                    // request. Also try to leave a path through smaller peers
+                    // if the large custodians all disconnect. No new dials.
+                    CustodyMask original, partial, eligible = covered;
+                    for (auto index : *selection)
+                        original.set(index);
+                    for (usize j = i + 1; j < advertised.size(); ++j) {
+                        if (attempted[j])
+                            continue;
+                        const auto &mask = advertised[j];
+                        if (mask.count() < follow_column_count)
+                            partial |= mask;
+                        else if ((original & ~mask).none())
+                            eligible &= mask;
+                    }
+                    if (auto recoverable = custody_selection(eligible & partial))
+                        selection = recoverable;
+                }
                 opts.column_indices = *selection;
                 initial_custodians = custodians.size();
             }

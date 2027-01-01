@@ -58,7 +58,14 @@ Each line has a decimal receipt slot, milliseconds into the slot, and an operati
 
 An `observe_head` row omits `index`, `source_epoch`, `target_epoch` and `target_root`. Confirmation and pruning still run. Both terminal root checks apply unless you select `--observe-mesh`. Use `observe_head` for slots where the head is older than the state’s historical window and an `observe` would fail. Any voting observation still requires a recent head.
 
-The log accepts at most 8 MiB, 65,536 events, 4,096 bytes per line and 8,192 consecutive slots. Decoded event inputs and saved sidecar responses share a 1 GiB budget. Each input state is limited to 512 MiB with a signed checkpoint anchor or a selected peer. File replay from genesis retains its 128 MiB limit. For the retained entry limit, divide 2 GiB by the larger input state size, reserve one entry for a missed boundary if applicable, then cap the count at 256. This estimate cannot bound process RSS. An observation that needs an execution payload timestamp fails if the only available hash is from EL genesis.
+The log accepts at most 8 MiB, 65,536 events, 4,096 bytes per line and 8,192 consecutive slots. Decoded event inputs and saved sidecar responses share a 1 GiB budget. Each input state is limited to 512 MiB with a signed checkpoint anchor or a selected peer. File replay from genesis retains its 128 MiB limit. An observation that needs an execution payload timestamp fails if the only available hash is from EL genesis.
+
+The default 2 GiB snapshot budget fits only six entries for a 326 MiB
+mainnet anchor. For longer runs, set `--snapshot-budget-mib N` between
+2,048 and 65,536. The client divides this budget by the larger input
+state size, reserves one entry for a missed boundary if applicable and
+caps the result at 256 entries. This estimate controls how many entries
+the store may retain. Use a separate process memory limit to constrain RSS.
 
 ## Receiving blocks from a peer
 
@@ -183,7 +190,31 @@ These tests cover all fourteen supported topics using saved packets. Only `mesh_
 
 ## Saved column format
 
-For each payload with blob commitments, save a single uncompressed Beacon API SSZ list as `DIR/0x<lowercase-beacon-block-root>.ssz`. Include exactly one sidecar per index from 0 through 63, in any order. Each response is limited to 64 MiB. A missing, repeated, misbound or invalid sidecar aborts replay before that payload reaches the Engine.
+For each payload with blob commitments, save a single uncompressed Beacon API SSZ list as `DIR/0x<lowercase-beacon-block-root>.ssz`. Include exactly one sidecar per selected index in any order. Each response is limited to 64 MiB. A missing, repeated, misbound or invalid sidecar aborts replay before that payload reaches the Engine.
+
+The default selection is 0 through 63. With `--require-columns`, pass
+`--column-indices LIST` to replay any fixed set of 64 distinct indices
+from 0 through 127. The comma-separated `custody_indices` from a
+[native range run](RANGE-CLI.md#select-column-indices) works directly.
+If the checkpoint came from a previous run with a different selection,
+pass that run's list as `--anchor-column-indices LIST`. This override
+applies only to the signed anchor root, including its envelope on Gloas
+and later. Descendants still require the new selection.
+
+On mainnet, a [64-block replay](results/mainnet-16001410-availability.json)
+from 16,001,344 through 16,001,410 retained 65 states. The default
+budget rejected this run without publishing observations. At 24,576 MiB,
+the client checked 3,712 columns and matched the head and state at all
+67 observations, including two missed slots.
+
+The [next checkpoint test](results/mainnet-16001504-availability.json)
+started at 16,001,472 with indices 0 through 63 on the signed anchor.
+The following 32 blocks used the [new peer selection](results/mainnet-16001666-native.txt)
+with indices up to 71. Applying that selection to the old anchor failed.
+With the correct override the client verified 1,792 columns and matched
+all 33 observations through [finalized slot 16,001,504](results/mainnet-16001504-finalized.json).
+Both runs checked the saved
+columns and used `--consensus-only`. They performed no Engine execution.
 
 * [Fulu](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/fulu/fork-choice.md#modified-is_data_available) checks each signed block, including a signed checkpoint. Its sidecars must carry the same header and proposer signature as that block, the ordered commitments from its body and a valid commitments branch to the body root. At a missed boundary, use the earlier block's root and slot.
 * [Gloas and later](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/gloas/fork-choice.md#modified-is_data_available) check each delivered signed envelope against the corresponding block's bid. Its sidecars must carry that block's slot and root. An undelivered bid requires no file.

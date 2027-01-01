@@ -1,0 +1,24 @@
+{
+  "sha256": "d35115119ba38a96f66871dec6a0453fd8937b39d5727ea9ce0e422675a55a3a",
+  "binary": "079defac4f4d07c657265ad34e9508052e6acba4640bb2e72d5395b40c71b994",
+  "observations": 33,
+  "final": {
+    "slot": 16001504,
+    "head_slot": 16001504,
+    "head": "0x3eeca22c96dff7488c0435546a9e4377f02c15beb3275058e9546c9810aea3bd",
+    "state": "0x0695c59c9cd17a02bc4e3909d2a245b6b4c166bca8437b3c29477475e645e670",
+    "branch": "pending",
+    "finalized_epoch": 500046,
+    "removed": 0,
+    "retained": 33,
+    "confirmed": "0x306ad54713c226b6550e562f2e89e377bafb665a8ebc7c6b5352a6c5210453c2",
+    "availability": "verified",
+    "verified_columns": 1792,
+    "execution_mode": "consensus_only",
+    "verified": true
+  },
+  "wrong_anchor_rejected": true,
+  "indices": "0,1,2,3,4,5,6,8,9,13,14,16,17,18,19,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,40,41,42,43,44,45,46,48,49,50,51,52,53,54,55,56,57,58,59,60,61,62,63,64,65,66,67,68,69,70,71",
+  "blocks": 32,
+  "manifest": "a42387ba25c7ecd3ffbbff331a9e2ef7fd3c3529f17bc97a2ce442a5aa58781c"
+}

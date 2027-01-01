@@ -1,0 +1,64 @@
+{
+  "network": "orb-devnet-2",
+  "slot": 2304,
+  "block_root": "0xd37893a907763164f0af01a79516d905e4fc0a57081c3061c6a02ff90636b012",
+  "state_root": "0xdcbe42d801eaefe979cee04b3afca5025d9e9efd19118654c448d68754b736ab",
+  "engine_checked": true,
+  "finality_source": "https://beacon.orb-devnet-2.ethpandaops.io",
+  "mode": "signed_replay",
+  "start": 2272,
+  "labels_before": {
+    "latest": [
+      2265,
+      "0x0e3e92428ca93522e821d818028d31e8360ce3fc8d7bfcb100fb670caeec2600"
+    ],
+    "safe": [
+      2201,
+      "0xf6048d0d89a1473dd0c7dc87d6f71ebf6a225ca4fc079b53e6376239b4fe2c69"
+    ],
+    "finalized": [
+      2201,
+      "0xf6048d0d89a1473dd0c7dc87d6f71ebf6a225ca4fc079b53e6376239b4fe2c69"
+    ]
+  },
+  "resume_slot": 2272,
+  "last_canonical_execution": 2297,
+  "canonical_transactions": 3921,
+  "canonical_gas": 1132376281,
+  "canonical_transactions_sha256": "7aa24f79daccad4d9eaf587900d4c61d379ec8de67fe7ea1b79a313c4c27cb0a",
+  "executed": 33,
+  "first_execution": 2266,
+  "last_execution": 2298,
+  "labels_after_restart": {
+    "latest": [
+      2297,
+      "0x500ea11f385fda51dd22634376da447460c3ddcf9639a43aa429e590ed4e55d0"
+    ],
+    "safe": [
+      2201,
+      "0xf6048d0d89a1473dd0c7dc87d6f71ebf6a225ca4fc079b53e6376239b4fe2c69"
+    ],
+    "finalized": [
+      2201,
+      "0xf6048d0d89a1473dd0c7dc87d6f71ebf6a225ca4fc079b53e6376239b4fe2c69"
+    ]
+  },
+  "eth_cpp_sha256": "7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd",
+  "blocks": 32,
+  "envelopes": 33,
+  "columns": 576,
+  "cell_proofs": 5120,
+  "archive_checked": true,
+  "chain_id": 708091751,
+  "public_el_hashes_checked": [
+    0,
+    2201,
+    2265,
+    2297
+  ],
+  "sha256": "da93cffe4fee3eb705fdb4c40cb41b466352e215a9510d8c2bf5e7174a48b95b",
+  "beacon_sha256": "1c7ee07d94d628b4ab423be1d38be9c830056805cea3adbca6f34c6659c4bdf8",
+  "sampled_head": 2389,
+  "closed_db_sha256": "53d06f2887f4dd8db713a955b6852fd88547b6e18d0de94ab387c4fa5dff6c72",
+  "closed_db_bytes": 1408421888
+}

@@ -358,6 +358,16 @@ def verify_signer_cache(joined):
         "signature_control": {**joined["signature_control"],
                               "sha256": "305aafd281b08aa9d11e916439636e8910b7b172f7eae4649a6c5b07f673d9db"},
     }, "different signed restart benchmark")
+    second, _ = verify_pairs(LOG.with_name("mainnet-16001666-rattle.jsonl"),
+                             "46ab4c0b43c088689bc77ca13093b60f64d0c6f2fbf26ce68a1f58a39192743d",
+                             193, "BLS", 4)
+    check(second == {
+        **cfg, "blocks": 193, "first": "00000000000016001473.ssz", "last": "00000000000016001666.ssz",
+        "start": "9749ee0c6d0c8714beb6e44848da91c00fb250ee6ab51b5c69867a0a386a498e",
+        "expected": "ebad22e61b8504fa112db7dc58fb8edf68db08d4dd70bd88df63cd034ae7a948",
+        "signature_control": {**cfg["signature_control"],
+                              "sha256": "9cb3b99fe162c4d7707cf9dacf5905cd334b7ab26abbace880b432c563d5266f"},
+    }, "different second signed restart benchmark")
 
 
 def verify_custody_restart(seen):
@@ -417,7 +427,7 @@ def verify_custody_restart(seen):
     overlap = LOG.with_name("mainnet-16001378.sha256").read_bytes().splitlines()[-66:]
     check(overlap == LOG.with_name("mainnet-16001410.sha256").read_bytes().splitlines()[:66],
           "second public round changed signed history")
-    for tip in (16001378, 16001410):
+    for tip in (16001378, 16001410, 16001507, 16001539):
         now = json.loads(LOG.with_name(f"mainnet-{tip}-finalized.json").read_bytes())["headers"]
         then = json.loads(LOG.with_name(f"mainnet-{tip}-headers.json").read_bytes())["headers"]
         check(now[str(tip)] == [*then[str(tip)][:3], True], "signed candidate changed at finalization")
@@ -437,6 +447,51 @@ def verify_custody_restart(seen):
     check(LOG.with_name("mainnet-16001507.sha256").read_bytes().splitlines()[-67:] ==
           LOG.with_name("mainnet-16001539.sha256").read_bytes().splitlines()[:67],
           "second restart changed overlapping blocks")
+    next_anchor, peers = verify_public_round(
+        resumed, 16001666, {16001601}, 509, 10688, 1, 644147,
+        "a42387ba25c7ecd3ffbbff331a9e2ef7fd3c3529f17bc97a2ce442a5aa58781c")
+    check(next_anchor[0] == 16001600 and peers.isdisjoint(fresh | providers | first | second),
+          "wrong checkpoint or reused service after rotating custody")
+    check(LOG.with_name("mainnet-16001539.sha256").read_bytes().splitlines()[-67:] ==
+          LOG.with_name("mainnet-16001666.sha256").read_bytes().splitlines()[:67],
+          "rotating custody changed signed history")
+    later, spares = verify_public_round(
+        next_anchor, 16001701, {16001601}, 511, 5568, 2, 644149,
+        "d31910cbaf95afcd9104a9d4101b324f918ea17b2578e265b29346c8dfc31232")
+    check(later[0] == 16001632 and spares.isdisjoint(peers | fresh | providers | first | second),
+          "wrong second checkpoint or repeated service")
+    check(LOG.with_name("mainnet-16001666.sha256").read_bytes().splitlines()[-65:] ==
+          LOG.with_name("mainnet-16001701.sha256").read_bytes().splitlines()[:65],
+          "second custody selection changed overlapping blocks")
+    sets = []
+    for tip in (16001666, 16001701):
+        lines = LOG.with_name(f"mainnet-{tip}-native.txt").read_text().splitlines()
+        encoded, = (line.split()[1] for line in lines if line.startswith("custody_indices "))
+        indices = list(map(int, encoded.split(",")))
+        check(indices == sorted(set(indices)) and len(indices) == 64 and 0 <= indices[0]
+              and 63 < indices[-1] < 128, "different custody coverage")
+        sets.append(indices)
+    check(sets[0] != sets[1], "expected fresh custody indices")
+    for tip, source, blocks, observations, columns, control, digest in (
+            (16001410, 16001507, 64, 67, 3712, "default_limit_rejected",
+             "fa1b103bb7d68280d9dfb4033a281f5fbb67fb50b6116e2edd3c917e1b08da34"),
+            (16001504, 16001666, 32, 33, 1792, "wrong_anchor_rejected",
+             "dd6e1bdbfe5ba47cd204dba9de15bb1b64c2cd3042000f5d722eebc4242bd113")):
+        raw = LOG.with_name(f"mainnet-{tip}-availability.json").read_bytes()
+        check(hashlib.sha256(raw).hexdigest() == digest, "changed fork-choice availability report")
+        report = json.loads(raw)
+        last = report["final"]
+        headers = json.loads(LOG.with_name(f"mainnet-{tip}-finalized.json").read_bytes())["headers"]
+        check(headers[str(tip)] == [tip, last["head"], last["state"], True] and
+              last["verified"] and last["slot"] == last["head_slot"] == tip and
+              last["execution_mode"] == "consensus_only" and last["availability"] == "verified" and
+              report[control] and report["blocks"] == blocks and last["verified_columns"] == columns and
+              report["observations"] == observations and last["retained"] == blocks + 1 and
+              report["manifest"] == hashlib.sha256(LOG.with_name(f"mainnet-{source}.sha256").read_bytes()).hexdigest(),
+              "wrong saved-column replay")
+        if tip == 16001504:
+            check(list(map(int, report["indices"].split(","))) == sets[0],
+                  "new branch indices differ from requester")
 
 
 def verify_public_round(anchor, tip, missed, participants, columns, round_no, cached, digest):
@@ -466,6 +521,38 @@ def verify_public_round(anchor, tip, missed, participants, columns, round_no, ca
     ids = {p[7] for p in providers}
     check(signer not in ids and len(ids) == len(providers), "repeated proof or data provider")
     return headers[proof[1]], ids | {signer}
+
+
+def verify_fork_signers():
+    raw = LOG.with_name("mainnet-16001410-signers.jsonl").read_bytes()
+    check(hashlib.sha256(raw).hexdigest() == "63ac86035ba38a2ca32e574e2a71f05972d025d13d4472dd0899b3cb2f98124e",
+          "changed fork-choice replay measurements")
+    cfg, *rows, summary = map(json.loads, raw.splitlines())
+    headers = json.loads(LOG.with_name("mainnet-16001410-finalized.json").read_bytes())["headers"]
+    check(cfg["terminal"] == headers["16001410"][1:3] and cfg["cpus"] == list(range(4)) and
+          cfg["threads"] == 4 and cfg["blocks"] == 64 and cfg["start"] == 16001344 and
+          cfg["end"] == 16001410 and cfg["availability"] == "assumed" and
+          cfg["execution"] == "consensus_only" and cfg["snapshot_budget_mib"] == 24576 and
+          cfg["manifest"] == hashlib.sha256(LOG.with_name("mainnet-16001507.sha256").read_bytes()).hexdigest(),
+          "wrong fork-choice comparison")
+    inputs = json.loads(LOG.with_name("mainnet-16001507-rattle.jsonl").read_bytes().splitlines()[0])
+    check(cfg["state"] == inputs["start"] and cfg["rejected_by_both"] == inputs["signature_control"]["sha256"]
+          and cfg["config"] == inputs["config"] and len(rows) == 8 and len(set(cfg["binaries"].values())) == 2,
+          "wrong signed inputs, builds or negative control")
+    for i, row in enumerate(rows):
+        check(row["client"] == ("before" if i % 4 in (0, 3) else "after") and
+              row["pair"] == i // 2 + 1 and row["observations"] == 67 and
+              row["trace"] == "7e28c472b78c2f74555e2b525a7080f07bd81a354e9dc7af3fe09251f42d6af2",
+              "unexpected signed observation trace or run order")
+    for field in ("seconds", "cpu_s", "peak_bytes"):
+        samples = {}
+        for name in ("before", "after"):
+            samples[name] = [r[field] for r in rows if r["client"] == name]
+            check(min(samples[name]) > 0 and statistics.median(samples[name]) == summary["medians"][name][field],
+                  "incorrect signer comparison median")
+        wins = sum(a < b for a, b in zip(samples["after"], samples["before"]))
+        check(wins == summary["after_wins"][field], "incorrect signer pair count")
+    print("Verified four alternating fork-choice pairs with 67 observations per run")
 
 
 def verify_attested_rounds():
@@ -498,6 +585,7 @@ def verify_attested_rounds():
 def main():
     verify_native_ranges()
     verify_restart_replay()
+    verify_fork_signers()
     tool = runpy.run_path(str(TOOL))
     reject = tool["rejected_signature"]
     for diagnostic in ("invalid BLS signature", "signature verification failed",

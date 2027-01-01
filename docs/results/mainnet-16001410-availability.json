@@ -1,0 +1,23 @@
+{
+  "sha256": "0a6d708d850632befa78c6c97206bf8da590177a0086236eccda6f829f7cf4e5",
+  "binary": "f693611d7adb6017761f2155500f57be65adfb6caa802743b4a5d9f5d66099e1",
+  "observations": 67,
+  "final": {
+    "slot": 16001410,
+    "head_slot": 16001410,
+    "head": "0xc0b15bed6928253bd1942f27313b7d8c0872486ab53779666713b9e924f9853f",
+    "state": "0x71e41be8f7d199b9b4bc44b0e8cc59783328a9fe8925dc384cd2d942a5cfe62e",
+    "branch": "pending",
+    "finalized_epoch": 500042,
+    "removed": 0,
+    "retained": 65,
+    "confirmed": "0x81637c3ab5f6532732c77b9957c18878e8c0f8d9e63a8ad10df09c0c989a5991",
+    "availability": "verified",
+    "verified_columns": 3712,
+    "execution_mode": "consensus_only",
+    "verified": true
+  },
+  "default_limit_rejected": true,
+  "blocks": 64,
+  "manifest": "e86686aed6975bb060768b60b6ad15ef33d05603e77cb13a4070ba367ef9f087"
+}

@@ -76,6 +76,8 @@ class ForkChoice {
     // Shuffles own validator indices. Never retain a branch's state or key registry.
     Root shuffle_parent{};
     std::deque<Committees> recent_shuffles;
+    // Each block checks the full key at its own validator index before reuse.
+    SignerPoints block_signers;
     Spec spec;
     Confirmation confirmation_;
     std::optional<std::pair<u64, Branch>> observed_tip;

@@ -553,7 +553,14 @@ Otherwise it checks Status on the block peer and, as needed, on additional
 peers until the union covers at least 64 indices. A dedicated proof peer
 does not count toward coverage.
 
-The client selects the lowest 64 indices in the verified peers' union.
+Normally the client selects the lowest 64 indices in the verified peers'
+union. With `--defer-reserves` and a single initial provider, it also
+checks which columns smaller standby peers advertise. If those peers
+jointly cover 64 of the provider's indices, the client can choose the
+lowest 64 in that intersection. The choice must preserve every standby
+that could have served the original 64 on its own. No extra connection
+is opened for this calculation. The selection stays fixed across retries.
+
 Each peer receives requests only for missing indices it advertises. An
 incomplete response can contribute verified columns after clean EOF.
 An interrupted stream, a bad proof or an incomplete combined set stops

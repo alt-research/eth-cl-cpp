@@ -541,6 +541,45 @@ def run(args, root):
             check_native_trace(spare_trace, [hello, (BY_RANGE, gap)], "complementary standby")
             print("Surviving custodian repeated the full window with a complementary standby")
 
+            # The primary can serve any 64 indices, but only the partial
+            # reserves are reachable after its first row. Neither a default
+            # 0..63 selection nor a new selection after failure is acceptable.
+            script = []
+            with scripted_peers(peer, BY_RANGE, 0, script) as (broken, _), ExitStack() as stack:
+                primary, first_trace = host(stack, broken, 128)
+                left, left_trace = host(stack, peer, 40)
+                for _ in range(32):
+                    with ExitStack() as candidate:
+                        right, right_trace = host(candidate, peer, 39)
+                        indices = sorted(left[2] | right[2])[:64]
+                        if len(indices) == 64 and indices[-1] >= 64:
+                            stack.enter_context(candidate.pop_all())
+                            break
+                else:
+                    raise AssertionError("could not construct partial reserve coverage")
+                # Unique signed counts fix the cache order. Close a larger
+                # standby covering the entire selection before Status.
+                for _ in range(32):
+                    with ExitStack() as closed:
+                        offline, _trace = host(closed, peer, 127)
+                    if set(indices) <= offline[2]:
+                        break
+                else:
+                    raise AssertionError("could not construct offline standby")
+                first_row = b"".join(context + frame(columns[1][i]) for i in indices)
+                script.append((0, column_range(1, 2, indices), first_row))
+                kept = sorted(set(indices) & left[2])
+                rest = sorted(set(indices) - left[2])
+                sync(native=[primary, offline, left, right], indices=indices, limit=4, defer=True,
+                     column_slots=2, count=3, custodians=2, selected=2, expected_statuses=4,
+                     fallbacks=1, rejected=1, failures=[(0, BY_RANGE, 1, 2), (1, status, 0, 0)],
+                     contributions=[(0, 2, 0), (2, 0, 2 * len(kept)), (3, 0, 2 * len(rest))])
+            check_native_trace(first_trace, [hello, blocks, (BY_RANGE, column_range(1, 2, indices))],
+                               "reserve-aware primary")
+            for trace, part in ((left_trace, kept), (right_trace, rest)):
+                check_native_trace(trace, [hello, (BY_RANGE, column_range(1, 2, part))], "partial reserve")
+            print("A full custodian selected 64 indices recoverable from two partial reserves")
+
             script = []
             with scripted_peers(peer, BY_RANGE, 0, script) as (broken, _), ExitStack() as stack:
                 dead = args.pool_size - 3

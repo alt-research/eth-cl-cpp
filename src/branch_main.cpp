@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-only
+#include "cl/column_selection.hpp"
 #include "cl/column_subset.hpp"
 #include "cl/execution.hpp"
 #include "cl/fork_choice.hpp"
@@ -21,12 +22,13 @@ using namespace cl;
 namespace {
 constexpr auto usage = R"(beacon-forks --config FILE --events FILE
              (--genesis-state-root ROOT | --anchor-state-root ROOT --anchor-block FILE)
-             [--post-block-state FILE] [--hegota-devnet-0]
+             [--post-block-state FILE] [--snapshot-budget-mib N] [--hegota-devnet-0]
              (--target-block-root ROOT --target-state-root ROOT | --observe-mesh)
              [--peer-enr ENR | --peer-cache DIR --peer-id ID]
              [--allow-loopback] [--peer-timeout-ms N]
              (--assume-available [--kzg-setup FILE] | --require-blobs SETUP --blob-dir DIR |
-              --require-columns SETUP --column-dir DIR)
+              --require-columns SETUP --column-dir DIR [--column-indices LIST]
+              [--anchor-column-indices LIST])
              (--assume-valid | --consensus-only |
               --engine http://127.0.0.1:PORT --jwt FILE [--bogota-time SEC])
              STATE.ssz
@@ -64,11 +66,14 @@ Deneb through Fulu carry execution in the signed block. For Gloas and later chec
 log the anchor envelope before observing.
 End every contiguous slot with one observation. Use observe_head to omit unsigned
 attestation data while tracking head and execution through a long gap. Deneb requires
-observe_head. Limit 8192 slots.
+observe_head. Limit 8192 slots. --snapshot-budget-mib sets the retained
+state estimate (2048..65536 MiB, default 2048). Actual memory use varies.
 Paths are relative to the working directory or absolute. Use 0x-prefixed roots.
 For each Deneb or Electra block with commitments, --require-blobs checks every blob
 sidecar. For Fulu blocks and delivered Gloas+ envelopes with blobs, --require-columns
-checks columns 0..63. Both include signed checkpoint payloads and read
+checks columns 0..63 by default. --column-indices accepts 64 distinct
+comma-separated indices in 0..127. --anchor-column-indices overrides that set
+for the signed checkpoint only. Both modes include signed checkpoint payloads and read
 DIR/0x<lowercase-block-root>.ssz as one uncompressed Beacon API SSZ list.
 --assume-valid skips Engine execution only. --bogota-time activates V6 by timestamp.
 --consensus-only skips the Engine and omits execution labels, including for a
@@ -97,6 +102,9 @@ struct Args {
     Options engine;
     p2p::Targets peer;
     u64 peer_timeout_ms = 15000;
+    u64 snapshot_budget_mib = 2048;
+    ColumnSelection column_indices = default_column_indices;
+    std::optional<ColumnSelection> anchor_indices;
     bool observe_mesh = false;
     bool hegota = false, consensus_only = false;
 };
@@ -161,7 +169,11 @@ Args parse(int argc, char **argv) {
             a.post_block = argv[i];
         else if (flag == "--events")
             a.events = argv[i];
-        else if (flag == "--peer-enr")
+        else if (flag == "--snapshot-budget-mib") {
+            constexpr auto error = "snapshot budget must be 2048..65536 MiB";
+            a.snapshot_budget_mib = number(argv[i], error);
+            ensure(a.snapshot_budget_mib >= 2048 && a.snapshot_budget_mib <= 65536, error);
+        } else if (flag == "--peer-enr")
             a.peer.records.emplace_back(argv[i]);
         else if (flag == "--peer-cache")
             a.peer.cache = argv[i];
@@ -173,6 +185,10 @@ Args parse(int argc, char **argv) {
             a.setup = argv[i];
         else if (flag == "--column-dir")
             a.column_dir = argv[i];
+        else if (flag == "--column-indices")
+            a.column_indices = parse_column_indices(argv[i]);
+        else if (flag == "--anchor-column-indices")
+            a.anchor_indices = parse_column_indices(argv[i]);
         else if (flag == "--blob-dir")
             a.blob_dir = argv[i];
         else if (flag == "--target-block-root")
@@ -207,6 +223,9 @@ Args parse(int argc, char **argv) {
     ensure(!a.state_file.empty() && !a.config.empty() && !a.events.empty(), usage);
     const bool assume = flags.contains("--assume-available");
     const bool columns = flags.contains("--require-columns");
+    ensure(columns || !flags.contains("--column-indices"), "--column-indices requires --require-columns");
+    ensure(!a.anchor_indices || (columns && checkpoint),
+           "--anchor-column-indices requires --require-columns and a signed checkpoint");
     const bool blobs = flags.contains("--require-blobs");
     if (blobs || !a.blob_dir.empty()) {
         ensure(blobs && !a.blob_dir.empty(), "supply both --require-blobs and --blob-dir");
@@ -539,13 +558,10 @@ NewPayloadRequest block_request(const Spec &s, const BeaconBlock &anchor) {
 }
 
 usize check_columns(const Spec &s, const Root &id, u64 slot, std::span<const Pubkey> keys,
-                    const fs::path &dir, const Kzg &kzg, usize &remaining,
+                    const fs::path &dir, const ColumnSelection &indices, const Kzg &kzg, usize &remaining,
                     const SignedBeaconBlockHeader *fulu = nullptr) {
     if (keys.empty())
         return 0;
-    std::array<u64, follow_column_count> indices{};
-    for (usize i = 0; i < indices.size(); ++i)
-        indices[i] = i;
     // The SSZ list also has a four-byte offset per variable-size sidecar.
     const auto width = fulu ? fulu_column_sidecar_width(s, id, slot, keys.size())
                             : column_sidecar_width(s, id, slot, keys);
@@ -743,7 +759,8 @@ std::string replay(const Args &a, BatchSetup *batch) {
         auto post_spec = s;
         post = load_state(post_spec, raw);
     }
-    const auto capacity = std::min<usize>(256, (2ull << 30) / snapshot_size - (post ? 1 : 0));
+    const auto snapshots = (a.snapshot_budget_mib << 20) / snapshot_size;
+    const auto capacity = std::min<usize>(256, snapshots - (post ? 1 : 0));
     auto signed_anchor = checked_anchor(a, s, post ? *post : state,
                                         post ? state.latest_block_header.state_root : a.anchor);
     const auto &anchor = signed_anchor.message;
@@ -817,12 +834,15 @@ std::string replay(const Args &a, BatchSetup *batch) {
     output.exceptions(std::ios::failbit | std::ios::badbit);
     ForkchoiceUpdate update{};
     std::set<Root> envelopes;
+    const auto anchor_id = a.anchor_indices || (slot && !s.has(Fork::Gloas))
+                               ? hash_tree_root(s, anchor) : Root{};
     usize remaining = 1u << 30, verified_columns = 0, verified_blobs = 0;
     auto validate = [&](const Spec &fork, const NewPayloadRequest &request, const Root &id,
                         const SignedBeaconBlock *block = nullptr) {
         ensure(execution_hash(fork, request) == request.execution_payload.block_hash,
                "execution block hash mismatch");
         if (columns || blobs) {
+            const auto &indices = a.anchor_indices && id == anchor_id ? *a.anchor_indices : a.column_indices;
             if (block) {
                 // The transition (or checkpoint) has checked this exact signed
                 // block. The child post-state is not in the store until we return.
@@ -837,14 +857,14 @@ std::string replay(const Args &a, BatchSetup *batch) {
                             check_blobs(fork, id, header, keys.items(), a.blob_dir, *kzg, remaining);
                     else
                         verified_columns += check_columns(fork, id, b.slot, keys.items(), a.column_dir,
-                                                          *kzg, remaining, &header);
+                                                          indices, *kzg, remaining, &header);
                 }
             } else {
                 ensure(columns, "unexpected execution envelope");
                 const auto &state = store.state(id);
                 const auto &keys = state.latest_execution_payload_bid.blob_kzg_commitments;
-                verified_columns +=
-                    check_columns(fork, id, state.slot, keys.items(), a.column_dir, *kzg, remaining);
+                verified_columns += check_columns(fork, id, state.slot, keys.items(), a.column_dir,
+                                                  indices, *kzg, remaining);
             }
         }
         if (execute)
@@ -854,7 +874,7 @@ std::string replay(const Args &a, BatchSetup *batch) {
     // Before Gloas the signed block itself carries the payload. Synthetic
     // genesis has no payload to submit.
     if (!s.has(Fork::Gloas) && slot)
-        validate(s, block_request(s, anchor), hash_tree_root(s, anchor), &signed_anchor);
+        validate(s, block_request(s, anchor), anchor_id, &signed_anchor);
     PendingVotes pending;
     usize mesh_blocks = 0, mesh_aggregates = 0, mesh_envelopes = 0;
     for (const auto &event : events) {

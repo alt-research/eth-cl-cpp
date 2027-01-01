@@ -284,6 +284,22 @@ seconds). All eight runs reproduced the same SSZ and both clients
 rejected the altered signature. These are eight-thread offline replay
 measurements on CPUs 0–7. They exclude peer acquisition and execution.
 
+We repeated this comparison with the same binaries and CPU allocation
+on [193 signed blocks](results/mainnet-16001666-rattle.jsonl) from
+16,001,472 through the [native candidate at 16,001,666](results/mainnet-16001666-native.txt).
+Both rejected the altered signature. All eight timed outputs matched
+the native checkpoint bytes.
+
+| Median cost | C++ | Rattle v0.5.1 | C++ wins |
+| --- | ---: | ---: | ---: |
+| Elapsed seconds | 16.882 | 23.698 | 4/4 |
+| CPU seconds | 75.01 | 53.00 | 0/4 |
+| Peak MB | 621.86 | 1,179.89 | 4/4 |
+
+C++ finished 28.8% sooner and used 47.3% less peak memory. Its CPU
+cost was 41.5% higher. This result measures offline signed block replay.
+The fork-choice cache described below is outside that command.
+
 ### Two signed candidate rounds
 
 Rattle's lower CPU cost on cold replay motivated a test of repeated
@@ -483,6 +499,45 @@ the last two commands.
 taskset -c 0-7 python3 -B tests/branch_mainnet_bench.py "$before" "$after" "$config" "$state" "$first" "$second" --pairs 4
 python3 -B tests/compare_performance.py
 python3 -B tests/compare_empty_slots.py
+```
+
+### Keeping validated keys across fork-choice imports
+
+[Rattle's indexed key lookup](https://github.com/alt-research/eth-cl-rattle/blob/v0.5.1/crates/transition/src/shared.rs#L74-L146)
+motivated testing reuse across consecutive block imports. A key at a
+given index can differ between branches, as
+[Lighthouse documents for Gloas deposits](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/beacon_node/beacon_chain/src/validator_pubkey_cache.rs#L91-L111).
+Each C++ fork-choice store now retains validated signer points from
+successful same-fork imports. Every lookup compares all 48 bytes of the
+compressed key with the current branch's registry. A mismatch requires
+fresh validation. A failed transition discards the borrowed cache.
+Standalone votes still use independent checks.
+
+The [paired benchmark](../tests/branch_signers_bench.py) starts from
+mainnet slot 16,001,344 and imports 64 signed blocks through 16,001,410.
+It checks the head and post-state at all 67 slots, including the anchor
+and two missed slots. Both builds rejected an altered block signature.
+The two binaries used the same 24,576 MiB snapshot estimate and 20 GiB
+address-space limit. The default snapshot budget stopped the original
+run after six retained states. Timed runs used four threads on CPUs 0–3,
+assumed availability and excluded Engine execution.
+
+Across [four alternating pairs](results/mainnet-16001410-signers.jsonl),
+the cache reduced median elapsed time from 100.155 to 83.714 seconds
+(16.4%) and CPU time from 203.64 to 136.17 seconds (33.1%). Both
+improved in every pair. Peak RSS increased in every pair, from 14.586
+to 14.648 GB at the median. The observation traces were byte-identical.
+These figures compare two C++ builds. The separate Rattle block replay
+does not run this fork-choice schedule.
+
+To repeat the comparison, use the signed anchor and its state, followed
+by the directory containing the [signed block files](results/mainnet-16001507.sha256).
+Both builds need the snapshot budget option. The baseline uses a fresh
+signer cache for every block.
+
+```sh
+taskset -c 0-3 python3 -B tests/branch_signers_bench.py "$before" "$after" \
+  "$config" "$state" "$anchor_block" "$blocks" --blocks 64 --pairs 4
 ```
 
 ### Reusing shuffles on direct children
