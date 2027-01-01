@@ -106,6 +106,12 @@ def check_components(mainnet):
     check(cfg["cpus"] == list(range(8)) and cfg["anchor_participants"] == [19953, 1224, 29]
           and cfg["trace"] == "87481ae433e6e60f96c82ad5e0d482698cc950cc14274588f368e165fc355db8",
           "changed Fulu vote workload")
+    cfg = paired_costs("branch-fulu-two",
+                       "d51eabf0673f7f7fb03f82735dbd564f34bd3598ad9db9b389b838676ed243b6", 5)
+    check(cfg["cpus"] == list(range(8)) and
+          [row["slot"] for row in cfg["observations"]] == [15982656, 15982657, 15982658] and
+          cfg["trace"] == "198dac24982b4a047be30955cc68f604d247b5988b21a45569f776e927bfff0d",
+          "changed two-block Fulu workload")
 
 
 def table_row(config, rows):

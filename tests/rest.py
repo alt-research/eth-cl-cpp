@@ -17,6 +17,8 @@ import threading
 import time
 import urllib.parse
 
+from peer_cli import ADDRESS, PEER, QUIC, TCP
+
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("build", type=pathlib.Path)
 parser.add_argument("capture", type=pathlib.Path)
@@ -1487,6 +1489,44 @@ def duty_rejections():
             assert sock.recv(512).startswith(f"HTTP/1.1 {status} ".encode())
 
 
+with tempfile.TemporaryDirectory() as tmp:
+    peer_file = pathlib.Path(tmp) / "peers.json"
+    peer_args = ["--peer-snapshot", peer_file, "--state-root", genesis_root, start]
+    quic_id = "16Uiu2HAmUVPqTmmMDH6hkNRwLt5y3TAMTgpickwesvKDNfxLYBEz"
+    tcp = dict(enr=TCP, peer_id=PEER, last_seen_p2p_address=ADDRESS,
+               direction="inbound", state="connected")
+    quic = dict(enr=QUIC, peer_id=quic_id, direction="outbound", state="disconnected",
+                last_seen_p2p_address="/ip4/136.243.170.178/udp/9001/quic-v1/p2p/" + quic_id)
+
+    def peer_list(*rows):
+        return {"data": list(rows), "meta": {"count": len(rows)}}
+
+    for invalid in [peer_list(tcp, tcp), peer_list(dict(tcp, peer_id=quic_id)),
+                    peer_list(dict(tcp, enr=TCP[:-2] + "AA")),
+                    peer_list(dict(tcp, last_seen_p2p_address=ADDRESS.replace("9000", "8000"))),
+                    peer_list(dict(quic, state="invalid")), peer_list(dict(quic, direction="invalid")),
+                    dict(peer_list(tcp), meta={"count": 2})]:
+        peer_file.write_text(json.dumps(invalid))
+        reject(*peer_args)
+    peer_file.write_text('{"data":[],"meta":{"count":1,"count":0}}')
+    reject(*peer_args)
+    peer_file.write_text(json.dumps(peer_list(tcp, quic)))
+    with serve(*peer_args) as port:
+        peer_file.unlink()
+        peers = "v1/node/peers"
+        assert request(peers)[0] == peer_list(tcp, quic)
+        assert request(peers + "?state=connected%2Cconnecting&direction=inbound")[0] == peer_list(tcp)
+        assert request(peers + "?direction=outbound&state=connected&state=disconnected")[0] == peer_list(quic)
+        assert request(peers + "?direction=outbound&state=connected")[0] == peer_list()
+        assert data("node/peer_count") == dict(connected="1", disconnected="1", connecting="0", disconnecting="0")
+        for filt in ["state=invalid", "direction=", "state=connected,connected",
+                     "direction=inbound&direction=inbound", "state=connected&", "other=1"]:
+            request(peers + "?" + filt, 400)
+        request("v1/node/peer_count?direction=inbound", 400)
+        request(peers, 406, Accept="application/octet-stream")
+        request(peers, method="HEAD")
+        request(peers, 405, method="POST")
+
 assert b"trusted state root" in reject("--state-root", zero, before)
 with tempfile.TemporaryDirectory() as tmp:
     proposer_preparations(pathlib.Path(tmp))
@@ -1624,6 +1664,8 @@ with serve("--state-root", state_root, "--block", signed, before) as port:
     block_checks("gloas", block)
     sync_rewards()
     assert data("node/version")["version"].startswith("eth-cl-cpp/")
+    request("v1/node/peers", 503)
+    request("v1/node/peer_count", 503)
     sync = data("node/syncing")
     assert sync["head_slot"] == "39" and sync["is_optimistic"] and sync["el_offline"]
     assert sync["is_syncing"] == (int(sync["sync_distance"]) > 0)

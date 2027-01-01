@@ -5,6 +5,7 @@
 #include "cl/column_subset.hpp"
 #include "cl/config.hpp"
 #include "cl/execution.hpp"
+#include "cl/enr.hpp"
 #include "cl/light_req.hpp"
 #include "cl/node.hpp"
 #include "cl/ptc_observation.hpp"
@@ -633,9 +634,11 @@ struct EngineReceipt {
     Root hash, parent;
 };
 
+#include "rest_peers.hpp"
+
 struct StaticInputs {
     fs::path preferences, slashings, changes, exits, attester_slashings, payload_attestations, attestations;
-    fs::path sync_messages, local_payload_request;
+    fs::path sync_messages, local_payload_request, peers;
     struct Observation {
         u64 slot;
         Root head;
@@ -660,6 +663,7 @@ struct Snapshot {
     bool historical = false;
     std::optional<ArchiveResponder> archive;
     std::optional<ForkChoiceDebug> debug;
+    std::optional<PeerSnapshot> peers;
     std::map<u64, ArchivedData> archive_data;
     Buffer head_envelope;
     bool followed = false, head_columns = false;
@@ -774,6 +778,8 @@ struct Snapshot {
 
         // A state alone contains the unsigned header. Never invent the signature.
         index_duties(state, !inputs.attestations.empty());
+        if (!inputs.peers.empty())
+            peers.emplace(inputs.peers);
         if (!inputs.preferences.empty())
             load_preferences(state, inputs.preferences);
         if (!inputs.slashings.empty())
@@ -3171,6 +3177,14 @@ struct Snapshot {
                 result.cached_json = debug->legacy;
             return result;
         }
+        if (path == "/eth/v1/node/peers")
+            return PeerSnapshot::list(peers, query);
+        if (path == "/eth/v1/node/peer_count") {
+            ensure(query.empty(), "unexpected peer count query");
+            if (!peers)
+                return Response::error(503, "Peer snapshot unavailable");
+            return Response::json({{"data", peers->counts}});
+        }
         if (path == "/eth/v1/node/version")
             return Response::json({{"data", {{"version", "eth-cl-cpp/0.1.0 (checkpoint)"}}}});
         if (path == "/eth/v1/node/syncing") {
@@ -3973,7 +3987,7 @@ int main(int argc, char *argv[]) {
             };
             if (arg == "--help") {
                 std::cout << "beacon-rest --state-root 0x... [--block SIGNED_BLOCK] [--config FILE] "
-                             "[--port N] [--proposer-preferences FILE] "
+                             "[--port N] [--peer-snapshot FILE] [--proposer-preferences FILE] "
                              "[--prepare-proposers LIMIT] "
                              "[--builder-registration-port PORT] "
                              "[--pool-proposer-slashings FILE] [--pool-bls-changes FILE] "
@@ -4061,6 +4075,9 @@ int main(int argc, char *argv[]) {
                 preparation_capacity = decimal(value());
                 ensure(preparation_capacity && preparation_capacity <= 65536,
                        "expected a proposer preparation limit of 1..65536");
+            } else if (arg == "--peer-snapshot" && inputs.peers.empty()) {
+                inputs.peers = value();
+                ensure(!inputs.peers.empty(), "empty peer snapshot path");
             } else if (arg == "--proposer-preferences" && inputs.preferences.empty()) {
                 inputs.preferences = value();
                 ensure(!inputs.preferences.empty(), "empty proposer preferences path");
@@ -4128,6 +4145,7 @@ int main(int argc, char *argv[]) {
             ensure(opts.watch, "--verify-finality requires --follow-source");
             opts.read_finality = finality_reader(opts.source, proof_source);
         }
+        ensure(!opts.watch || inputs.peers.empty(), "peer snapshot requires static mode");
         ensure(!opts.watch || inputs.preferences.empty(),
                "--proposer-preferences conflicts with --follow-source");
         ensure(!opts.watch || !inputs.observation,

@@ -412,6 +412,12 @@ void ForkChoice::block(const SignedBeaconBlock &signed_block, bool available,
     }
     Shared shared;
     auto state = transition_state(parent);
+    // Only lend the last successful block's shuffles to a direct child.
+    // Step::committees still checks the epoch and decision root on every hit.
+    if (shuffle_parent == b.parent_root)
+        shared.cache.swap(recent_shuffles);
+    else
+        recent_shuffles.clear();
     Step transition(spec, state, shared);
     transition.apply(signed_block);
     bool syncing = false;
@@ -457,6 +463,14 @@ void ForkChoice::block(const SignedBeaconBlock &signed_block, bool available,
     if (transition.s.fork != spec.fork)
         shared.cache.clear();
     included_votes(b, entries.back().state, shared);
+    // Retain at most two epochs. Failed transitions and fork upgrades never
+    // publish their cache, even if validation populated part of it.
+    if (transition.s.fork == spec.fork) {
+        while (shared.cache.size() > 2)
+            shared.cache.pop_front();
+        recent_shuffles.swap(shared.cache);
+        shuffle_parent = root;
+    }
 }
 void ForkChoice::remember(const Root &root, const BeaconBlock &block, BeaconState &&state, usize parent,
                           usize kind, bool timely) {

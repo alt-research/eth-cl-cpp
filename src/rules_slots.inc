@@ -22,6 +22,7 @@ void Step::process_slot() {
 }
 
 void Step::process_slots(u64 slot) {
+    ensure(!s.orb_devnet_2, "Orb devnet 2 supports checkpoint inspection only");
     ensure(this->state.slot < slot, "a state can't go back in time");
     ensure(epoch_of(slot) < s.unsupported_epoch, "unsupported fork activated");
     auto now = this->state.slot;

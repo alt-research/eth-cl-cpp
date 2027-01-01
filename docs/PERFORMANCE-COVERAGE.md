@@ -140,6 +140,22 @@ python3 -B tests/compare_performance.py
 python3 -B tests/compare_empty_slots.py
 ```
 
+### Reusing shuffles on direct children
+
+On January 1, 2027, two C++ builds imported consecutive signed Fulu blocks
+15,982,657 and 15,982,658. The second build retained up to two committee
+shuffles for the next direct child. Both builds produced identical head and
+state observations at all three slots, including the anchor. The run assumed
+data availability and excluded execution validation.
+
+Across [five alternating pairs](results/branch-fulu-two-8cpu-x86_64.jsonl)
+after warmup, median elapsed time fell from 4.058 to 3.963 seconds (4/5 wins).
+CPU time fell from 8.465 to 8.259 seconds (5/5). Median peak RSS increased
+from 749.08 to 749.33 MB. These figures include process startup and state
+loading on a shared GCP guest. They measure one change to fork choice.
+To reproduce, use the Fulu command above with `--two-blocks --pairs 5` in
+place of `--pairs 4`.
+
 ### Testing a larger signer cache
 
 The [64-block experiment](results/mainnet-key-cache-trial-8cpu-x86_64.jsonl)
@@ -215,7 +231,7 @@ workloads and cannot be added to estimate a slot budget.
 | Public mainnet sync | [96 signed blocks across two discovered peers](results/mainnet-15985120-native.json). The second peer also served finality. Both states matched Sigma Prime. HTTP supplied 5,504 columns. [Earlier attempts](LIBP2P.md#public-mainnet-observations) ended with zero chunks. | Time to an independent head with execution enabled, steady-state lag and recovery after peer loss. |
 | Engine and restart | [39 Orb restarts](results/orb-12064-paired.jsonl) with eth-cpp covered 2,647 signed blocks and 159,872 sidecars. [Two attempts](ORBIT.md) needed another run after a timeout and an HTTP 500. The [mainnet archive](ENGINE-CHECKPOINT.md#derive-a-mainnet-execution-target) reached 24,575 and rejected a target outside its extension limit. | Mainnet execution sync, Engine latency distribution and recovery time under equivalent load. |
 | Discovery and gossip | [Discovery queries](results/discovery-2026-12-30.json) returned signed records. [Four loopback replays](results/mainnet-15982658-mesh.jsonl) each delivered two signed proposals over one subscription through Yamux or Mplex. | Persistent peer retention, bandwidth, propagation delay and fork-choice latency under competing branches. |
-| Beacon REST | [68 of 94 operations routed](BEACON-API-COVERAGE.md). [216 of 251 historical requests](UPSTREAM-REST.md) matched Nimbus or Lodestar expectations against Grandine genesis. | Equivalent endpoints at equal concurrency, requests per second, errors and p50/p95/p99 latency while syncing. |
+| Beacon REST | [70 of 94 operations routed](BEACON-API-COVERAGE.md). [216 of 251 historical requests](UPSTREAM-REST.md) matched Nimbus or Lodestar expectations against Grandine genesis. | Equivalent endpoints at equal concurrency, requests per second, errors and p50/p95/p99 latency while syncing. |
 | Validator duties | For Orb validator 45221 the [12,949 vote was absent](results/orb-missed-12949.json) and the [13,441 vote was included at 13,442](results/orb-included-13441.json). A [second next-block inclusion at 14,774](results/orb-included-14773.json) was verified through finalized slot 14,784. | Representative duty counts, inclusion delays, missed proposals and signing latency. These observations cannot establish a success rate. |
 | Storage and pruning | [In-memory pruning](PRUNING.md) retained 60 of 178 entries after the 192-slot replay with identical terminal roots. [Offline retention](ARCHIVE-RETENTION.md) exports and replays a retained archive without deleting the source. | Disk growth per day, write amplification, compaction stalls, restart time and peak memory during stalled finality. |
 | Conformance | [96,365 release cases and 1,587 supplemental checks](CONFORMANCE.md) passed. [Upstream fixtures](results/client-audit-76.txt) test selected compatibility cases. | Full upstream suites and equal-work timings for individual verification paths. Passing a fixture gives no speed ranking. |

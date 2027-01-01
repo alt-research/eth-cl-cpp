@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Compare two beacon-forks builds on one signed Fulu child and its included votes."""
+"""Compare two beacon-forks builds on one or two consecutive signed Fulu blocks."""
 import argparse
 from hashlib import sha256
 import json
@@ -11,7 +11,7 @@ from statistics import median
 import tempfile
 
 from branch_bench import sample
-from libp2p_mesh_mainnet import ANCHOR, CHILD, POST, STATE, checked
+from libp2p_mesh_mainnet import ANCHOR, CHILD, POST, SECOND, SECOND_POST, STATE, checked
 from orbit import require
 
 
@@ -44,9 +44,17 @@ def run(args, events):
                      "3b5e62a2ca1acb5dc7d85000454c469f3843e8cc125da260d3b27d9dd3126670")
     child = checked(args.second / "blocks/00000000000015982657.ssz",
                     "7caba89f7a0ff6fc1ae37372c99aeaa1acfb23a9685395ba50ed1c23a4df8c9c")
-    events.write_text(f"15982656 0 observe_head\n15982657 0 block {child}\n15982657 4000 observe_head\n")
+    expected = [(ANCHOR, STATE), (CHILD, POST)]
+    lines = ["15982656 0 observe_head", f"15982657 0 block {child}", "15982657 4000 observe_head"]
+    if args.two_blocks:
+        second = checked(args.second / "blocks/00000000000015982658.ssz",
+                         "b22e846577b7ebdbff7ecfcff5860bafd35817a38a7cab78fbc81ae49a6fd7b9")
+        lines.extend([f"15982658 0 block {second}", "15982658 4000 observe_head"])
+        expected.append((SECOND, SECOND_POST))
+    events.write_text("\n".join(lines) + "\n")
+    head, post = expected[-1]
     cmd = ["--config", config, "--events", events, "--anchor-state-root", STATE, "--anchor-block", anchor,
-           "--target-block-root", CHILD, "--target-state-root", POST, "--assume-available", "--consensus-only", state]
+           "--target-block-root", head, "--target-state-root", post, "--assume-available", "--consensus-only", state]
     members = anchor_votes(child)
     binaries = dict(before=args.before.resolve(), after=args.after.resolve())
     samples = {key: [] for key in binaries}
@@ -59,14 +67,16 @@ def run(args, events):
             end = getrusage(RUSAGE_CHILDREN)
             values["cpu_s"] = (end.ru_utime - start.ru_utime) + (end.ru_stime - start.ru_stime)
             if trace is None:
-                first, last = map(json.loads, data.splitlines())
-                for n, obs, head, root in ((0, first, ANCHOR, STATE), (1, last, CHILD, POST)):
+                observations = list(map(json.loads, data.splitlines()))
+                require(len(observations) == len(expected), "wrong observation count")
+                for n, (obs, (head, root)) in enumerate(zip(observations, expected)):
                     require(obs["slot"] == obs["head_slot"] == 15982656 + n and obs["head"] == head and
-                            obs["state"] == root and obs["verified"] is bool(n) and obs["availability"] == "assumed"
+                            obs["state"] == root and obs["verified"] is (n == len(expected) - 1)
+                            and obs["availability"] == "assumed"
                             and obs["execution_mode"] == "consensus_only" and "mesh_blocks" not in obs, obs)
                 trace = data
                 print(json.dumps(dict(case="fulu_included_votes", cpus=sorted(os.sched_getaffinity(0)),
-                                      observations=[first, last], anchor_participants=members,
+                                      observations=observations, anchor_participants=members,
                                       trace=sha256(data).hexdigest(),
                                       binaries={k: sha256(v.read_bytes()).hexdigest()
                                                 for k, v in binaries.items()})), flush=True)
@@ -85,6 +95,7 @@ if __name__ == "__main__":
     for name in ("before", "after", "config", "state", "first", "second"):
         parser.add_argument(name, type=Path)
     parser.add_argument("--pairs", type=int, default=4)
+    parser.add_argument("--two-blocks", action="store_true", help="exercise consecutive block imports")
     args = parser.parse_args()
     if args.pairs < 1 or not hasattr(os, "sched_getaffinity"):
         parser.error("need a positive pair count on Linux")

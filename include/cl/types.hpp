@@ -912,6 +912,22 @@ struct PendingDeposit {
         v(x.slot, "slot");
     }
 };
+struct PendingValidatorDeposit {
+    PqPubkey pubkey{}, vrf_root{};
+    Address execution_address{};
+    u64 max_effective_balance{}, amount{}, slot{};
+    bool operator==(const PendingValidatorDeposit &) const = default;
+    static constexpr bool progressive = false;
+    template <class Self, class Visitor>
+    static void visit(const Spec &, Self &x, Visitor &v) {
+        v(x.pubkey, "pubkey");
+        v(x.vrf_root, "vrf_root");
+        v(x.execution_address, "execution_address");
+        v(x.max_effective_balance, "max_effective_balance");
+        v(x.amount, "amount");
+        v(x.slot, "slot");
+    }
+};
 struct PendingPartialWithdrawal {
     u64 validator_index{};
     u64 amount{};
@@ -1087,6 +1103,7 @@ struct BeaconState {
     Tracked<BuilderPqRegistration, Shape::Unlimited> builder_pq_registrations{};
     Seq<AttestingSet, Shape::AttestingSets> attesting_sets{};
     u64 core_entry_balance{};
+    Tracked<PendingValidatorDeposit, Shape::Unlimited> pending_validator_deposits{};
     bool operator==(const BeaconState &) const = default;
     static constexpr bool progressive = true;
     template <class Self, class Visitor>
@@ -1185,7 +1202,10 @@ struct BeaconState {
             v(x.earliest_consolidation_epoch, "earliest_consolidation_epoch");
         }
         if (s.has(Fork::Electra)) {
-            v(x.pending_deposits, "pending_deposits");
+            if (s.has(Fork::Izar) && s.orb_devnet_2)
+                v.gap();
+            else
+                v(x.pending_deposits, "pending_deposits");
         }
         if (s.has(Fork::Electra)) {
             v(x.pending_partial_withdrawals, "pending_partial_withdrawals");
@@ -1235,6 +1255,8 @@ struct BeaconState {
         if (s.has(Fork::Izar)) {
             v(x.attesting_sets, "attesting_sets");
             v(x.core_entry_balance, "core_entry_balance");
+            if (s.orb_devnet_2)
+                v(x.pending_validator_deposits, "pending_validator_deposits");
         }
     }
 };

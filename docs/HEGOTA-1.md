@@ -27,6 +27,37 @@ Both genesis files and the consensus configuration matched the pinned
 files byte for byte. The standard Heze schema applies. The legacy
 `--hegota-devnet-0` mode is for a different network.
 
+## January 1 public checks
+
+The public [finalized header at 21,024](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/21024)
+was 64 slots behind head when sampled. From the canonical post-state at
+20,992, the HTTP follower processed 30 signed blocks and 31 envelopes,
+including the tip envelope. It checked 1,984 columns and 15,808 cell proofs.
+The output matched the separately downloaded state byte for byte (SHA-256
+`26accd766d669124c995ae7facb6698b1b0d1292909aa88ead76bd8ce49e67c9`).
+Replaying the archived blocks and 30 parent envelopes also produced those
+bytes. Neither run used an execution client.
+
+The [public checkpoint test](../tests/public_devnet_checkpoint.py) then
+replayed slots 21,025 through 21,056 on the combined build. It checked
+32 blocks, 33 envelopes, 2,112 columns and 17,280 cell proofs and reproduced
+the public state (SHA-256 `111ed8dc285a9ef918ced751ec0a09697aae6b77c2f731f2e7c35519df5c96d9`).
+The test pins the config and genesis validators root. Each invocation
+selects the current finalized header, so the range will change.
+
+```sh
+python3 -B tests/public_devnet_checkpoint.py build/beacon hegota-devnet-1 "$config" --setup "$setup"
+```
+
+Separately, the C++ pair resumed from the closed slot 2,624 database.
+The native peer supplied an incomplete column response and the HTTP attempt
+with column checks returned 500. A fresh HTTP replay with column checks
+disabled processed 64 blocks and 65 envelopes through the
+[slot 2,688 checkpoint](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/2688).
+After an eth-cpp restart, latest was height 2,687 and both safe and finalized
+were 2,623. All three hashes matched public execution RPC. This interval is
+excluded from the column-verified totals above.
+
 ## What the runs checked
 
 The first ten ranges reached 32, 64, 160, 256, 352, 448, 544, 639,

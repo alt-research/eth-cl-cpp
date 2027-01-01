@@ -1169,6 +1169,26 @@ void check_network() {
     const std::string pre = base + "ALTAIR_FORK_EPOCH: 0\nBELLATRIX_FORK_EPOCH: 0\nCAPELLA_FORK_EPOCH: "
                                    "0\nDENEB_FORK_EPOCH: 0\nELECTRA_FORK_EPOCH: 0\n";
     auto isolated = read_network(pre);
+    const auto orbit = pre + "FULU_FORK_EPOCH: 0\nGLOAS_FORK_EPOCH: 0\nHEZE_FORK_EPOCH: 0\n"
+                             "IZAR_FORK_EPOCH: 0\nDEPOSIT_CHAIN_ID: 708091751\nIZAR_FORK_VERSION: ";
+    const auto orb1 = read_network(orbit + "0xa0882295").at(Fork::Izar);
+    const auto orb2 = read_network(orbit + "0xa0335060").at(Fork::Izar);
+    ensure(!orb1.orb_devnet_2 && orb1.ptc_seats() == 32 && orb2.orb_devnet_2 &&
+               orb2.ptc_seats() == 64 && orb2.attesting_set_limit == 32768,
+           "wrong Orbit schema for shared chain ID");
+    {
+        auto state = zero<BeaconState>(orb2);
+        PendingValidatorDeposit deposit{};
+        deposit.amount = 42;
+        state.pending_validator_deposits.push_back(deposit);
+        const auto encoded = encode(orb2, state);
+        auto decoded = decode<BeaconState>(orb2, encoded);
+        ensure(decoded == state && hash_tree_root(orb2, decoded) == hash_tree_root(orb2, state),
+               "Orb 2 deposit queue round trip");
+        rejects([&] { decode<BeaconState>(orb1, encoded); });
+        Shared cache;
+        rejects([&] { Step(orb2, state, cache).process_slots(1); });
+    }
     ensure(isolated.fork_at(FAR_FUTURE - 1) == Fork::Electra && isolated.gas_limit_schedule.empty() &&
                isolated.blob_schedule.empty(),
            "inherited mainnet schedule");

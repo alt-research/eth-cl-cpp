@@ -73,6 +73,9 @@ class ForkChoice {
         std::span<const u64> get(Step &, const Root &, u64 slot, u64 committee);
     };
     VoteCommittees target_committees;
+    // Shuffles own validator indices. Never retain a branch's state or key registry.
+    Root shuffle_parent{};
+    std::deque<Committees> recent_shuffles;
     Spec spec;
     Confirmation confirmation_;
     std::optional<std::pair<u64, Branch>> observed_tip;

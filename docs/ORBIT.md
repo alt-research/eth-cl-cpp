@@ -1,4 +1,29 @@
-# Orbit devnet 1 replay
+# Orbit devnets
+
+## Orb devnet 2 checkpoint inspection
+
+On January 1, 2027 before genesis, the public [slot 0 header](https://beacon.orb-devnet-2.ethpandaops.io/eth/v1/beacon/headers/0)
+matched the C++ state and block roots for all 45,216 genesis validators.
+The [published network files](https://github.com/ethpandaops/ethereum-devnets/tree/b796790f986737f3c8541eaf0f2171c2e4fd3980/networks/orb/devnet-2/config/network-config)
+use the [Orbit measurements v1.7.5 schema](https://github.com/ethereum/consensus-specs/blob/3da78e0f1886539ed991758d1f278d6370a19f4d/specs/izar/beacon-chain.md).
+The two Orb networks share execution chain ID 708091751. Devnet 2 activates
+Izar version `0xa0335060` at genesis, uses 64 PTC seats and moves validator
+deposits to the last field of the state. The test pins both input digests
+and requires byte-identical re-encoding.
+
+```sh
+python3 -B tests/orb2_checkpoint.py build/beacon "$network_config"
+python3 -B tests/public_devnet_checkpoint.py build/beacon orb-devnet-2 "$network_config/config.yaml"
+```
+
+The second command checks the latest public finalized checkpoint against
+the header and re-encodes its state. It does not replay intervening blocks.
+Slot transitions remain disabled for this profile pending support for its
+changed execution requests, churn and committee rules. The tested devnet 1
+eth-cpp server rejected the new allocation. The following devnet 1 results
+apply only to the older network.
+
+## Orbit devnet 1 replay
 
 On December 29, 2026, the two C++ clients agreed on **all 176 execution payloads** in the finalized prefix through beacon slot 192. The consensus client checked the signed chain from genesis. The execution client ran the transactions from its own genesis allocation. Each client used the corresponding published ethPandaOps data.
 

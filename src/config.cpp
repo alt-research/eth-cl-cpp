@@ -174,6 +174,16 @@ Spec parse(std::string_view input, const Spec *overlay, NetworkIdentity *identit
             s.set(key, number(val));
     }
     if (!overlay) {
+        // Orbit measurements v1.7.5 shares the execution chain ID with
+        // devnet 1. Its Izar fork version selects a different SSZ schema.
+        if (s.deposit_chain_id == 708091751 && s.start_of(Fork::Izar) == 0 &&
+            s.version(Fork::Izar) == Bytes<4>{0xa0, 0x33, 0x50, 0x60}) {
+            s.orb_devnet_2 = true;
+            s.ptc_size_izar = 64;
+            s.attesting_set_limit = 32768;
+            s.max_attestation_signatures_per_block = 1600;
+            s.max_orbit_attestation_signatures_per_block = 96;
+        }
         if (!config.contains("attester_slashings_disabled_epoch"))
             s.attester_slashings_disabled_epoch = legacy_pause(s);
         ensure(s.epochs[0] == 0 && std::is_sorted(s.epochs.begin(), s.epochs.end()),
