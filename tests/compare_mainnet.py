@@ -368,6 +368,17 @@ def verify_signer_cache(joined):
         "signature_control": {**cfg["signature_control"],
                               "sha256": "9cb3b99fe162c4d7707cf9dacf5905cd334b7ab26abbace880b432c563d5266f"},
     }, "different second signed restart benchmark")
+    third, _ = verify_pairs(LOG.with_name("mainnet-16001827-rattle.jsonl"),
+                            "faccf3c1a7c008ca9a135c6669d25eabbae0a81062c3db121591fd47960a65f2",
+                            99, "BLS", 4)
+    check(third == {
+        **cfg, "blocks": 99, "first": "00000000000016001729.ssz", "last": "00000000000016001827.ssz",
+        "binaries": {**cfg["binaries"], "cpp": "8d3e2f6f6ef870de183694a9d488b2b15b0271d40877be20d73ec324dfcf1987"},
+        "start": "121478b288f4b13af2ec6900e2c6a082a217ae9332b13c9073e727f0be5b86cf",
+        "expected": "3bf3d7ce5bb6c59af38f7d563b331a1d4b08c299eb3ad9da36d1fbc43914c57e",
+        "signature_control": {**cfg["signature_control"],
+                              "sha256": "988a0e13edab918549ab98dea20b3a1687611e8d891e10c3500baaf1b7993c09"},
+    }, "different shared-page build or signed restart inputs")
 
 
 def verify_custody_restart(seen):
@@ -483,6 +494,15 @@ def verify_custody_restart(seen):
     check(LOG.with_name("mainnet-16001803.sha256").read_bytes().splitlines()[-75:] ==
           LOG.with_name("mainnet-16001827.sha256").read_bytes().splitlines()[:75],
           "second balanced reservation changed signed history")
+    restarted, replacements = verify_public_round(
+        continued, 16001893, {16001888}, 509, 7488, 1, None,
+        "2fa5a39b7d0fdb4fc5442f29425adfabc397f177c773c2294f63c5bd650306b6")
+    check(restarted[0] == 16001824 and len(replacements) == 5 and
+          replacements.isdisjoint(previous | services | participants),
+          "unexpected restart after exhausted column providers")
+    check(LOG.with_name("mainnet-16001827.sha256").read_bytes().splitlines()[-67:] ==
+          LOG.with_name("mainnet-16001893.sha256").read_bytes().splitlines()[:67],
+          "single round restart changed signed history")
     sets = []
     for tip in (16001666, 16001701, 16001803, 16001827):
         lines = LOG.with_name(f"mainnet-{tip}-native.txt").read_text().splitlines()
@@ -539,8 +559,9 @@ def verify_public_round(anchor, tip, missed, participants, columns, round_no, ca
           and proof[2:] == [root, "signature_slot", str(tip + 1), "participants", str(participants)]
           and f"finalized_state_root {state}" in log, "different public restart checkpoint")
     providers = [line.split() for line in log if line.startswith("range_provider ")]
-    check(f"blocks {len(slots)} envelopes 0 engine unchecked" in log
-          and f"finality_round {round_no} cached_signers {cached}" in log
+    rounds = [line for line in log if line.startswith("finality_round ")]
+    expected = [] if cached is None else [f"finality_round {round_no} cached_signers {cached}"]
+    check(f"blocks {len(slots)} envelopes 0 engine unchecked" in log and rounds == expected
           and sum(int(p[3]) for p in providers) == len(slots)
           and sum(int(p[5]) for p in providers) == columns
           and any(line.startswith(f"verified_columns {columns} ") for line in log),

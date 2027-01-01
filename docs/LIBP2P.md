@@ -565,6 +565,16 @@ custody alone did not ensure that a peer would serve the data.
 At public finality 16,001,824, [the first candidate](results/mainnet-16001803-finalized.json)
 was finalized with the same block and state roots.
 
+After further discovery, the [single-round restart](results/mainnet-16001893-native.txt)
+from 16,001,760 retained all earlier exclusions and verified a proof
+with 509 participants. Four peers served [132 signed blocks](results/mainnet-16001893.sha256)
+and 7,488 columns despite two column failures and one block failure.
+All 67 overlapping blocks matched. The public header service returned
+404 for slot 16,001,888. The checkpoint at 16,001,824 matched Sigma
+Prime byte for byte. [PublicNode](results/mainnet-16001893-headers.json)
+confirmed the unfinalized candidate at 16,001,893 at head 16,001,900.
+This was a bounded consensus replay without mainnet execution validation.
+
 ### Two rounds from public Hegotá 1 archives
 
 On January 1, 2027 the [multi-round requester](RANGE-CLI.md#follow-consecutive-finalized-ranges)

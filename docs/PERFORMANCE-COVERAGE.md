@@ -300,6 +300,16 @@ C++ finished 28.8% sooner and used 47.3% less peak memory. Its CPU
 cost was 41.5% higher. This result measures offline signed block replay.
 The fork-choice cache described below is outside that command.
 
+With the shared validator page build, [99 signed blocks](results/mainnet-16001827-rattle.jsonl)
+from 16,001,728 to 16,001,827 took 13.837 seconds in C++ and 16.466
+in Rattle v0.5.1 at the median. Peak RSS was 634.0 versus 1,170.5 MB.
+C++ won both measures in all four alternating pairs. Rattle won CPU
+time in all four, at 47.01 versus 70.29 seconds. Both rejected the
+changed signature and all eight outputs matched the native candidate.
+Replay used CPUs 0–7 while a separate peer session used CPUs 16–23
+on the same guest. This command maintains one chain state, so the
+fork-choice memory savings do not carry over directly.
+
 ### Two signed candidate rounds
 
 Rattle's lower CPU cost on cold replay motivated a test of repeated
