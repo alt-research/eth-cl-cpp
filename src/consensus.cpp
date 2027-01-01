@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/transition.hpp"
 #include <atomic>
+#include <bitset>
 namespace cl {
 Shuffle::Shuffle(const Root &key, u64 n, u64 rounds) : seed(key), count(n) {
     ensure(n > 0 && n < (1ull << 40) && rounds <= 256, "invalid shuffle parameters");
@@ -137,13 +138,50 @@ std::optional<usize> Shared::place(const Validators &vals, const Pubkey &key, bo
     return found - 1;
 }
 std::vector<usize> Shared::places(const Validators &vals, std::span<const Pubkey> pubs) {
+    if (pubs.empty())
+        return {};
+    ensure(vals.size() < UINT32_MAX, "validator index capacity");
+    if (committee_places.size() == pubs.size() &&
+        std::equal(committee_places.begin(), committee_places.end(), pubs.begin(),
+                   [&](usize i, const Pubkey &key) { return i < vals.size() && vals[i].pubkey == key; }))
+        return committee_places;
     std::vector<usize> ids;
     ids.reserve(pubs.size());
+    if (registry.empty() || pq_registry) {
+        // One scan on a cold registry, as in Rattle's batched lookup.
+        // The filter only skips impossible matches. Resolve collisions
+        // using the full key and retain the first matching validator.
+        std::bitset<65536> candidates;
+        auto prefix = [](const Pubkey &key) { return usize(key[1]) | (usize(key[2]) << 8); };
+        std::unordered_map<Pubkey, usize, KeyHash> wanted;
+        wanted.reserve(pubs.size());
+        for (const auto &key : pubs) {
+            candidates.set(prefix(key));
+            wanted.emplace(key, vals.size());
+        }
+        auto left = wanted.size();
+        for (usize i = 0; i < vals.size() && left; ++i) {
+            const auto &key = vals[i].pubkey;
+            if (!candidates[prefix(key)])
+                continue;
+            auto entry = wanted.find(key);
+            if (entry != wanted.end() && entry->second == vals.size()) {
+                entry->second = i;
+                --left;
+            }
+        }
+        ensure(!left, "sync committee key missing from state");
+        for (const auto &key : pubs)
+            ids.push_back(wanted.at(key));
+        committee_places = ids;
+        return ids;
+    }
     for (auto &k : pubs) {
         auto i = place(vals, k);
         ensure(i.has_value(), "sync committee key missing from state");
         ids.push_back(*i);
     }
+    committee_places = ids;
     return ids;
 }
 static blst_p1_affine unpack(const Pubkey &encoded) {

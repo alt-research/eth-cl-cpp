@@ -284,6 +284,33 @@ void check_committee_selection() {
     }
 }
 
+void check_committee_places() {
+    Shared shared;
+    // Same filter bits and hash bucket, different final byte.
+    Pubkey a{}, b{}, c{};
+    a.back() = 1;
+    b.back() = 2;
+    c.back() = 3;
+    Validators vals(std::vector<Validator>(3));
+    vals.edit(0).pubkey = a;
+    vals.edit(1).pubkey = b;
+    vals.edit(2).pubkey = a;
+    const std::array seats{b, a, b};
+    ensure(shared.places(vals, seats) == std::vector<usize>{1, 0, 1}, "committee seat order");
+    vals.edit(1).pubkey = c;
+    rejects([&] { shared.places(vals, seats); });
+    vals.edit(2).pubkey = b;
+    ensure(shared.places(vals, seats) == std::vector<usize>{2, 0, 2}, "changed committee index");
+    Validators smaller(std::vector<Validator>(1));
+    smaller.edit(0).pubkey = a;
+    rejects([&] { shared.places(smaller, seats); });
+    smaller.push_back(vals[2]);
+    ensure(shared.places(smaller, seats) == std::vector<usize>{1, 0, 1}, "committee after append");
+    ensure(shared.place(smaller, b) == 1 &&
+               shared.places(smaller, std::array{a, b}) == std::vector<usize>{0, 1},
+           "committee after registry lookup");
+}
+
 void check_signer_cache() {
     Pubkey key;
     blst_p1_affine_compress(key.data(), blst_p1_affine_generator());
@@ -1331,6 +1358,7 @@ int main() {
         check_epoch_snapshots();
         check_checkpoint_writer();
         check_committee_selection();
+        check_committee_places();
         check_signer_cache();
         check_signer_reduction();
         std::cout << "Execution headers, SSZ, hashing, workers, shuffle and rejection checks passed\n";
