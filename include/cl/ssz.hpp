@@ -174,6 +174,80 @@ template <class T> class RegistryRows {
     }
 };
 
+// A single exit in a retained fork-choice state would otherwise copy
+// every validator. Share untouched rows and detach only the edited pages.
+// Contiguous readers share one materialization per immutable snapshot.
+template <class T> class ValidatorRows {
+    using Rows = std::vector<T>;
+    static constexpr usize width = 256;
+    RegistryRows<T> base;
+    struct Changes {
+        std::vector<std::shared_ptr<Rows>> pages;
+        std::once_flag once;
+        Rows contiguous;
+        explicit Changes(usize count) : pages(count) {}
+        explicit Changes(const Changes &from) : pages(from.pages) {}
+        void apply(Rows &out) const {
+            for (usize i = 0; i < pages.size(); ++i)
+                if (const auto &p = pages[i])
+                    std::copy(p->begin(), p->end(), out.begin() + i * width);
+        }
+    };
+    std::shared_ptr<Changes> changes;
+
+  public:
+    ValidatorRows() = default;
+    ValidatorRows(Rows v) : base(std::move(v)) {}
+    bool has_aliases() const { return base.has_aliases(); }
+    usize size() const { return base.read().size(); }
+    std::span<const T> window(usize i) const {
+        if (changes) {
+            if (const auto &page = changes->pages[i / width])
+                return std::span<const T>(*page).subspan(i % width);
+            return std::span<const T>(base.read()).subspan(i, std::min(size() - i, width - i % width));
+        }
+        return std::span<const T>(base.read()).subspan(i);
+    }
+    const T &lookup(usize i) const {
+        if (changes)
+            if (const auto &page = changes->pages[i / width])
+                return (*page)[i % width];
+        return base.read()[i];
+    }
+    const Rows &read() const {
+        if (!changes)
+            return base.read();
+        std::call_once(changes->once, [&] {
+            changes->contiguous = base.read();
+            changes->apply(changes->contiguous);
+        });
+        return changes->contiguous;
+    }
+    Rows &write(bool escape) {
+        auto &out = base.write(escape);
+        if (changes) {
+            changes->apply(out);
+            changes.reset();
+        }
+        return out;
+    }
+    T &edit(usize i) {
+        if (!changes) {
+            if (!base.shared() || size() < 2048)
+                return base.write(false)[i];
+            changes = std::make_shared<Changes>(ceil_div(size(), width));
+        } else if (changes.use_count() != 1 || !changes->contiguous.empty())
+            changes = std::make_shared<Changes>(*changes);
+        auto &page = changes->pages[i / width];
+        if (!page) {
+            auto source = window(i - i % width);
+            page = std::make_shared<Rows>(source.begin(), source.end());
+        } else if (page.use_count() != 1)
+            page = std::make_shared<Rows>(*page);
+        return (*page)[i % width];
+    }
+};
+
 // Block and state history change consecutive roots, as does RANDAO on
 // epoch boundaries. Snapshots share the base vector and hold at most
 // one immutable replacement page. Crossing a page boundary or obtaining
@@ -261,9 +335,10 @@ template <class T, Shape S, bool Track> class Sequence {
         (S == Shape::AttestingSetIndices || S == Shape::InactivityScores || S == Shape::Slashings);
     static constexpr bool history =
         Track && std::is_same_v<T, Root> && (S == Shape::RandaoMixes || S == Shape::HistoricalRootCount);
-    static constexpr bool shared =
-        history || shared_numbers || (Track && S == Shape::Registry && std::is_same_v<T, Validator>);
-    using Rows = std::conditional_t<history, HistoryRows, RegistryRows<T>>;
+    static constexpr bool validators = Track && S == Shape::Registry && std::is_same_v<T, Validator>;
+    static constexpr bool shared = history || shared_numbers || validators;
+    using Rows = std::conditional_t<history, HistoryRows,
+                                    std::conditional_t<validators, ValidatorRows<T>, RegistryRows<T>>>;
     std::conditional_t<shared, Rows, std::vector<T>> data_;
     std::vector<T> &write(bool escape = false) {
         if constexpr (shared)
@@ -297,6 +372,8 @@ template <class T, Shape S, bool Track> class Sequence {
     {
         ensure(i < size(), "sequence edit out of range");
         touch(i);
+        if constexpr (validators)
+            return data_.edit(i);
         return write()[i];
     }
     // Only for a newly constructed vector with no surviving aliases.
@@ -334,7 +411,7 @@ template <class T, Shape S, bool Track> class Sequence {
     }
     bool operator==(const Sequence &x) const { return items() == x.items(); }
     usize size() const {
-        if constexpr (history)
+        if constexpr (history || validators)
             return data_.size();
         return items().size();
     }
@@ -342,6 +419,14 @@ template <class T, Shape S, bool Track> class Sequence {
     const T &at(usize i) const {
         ensure(i < size(), "sequence index out of range");
         return items()[i];
+    }
+    // Sparse reads need no contiguous view. The reference is valid until
+    // mutation of the sequence. Use at() for references into items().
+    const T &lookup(usize i) const
+        requires validators
+    {
+        ensure(i < size(), "sequence index out of range");
+        return data_.lookup(i);
     }
     // A value read needs no contiguous backing. Reference-returning
     // accessors above still agree with data() and the iterator range.
@@ -369,6 +454,9 @@ template <class T, Shape S, bool Track> class Sequence {
         touch(i);
         if constexpr (history)
             data_.set(i, val);
+        else if constexpr (validators)
+            // val may refer to an overlay that write() releases.
+            write()[i] = T(val);
         else
             write()[i] = val;
     }
@@ -546,6 +634,8 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
                     {reinterpret_cast<const u8 *>(x.data()) + off, std::min<usize>(32, bytes - off)});
             } else if constexpr (L::history)
                 return x.data_.at(i);
+            else if constexpr (L::validators)
+                return hash_tree_root(s, x.data_.lookup(i));
             else
                 return hash_tree_root(s, x.items()[i]);
         };
@@ -558,12 +648,13 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
                 return b.fixed ? r : pair_hash(r, number_chunk(x.size()));
             }
             auto batch = [&](Page &page, usize first, usize len) {
-                if constexpr (std::is_same_v<T, Validator>) {
-                    if (s.has(Fork::Izar)) {
+                if constexpr (L::validators) {
+                    const auto rows = x.data_.window(first);
+                    if (s.has(Fork::Izar) || rows.size() < len) {
                         for (usize j = 0; j < len; ++j)
                             page[j] = leaf(first + j);
                     } else
-                        validator_leaves({x.data() + first, len}, page);
+                        validator_leaves(rows.first(len), page);
                 } else if constexpr (L::history)
                     x.data_.page(page, first, len);
                 else if constexpr (L::basic || std::is_same_v<T, Root>) {

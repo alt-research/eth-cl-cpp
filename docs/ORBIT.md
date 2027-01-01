@@ -318,6 +318,13 @@ At finalized slot 2,432, the next native attempt used 36 signed records.
 With the 24 previous reservations excluded, the remaining peers did
 not cover 64 columns. No range was committed from that attempt.
 
+The [next HTTP resume through 2,464](results/orb-2-2464-resume.json)
+sampled head 2,528. The build with shared validator pages checked 64
+signed blocks, 1,408 columns and 11,392 cell proofs. Eth-cpp executed
+65 payloads at heights 2,394–2,458. Latest reached 2,457 and safe and
+finalized reached 2,393 after restart. Public hashes and offline replay
+state bytes matched.
+
 To repeat a native session, use a signed peer cache, an explicit peer ID
 and a paired checkpoint. The [runner](../tests/orb2_native.py) copies the
 closed database into a new private directory. Supply earlier archive

@@ -584,6 +584,30 @@ concept HasTransitionEdit = requires(T &x) { x.edit_in_step(0); };
 static_assert(!HasTransitionEdit<Validators>);
 
 void check_pages() {
+    {
+        Spec s(false, Fork::Fulu);
+        BeaconState st;
+        Shared cache;
+        Validator v{};
+        v.effective_balance = s.min_activation_balance;
+        v.activation_epoch = v.exit_epoch = FAR_FUTURE;
+        for (usize i = 0; i < 2048; ++i) {
+            v.activation_eligibility_epoch = i == 255 || i == 256 ? FAR_FUTURE : 1;
+            st.validators.push_back(v);
+        }
+        auto parent = st.validators;
+        Step step(s, st, cache);
+        step.leave(4, 12);
+        ensure(st.validators.items()[4].exit_epoch == 12, "missing exit before admission");
+        step.process_registry_updates();
+        for (usize i : {255, 256})
+            ensure(st.validators.lookup(i).activation_eligibility_epoch == 1 &&
+                       parent.lookup(i).activation_eligibility_epoch == FAR_FUTURE,
+                   "sparse admission crossed snapshot boundary");
+        st.validators.set(5, st.validators.lookup(4));
+        ensure(st.validators[5].exit_epoch == 12 && parent[5].exit_epoch == FAR_FUTURE,
+               "validator assignment lost its source page");
+    }
     for (auto fork : {Fork::Phase0, Fork::Gloas, Fork::Heze, Fork::Izar}) {
         Spec s(false, fork);
         Validators registry;
@@ -660,6 +684,47 @@ void check_pages() {
         ensure(snapshot.data() == st.validators.data() && snapshot[147].exit_epoch == 12 &&
                    hash_tree_root(s, registry) == original,
                "transition edit escaped or disabled registry sharing");
+        {
+            auto &rows = st.validators;
+            rows = registry;
+            Seq<Validator, Shape::Registry> plain(registry.to_vec());
+            auto leave = [&](usize i, u64 epoch) {
+                Step(s, st, cache).leave(i, epoch);
+                plain.edit(i).exit_epoch = epoch;
+                plain.edit(i).withdrawable_epoch = epoch + s.min_validator_withdrawability_delay;
+                ensure(hash_tree_root(s, rows) == hash_tree_root(s, plain), "sparse validator root");
+            };
+            leave(147, 12);
+            auto branch = rows;
+            ensure(&rows.lookup(147) == &branch.lookup(147) &&
+                       &rows.lookup(147) != &registry.lookup(147) &&
+                       &rows.lookup(256) == &registry.lookup(256),
+                   "first validator edit failed to share unchanged pages");
+            leave(148, 13);
+            leave(10256, 14); // Last, partially filled page.
+            ensure(&rows.lookup(147) != &branch.lookup(147) &&
+                       branch.lookup(148) == registry.lookup(148) &&
+                       branch.lookup(10256) == registry.lookup(10256) &&
+                       &rows.lookup(8192) == &branch.lookup(8192) &&
+                       &branch.lookup(8192) == &registry.lookup(8192),
+                   "sparse validator edits escaped or detached an untouched page");
+            const auto root = hash_tree_root(s, plain);
+            ensure(rows.items() == plain.items() && &rows.at(148) == rows.data() + 148 &&
+                       hash_tree_root(s, rows) == root && branch == snapshot,
+                   "contiguous validator read lost sparse edits");
+            auto contiguous = rows;
+            leave(8192, 15);
+            auto growing = rows;
+            growing.push_back(first);
+            ensure(growing.pop() == first && growing.items() == plain.items() &&
+                       hash_tree_root(s, growing) == hash_tree_root(s, plain),
+                   "sparse validator append");
+            rows.edit(147).slashed = false;
+            plain.edit(147).slashed = false;
+            ensure(hash_tree_root(s, rows) == hash_tree_root(s, plain) && rows.items() == plain.items() &&
+                       hash_tree_root(s, contiguous) == root && hash_tree_root(s, registry) == original,
+                   "validator mutation after contiguous read corrupted a snapshot");
+        }
         child = registry;
         const auto encoded = encode(s, sibling);
         Codec<Validators>::read(s, encoded, child);

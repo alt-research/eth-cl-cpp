@@ -549,6 +549,22 @@ stream. All 69 overlapping signed blocks matched the previous run.
 Sigma Prime matched the checkpoint bytes and [PublicNode](results/mainnet-16001803-headers.json)
 confirmed the unfinalized candidate at 16,001,803 at head 16,001,808.
 
+The [second round](results/mainnet-16001827-native.txt) reserved another
+50 identities. A fresh peer served [99 blocks](results/mainnet-16001827.sha256)
+and 5,440 columns without a range retry. The client verified a proof
+with 511 participants and reproduced the checkpoint at 16,001,760 byte
+for byte. All 75 overlapping blocks matched. [PublicNode](results/mainnet-16001827-headers.json)
+confirmed the unfinalized candidate at 16,001,827 at head 16,001,831.
+
+The third round reserved 46 fresh identities. Three peers sent Goodbye
+on column streams starting at 16,001,778 and 16,001,783 before returning
+any chunks. The remaining peers could not complete the window. The
+requester stopped with the first two checkpoints intact. Sharing the
+reservations left more attempts available in this round, but advertised
+custody alone did not ensure that a peer would serve the data.
+At public finality 16,001,824, [the first candidate](results/mainnet-16001803-finalized.json)
+was finalized with the same block and state roots.
+
 ### Two rounds from public Hegotá 1 archives
 
 On January 1, 2027 the [multi-round requester](RANGE-CLI.md#follow-consecutive-finalized-ranges)

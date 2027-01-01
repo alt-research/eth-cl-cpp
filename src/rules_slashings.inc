@@ -8,7 +8,7 @@ usize Step::check_proposer_slashing(const ProposerSlashing &slashing) {
            "two headers have different proposers");
     ensure(first.message != second.message, "two headers are the same");
     auto place = this->place(first.message.proposer_index);
-    const auto &validator = this->state.validators.at(place);
+    const auto &validator = this->state.validators.lookup(place);
     ensure(is_slashable(validator, this->current_epoch()), "a proposer can't be slashed");
     auto pubkey = std::array<Pubkey, 1>{validator.pubkey};
     auto epoch = this->epoch_of(first.message.slot);
@@ -52,7 +52,7 @@ std::vector<usize> Step::check_attester_slashing(const AttesterSlashing &slashin
             k += 1;
         } else {
             auto place = this->place(ones[i]);
-            if (is_slashable(this->state.validators.at(place), epoch)) {
+            if (is_slashable(this->state.validators.lookup(place), epoch)) {
                 slashable.push_back(place);
             }
             i += 1;
@@ -80,7 +80,7 @@ usize Step::check_voluntary_exit(const SignedVoluntaryExit &signed_block) {
 usize Step::check_exit_now(const SignedVoluntaryExit &signed_block) {
     const auto &exit = signed_block.message;
     auto place = this->place(exit.validator_index);
-    const auto &validator = this->state.validators.at(place);
+    const auto &validator = this->state.validators.lookup(place);
     auto epoch = this->current_epoch();
     ensure(is_active(validator, epoch), "an inactive validator can't leave");
     ensure(validator.exit_epoch == FAR_FUTURE, "a validator is leaving already");
@@ -110,7 +110,7 @@ void Step::process_voluntary_exit(const SignedVoluntaryExit &signed_block) {
 usize Step::check_credentials_change(const SignedBlsToExecutionChange &signed_block) {
     const auto &change = signed_block.message;
     auto place = this->place(change.validator_index);
-    const auto &credentials = this->state.validators.at(place).withdrawal_credentials;
+    const auto &credentials = this->state.validators.lookup(place).withdrawal_credentials;
     ensure(credentials[0] == BLS_WITHDRAWAL, "a validator has a withdrawal address already");
     ensure(slice(credentials, 1) == slice(sha256(change.from_bls_pubkey), 1),
            "a key doesn't belong to a validator's credentials");

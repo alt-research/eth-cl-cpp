@@ -1,0 +1,64 @@
+{
+  "network": "orb-devnet-2",
+  "slot": 2464,
+  "block_root": "0x08964bc541642a7ac6d369759e0e79f503a47a04a0e45e5257fac949d3384f3f",
+  "state_root": "0x9cb9cbf06ebfe006b551916d35ad4c2597d004ef577cd2a0ce7b6933d0634c36",
+  "engine_checked": true,
+  "finality_source": "https://beacon.orb-devnet-2.ethpandaops.io",
+  "mode": "signed_replay",
+  "start": 2400,
+  "labels_before": {
+    "latest": [
+      2393,
+      "0x649f64810de3662e7ac8e21c9e9760a7902da4fd6eb8ee917312c47f57ff35fe"
+    ],
+    "safe": [
+      2329,
+      "0x852e7850dac0b7ddf8a49fd01e12c669890d8cf1156bbeec26be565849eda1b5"
+    ],
+    "finalized": [
+      2329,
+      "0x852e7850dac0b7ddf8a49fd01e12c669890d8cf1156bbeec26be565849eda1b5"
+    ]
+  },
+  "resume_slot": 2400,
+  "last_canonical_execution": 2457,
+  "canonical_transactions": 10488,
+  "canonical_gas": 2953389118,
+  "canonical_transactions_sha256": "76244fa34de7cb140921e79df4430b1ea9ec7e74abd139395800b905ec4b5a50",
+  "executed": 65,
+  "first_execution": 2394,
+  "last_execution": 2458,
+  "labels_after_restart": {
+    "latest": [
+      2457,
+      "0xe47c33c493f4c68a150a5eacd9fcfcbee2a4f4bff702bab9b46fc7540995fe4a"
+    ],
+    "safe": [
+      2393,
+      "0x649f64810de3662e7ac8e21c9e9760a7902da4fd6eb8ee917312c47f57ff35fe"
+    ],
+    "finalized": [
+      2393,
+      "0x649f64810de3662e7ac8e21c9e9760a7902da4fd6eb8ee917312c47f57ff35fe"
+    ]
+  },
+  "eth_cpp_sha256": "7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd",
+  "blocks": 64,
+  "envelopes": 65,
+  "columns": 1408,
+  "cell_proofs": 11392,
+  "archive_checked": true,
+  "chain_id": 708091751,
+  "public_el_hashes_checked": [
+    0,
+    2329,
+    2393,
+    2457
+  ],
+  "sha256": "32b59be938eda85e04a8bff8c45ff9172d2009e41d19c36eab23900c1d7b7ef9",
+  "beacon_sha256": "8d3e2f6f6ef870de183694a9d488b2b15b0271d40877be20d73ec324dfcf1987",
+  "sampled_head": 2528,
+  "closed_db_sha256": "76fc2deb89c7ea3f6ddfe3ab3dc568ab44be6dd69f07d8f7724387506c9d72d1",
+  "closed_db_bytes": 1514217472
+}

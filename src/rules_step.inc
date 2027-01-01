@@ -86,7 +86,7 @@ usize Step::place(u64 index) {
 
 const Validator &Step::validator(u64 index) {
     auto place = this->place(index);
-    return this->state.validators.at(place);
+    return this->state.validators.lookup(place);
 }
 
 std::vector<Pubkey> Step::pubkeys(std::span<const u64> indices) {
@@ -123,7 +123,8 @@ Active Step::active() {
     u64 balance = 0;
     u64 count = 0;
     {
-        for (const auto &validator : this->state.validators) {
+        for (usize row = 0; row < state.validators.size(); ++row) {
+            const auto &validator = state.validators.lookup(row);
             if (is_active(validator, epoch)) {
                 balance = saturating_add(balance, validator.effective_balance);
                 count = saturating_add(count, 1);
@@ -164,15 +165,9 @@ std::vector<u64> Step::attesters_in(u64 epoch) {
 std::vector<u64> Step::active_indices(u64 epoch) {
     std::vector<u64> indices;
     indices.reserve(state.validators.size());
-    u64 i = 0;
-    {
-        for (const auto &validator : this->state.validators) {
-            if (is_active(validator, epoch)) {
-                indices.push_back(i);
-            }
-            i = saturating_add(i, 1);
-        }
-    }
+    for (usize i = 0; i < state.validators.size(); ++i)
+        if (is_active(state.validators.lookup(i), epoch))
+            indices.push_back(i);
     return indices;
 }
 

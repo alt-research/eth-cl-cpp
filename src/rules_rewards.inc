@@ -49,7 +49,8 @@ Brief Step::brief() {
     effective_balances.reserve(count);
     const bool izar = s.has(Fork::Izar);
     {
-        for (const auto &validator : this->state.validators) {
+        for (usize row = 0; row < state.validators.size(); ++row) {
+            const auto &validator = state.validators.lookup(row);
             effective_balances.push_back(validator.effective_balance);
             if (izar) {
                 // The attesting set below determines eligibility. A slashed
@@ -130,7 +131,8 @@ u64 Step::balance_of(std::span<const u8> members) {
     u64 balance = 0;
     auto rest = members;
     {
-        for (const auto &validator : this->state.validators) {
+        for (usize row = 0; row < state.validators.size(); ++row) {
+            const auto &validator = state.validators.lookup(row);
             if (rest.empty()) {
                 break;
             }

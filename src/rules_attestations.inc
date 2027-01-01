@@ -190,7 +190,7 @@ void Step::count_attestation(const AttestationData &data, std::span<const u64> a
         if (next_value == old) {
             continue;
         }
-        auto balance = this->state.validators.at(place).effective_balance;
+        auto balance = this->state.validators.lookup(place).effective_balance;
         auto reward = multiply(attester_reward(data.target.epoch, attester, balance), weight);
         numerator = add(numerator, reward);
         if (old == 0) {

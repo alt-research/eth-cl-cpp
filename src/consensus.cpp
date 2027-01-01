@@ -112,7 +112,7 @@ std::optional<usize> Shared::place(const Validators &vals, const Pubkey &key, bo
         scanned = 0;
         pq_registry = pq;
     }
-    auto key_at = [&](usize i) { return pq ? as_pubkey(vals[i].pq().pq_pubkey) : vals[i].pubkey; };
+    auto key_at = [&](usize i) { return pq ? as_pubkey(vals.lookup(i).pq().pq_pubkey) : vals.lookup(i).pubkey; };
     ensure(vals.size() < UINT32_MAX, "validator index capacity");
     if (scanned > vals.size() || vals.size() * 3 > registry.size() * 2 || registry.empty()) {
         scanned = 0;
@@ -194,7 +194,7 @@ blst_p1_affine Shared::sum_indices(const Validators &vals, std::span<const u64> 
             for (usize k = j * chunk; k < end; ++k) {
                 auto i = indices[k];
                 auto &entry = points[slots[k]];
-                const auto &encoded = vals[i].pubkey;
+                const auto &encoded = vals.lookup(i).pubkey;
                 blst_p1_affine point;
                 if (slots[k] >= cached || entry.encoded != encoded) {
                     point = unpack(encoded);

@@ -216,6 +216,14 @@ all 33 observations through [finalized slot 16,001,504](results/mainnet-16001504
 Both runs checked the saved
 columns and used `--consensus-only`. They performed no Engine execution.
 
+The [shared validator page build](results/mainnet-16001696-availability.json)
+replayed another 64 blocks starting at 16,001,632. The anchor and
+descendants used different nondefault column selections. Omitting the
+anchor override failed. With the two correct selections the client checked
+3,712 columns and reproduced all 65 head and state observations through
+[finalized slot 16,001,696](results/mainnet-16001696-finalized.json).
+This run verified availability and excluded execution.
+
 * [Fulu](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/fulu/fork-choice.md#modified-is_data_available) checks each signed block, including a signed checkpoint. Its sidecars must carry the same header and proposer signature as that block, the ordered commitments from its body and a valid commitments branch to the body root. At a missed boundary, use the earlier block's root and slot.
 * [Gloas and later](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/gloas/fork-choice.md#modified-is_data_available) check each delivered signed envelope against the corresponding block's bid. Its sidecars must carry that block's slot and root. An undelivered bid requires no file.
 

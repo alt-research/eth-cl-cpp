@@ -427,7 +427,7 @@ def verify_custody_restart(seen):
     overlap = LOG.with_name("mainnet-16001378.sha256").read_bytes().splitlines()[-66:]
     check(overlap == LOG.with_name("mainnet-16001410.sha256").read_bytes().splitlines()[:66],
           "second public round changed signed history")
-    for tip in (16001378, 16001410, 16001507, 16001539, 16001666, 16001701):
+    for tip in (16001378, 16001410, 16001507, 16001539, 16001666, 16001701, 16001803):
         now = json.loads(LOG.with_name(f"mainnet-{tip}-finalized.json").read_bytes())["headers"]
         then = json.loads(LOG.with_name(f"mainnet-{tip}-headers.json").read_bytes())["headers"]
         check(now[str(tip)] == [*then[str(tip)][:3], True], "signed candidate changed at finalization")
@@ -475,20 +475,30 @@ def verify_custody_restart(seen):
     recovery = LOG.with_name("mainnet-16001803-native.txt").read_text().splitlines()
     check("column_fallbacks 2 rejected_column_responses 2" in recovery,
           "unexpected live custody recovery count")
+    continued, participants = verify_public_round(
+        recovered, 16001827, set(), 511, 5440, 2, 644083,
+        "6b64c532ac4057abb97ddc6e4432bdb7b873891345fe84167fbc407623e1041a")
+    check(continued[0] == 16001760 and participants.isdisjoint(previous | services),
+          "wrong restart or repeated peer following stream recovery")
+    check(LOG.with_name("mainnet-16001803.sha256").read_bytes().splitlines()[-75:] ==
+          LOG.with_name("mainnet-16001827.sha256").read_bytes().splitlines()[:75],
+          "second balanced reservation changed signed history")
     sets = []
-    for tip in (16001666, 16001701):
+    for tip in (16001666, 16001701, 16001803, 16001827):
         lines = LOG.with_name(f"mainnet-{tip}-native.txt").read_text().splitlines()
         encoded, = (line.split()[1] for line in lines if line.startswith("custody_indices "))
         indices = list(map(int, encoded.split(",")))
         check(indices == sorted(set(indices)) and len(indices) == 64 and 0 <= indices[0]
               and 63 < indices[-1] < 128, "different custody coverage")
         sets.append(indices)
-    check(sets[0] != sets[1], "expected fresh custody indices")
+    check(all(a != b for a, b in zip(sets, sets[1:])), "expected fresh custody indices")
     for tip, source, blocks, observations, columns, control, digest in (
             (16001410, 16001507, 64, 67, 3712, "default_limit_rejected",
              "fa1b103bb7d68280d9dfb4033a281f5fbb67fb50b6116e2edd3c917e1b08da34"),
             (16001504, 16001666, 32, 33, 1792, "wrong_anchor_rejected",
-             "dd6e1bdbfe5ba47cd204dba9de15bb1b64c2cd3042000f5d722eebc4242bd113")):
+             "dd6e1bdbfe5ba47cd204dba9de15bb1b64c2cd3042000f5d722eebc4242bd113"),
+            (16001696, 16001803, 64, 65, 3712, "wrong_anchor_rejected",
+             "ed17a4af531c3588ee4d62d3c766aaa4f277d17b4b4f8bf07a22f5a4cedadcd5")):
         raw = LOG.with_name(f"mainnet-{tip}-availability.json").read_bytes()
         check(hashlib.sha256(raw).hexdigest() == digest, "changed fork-choice availability report")
         report = json.loads(raw)
@@ -504,6 +514,12 @@ def verify_custody_restart(seen):
         if tip == 16001504:
             check(list(map(int, report["indices"].split(","))) == sets[0],
                   "new branch indices differ from requester")
+        if tip == 16001696:
+            pages = json.loads(LOG.with_name("mainnet-16001410-pages.jsonl").read_bytes().splitlines()[0])
+            check(report["binary"] == pages["binaries"]["after"] and
+                  list(map(int, report["anchor_indices"].split(","))) == sets[1] and
+                  list(map(int, report["indices"].split(","))) == sets[2],
+                  "wrong snapshot build or custody transition")
 
 
 def verify_public_round(anchor, tip, missed, participants, columns, round_no, cached, digest):
@@ -535,9 +551,9 @@ def verify_public_round(anchor, tip, missed, participants, columns, round_no, ca
     return headers[proof[1]], ids | {signer}
 
 
-def verify_fork_signers():
-    raw = LOG.with_name("mainnet-16001410-signers.jsonl").read_bytes()
-    check(hashlib.sha256(raw).hexdigest() == "63ac86035ba38a2ca32e574e2a71f05972d025d13d4472dd0899b3cb2f98124e",
+def verify_fork_pairs(experiment, digest):
+    raw = LOG.with_name(f"mainnet-16001410-{experiment}.jsonl").read_bytes()
+    check(hashlib.sha256(raw).hexdigest() == digest,
           "changed fork-choice replay measurements")
     cfg, *rows, summary = map(json.loads, raw.splitlines())
     headers = json.loads(LOG.with_name("mainnet-16001410-finalized.json").read_bytes())["headers"]
@@ -561,10 +577,10 @@ def verify_fork_signers():
         for name in ("before", "after"):
             samples[name] = [r[field] for r in rows if r["client"] == name]
             check(min(samples[name]) > 0 and statistics.median(samples[name]) == summary["medians"][name][field],
-                  "incorrect signer comparison median")
+                  "incorrect fork-choice comparison median")
         wins = sum(a < b for a, b in zip(samples["after"], samples["before"]))
-        check(wins == summary["after_wins"][field], "incorrect signer pair count")
-    print("Verified four alternating fork-choice pairs with 67 observations per run")
+        check(wins == summary["after_wins"][field], "incorrect fork-choice pair count")
+    print(f"Verified four alternating fork-choice pairs for {experiment} with 67 observations per run")
 
 
 def verify_attested_rounds():
@@ -597,7 +613,8 @@ def verify_attested_rounds():
 def main():
     verify_native_ranges()
     verify_restart_replay()
-    verify_fork_signers()
+    verify_fork_pairs("signers", "63ac86035ba38a2ca32e574e2a71f05972d025d13d4472dd0899b3cb2f98124e")
+    verify_fork_pairs("pages", "8ed8c4577c5c0cb6aceb7733cef0eb8066af2357dd11c431c918ad8657928fab")
     tool = runpy.run_path(str(TOOL))
     reject = tool["rejected_signature"]
     for diagnostic in ("invalid BLS signature", "signature verification failed",

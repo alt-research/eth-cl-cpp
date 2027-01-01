@@ -117,7 +117,7 @@ u64 Step::queue_one_exit() {
 }
 
 void Step::initiate_exit(usize place) {
-    const auto &validator = this->state.validators.at(place);
+    const auto &validator = this->state.validators.lookup(place);
     if (validator.exit_epoch != FAR_FUTURE) {
         return;
     }
@@ -148,7 +148,7 @@ void Step::leave(usize place, u64 epoch) {
 }
 
 void Step::initiate_consolidation(usize source, usize target) {
-    auto balance = this->state.validators.at(source).effective_balance;
+    auto balance = this->state.validators.lookup(source).effective_balance;
     auto epoch = this->queue_consolidation(balance);
     this->leave(source, epoch);
     this->state.pending_consolidations.push_back(PendingConsolidation{

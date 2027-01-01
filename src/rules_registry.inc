@@ -24,7 +24,7 @@ void Step::process_registry_updates() {
     // Admission and ejection only update the current validator and queue counters.
     // Index into the live registry since the first write can detach shared rows.
     for (usize i = 0, count = state.validators.size(); i < count; ++i) {
-        const auto &validator = state.validators.at(i);
+        const auto &validator = state.validators.lookup(i);
         if (validator.activation_eligibility_epoch != FAR_FUTURE &&
             validator.activation_epoch != FAR_FUTURE && validator.effective_balance > ejection_balance)
             continue;
@@ -40,10 +40,12 @@ void Step::process_registry_updates() {
         if (is_poor && !(is_electra && is_new)) {
             this->initiate_exit(i);
         }
-        if ((validator.activation_eligibility_epoch <= finalized) &&
-            (validator.activation_epoch == FAR_FUTURE)) {
+        // A write can replace the page. Reacquire the updated row.
+        const auto &candidate = state.validators.lookup(i);
+        if ((candidate.activation_eligibility_epoch <= finalized) &&
+            (candidate.activation_epoch == FAR_FUTURE)) {
             if (!is_electra) {
-                queue.push_back(std::pair{validator.activation_eligibility_epoch, i});
+                queue.push_back(std::pair{candidate.activation_eligibility_epoch, i});
             } else if (!is_new && !is_poor) {
                 this->state.validators.edit_in_step(i).activation_epoch = activation_epoch;
             }
@@ -86,9 +88,9 @@ void Step::process_slashings() {
     auto slashed = min(multiply(sum, multiplier), total);
     auto increment = this->s.effective_balance_increment;
     auto per_increment = divide(slashed, divide(total, increment));
-    const auto &validators = state.validators.items();
+    const auto &validators = state.validators;
     for (usize i = 0; i < validators.size(); ++i) {
-        const auto &validator = validators[i];
+        const auto &validator = validators.lookup(i);
         if (!validator.slashed || validator.withdrawable_epoch != target)
             continue;
         auto increments = divide(validator.effective_balance, increment);
@@ -107,7 +109,7 @@ void Step::process_pending_consolidations() {
         auto consolidation = this->state.pending_consolidations.at(done);
         auto source = this->place(consolidation.source_index);
         auto target = this->place(consolidation.target_index);
-        const auto &validator = this->state.validators.at(source);
+        const auto &validator = this->state.validators.lookup(source);
         if (!validator.slashed) {
             if (validator.withdrawable_epoch > next_epoch) {
                 break;
@@ -132,9 +134,9 @@ void Step::process_effective_balance_updates() {
     auto up = multiply(step, this->s.hysteresis_upward_multiplier);
     const auto &balances = state.balances.items();
     std::vector<std::pair<usize, u64>> changes;
-    u64 i = 0;
     {
-        for (const auto &validator : this->state.validators) {
+        for (usize i = 0; i < state.validators.size(); ++i) {
+            const auto &validator = state.validators.lookup(i);
             auto balance = at(balances, i);
             auto old = validator.effective_balance;
             if ((add(balance, down) < old) || (add(old, up) < balance)) {
@@ -147,7 +149,6 @@ void Step::process_effective_balance_updates() {
                     changes.push_back(std::pair{i, next_value});
                 }
             }
-            i = saturating_add(i, 1);
         }
     }
     for (const auto &[i, next_value] : changes) {

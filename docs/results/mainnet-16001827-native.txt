@@ -1,0 +1,21 @@
+rejected_peer 7 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p Noise negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)
+rejected_peer 8 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p Noise negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)
+verified_finality 16001760 0x9ab2c02b7e6e58e6a42d66bbf38fdf8900eda4fe5e63645f1f1d0d1e35fb4892 signature_slot 16001828 participants 511
+finalized_state_root 0x2d45a09be5afaedb2d6574457f6c2c52bff12b076b64be8b3cd39c1748fc95d1
+attested_head 16001827 0xbd0e844827ffd9cee0a8c5dc6a344551277c0574874bcbe5209cdc93b4380f8a unfinalized
+slot 16001827
+block_root 0xbd0e844827ffd9cee0a8c5dc6a344551277c0574874bcbe5209cdc93b4380f8a
+state_root 0x666bea3b943e4c7a7e0cc656f0a41ae093f98f3c08544a580e58f45415dbb771
+blocks 99 envelopes 0 engine unchecked
+exchanges 34 peak_buffered_bytes 13870135
+libp2p_finality_peer 16Uiu2HAmUXdADW8U23zg2HokmsdXpKgKHsWYE21tDeRwU2kYZSxY
+libp2p_peer 16Uiu2HAmSATx74fd3ApvNHGKwdvBSoXHYDEb745a22GT3i9qdo3f
+libp2p_remote_topics 137 frames 1
+status_requests 4 selected_peer 9
+custody_indices 0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,21,22,23,24,25,26,27,28,29,31,32,33,34,36,38,39,42,43,44,45,46,47,48,49,52,53,54,55,56,58,59,60,64,65,66,67,68,69,71,72,74,75,76,77,78
+custody_providers 1
+verified_columns 5440 column_requests 25
+column_fallbacks 0 rejected_column_responses 0
+range_requests 4 range_fallbacks 0 rejected_range_responses 0
+range_provider 9 blocks 99 columns 5440 peer_id 16Uiu2HAmSATx74fd3ApvNHGKwdvBSoXHYDEb745a22GT3i9qdo3f
+finality_round 2 cached_signers 644083

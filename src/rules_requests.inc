@@ -28,13 +28,13 @@ void Step::process_deposit_request(const DepositRequest &request) {
 }
 
 bool Step::is_staying(usize place) {
-    const auto &validator = this->state.validators.at(place);
+    const auto &validator = this->state.validators.lookup(place);
     auto epoch = this->current_epoch();
     return (is_active(validator, epoch) && (validator.exit_epoch == FAR_FUTURE));
 }
 
 bool Step::has_served(usize place) {
-    auto since = this->state.validators.at(place).activation_epoch;
+    auto since = this->state.validators.lookup(place).activation_epoch;
     return ((since <= this->current_epoch()) &&
             ((this->current_epoch() - since) >= this->s.shard_committee_period));
 }
@@ -50,7 +50,7 @@ void Step::process_withdrawal_request(const WithdrawalRequest &request) {
         return;
     }
     auto place = *maybe_place;
-    const auto &validator = this->state.validators.at(place);
+    const auto &validator = this->state.validators.lookup(place);
     bool owner = s.has(Fork::Izar)
                      ? validator.pq().execution_address == request.source_address
                      : has_execution_credentials(s, validator) &&
@@ -91,7 +91,7 @@ void Step::queue_excess_balance(usize place) {
 }
 
 void Step::queue_balance_as_deposit(usize place, u64 amount) {
-    const auto &validator = this->state.validators.at(place);
+    const auto &validator = this->state.validators.lookup(place);
     auto deposit = PendingDeposit{.pubkey = validator.pubkey,
                                   .withdrawal_credentials = validator.withdrawal_credentials,
                                   .amount = amount,
@@ -106,7 +106,7 @@ void Step::process_consolidation_request(const ConsolidationRequest &request) {
         return;
     }
     auto source = *maybe_source;
-    const auto &validator = this->state.validators.at(source);
+    const auto &validator = this->state.validators.lookup(source);
     if (s.has(Fork::Izar)) {
         if (request.source_pubkey == request.target_pubkey ||
             state.pending_consolidations.size() == s.pending_consolidations_limit ||
@@ -145,7 +145,7 @@ void Step::process_consolidation_request(const ConsolidationRequest &request) {
         return;
     }
     auto target = *maybe_target;
-    if ((((!is_compounding(this->state.validators.at(target).withdrawal_credentials) ||
+    if ((((!is_compounding(this->state.validators.lookup(target).withdrawal_credentials) ||
            !this->is_staying(source)) ||
           !this->is_staying(target)) ||
          !this->has_served(source)) ||

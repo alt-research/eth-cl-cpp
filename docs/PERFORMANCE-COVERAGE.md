@@ -540,6 +540,41 @@ taskset -c 0-3 python3 -B tests/branch_signers_bench.py "$before" "$after" \
   "$config" "$state" "$anchor_block" "$blocks" --blocks 64 --pairs 4
 ```
 
+### Sharing validator rows across fork-choice snapshots
+
+On the same 64-block schedule, a diagnostic build recorded 36 distinct
+validator arrays across the 65 retained states. Each held 2,429,088 rows
+of 144 bytes. A single exit could copy about 350 MB. The pending deposit
+queue held around 80 entries.
+
+[Lighthouse](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/consensus/types/src/state/beacon_state.rs#L75-L80)
+stores validator updates by index.
+[Prysm](https://github.com/OffchainLabs/prysm/blob/24cc458b58fcd0a5c054d9f7f0313974d06ec1f4/beacon-chain/state/state-native/setters_validator.go#L45-L73)
+shares validator storage and records changes to individual rows. The
+C++ implementation keeps a dense base and copies pages of 256 validators
+on the first transition edit to a shared page. A full page is 36 KiB on
+this build. Hashing and indexed lookups can read the pages directly.
+Requesting a contiguous vector materializes the complete registry, and
+an append or a public mutable reference still requires private storage.
+Registries below 2,048 entries keep the original whole-vector behavior.
+
+We ran [four alternating pairs](results/mainnet-16001410-pages.jsonl)
+with signer caching enabled in both C++ builds. The input, CPU affinity,
+limits and signature control were the same as in the preceding benchmark.
+All eight runs reproduced the same 67 head and state observations. These
+are medians on a shared GCP guest. Peer discovery and live sync used
+separate cores during parts of this run.
+
+| Cost | Whole registry | Shared pages | Reduction | Pairs improved |
+| --- | ---: | ---: | ---: | ---: |
+| Peak RSS, GB | 14.649 | 3.820 | 73.9% | 4/4 |
+| Elapsed seconds | 91.245 | 78.833 | 13.6% | 4/4 |
+| CPU seconds | 145.10 | 131.19 | 9.6% | 4/4 |
+
+These measurements compare C++ storage strategies. They do not measure
+Lighthouse or Prysm on this schedule. The snapshot budget still uses
+the encoded state size, so the default limit on retained states is unchanged.
+
 ### Reusing shuffles on direct children
 
 On January 1, 2027, two C++ builds imported consecutive signed Fulu blocks

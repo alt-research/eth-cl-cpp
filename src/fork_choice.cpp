@@ -668,7 +668,7 @@ void ForkChoice::tally() {
     }
     u64 total = 0;
     for (usize i = 0; i < validators.size(); ++i) {
-        const auto &v = validators[i];
+        const auto &v = validators.lookup(i);
         if (v.slashed || (spec.has(Fork::Izar) ? !core[i] : !is_active(v, justified_.epoch)))
             continue;
         auto balance = v.effective_balance;
