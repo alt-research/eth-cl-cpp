@@ -75,7 +75,10 @@ the entire previous selection, including unused data peers.
 The requester rotates only when every proof candidate was unavailable.
 It recognizes a refused or timed-out TCP dial, a close or reset before
 the first byte of the plaintext multistream greeting, an unsupported
-RPC or a recognized pre-response disconnect. A partial greeting,
+RPC or a recognized pre-response disconnect. Closing the negotiated
+Status stream before its first response byte also counts as unavailable.
+The same close after one byte is a truncated reply and blocks rotation.
+A partial greeting,
 malformed token or failed Noise handshake prevents rotation even if the
 last candidate closes immediately. The requester closes the sessions, reloads
 the input and checks the same trusted state root. A malformed proof,
@@ -432,6 +435,21 @@ Point `--archive-columns` at a single directory of [uncompressed SSZ lists](COLU
 The [requester](RANGE-SYNC.md#column-verification) checks the exact index set, slot, block root and KZG proofs. By default, one peer must supply every requested column. Retrieving these cells does not establish network-wide availability or advertise PeerDAS custody.
 
 On success the CLI reports `verified_columns` and `column_requests`. A smaller `--max-buffered-bytes` can split a 64-index request into several requests. Leave space for at least one sidecar in addition to the queued blocks and envelopes. With `--archive-dir DEST`, verified batches are staged in index order and published as canonical 64-column lists at `DEST/ranges/<range>/columns/SLOT.ssz`, including the anchor slot when its blob-bearing envelope was required. To serve a saved range, pass its `columns` directory explicitly as the source.
+
+### Fill gaps in by-root column responses
+
+With native peers, `--column-indices custody` and `--require-columns`,
+add `--retry-columns` to request missing indices from other signed
+custodians. A clean short reply contributes only columns that pass the
+slot, root, index and KZG checks. If the first group falls short, the
+requester negotiates Status with another reserved peer advertising at
+least one missing index. It keeps the block provider and original 64
+indices. Later blocks can reuse that additional session.
+
+The `column_fallbacks` counter counts requests to these extra peers.
+Truncated data, malformed replies, failed proofs and exhausted coverage
+still stop the replay. This option also works for Gloas and later
+envelopes. It cannot be combined with `--column-range-slots`.
 
 ### Fetch Fulu columns by range
 

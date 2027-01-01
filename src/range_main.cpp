@@ -206,6 +206,7 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --archive-columns DIR    serve checked data column lists from DIR/SLOT.ssz
   --archive-column-bytes N limit retained sidecar bytes (default 64 MiB, max 512 MiB)
   --require-columns FILE   verify 64 columns per blob-bearing block or selected bid
+  --retry-columns          fill short by-root responses from additional signed custodians
   --column-range-slots N   group Fulu columns by slot (1..128 slots per request)
                            (forward Req/Resp with --require-columns)
   --retry-ranges           preflight spare Status peers for Fulu block and
@@ -361,6 +362,8 @@ int main(int argc, char *argv[]) {
                 archive_column_bytes = bytes;
             } else if (flag == "--require-columns")
                 setup = value();
+            else if (flag == "--retry-columns")
+                opts.retry_columns = true;
             else if (flag == "--retry-ranges")
                 opts.retry_ranges = true;
             else if (flag == "--defer-reserves")
@@ -439,6 +442,8 @@ int main(int argc, char *argv[]) {
                    "--peer-limit must leave two data candidates after proof selection");
         }
         ensure(!opts.defer_reserves || opts.retry_ranges, "--defer-reserves requires --retry-ranges");
+        ensure(!opts.retry_columns || (custody && !opts.column_range_slots),
+               "--retry-columns requires --column-indices custody without --column-range-slots");
         ensure(!opts.retry_ranges || (opts.column_range_slots && range_peers.empty() &&
                                        (targets.enabled() || !sync_peers.empty())),
                "--retry-ranges requires --column-range-slots and alternative Status peers without "
@@ -752,7 +757,7 @@ int main(int argc, char *argv[]) {
             opts.envelope_peers.emplace_back(fallback(path, rpc::Protocol::PayloadsByRoot));
         RangeTarget target = prove ? RangeTarget{} : RangeTarget{*slot, *head, *state_root};
         opts.check_status = true;
-        if (opts.retry_ranges || opts.proof_peers > 1)
+        if (opts.retry_ranges || opts.retry_columns || opts.proof_peers > 1)
             opts.rejected_peer = [](usize index, rpc::Protocol method, u64 first, u64 count,
                                     std::string_view why) {
                 std::cerr << "rejected_peer " << index << " protocol " << rpc::id(method)
@@ -834,7 +839,7 @@ int main(int argc, char *argv[]) {
             if (opts.require_columns)
                 std::cout << "verified_columns " << result.verified_columns << " column_requests "
                           << result.column_requests << "\n";
-            if (!opts.column_peers.empty() || opts.retry_ranges)
+            if (!opts.column_peers.empty() || opts.retry_ranges || opts.retry_columns)
                 std::cout << "column_fallbacks " << result.column_fallbacks << " rejected_column_responses "
                           << result.rejected_column_responses << "\n";
             if (!opts.head_peers.empty())

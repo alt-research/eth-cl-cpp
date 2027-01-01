@@ -471,6 +471,34 @@ matched Sigma Prime byte for byte. At head 16,001,414,
 of the signed candidate at 16,001,410. Both candidates were unfinalized
 when sampled. The run stopped after two rounds without a mainnet Engine.
 
+### Restart with a wider mainnet peer pool
+
+Later public checks confirmed that [16,001,378](results/mainnet-16001378-finalized.json)
+and [16,001,410](results/mainnet-16001410-finalized.json) finalized with
+unchanged roots. The next process used the verified state at 16,001,344
+and retained the previous peer exclusions. An initial attempt stopped
+on a peer Goodbye while requesting columns at 16,001,357.
+
+With seven proof candidates in a pool of 56, a
+[511-participant update](results/mainnet-16001507-native.txt) advanced
+finality to 16,001,440. Four providers supplied
+[161 signed blocks](results/mainnet-16001507.sha256) and 8,896 columns
+with three column retries. [PublicNode](results/mainnet-16001507-headers.json)
+matched the candidate at 16,001,507 at head 16,001,514.
+
+The next [signed update](results/mainnet-16001539-native.txt) advanced
+finality to 16,001,472. Two providers served
+[99 blocks](results/mainnet-16001539.sha256) and 5,248 columns, including
+one retry after a Goodbye. All 67 overlapping blocks matched.
+[PublicNode](results/mainnet-16001539-headers.json) confirmed the candidate
+at 16,001,539 at head 16,001,542. Both finalized states matched Sigma
+Prime byte for byte. The signed candidates were unfinalized when sampled.
+
+The third round lost the column stream at 16,001,561 before receiving
+any chunks for that window. No replacement covered the request. The
+process exited with both earlier checkpoints unchanged and published
+no third range. Mainnet execution and live fork choice remain unchecked.
+
 ### Two rounds from public Hegotá 1 archives
 
 On January 1, 2027 the [multi-round requester](RANGE-CLI.md#follow-consecutive-finalized-ranges)

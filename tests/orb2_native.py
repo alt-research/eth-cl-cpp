@@ -29,6 +29,29 @@ def digest(path):
     return h.hexdigest()
 
 
+def public_peers(tool, work):
+    # A load-balanced API can advertise a different peer on the next run.
+    # Keep the imported records separate from the operator's signed cache.
+    peers = fetch(SOURCE + "/eth/v1/node/peers?state=connected")["data"]
+    advertised = {}
+    for item in peers:
+        enr = item.get("enr")
+        if item["state"] != "connected" or not enr:
+            continue
+        require(isinstance(enr, str) and re.fullmatch(r"enr:[A-Za-z0-9_-]+", enr),
+                "invalid public ENR")
+        require(advertised.setdefault(enr, item["peer_id"]) == item["peer_id"],
+                "conflicting public peer IDs")
+    require(advertised, "no connected peers with signed records")
+    record, cache = work / "public.enr", work / "peer-cache"
+    record.write_text("".join(enr + "\n" for enr in advertised))
+    result = json.loads(subprocess.check_output(
+        [tool.resolve(), "--cache", cache, record], timeout=30))
+    require(result["peers"] and all(advertised.get(p["enr"]) == p["peer_id"]
+                                    for p in result["peers"]), "signed ENR differs from public peer ID")
+    return cache, {p["peer_id"] for p in result["peers"]}
+
+
 def run(args):
     require(digest(args.setup) == SETUP and digest(args.config) == orb2.CONFIG
             and digest(args.execution_genesis) == orb2.EL_SPEC, "wrong Orb 2 inputs")
@@ -44,6 +67,11 @@ def run(args):
     expected = fetch(SOURCE + "/eth/v2/debug/beacon/states/" + state, True)
     work = args.work_dir
     work.mkdir(mode=0o700)
+    cache, candidates = (public_peers(args.public_peers, work) if args.public_peers
+                         else (args.peer_cache, {args.peer_id}))
+    selection = ["--peer-id", args.peer_id]
+    if args.public_peers:
+        selection = ["--retry-columns", "--peer-attempt-log", args.attempt_log or work / "attempts"]
     db, archive, target = work / "db", work / "archive", work / "target.ssz"
     copy_snapshot(args.execution_snapshot, db)
     require(digest(db / "chain.sqlite") == args.snapshot_sha256, "wrong execution snapshot")
@@ -62,7 +90,7 @@ def run(args):
         prior = labels(read)
         before = execution_count(port)
         cmd = [args.range_sync.resolve(), "--config", args.config, "--threads", str(args.jobs),
-               "--peer-cache", args.peer_cache, "--peer-id", args.peer_id, "--wall-clock",
+               "--peer-cache", cache, *selection, "--wall-clock",
                "--timeout-ms", "45000", "--state-root", root, "--target-slot", str(end),
                "--target-root", block, "--target-state-root", state, "--require-columns", args.setup,
                "--column-indices", "custody", "--archive-dir", archive, "--out", target,
@@ -70,7 +98,8 @@ def run(args):
         log = subprocess.check_output(cmd, text=True, timeout=600)
         (work / "peer.log").write_text(log)
         rows = {row.split()[0]: row.split()[1:] for row in log.splitlines() if row.strip()}
-        require(rows["libp2p_peer"] == [args.peer_id] and int(rows["status_requests"][0]) > 0,
+        peer, = rows["libp2p_peer"]
+        require(peer in candidates and int(rows["status_requests"][0]) > 0,
                 "missing authenticated peer exchange")
         require(rows["slot"] == [str(end)] and rows["block_root"] == [block]
                 and rows["state_root"] == [state] and target.read_bytes() == expected,
@@ -93,13 +122,17 @@ def run(args):
             require(read(hex(height))["hash"] == h, "noncanonical execution label")
     result = dict(network=NETWORK, source="native libp2p", target_from=SOURCE, sampled_head=head,
                   anchor=start, end=end, block_root=block, state_root=state, sha256=digest(target),
-                  peer_id=args.peer_id, blocks=blocks, envelopes=executed, executed=executed,
+                  peer_id=peer, blocks=blocks, envelopes=executed, executed=executed,
                   status_requests=int(rows["status_requests"][0]), exchanges=int(rows["exchanges"][0]),
                   columns=int(rows["verified_columns"][0]), column_requests=int(rows["verified_columns"][2]),
                   labels_before=prior, labels_after_restart=after, engine_checked=True,
                   range_sync_sha256=digest(args.range_sync), eth_cpp_sha256=digest(args.execution),
                   closed_db_sha256=digest(db / "chain.sqlite"))
     verify_public_execution(result)
+    if args.public_peers:
+        result.update(public_peer_records=len(candidates),
+                      custody_providers=int(rows["custody_providers"][0]),
+                      column_fallbacks=int(rows["column_fallbacks"][0]))
     result.update(prior=result.pop("labels_before"), after_restart=result.pop("labels_after_restart"),
                   public_cl_match=True, public_el_match=True)
     record = json.dumps(result, indent=2)
@@ -110,7 +143,7 @@ def run(args):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("range_sync", type=Path)
-    for name in ("config", "setup", "anchor", "peer-cache", "execution", "execution-genesis",
+    for name in ("config", "setup", "anchor", "execution", "execution-genesis",
                  "execution-snapshot", "work-dir"):
         parser.add_argument("--" + name, type=Path, required=True)
     parser.add_argument("--history", type=Path, action="append", default=[],
@@ -118,6 +151,17 @@ if __name__ == "__main__":
     parser.add_argument("--resume-slot", type=int, required=True)
     parser.add_argument("--end-slot", type=int)
     parser.add_argument("--snapshot-sha256", required=True)
-    parser.add_argument("--peer-id", required=True)
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--peer-cache", type=Path)
+    selection.add_argument("--public-peers", type=Path, metavar="BEACON_PEERS",
+                           help="import connected peers' signed records with beacon-peers")
+    parser.add_argument("--attempt-log", type=Path,
+                        help="reserve a fresh public peer batch across independent runs")
+    parser.add_argument("--peer-id")
     parser.set_defaults(jobs=4)
-    run(parser.parse_args())
+    args = parser.parse_args()
+    if bool(args.peer_cache) != bool(args.peer_id):
+        parser.error("--peer-cache and --peer-id must be supplied together")
+    if args.attempt_log and not args.public_peers:
+        parser.error("--attempt-log requires --public-peers")
+    run(args)

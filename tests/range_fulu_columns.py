@@ -97,7 +97,7 @@ def run(args, root):
              indices=None, fallbacks=2, range_peer=None, column_slots=None, reserves=(),
              selected=1, block_retries=0, split=False, native=(), defer=False,
              expected_statuses=None, failures=None, contributions=None, limit=None, custodians=1,
-             archive_bytes=None, reserved=None):
+             archive_bytes=None, reserved=None, retry_columns=False):
         with TemporaryDirectory(dir=root) as folder:
             dest, out = Path(folder) / "archive", Path(folder) / "received.ssz"
             out.write_bytes(anchor)
@@ -125,10 +125,13 @@ def run(args, root):
                         argv += ["--peer-enr", record]
             elif indices is not None:
                 argv += ["--column-indices", index_list(indices)]
-            if reserves or native:
+            retry_ranges = bool(reserves or (native and column_slots is not None))
+            if retry_ranges:
                 argv += ["--retry-ranges"]
                 for path in reserves:
                     argv += ["--sync-peer", path]
+            if retry_columns:
+                argv += ["--retry-columns"]
             if defer:
                 argv += ["--defer-reserves"]
             if split:
@@ -170,11 +173,11 @@ def run(args, root):
             require(result.returncode == 0 and f"block_root {HEAD}" in lines and f"state_root {POST}" in lines
                     and "blocks 2 envelopes 0 engine unchecked" in lines
                     and f"verified_columns 128 column_requests {count}" in lines, problem)
-            if extras or reserves or native:
+            if extras or retry_ranges or retry_columns:
                 require(f"column_fallbacks {fallbacks} rejected_column_responses {rejected}" in lines, problem)
             if range_peer:
                 require("range_requests 2 range_fallbacks 1 rejected_range_responses 0" in lines, problem)
-            if reserves or native:
+            if retry_ranges:
                 providers = [l.split() for l in lines if l.startswith("range_provider ")]
                 values = [(int(p[1]), int(p[3]), int(p[5])) for p in providers]
                 require(sum(b for _, b, _ in values) == 2 and sum(c for _, _, c in values) == 128,
@@ -189,13 +192,17 @@ def run(args, root):
                         f"range_requests {intervals} range_fallbacks {block_retries} "
                         f"rejected_range_responses {block_retries}" in lines and
                         f"exchanges {statuses + count + intervals} peak_buffered_bytes " in result.stdout, problem)
-                if native:
-                    require(f"libp2p_peer {native[selected][0]}" in lines
-                            and f"custody_providers {custodians}" in lines
-                            and f"custody_indices {index_list(indices)}" in lines, problem)
+            elif native:
+                require(f"status_requests {expected_statuses} selected_peer {selected}" in lines
+                        and f"exchanges {expected_statuses + count + 1} peak_buffered_bytes " in result.stdout
+                        and not any(l.startswith("range_provider ") for l in lines), problem)
             elif column_slots is not None:
                 # One Status, one block range and only the expected column ranges.
                 require(f"exchanges {count + 2} peak_buffered_bytes " in result.stdout, problem)
+            if native:
+                require(f"libp2p_peer {native[selected][0]}" in lines
+                        and f"custody_providers {custodians}" in lines
+                        and f"custody_indices {index_list(indices)}" in lines, problem)
             peak = int(result.stdout.split("peak_buffered_bytes ")[1].split()[0])
             expected = budget or base + width * 64 * (column_slots or 1)
             if split:
@@ -435,6 +442,33 @@ def run(args, root):
                     args.native_libp2p, path, fork_id, "--request-hashes", "--both",
                     "--custody-groups", str(groups)]))
                 return custody_peer(ready, groups), trace
+
+            # Two full custodians. A clean short response can keep its
+            # verified columns. Only the missing index goes to the spare.
+            # Match the global request order as well as each native stream.
+            first_request = (BY_ROOT, request(FIRST))
+            second_request = (BY_ROOT, request(HEAD))
+            gap = (BY_ROOT, request(FIRST, [17]))
+            short_row = b"".join(context + frame(columns[1][i]) for i in reversed(range(64)) if i != 17)
+            bad_cell = context + frame(changed(columns[1][17], -1))
+            for retry_enabled, reply, error in (
+                    (False, short_row, "incomplete column response"),
+                    (True, short_row + bad_cell, "invalid column subset KZG proof"),
+                    (True, short_row + b"\0", "truncated yamux stream"),
+                    (True, short_row, None)):
+                steps = [(0, *hello, None), (0, *blocks, None), (0, *first_request, reply)]
+                if not error:
+                    steps += [(1, *hello, None), (1, *gap, None), (0, *second_request, None)]
+                with scripted_peers(peer, None, 1, steps) as (relay, others), ExitStack() as stack:
+                    primary, first_trace = host(stack, relay, 128)
+                    spare, spare_trace = host(stack, others[0], 128)
+                    sync(native=[primary, spare], retry_columns=retry_enabled, error=error,
+                         indices=range(64), expected_statuses=2, selected=0, custodians=2,
+                         count=3, fallbacks=1, rejected=0)
+                check_native_trace(first_trace, [hello, blocks, first_request] + ([] if error else [second_request]),
+                                   "by-root primary")
+                check_native_trace(spare_trace, [] if error else [hello, gap], "by-root standby")
+            print("Native by-root retry fetched only the gap and rejected corrupt or truncated responses")
 
             # The largest two signed sets overlap too much. Only the third
             # candidate can complete the primary's selection within the cap.

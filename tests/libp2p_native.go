@@ -596,11 +596,12 @@ func (r *requests) meshHandler(names, files []string, fault string) network.Stre
 }
 
 func main() {
-	const usage = "libp2p-native ARCHIVE_SOCKET FORK_ID_HEX [--request-hashes] [--mplex | --both] [--ipv6] [--custody-groups COUNT] [--reciprocal [--announce-topics]] [--no-finality | --reset-finality | --partial-finality] [--reset-range | --goodbye-range | --partial-range] [--mesh FILE ... [--mesh-aggregate | --mesh-envelope] [--router | --mesh-fault topic|from|prune|premature] | --mesh-pair (--mesh BLOCK --mesh AGGREGATE | --mesh-envelope --mesh BLOCK --mesh ENVELOPE ...) [--router | --mesh-fault topic|from|prune]]"
+	const usage = "libp2p-native ARCHIVE_SOCKET FORK_ID_HEX [--request-hashes] [--mplex | --both] [--ipv6] [--custody-groups COUNT] [--reciprocal [--announce-topics]] [--empty-status | --partial-status] [--no-finality | --reset-finality | --partial-finality] [--reset-range | --goodbye-range | --partial-range] [--mesh FILE ... [--mesh-aggregate | --mesh-envelope] [--router | --mesh-fault topic|from|prune|premature] | --mesh-pair (--mesh BLOCK --mesh AGGREGATE | --mesh-envelope --mesh BLOCK --mesh ENVELOPE ...) [--router | --mesh-fault topic|from|prune]]"
 	if len(os.Args) < 3 {
 		log.Fatal(usage)
 	}
 	flags := map[string]bool{"--request-hashes": false, "--mplex": false, "--both": false,
+		"--empty-status": false, "--partial-status": false,
 		"--reset-range": false, "--goodbye-range": false, "--partial-range": false, "--announce-topics": false,
 		"--ipv6": false, "--reciprocal": false, "--mesh": false, "--mesh-aggregate": false,
 		"--mesh-pair": false, "--mesh-envelope": false, "--mesh-fault": false, "--router": false,
@@ -637,8 +638,10 @@ func main() {
 		custody = count
 	}
 	interrupt := flags["--goodbye-range"] || flags["--partial-range"]
+	interruptStatus := flags["--empty-status"] || flags["--partial-status"]
 	resetProof := flags["--reset-finality"] || flags["--partial-finality"]
 	if flags["--mplex"] && flags["--both"] ||
+		flags["--empty-status"] && flags["--partial-status"] ||
 		(flags["--mesh-fault"] || flags["--mesh-aggregate"] || flags["--mesh-envelope"]) && !flags["--mesh"] ||
 		flags["--mesh-aggregate"] && (flags["--mesh-pair"] || flags["--mesh-envelope"]) ||
 		flags["--mesh-pair"] && (len(files) < 2 || len(files)%2 != 0 ||
@@ -737,6 +740,23 @@ func main() {
 		}
 		method := protocol.ID(req + name + codec)
 		server.SetStreamHandler(method, func(stream network.Stream) {
+			if interruptStatus && (method == status1 || method == status2) {
+				defer stream.Close()
+				n, serial, first := r.accept(stream, method)
+				if !first || stream.SetDeadline(time.Now().Add(15*time.Second)) != nil {
+					log.Fatal("expected initial Status")
+				}
+				bounded(stream, 1+snappy.MaxEncodedLen(92), method)
+				fmt.Println(n, method, serial)
+				// Use the same clean FIN in both cases. Only the success
+				// byte distinguishes a truncated reply from a silent peer.
+				if flags["--partial-status"] {
+					if n, err := stream.Write([]byte{0}); err != nil || n != 1 {
+						log.Fatal("cannot write partial Status response")
+					}
+				}
+				return
+			}
 			if resetProof && method == req+"light_client_finality_update/1"+codec {
 				n, serial, first := r.accept(stream, method)
 				if first || stream.SetDeadline(time.Now().Add(15*time.Second)) != nil {

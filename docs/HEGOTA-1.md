@@ -258,6 +258,12 @@ slot 23,584 at head 23,665. C++ verified 32 blocks, 2,112 columns and
 height was 23,503. Safe and finalized remained at 23,407. Those hashes
 matched public RPC and the archived range reproduced the same state.
 
+The [next resume through 23,680](results/hegota-1-23680-resume.json)
+verified 96 blocks, 6,144 columns and 50,816 cell proofs at head
+23,775. Eth-cpp executed 97 payloads at heights 23,504–23,600. Latest
+reached 23,599 and safe and finalized reached 23,535 after restart.
+Public execution hashes and offline beacon state bytes matched.
+
 ### Earlier checkpoint and restart checks
 
 The public [finalized header at 21,024](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/21024)

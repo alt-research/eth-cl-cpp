@@ -1,0 +1,64 @@
+{
+  "network": "orb-devnet-2",
+  "slot": 2080,
+  "block_root": "0x65a400264be939e0fa38bb4389e9f4ef8de7398bcbef05e24b5e2656f9db882b",
+  "state_root": "0xd9321f4d449ddac27cc72df83b272daf1b4bc223b000741eb71605f75f3ed35a",
+  "engine_checked": true,
+  "finality_source": "https://beacon.orb-devnet-2.ethpandaops.io",
+  "mode": "signed_replay",
+  "start": 2048,
+  "labels_before": {
+    "latest": [
+      2041,
+      "0xf60178bdb08a4fc3459adf3a0733e965a4de66b776e5f4b97fbd8ed601190f53"
+    ],
+    "safe": [
+      1978,
+      "0x0a3fef632f8a4b96e39d8cec673e98e6eebeff36406bf4ca8fb171cc7baff36c"
+    ],
+    "finalized": [
+      1978,
+      "0x0a3fef632f8a4b96e39d8cec673e98e6eebeff36406bf4ca8fb171cc7baff36c"
+    ]
+  },
+  "resume_slot": 2048,
+  "last_canonical_execution": 2073,
+  "canonical_transactions": 5682,
+  "canonical_gas": 1606744453,
+  "canonical_transactions_sha256": "f68b9190f4c611f51c241635d34af7cd1ec39d72980c72eb5515070f017b9c9c",
+  "executed": 33,
+  "first_execution": 2042,
+  "last_execution": 2074,
+  "labels_after_restart": {
+    "latest": [
+      2073,
+      "0xd0d36b45a0b34f603e3e561f42f50e5ccc52d57a290ca117dff03a630987f26a"
+    ],
+    "safe": [
+      1978,
+      "0x0a3fef632f8a4b96e39d8cec673e98e6eebeff36406bf4ca8fb171cc7baff36c"
+    ],
+    "finalized": [
+      1978,
+      "0x0a3fef632f8a4b96e39d8cec673e98e6eebeff36406bf4ca8fb171cc7baff36c"
+    ]
+  },
+  "eth_cpp_sha256": "7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd",
+  "blocks": 32,
+  "envelopes": 33,
+  "columns": 832,
+  "cell_proofs": 5760,
+  "archive_checked": true,
+  "chain_id": 708091751,
+  "public_el_hashes_checked": [
+    0,
+    1978,
+    2041,
+    2073
+  ],
+  "sha256": "06be1205a9aa5c796050448178a5b204bad465a99eb1503cea8bafd925f0f576",
+  "beacon_sha256": "1c7ee07d94d628b4ab423be1d38be9c830056805cea3adbca6f34c6659c4bdf8",
+  "sampled_head": 2171,
+  "closed_db_sha256": "e1f03048f2bec764895d2d737e829f90b7cc6c70bd4a5c922f777ddc1ad54d96",
+  "closed_db_bytes": 1259376640
+}

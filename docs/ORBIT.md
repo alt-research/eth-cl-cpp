@@ -273,6 +273,22 @@ After restart latest was 2,041 and safe and finalized were 1,978.
 Public RPC confirmed the pre- and post-restart heights. A separate
 offline replay checked 7,168 cell proofs and reproduced the same SSZ.
 
+The [HTTP checkpoint at 2,080](results/orb-2-2080-resume.json) extended
+that snapshot with 32 signed blocks and 33 eth-cpp executions. An offline
+archive check reproduced the state with 832 columns and 5,760 cell proofs.
+
+The previous pinned peer and a refreshed identity both failed Noise
+negotiation. We switched to signed records from the public beacon node's
+connected peers. One batch disconnected during column retrieval. A
+[fresh batch](results/orb-2-2144-native.json) yielded a native session to
+finalized slot 2,144 at sampled head 2,239. One peer supplied 64 blocks,
+65 envelopes and 1,728 columns without a column retry. Eth-cpp executed
+all 65 payloads. After restart, latest was 2,137 and safe and finalized
+were 2,073. The public execution hashes and exact public beacon state
+matched. An independent offline replay verified 12,224 cell proofs and
+reproduced the same state. These are bounded checkpoint runs. The public
+beacon node supplies the target and finality.
+
 To repeat a native session, use a signed peer cache, an explicit peer ID
 and a paired checkpoint. The [runner](../tests/orb2_native.py) copies the
 closed database into a new private directory. Supply earlier archive
@@ -288,6 +304,13 @@ ETHCPP_NATIVE_BOGOTA=1 python3 -B tests/orb2_native.py build/range-sync \
   --execution-genesis "$genesis_json" --execution-snapshot "$chain_sqlite" \
   --snapshot-sha256 "$snapshot_sha256" --work-dir "$new_dir" --history "$range"
 ```
+
+For automatic selection replace `--peer-cache "$cache" --peer-id "$peer"`
+with `--public-peers build/beacon-peers --attempt-log "$attempts"`.
+The runner imports connected peers into a fresh cache, checks the peer
+IDs against their signed records and enables [by-root column retries](RANGE-CLI.md#fill-gaps-in-by-root-column-responses).
+Reuse the attempt log across runs to exclude previously reserved peers.
+Use a new work directory for each invocation.
 
 For HTTP replay with an independent offline archive check, run
 

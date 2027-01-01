@@ -337,6 +337,27 @@ def verify_signer_cache(joined):
                                       "outcomes": {"cpp": "rejected", label: "rejected"}},
             }, "different signer cache inputs, binaries or control")
     print("Verified 32 paired signer cache outputs against previous C++ and Rattle")
+    for trial, binary, digest in (
+            ("preload", "4154440d06fed11eae1567ae2ba054f49b78a7b6c24c540e3b618b521e16d1b7",
+             "bd6598cf90b524e8da0bc8a9e6d61b72d6e6d9160051b9cc21abf43c2e9a17bf"),
+            ("partial", "f630964c88e1f9d482eca95f024320fca2b981ef6fc0714de1635c988ad70e82",
+             "42eaa2b0738db6aabf87473e0937abff513d767841d1e9b6a910617cf0c9e6d5")):
+        cfg, _ = verify_pairs(LOG.with_name(f"mainnet-15999488-{trial}.jsonl"), digest, 32, "BLS", 4)
+        check(cfg == {
+            **short, "binaries": {"cpp": binary, "previous_cpp": half},
+            "signature_control": {**short["signature_control"],
+                                  "outcomes": {"cpp": "rejected", "previous_cpp": "rejected"}},
+        }, "cold key trial changed workload or baseline")
+    cfg, _ = verify_pairs(LOG.with_name("mainnet-16001507-rattle.jsonl"),
+                          "af7d6d51fd1408de5648c8c7fc113c5a4fa93ac213558afe056e15bbaa0222d3", 161, "BLS", 4)
+    check(cfg == {
+        **joined, "binaries": {**joined["binaries"], "cpp": half}, "blocks": 161,
+        "first": "00000000000016001345.ssz", "last": "00000000000016001507.ssz",
+        "start": "a9477e8af71f5ce9660f33a21badccb833268d5ee81545245eb92cefd8471dfa",
+        "expected": "cb491aa491320acdc0d969e6d8e2ed33906d542a970bd77a2f342ab7c99a9319",
+        "signature_control": {**joined["signature_control"],
+                              "sha256": "305aafd281b08aa9d11e916439636e8910b7b172f7eae4649a6c5b07f673d9db"},
+    }, "different signed restart benchmark")
 
 
 def verify_custody_restart(seen):
@@ -396,6 +417,26 @@ def verify_custody_restart(seen):
     overlap = LOG.with_name("mainnet-16001378.sha256").read_bytes().splitlines()[-66:]
     check(overlap == LOG.with_name("mainnet-16001410.sha256").read_bytes().splitlines()[:66],
           "second public round changed signed history")
+    for tip in (16001378, 16001410):
+        now = json.loads(LOG.with_name(f"mainnet-{tip}-finalized.json").read_bytes())["headers"]
+        then = json.loads(LOG.with_name(f"mainnet-{tip}-headers.json").read_bytes())["headers"]
+        check(now[str(tip)] == [*then[str(tip)][:3], True], "signed candidate changed at finalization")
+    checkpoint, providers = verify_public_round(
+        final, 16001507, {16001383, 16001387}, 511, 8896, 1, 644110,
+        "e86686aed6975bb060768b60b6ad15ef33d05603e77cb13a4070ba367ef9f087")
+    check(checkpoint[0] == 16001440 and providers.isdisjoint(first | second),
+          "wrong restart or repeated peer from the previous run")
+    check(LOG.with_name("mainnet-16001410.sha256").read_bytes().splitlines()[-64:] ==
+          LOG.with_name("mainnet-16001507.sha256").read_bytes().splitlines()[:64],
+          "restart changed overlapping blocks")
+    resumed, fresh = verify_public_round(
+        checkpoint, 16001539, set(), 511, 5248, 2, 644112,
+        "8e42635ebf4e2df4595813491cfa0ee328ad64bbbd718b3e57b750457f87a5cc")
+    check(resumed[0] == 16001472 and fresh.isdisjoint(providers | first | second),
+          "wrong second checkpoint or repeated peer")
+    check(LOG.with_name("mainnet-16001507.sha256").read_bytes().splitlines()[-67:] ==
+          LOG.with_name("mainnet-16001539.sha256").read_bytes().splitlines()[:67],
+          "second restart changed overlapping blocks")
 
 
 def verify_public_round(anchor, tip, missed, participants, columns, round_no, cached, digest):

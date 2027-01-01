@@ -198,7 +198,11 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
 
     Options opts;
     const auto &advertised = settings.peer_custody;
+    ensure(!settings.retry_columns || (!advertised.empty() && !settings.column_range_slots),
+           "by-root column retries require signed custody assignments");
     std::vector<usize> custodians;
+    usize initial_custodians = 0;
+    std::function<bool(const CustodyMask &)> extend_custody;
     std::optional<ColumnSelection> selection;
     if (!advertised.empty()) {
         ensure(advertised.size() == 1 + settings.sync_peers.size(), "missing peer custody assignment");
@@ -421,14 +425,16 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                     start += count;
                     continue;
                 }
-                std::array<bool, follow_column_limit> missing{};
+                CustodyMask missing;
                 for (auto index : requested)
                     missing[index] = true;
                 std::vector<DataColumnSidecar> columns;
                 columns.reserve(count);
-                const auto providers = custodians.empty() ? 1 + settings.column_peers.size()
-                                                          : custodians.size();
-                for (usize peer = 0; columns.size() < count && peer < providers; ++peer) {
+                for (usize peer = 0; columns.size() < count; ++peer) {
+                    const auto providers = custodians.empty() ? 1 + settings.column_peers.size()
+                                                              : custodians.size();
+                    if (peer == providers && (!extend_custody || !extend_custody(missing)))
+                        break;
                     DataColumnsByRootIdentifier id;
                     id.block_root = root;
                     for (auto index : requested)
@@ -441,7 +447,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                                                       : &candidate_peer(custodians[peer]);
                     const auto before = columns.size();
                     ++column_requests;
-                    if (peer && custodians.empty())
+                    if ((peer && custodians.empty()) || (extend_custody && peer >= initial_custodians))
                         ++fallbacks;
                     try {
                         // The response reader checks membership and uniqueness against
@@ -463,7 +469,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                         };
                         request({ColumnsByRoot, rpc::Columns{id}}, collect, source, &room);
                         const auto fresh = std::span(columns).subspan(before);
-                        if (providers == 1)
+                        if (providers == 1 && !extend_custody)
                             ensure(fresh.size() == id.columns.size(), "incomplete column response");
                         if (fresh.empty())
                             continue;
@@ -478,7 +484,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                         ++rejected;
                     }
                 }
-                ensure(columns.size() == count && std::ranges::find(missing, true) == missing.end(),
+                ensure(columns.size() == count && missing.none(),
                        "incomplete column response");
                 // Publication and storage failures are local, never peer failures.
                 if (save)
@@ -537,7 +543,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     const auto initial_finality = state.finalized_checkpoint;
     usize next_reserve = 0;
     auto select_peer = [&](usize first, bool reserve_only = false,
-                           std::optional<usize> failed = std::nullopt) {
+                           std::optional<usize> failed = std::nullopt,
+                           const CustodyMask *needed = nullptr) {
         const bool joint = failed.has_value();
         const auto &genesis = state.genesis_validators_root;
         const auto &cp = initial_finality;
@@ -657,7 +664,10 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             ensure(!proof_count || proof_only || proof, "split finality proof unavailable");
             const bool last_candidate = proof_only ? i + 1 == proof_count
                                                    : i == settings.sync_peers.size();
-            if (joint) {
+            if (needed) {
+                if (attempted[i] || (advertised[i] & *needed).none())
+                    continue;
+            } else if (joint) {
                 if (attempted[i] || (advertised[i] & outstanding).none())
                     continue;
             } else if (ready) {
@@ -718,6 +728,12 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             }
             if (ready) {
                 claims.push_back({candidate, pending});
+                if (needed) {
+                    // Keep the block provider and original KZG selection.
+                    // The new session supplies only missing by-root columns.
+                    custodians.push_back(i);
+                    return;
+                }
                 if (joint) {
                     accepted[i] = candidate;
                     group.push_back(i);
@@ -808,6 +824,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 if (!selection)
                     continue;
                 opts.column_indices = *selection;
+                initial_custodians = custodians.size();
             }
             if (!settings.peer_column_indices.empty())
                 opts.column_indices = settings.peer_column_indices[i];
@@ -830,6 +847,12 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             select_peer(next_reserve, true);
             if (used == reserves.size() && !advertised.empty())
                 select_peer(first, true, failed);
+        };
+    if (settings.retry_columns)
+        extend_custody = [&](const CustodyMask &missing) {
+            const auto before = custodians.size();
+            select_peer(selected_peer + 1, true, std::nullopt, &missing);
+            return custodians.size() > before;
         };
     std::optional<CheckpointFile> restart;
     auto stage_restart = [&] {

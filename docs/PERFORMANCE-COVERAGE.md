@@ -261,6 +261,29 @@ C++ finished the long replay 35.9% sooner. Rattle remained faster on
 the short replay by median. C++ used less peak memory in all eight pairs
 and Rattle used less CPU time in all eight.
 
+### Learning from Rattle's short replay
+
+[Rattle preloads signer keys](https://github.com/alt-research/eth-cl-rattle/blob/v0.5.1/bin/beacon/src/commands.rs#L545-L586).
+We tried parallel preloading in C++ while retaining individual key checks.
+On the same 32 signed blocks ending at 15,999,488, the
+[preload experiment](results/mainnet-15999488-preload.jsonl) won one of
+four alternating pairs. Median elapsed time was 9.620 seconds against
+9.593 for the existing C++ binary. Median CPU time was 59.87 against
+59.93 seconds, and peak memory grew from 567.83 to 570.22 MB.
+A [separate experiment](results/mainnet-15999488-partial.jsonl) used
+smaller work units and combined partial sums once per worker. It won
+three pairs but took 9.612 seconds at the median against 9.611, with
+59.66 against 59.84 CPU seconds. Neither change shipped.
+
+On [161 signed mainnet blocks](results/mainnet-16001507-rattle.jsonl)
+from a fresh restart at 16,001,344, C++ finished in 15.457 seconds
+against Rattle v0.5.1's 21.144 seconds at the median. C++ finished
+26.9% sooner and used less peak memory (682.84 against 1,180.58 MB).
+Rattle used less CPU time in all four pairs (49.84 against 71.50
+seconds). All eight runs reproduced the same SSZ and both clients
+rejected the altered signature. These are eight-thread offline replay
+measurements on CPUs 0–7. They exclude peer acquisition and execution.
+
 ### Two signed candidate rounds
 
 Rattle's lower CPU cost on cold replay motivated a test of repeated

@@ -128,6 +128,9 @@ struct RangeSyncOptions {
     // Signed custody advertisements, one per Status candidate. A range
     // may require several compatible peers to cover a single selection.
     std::vector<CustodyMask> peer_custody;
+    // After a clean, short by-root response, ask fresh Status peers
+    // only for the selected indices that are still missing.
+    bool retry_columns = false;
     // Forward Fulu only. Request at most this many consecutive slots of
     // columns per stream. Zero keeps per-block requests by root.
     u64 column_range_slots = 0;

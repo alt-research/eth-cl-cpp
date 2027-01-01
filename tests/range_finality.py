@@ -176,6 +176,48 @@ def interrupt_greeting(listener, mode):
             require(mode == "eof", mode)
 
 
+def status_batches(binary, peer, common, start, tmp, expected, verified):
+    from libp2p_replay import service
+
+    base = [binary, peer, "637c25d280000038ffffffffffffffff"]
+    for mux, transport in (("--both", "yamux"), ("--mplex", "mplex")):
+        for partial in (False, True):
+            fault = "--partial-status" if partial else "--empty-status"
+            directory = tmp / (transport + fault)
+            directory.mkdir()
+            cache, records, out, log = (directory / n for n in ("cache", "pool.enr", "out.ssz", "attempts"))
+            with ExitStack() as stack:
+                # The complete fork metadata ranks these eight peers ahead
+                # of the three hosts that advertise only the current fork.
+                broken = [stack.enter_context(service([*base, mux, "--custody-groups", "4", fault]))
+                          for _ in range(8)]
+                healthy = [stack.enter_context(service([*base, mux])) for _ in range(3)]
+                records.write_text("".join(h.split()[2] + "\n" for h, _ in broken + healthy))
+                subprocess.run([common[0].parent / "beacon-peers", "--cache", cache, records],
+                               check=True, timeout=30, stdout=subprocess.PIPE)
+                result = subprocess.run([*common, "--peer-cache", cache, "--allow-loopback",
+                                         "--split-finality", "--proof-peers", "2", "--proof-batches", "2",
+                                         "--peer-attempt-log", log, "--out", out, start],
+                                        text=True, capture_output=True, timeout=60)
+            rows = log.read_text().splitlines()
+            require(rows[:8] == sorted("0x" + h.split()[4] for h, _ in broken), rows)
+            require(sorted(len(t.result()) for _, t in broken) == [0] * 6 + [1, 1], result)
+            rejected = [r for r in result.stderr.splitlines() if r.startswith("rejected_peer ")]
+            require(len(rejected) == 2 and all("libp2p response /eth2/beacon_chain/req/status/2/" in r
+                                               and "accepted chunks 0" in r for r in rejected), result)
+            retries = result.stderr.count("exhausted_proof_batch")
+            calls = sorted(len(t.result()) for _, t in healthy)
+            if partial:
+                require(result.returncode == 1 and not result.stdout and not out.exists()
+                        and all(f"truncated {transport} stream" in r for r in rejected)
+                        and retries == 0 and len(rows) == 8 and calls == [0, 0, 0], result)
+            else:
+                require(result.returncode == 0 and verified in result.stdout.splitlines()
+                        and out.read_bytes() == expected and retries == 1
+                        and len(rows) == len(set(rows)) == 11 and calls == [0, 2, 3], result)
+    print("Native Yamux and Mplex rotated on empty Status but stopped on a one-byte response")
+
+
 def proof_batches(binary, peer, common, start, tmp, expected, verified):
     from libp2p_replay import service
 
@@ -486,6 +528,7 @@ def exercise(build, data, tmp, native=None):
                       "--current-slot", "39", "--state-root", trusted[15]]
             native_split(native, peer, common, states[15], tmp / "native.ssz", expected, verified)
             proof_batches(native, peer, common, states[15], tmp, expected, verified)
+            status_batches(native, peer, common, states[15], tmp, expected, verified)
             finality_rounds(native, peer, common, states[15], tmp, expected, states[38].read_bytes(), verified)
             for mux in ("--both", "--mplex"):
                 for fault in ("--reset-range", "--goodbye-range", "--partial-range", "--no-finality"):

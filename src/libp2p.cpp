@@ -194,6 +194,11 @@ struct Session {
                     receive(packet);
                     ++replies;
                 }, &started);
+                // Status requires exactly one response. A clean FIN before
+                // its first byte leaves no claim to validate. Other methods
+                // can legitimately return zero chunks.
+                if (!started && (method == rpc::Protocol::StatusV1 || method == rpc::Protocol::StatusV2))
+                    throw MuxDisconnect("missing response: empty Status stream");
             }, active->mux);
         } catch (const Invalid &error) {
             failed = true;

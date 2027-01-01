@@ -13,6 +13,7 @@ import re
 import subprocess
 import tempfile
 from threading import Thread
+from unittest.mock import patch
 
 
 # Signed EIP-778 and Lodestar records. The first two share an identity and
@@ -204,6 +205,34 @@ def api(binary, tmp, records):
         require(len(server.paths) == 10, "contacted hosts above the source cap")
 
 
+def connected_peers(binary, tmp):
+    import orb2_native
+
+    good = dict(enr=TCP, peer_id=PEER, state="connected")
+    wrong = dict(good, peer_id=MARKER)
+    disconnected = dict(wrong, state="disconnected")
+    cases = [
+        ([good, good, disconnected, dict(good, enr=None)], None),
+        ([wrong], "signed ENR differs from public peer ID"),
+        ([good, wrong], "conflicting public peer IDs"),
+        ([disconnected], "no connected peers with signed records"),
+        ([dict(good, enr=TCP + "\n" + QUIC)], "invalid public ENR"),
+    ]
+    with identity() as (server, url), patch.object(orb2_native, "SOURCE", url):
+        for items, error in cases:
+            server.reply = 200, json.dumps({"data": items}).encode()
+            with tempfile.TemporaryDirectory(dir=tmp) as folder:
+                try:
+                    cache, peers = orb2_native.public_peers(binary, Path(folder))
+                except ValueError as exc:
+                    require(str(exc) == error, exc)
+                    continue
+                require(error is None and peers == {PEER}, (error, peers))
+                saved = run(binary, "--cache", cache)
+                require([p["enr"] for p in saved["peers"]] == [TCP], "wrong signed cache")
+        require(server.paths == ["/eth/v1/node/peers?state=connected"] * len(cases), server.paths)
+
+
 def public_lists(binary, refs):
     paths = [refs / name / "metadata/bootstrap_nodes.yaml" for name in ("mainnet", "hoodi")]
     expected = [line.split("#", 1)[0].strip().removeprefix("- ").strip("'\"")
@@ -226,6 +255,7 @@ if __name__ == "__main__":
         peers = local(args.binary, root)
         cache_checks(args.binary, root)
         api(args.binary, root, peers)
+        connected_peers(args.binary, root)
         if args.refs:
             public_lists(args.binary, args.refs)
     print("Checked signed peer roles, cache quarantine and loopback Beacon identity binding")
