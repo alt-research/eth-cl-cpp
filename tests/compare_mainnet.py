@@ -155,6 +155,7 @@ def verify_restart_replay():
     verify_attester_lookup()
     verify_candidate_ranges(cfg)
     verify_signed_restart(cfg)
+    verify_attested_rounds()
     print("Verified 317 signed block digests, three connected replay inputs and committee lookup trials")
 
 
@@ -222,6 +223,8 @@ def verify_signed_restart(previous):
          "22668f3df14d150a2274840ac83bb136b3d0d2e999eaae33ede41bbcb3647417"),
         (16000641, 16000672, 16000759, 6272,
          "625dd7b834814f9b344dbbb7775bf1f658799fb5c5dccb655cd27ae3aff3305d"),
+        (16000673, 16000800, 16000884, 11264,
+         "bd8f49e5e082412b04c838614ce8310cdac3dfcc3f94165a2695415d54fe6416"),
     ):
         raw = LOG.with_name(f"mainnet-{tip}.sha256").read_bytes()
         check(hashlib.sha256(raw).hexdigest() == digest, "changed restart manifest")
@@ -245,7 +248,7 @@ def verify_signed_restart(previous):
               sum(int(p[5]) for p in providers) == columns and
               any(line.startswith(f"verified_columns {columns} ") for line in lines),
               "wrong restart totals")
-    check(len(seen) == 245, "wrong unique block count")
+    check(len(seen) == 370, "wrong unique block count")
     replay, _ = verify_pairs(LOG.with_name("mainnet-16000759-rattle.jsonl"),
                              "cc5288879f7317f6f163053323b2c61198a0f0b6e2859d6d8bd2abd2c20ec13e",
                              119, "BLS", 4)
@@ -258,6 +261,16 @@ def verify_signed_restart(previous):
         "signature_control": {**previous["signature_control"],
                               "sha256": "e22a9b2c949bffc3c9afbf382f4b7b97999b6aa43f0fd2e4d31d6330f62ed8c9"},
     }, "different signed restart timing inputs")
+    next_replay, _ = verify_pairs(LOG.with_name("mainnet-16000884-rattle.jsonl"),
+                                  "0c1023eca170661e4228d1a573d59eddd214880257aa0c55947650a3de1f2215",
+                                  212, "BLS", 4)
+    check(next_replay == {
+        **replay, "blocks": 212, "first": "00000000000016000673.ssz", "last": "00000000000016000884.ssz",
+        "start": "c446d77992a12ca95b04922349f65badf5168f997e4ae3e85013a0ff2247c790",
+        "expected": "e02b7db5931c94c239515f58cf9c90d492189043de7681c481a85be89fa8c397",
+        "signature_control": {**replay["signature_control"],
+                              "sha256": "1ac605c6b2fbbc6e645da683ea894e88df62ea237ac5a7c491e6439e5404a363"},
+    }, "different second restart inputs or clients")
     raw = LOG.with_name("mainnet-15999776-stream.jsonl").read_bytes()
     check(hashlib.sha256(raw).hexdigest() == "eaa69da43a547584ecf88faeb2516551e57c1c15b9343568268d1b392bd0f96c",
           "changed requester benchmark")
@@ -269,7 +282,34 @@ def verify_signed_restart(previous):
         check(row["pair"] == i // 2 + 1 and row["requester"] == expected and row["exact"] and
               min(row[k] for k in ("wall_s", "user_s", "system_s", "max_rss_kib")) > 0,
               "bad requester timing or post-state")
-    print("Verified signed restart overlap, both public header comparisons and requester pairs")
+    print("Verified signed restart overlap, three public header comparisons and requester pairs")
+
+
+def verify_attested_rounds():
+    raw = LOG.with_name("mainnet-16000758-rounds.jsonl").read_bytes()
+    check(hashlib.sha256(raw).hexdigest() == "f2a14cf97934b227bed8712878e754bde04a113a7c4d82a5842b0703c979952c",
+          "changed candidate round records")
+    cfg, *rows = map(json.loads, raw.splitlines())
+    check(cfg["threads"] == 8 and cfg["anchors"] == [16000512, 16000640] and
+          cfg["ends"] == [16000730, 16000759] and len(rows) == 8, "wrong candidate round inputs")
+    expected = rows[0]["outputs"]
+    check(len(set(expected)) == 4 and
+          expected[0] == "f10f86c95aefa80e4eec2f84eca11ff5810d6d5c67b611d361d749030293980a" and
+          expected[2] == "c446d77992a12ca95b04922349f65badf5168f997e4ae3e85013a0ff2247c790",
+          "different finalized restart states")
+    for i, row in enumerate(rows):
+        joined = i % 4 in (1, 2)
+        check(row["pair"] == i // 2 + 1 and row["joined"] is joined and
+              row["keys"] == ([644328, 644330] if joined else []) and row["outputs"] == expected and
+              row["slots"] == [["16000729"], ["16000758"]], "different signed candidate workload")
+    for field, medians in (("wall_s", [33.215, 25.745]), ("cpu_s", [148.065, 92.495]),
+                           ("peak_kib", [678530, 678610])):
+        cold, joined = [[r[field] for r in rows if r["joined"] is value] for value in (False, True)]
+        check(all(math.isclose(statistics.median(sample), m) for sample, m in zip((cold, joined), medians)),
+              "incorrect signed candidate medians")
+        if field != "peak_kib":
+            check(all(a > b > 0 for a, b in zip(cold, joined)), "wrong signed candidate pair result")
+    print("Verified four paired native candidate restarts and 32 output hashes")
 
 
 def main():

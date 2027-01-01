@@ -221,7 +221,55 @@ def proof_batches(binary, peer, common, start, tmp, expected, verified):
     print("Native second batch recovered signed finality after unsupported proof and closed TCP hosts")
 
 
-def finality_rounds(binary, peer, common, start, tmp, expected, verified):
+def attested_rounds(args, start, tmp, expected, candidate, verified, attempts):
+    directory = tmp / "signed-rounds"
+    directory.mkdir()
+    out, final, log = (directory / name for name in ("candidate.ssz", "final.ssz", "attempts"))
+    next_out, next_final = (p.with_name(p.name + ".2") for p in (out, final))
+    common = [*args, "--attested-head", "--finality-rounds", "2", "--proof-batches", "2"]
+
+    # No peer should be reserved if a later publication could overwrite a
+    # file or collide with another round, including the attempt ledger.
+    def reject(tip, restart, ledger=log):
+        before = snapshot(directory)
+        cmd = [*common, "--peer-attempt-log", ledger]
+        if tip is not None:
+            cmd.extend(["--out", tip])
+        if restart is not None:
+            cmd.extend(["--finalized-out", restart])
+        bad = subprocess.run([*cmd, start], text=True, capture_output=True, timeout=30)
+        require(bad.returncode == 1 and bad.stderr and not bad.stdout and
+                snapshot(directory) == before, bad)
+
+    reject(None, final)
+    reject(out, None)
+    reject(out, next_out)
+    reject(next_final, final)
+    reject(out, final, next_final)
+    for path in (next_out, next_final):
+        path.write_bytes(b"existing checkpoint")
+        reject(out, final)
+        path.unlink()
+
+    # The second pool is offline. The retry must reopen finalized 16,
+    # even though the ordinary --out and reported state are candidate 38.
+    cmd = [*common, "--peer-attempt-log", log, "--out", out, "--finalized-out", final, start]
+    result = subprocess.run(cmd, text=True, capture_output=True, timeout=90)
+    lines = result.stdout.splitlines()
+    require(result.returncode == 1 and "does not advance" in result.stderr and
+            result.stderr.count("exhausted_proof_batch") == 1 and
+            [s for s in lines if s.startswith("verified_finality ")] == [verified] and
+            [s for s in lines if s.startswith("finalized_state_root ")] == [f"finalized_state_root {POST16}"] and
+            [s for s in lines if s.startswith("slot ")] == ["slot 38"] and
+            sum(s.startswith("attested_head 38 ") and s.endswith(" unfinalized") for s in lines) == 1 and
+            [s.split()[:3] for s in lines if s.startswith("finality_round ")] ==
+            [["finality_round", "1", "cached_signers"]], result)
+    saved = {Path(out.name): candidate, Path(final.name): expected, Path(log.name): attempts}
+    require(snapshot(directory) == saved,
+            "stale attested round changed the first outputs or peer reservations")
+
+
+def finality_rounds(binary, peer, common, start, tmp, expected, candidate, verified):
     from libp2p_replay import service
 
     cache, records = tmp / "round-cache", tmp / "rounds.enr"
@@ -245,8 +293,8 @@ def finality_rounds(binary, peer, common, start, tmp, expected, verified):
         require(len(current) == 10, "missing current-fork-only peers")
         for owner in current[:8]:
             owner.close()
-        args = [*common, "--peer-cache", cache, "--allow-loopback", "--split-finality",
-                "--peer-attempt-log", log, "--out", out]
+        shared = [*common, "--peer-cache", cache, "--allow-loopback", "--split-finality"]
+        args = [*shared, "--peer-attempt-log", log, "--out", out]
         for count, omit in (("0", None), ("17", None), ("2", "--out"), ("2", "--peer-attempt-log"),
                             ("2", "--split-finality"), ("2", "--allow-loopback")):
             flags = args.copy()
@@ -276,10 +324,23 @@ def finality_rounds(binary, peer, common, start, tmp, expected, verified):
         rows = log.read_text().splitlines()
         require(len(rows) == len(set(rows)) == 18 and
                 rows == sorted(rows[:8]) + sorted(rows[8:]), rows)
-    require(sorted(len(trace.result()) for _, trace in first) == [0] * 6 + [2, 3] and
-            sorted(len(trace.result()) for _, trace in second) == [0] * 9 + [2],
-            "unexpected finality round requests")
-    print("Native second round rejected stale finality and preserved the first checkpoint")
+        attested_rounds(shared, start, tmp, expected, candidate, verified, log.read_bytes())
+    # Both runs rotate to the same healthy proof service after the closed
+    # batch. A stale certificate must stop before any second-round data.
+    def methods(hosts, connection):
+        return sorted([s.split()[1].split("/")[-3] for s in trace.result()
+                       if s.split()[-1] == str(connection)] for _, trace in hosts)
+
+    proof = ["status", "light_client_finality_update"]
+    data = ["status", "beacon_blocks_by_range", "execution_payload_envelopes_by_root"]
+    require(methods(first, 1) == [[]] * 6 + [data, proof], "unexpected finalized round requests")
+    active = methods(first, 2)
+    require(active[:6] == [[]] * 6 and active[-1] == proof and active[-2][:2] == data[:2]
+            and "execution_payload_envelopes_by_range" in active[-2] and data[-1] in active[-2],
+            "unexpected candidate round requests")
+    for connection in (1, 2):
+        require(methods(second, connection) == [[]] * 9 + [proof], "unexpected second-round requests")
+    print("Native stale second proof preserved both the finalized checkpoint and signed candidate")
 
 
 def attested_head(build, peer, config, tmp, native, states, trusted, roots, verified):
@@ -369,7 +430,7 @@ def exercise(build, data, tmp, native=None):
                       "--current-slot", "39", "--state-root", trusted[15]]
             native_split(native, peer, common, states[15], tmp / "native.ssz", expected, verified)
             proof_batches(native, peer, common, states[15], tmp, expected, verified)
-            finality_rounds(native, peer, common, states[15], tmp, expected, verified)
+            finality_rounds(native, peer, common, states[15], tmp, expected, states[38].read_bytes(), verified)
             for mux in ("--both", "--mplex"):
                 for fault in ("--reset-range", "--goodbye-range", "--partial-range", "--no-finality"):
                     native_split(native, peer, common, states[15], tmp / f"{fault}{mux}.ssz",

@@ -127,6 +127,26 @@ After restart latest stayed at 22,257 and safe and finalized at 22,194.
 The test covers replay to a signed tip. Live peer selection and tracking
 the canonical head remain separate work.
 
+#### Two signed candidate rounds
+
+Two [native loopback rounds](results/hegota-1-23103-rounds.txt)
+used public archives ending at 22,944 and 23,104. Starting at 22,816,
+the requester saved finalized 22,848 alongside candidate 22,943. It
+then reopened 22,848, selected fresh peers, saved finalized 23,008
+and reached candidate 23,103. All four files matched public SSZ. The
+[paired run](results/hegota-1-23103-rounds.json) verified 8,000 and
+16,128 columns respectively. Each proof had 512 participants.
+
+The first round checked 128 envelopes and the second checked 256,
+including a 96-envelope overlap. That gives 288 distinct envelopes.
+Eth-cpp's valid-block counter increased by **352**, which initially
+failed a check expecting 384 executions. The [64-entry cache](https://github.com/alt-research/eth-cpp/blob/d362f7f1c061a51560e2c6d395ee3b66190810f9/include/node.hpp#L344)
+indexes [recent results by block height](https://github.com/alt-research/eth-cpp/blob/d362f7f1c061a51560e2c6d395ee3b66190810f9/src/node.cpp#L524-L543).
+On this contiguous history that predicts 32 hits. A fresh run confirmed
+the same 352 executions and all four states. Latest remained 22,735 and
+safe and finalized remained 22,671 across the Engine restart. Neither
+candidate changed canonical fork choice.
+
 ### Re-execution of a recent finalized epoch
 
 The C++ pair replayed public slots **21,440 through 21,472** on GCP,
@@ -197,6 +217,13 @@ from `--attested-head --finalized-out` matched the corresponding public
 SSZ downloads. The requester verified 127 blocks and 8,000 columns.
 Eth-cpp executed 128 payloads and kept its original canonical labels
 through restart, as required for an unfinalized candidate.
+
+The [HTTP replay from 22,944 to 23,104](results/hegota-1-23104-resume.json)
+ran at sampled head 23,171 and verified 160 blocks, 161 envelopes,
+10,176 columns and 84,544 cell proofs. Eth-cpp executed heights
+22,864–23,024. After restart, latest was 23,023 and safe and finalized
+were 22,959. Both heights matched public RPC. Replaying the archive
+produced the same SSZ as the public endpoint.
 
 ### Earlier checkpoint and restart checks
 

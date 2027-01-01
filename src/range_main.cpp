@@ -226,6 +226,7 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --proof-batches N        try up to N automatic selections on proof service exhaustion
                            (1..3, default 1, requires --peer-attempt-log)
   --finality-rounds N      commit 1..16 consecutive signed ranges with fresh native peers
+                           with --attested-head, require --finalized-out and append .2, .3, ... to both paths
                            (requires automatic split selection, attempt log and --out)
   --finality-source URL    instead verify the proof from a separate Beacon API
                            (all require a clock and replace all --target-* flags)
@@ -447,20 +448,36 @@ int main(int argc, char *argv[]) {
                "--column-range-slots requires a forward requester with --require-columns and "
                "no --column-peer or --column-source");
         const bool prove = opts.peer_finality || opts.split_finality || !proof_source.empty();
+        const auto candidate_path = opts.output;
+        const auto restart_path = opts.finalized_output;
+        auto round_path = [](const fs::path &path, u64 round) {
+            return round == 1 ? path : fs::path(path.string() + "." + std::to_string(round));
+        };
         if (!opts.finalized_output.empty()) {
             ensure(opts.attested_head && !opts.output.empty(),
                    "--finalized-out requires --attested-head and --out");
-            ensure(!fs::exists(fs::symlink_status(opts.finalized_output)),
-                   "--finalized-out requires a new output path");
-            ensure(fs::weakly_canonical(fs::absolute(opts.output)) !=
-                       fs::weakly_canonical(fs::absolute(opts.finalized_output)),
-                   "finalized and candidate output paths must differ");
+            std::set<fs::path> outputs;
+            for (u64 round = 1; round <= finality_rounds; ++round) {
+                for (const auto &base : {candidate_path, restart_path}) {
+                    auto path = round_path(base, round);
+                    ensure(!fs::exists(fs::symlink_status(path)), "attested replay requires a new output path");
+                    auto dest = fs::weakly_canonical(fs::absolute(path));
+                    ensure(outputs.insert(dest).second, "finalized and candidate output paths must differ");
+                    ensure(attempt_path.empty() || dest != fs::weakly_canonical(fs::absolute(attempt_path)),
+                           "peer attempt log aliases input or output");
+                    if (!opts.archive_dir.empty()) {
+                        auto archive = fs::weakly_canonical(fs::absolute(opts.archive_dir));
+                        auto rel = dest.lexically_relative(archive);
+                        ensure(!rel.empty() && *rel.begin() == "..", "checkpoint must be outside archive directory");
+                    }
+                }
+            }
         }
         if (opts.attested_head) {
             ensure((opts.peer_finality || opts.split_finality) && !engine.update_forkchoice &&
-                       !seen.contains("--finality-rounds"),
-                   "--attested-head requires --peer-finality or --split-finality without "
-                   "--finality-rounds or --update-forkchoice");
+                       (!seen.contains("--finality-rounds") || !opts.finalized_output.empty()),
+                   "--attested-head requires peer finality without --update-forkchoice "
+                   "and --finalized-out for --finality-rounds");
             ensure(opts.output.empty() || !fs::exists(fs::symlink_status(opts.output)),
                    "--attested-head requires a new output path");
         }
@@ -846,8 +863,13 @@ int main(int argc, char *argv[]) {
         SignerPoints signers;
         if (finality_rounds > 1)
             opts.signers = &signers;
+        auto checkpoint = files.front();
         for (u64 round = 1;; ++round) {
-            auto result = run(round == 1 ? files.front() : opts.output);
+            if (round > 1 && opts.attested_head) {
+                opts.output = round_path(candidate_path, round);
+                opts.finalized_output = round_path(restart_path, round);
+            }
+            auto result = run(checkpoint);
             report(result);
             if (finality_rounds > 1)
                 std::cout << "finality_round " << round << " cached_signers " << signers.size()
@@ -858,7 +880,17 @@ int main(int argc, char *argv[]) {
             // The output just committed by sync_range is the only anchor
             // for the next round, including a retry after proof exhaustion.
             trusted = result.finality->header.state_root;
-            state = std::move(result.state);
+            if (opts.attested_head) {
+                opts.previous_attested_slot = result.attested.value().slot;
+                checkpoint = opts.finalized_output;
+                // Release the unfinalized state before decoding the restart
+                // file. The signer cache checks full keys across branches.
+                result.state = {};
+                state = load_state_file(spec, checkpoint);
+            } else {
+                checkpoint = opts.output;
+                state = std::move(result.state);
+            }
             spec.fork = spec.fork_at(state.slot / spec.slots_per_epoch);
             if (wall_clock) {
                 // Give peers three slots in the next signature epoch to

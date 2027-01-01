@@ -119,6 +119,9 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     const bool prove = native_proof || settings.read_finality;
     ensure(!settings.attested_head || (native_proof && !settings.notify),
            "attested head requires peer proof without Engine fork choice");
+    ensure(!settings.previous_attested_slot ||
+               (settings.attested_head && *settings.previous_attested_slot > state.slot),
+           "invalid previous attested slot");
     ensure(exchange && spec.slots_per_epoch, "invalid range sync target");
     const usize proof_count = settings.split_finality ? settings.proof_peers : 0;
     ensure(settings.split_finality || settings.proof_peers == 1,
@@ -787,6 +790,10 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                     const auto &tip = update.attested_header.beacon;
                     ensure(tip.slot > final.beacon.slot && tip.state_root != Root{},
                            "attested head must follow the finalized checkpoint");
+                    if (settings.previous_attested_slot) {
+                        ensure(final.beacon.slot > state.slot, "signed finality does not advance");
+                        ensure(tip.slot > *settings.previous_attested_slot, "attested head does not advance");
+                    }
                     target = {tip.slot, hash_tree_root(spec, tip), tip.state_root};
                     attested = target;
                 }

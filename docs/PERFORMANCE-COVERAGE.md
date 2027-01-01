@@ -168,6 +168,68 @@ C++ finished 14.9% sooner and used 47.9% less peak memory. It consumed
 C++ still validates each new key with blst. This comparison measures
 the full commands and cannot attribute the CPU gap to one function.
 
+### Replaying the finalized restart through 16,000,884
+
+The same binaries replayed [212 signed blocks](results/mainnet-16000884.sha256)
+from 16,000,672 on CPUs 0–7. Both clients rejected the substituted
+signature. All eight runs matched the [native post-state](LIBP2P.md#restarting-from-a-signed-finalized-state).
+Each fresh process loaded the state and wrote the result. The benchmark
+excludes networking, columns and execution. A live peer trial used a
+different CPU set on the same guest.
+
+| [Four alternating pairs](results/mainnet-16000884-rattle.jsonl) | C++ | Rattle v0.5.1 | Lower in all four pairs |
+| --- | ---: | ---: | --- |
+| Median wall seconds | 17.898 | 23.945 | C++ |
+| Median CPU seconds | 76.02 | 52.38 | Rattle |
+| Median peak MB | 682.99 | 1,162.15 | C++ |
+
+C++ finished 25.3% sooner and used 41.2% less peak memory. Rattle
+retained the CPU advantage. C++ used 45.1% more CPU time.
+
+### Two signed candidate rounds
+
+Rattle's lower CPU cost on cold replay motivated a test of repeated
+public key validation. Like [Rattle's index lookup](https://github.com/alt-research/eth-cl-rattle/blob/v0.5.1/crates/transition/src/shared.rs#L127-L146),
+the C++ requester checks that each retained key still matches the
+registry. It now keeps decoded points across signed candidate rounds,
+even when restarting from an earlier finalized block. All new keys still
+undergo individual blst checks.
+
+The [native loopback benchmark](../tests/attested_rounds.py) replayed
+two public mainnet archives ending at 16,000,730 and 16,000,759. The
+last block in each archive signed its predecessor. The first requester
+advanced from 16,000,512 to candidate 16,000,729. The second started
+from the finalized state at 16,000,640 and reached candidate 16,000,758.
+Both modes wrote identical files for both candidates and both finalized
+states. They selected the same four peers in each comparison.
+
+| [Four alternating pairs](results/mainnet-16000758-rounds.jsonl) | Median wall s | Median CPU s | Median peak KiB |
+| --- | ---: | ---: | ---: |
+| Two cold processes | 33.215 | 148.065 | 678,530 |
+| One process with two rounds | 25.745 | 92.495 | 678,610 |
+
+One process finished 22.5% sooner and used 37.5% less CPU time by
+median, winning all four pairs on each measure. Median peak RSS rose
+80 KiB. It retained 644,328 keys after round one and 644,330 after
+round two. Measurements include requester startup, native loopback,
+proof and block verification, checkpoint reads and all four writes.
+The timer excludes server setup, server CPU, live epoch waits, column
+checks and execution. All processes used CPUs 0–7 of a shared GCP guest.
+The result includes avoided process startup and does not isolate the
+cache alone. Live peer trials on CPUs 16–23 overlapped part of the
+benchmark. Both jobs shared the guest's memory and disk.
+
+To repeat with the two archives, use the proven finalized states as
+`restart` and `expected`. The harness reads the anchor and terminal roots
+from each manifest. Use a guest with GNU time and room for four
+uncompressed states in the temporary directory.
+
+```sh
+taskset -c 0-7 python3 -Bu tests/attested_rounds.py build build/libp2p-native \
+  "$config" "$start" "$first_range" "$restart" "$second_range" "$expected" \
+  --blob-epoch 419072 --max-blobs 21 --pairs 4
+```
+
 ### Consecutive signed ranges in one C++ process
 
 On January 1, 2027 a GCP worker replayed two 32-block ranges from

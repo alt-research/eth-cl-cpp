@@ -229,7 +229,7 @@ exact output bytes at the proven target, slot 16.
 
 ## Replay a signed candidate head
 
-Add `--attested-head` to `--peer-finality` or `--split-finality` for one
+Add `--attested-head` to `--peer-finality` or `--split-finality` for a
 bounded replay through the attested header in a peer's light client
 finality update. Start with a trusted post-block state. For example,
 with a signed peer directory on Fulu, run
@@ -256,7 +256,7 @@ cannot complete the replay. Status only checks peer compatibility.
 candidate. Keep the finalized checkpoint as the restart anchor. The
 candidate requires a new output path and cannot overwrite an existing
 file. Replays may validate payloads with an Engine, but reject
-`--update-forkchoice` and `--finality-rounds`. A signed candidate can
+`--update-forkchoice`. A signed candidate can
 lag the network or lose fork choice.
 
 With `--finalized-out`, a successful run also prints `finalized_state_root`.
@@ -265,10 +265,26 @@ input. Choose fresh, distinct output paths on each run. The restart file
 contains the post-state at the proven block, even if the proof finalizes
 the input itself. Omitting the flag leaves only the candidate output.
 
-Verification failure publishes neither file. The candidate and archive
+Add `--finality-rounds 2` to the example above to repeat with fresh
+peers. The [usual round limits and clock requirements](#follow-consecutive-finalized-ranges)
+apply. In this mode both output paths are required. The first round
+writes the named files. The next writes `candidate.ssz.2` and
+`finalized.ssz.2`, then the suffix increases with each round. The client
+checks all output names for collisions before reserving peers.
+
+Each continuation reloads the previous finalized file and verifies its
+root. Both the finalized and attested slots must advance before any new
+block request. This can repeat some blocks from the previous round.
+The candidate may change branches. The client retains validated signer
+points across rounds and checks each compressed key against the new
+registry. Keep the attempt log when adding new peers after exhaustion.
+
+Verification failure publishes neither file for that round. The candidate and archive
 are committed before the restart file. A late filesystem failure can
-leave a partial set of outputs. Only advance the restart point after a
-successful exit. Keep the previous verified checkpoint until then.
+leave a partial set of outputs. For a single replay, wait for a successful
+exit. For a multi-round run, use only the last completed `finality_round`
+and its corresponding `finalized_state_root`. Keep the previous verified
+checkpoint until then.
 
 The [regression](../tests/range_finality.py) distinguishes finalized slot
 16, attested slot 38 and advertised slot 39. It covers both sync directions

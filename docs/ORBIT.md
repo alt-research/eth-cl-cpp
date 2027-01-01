@@ -198,6 +198,19 @@ safe and finalized reached 1,309. Restart preserved the public execution
 hashes, and the C++ post-state matched the public SSZ byte for byte.
 This was a bounded join without validator duties.
 
+The next [HTTP resume](results/orb-2-1472-resume.json) from 1,376
+reached 1,472 at sampled head 1,567. It verified 95 blocks, 96 envelopes,
+2,368 columns and 18,816 cell proofs. Eth-cpp executed 1,374–1,469.
+The archive reproduced the public state. Latest reached 1,468 and
+safe and finalized reached 1,405.
+
+From that snapshot a [native peer](results/orb-2-1504-native.json)
+served another 32 blocks, 33 envelopes and 960 columns to finalized
+slot 1,504. The observed head was 1,579. Eth-cpp executed all 33
+payloads. Latest reached 1,500 and safe and finalized reached 1,437.
+The post-state matched the public SSZ and the restarted execution hashes
+matched public RPC at both heights.
+
 ```sh
 ETHCPP_NATIVE_BOGOTA=1 python3 -B tests/public_devnet_checkpoint.py \
   build/beacon orb-devnet-2 "$config" --setup "$setup" --verify-archive \

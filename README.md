@@ -53,8 +53,10 @@ blocks and executed 286 payloads. On [public mainnet](docs/LIBP2P.md#restarting-
 `--finalized-out` saved the proven state at 16,000,640 while replay
 continued to 16,000,730. Restarting from that file with fresh peers
 reached a signed candidate at 16,000,759. Both finalized states matched
-independent SSZ downloads. Continuous fork choice and mainnet execution
-sync remain open.
+independent SSZ downloads. Combining `--finality-rounds 2` with both
+outputs now automates that restart. It reduced requester CPU time
+by [37.5% on two overlapping archive replays](docs/PERFORMANCE-COVERAGE.md#two-signed-candidate-rounds).
+Continuous fork choice and mainnet execution sync remain open.
 
 In a separate [stateless mainnet replay](docs/MAINNET-ENGINE.md), the
 C++ client authenticated the beacon history between slots 15,985,600
@@ -134,6 +136,8 @@ native libp2p. A second session reached 1,184 and recovered the finalized
 execution hash from the archive. An [HTTP resume](docs/ORBIT.md#resume-orb-2-execution-from-a-snapshot)
 reached 1,216, then 1,344. A [third native session](docs/results/orb-2-1376-native.json)
 reached 1,376 with 32 blocks, 832 columns and 33 eth-cpp executions.
+After another HTTP catch-up, [native sync to 1,504](docs/results/orb-2-1504-native.json)
+matched the public state and both execution hashes after restart.
 Live validator duties on Orb 2 remain unsupported.
 
 ## Replay Orbit devnet 1 with eth-cpp

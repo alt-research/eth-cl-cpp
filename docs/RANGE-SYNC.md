@@ -26,6 +26,13 @@ before mutating the state again, so it can continue with one in-memory
 state. Each file is published exclusively after verification. The two
 publications are separate filesystem operations.
 
+For sequential candidate replays, pass the prior attested slot in
+`previous_attested_slot` and reload the proven finalized state with
+its trusted root. A repeated finalized slot or a non-advancing candidate
+stops the continuation before the first block request. The optional
+`signers` cache is reusable even when the new candidate follows a
+different branch. The client checks each key against the new state.
+
 In `peer_finality` mode a clean multistream refusal of the optional proof
 method can move selection to another Status candidate before sending any
 request for the proof. In `split_finality` mode, `proof_peers` defaults

@@ -96,6 +96,9 @@ struct RangeSyncOptions {
     // Also save the proven finalized post-state for a later restart.
     // Both paths must be new and distinct in attested mode.
     fs::path finalized_output;
+    // A continuation must advance both the finalized anchor and the
+    // previous candidate. Check this before requesting any blocks.
+    std::optional<u64> previous_attested_slot;
     FinalityReader read_finality;
     // In split mode reserve the first proof_peers identities for Status
     // and LightFinality only. Never request data from an unused proof peer.

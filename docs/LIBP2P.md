@@ -349,6 +349,23 @@ in order were `f10f86c95aefa80e4eec2f84eca11ff5810d6d5c67b611d361d749030293980a`
 and `c446d77992a12ca95b04922349f65badf5168f997e4ae3e85013a0ff2247c790`.
 Neither run used a mainnet Engine or maintained live fork choice.
 
+Both candidates later finalized with the same roots. From 16,000,672
+one attempt ended with Goodbye 129 on a column request. Fresh peers
+then supplied [212 signed blocks](results/mainnet-16000884.sha256)
+and [11,264 columns](results/mainnet-16000884-native.txt) through
+16,000,884. The [public comparison](results/mainnet-16000884-headers.json)
+found the candidate canonical at head 16,000,896. The restart file at
+16,000,800 matched Sigma Prime byte for byte. The next round ran out
+of eligible proof peers. It left both first-round files intact.
+
+Five subsequent selections from 16,000,800 failed during Status,
+column retrieval, block retrieval, proof negotiation or custody selection.
+None published a state. Two consecutive candidate rounds succeeded
+with [mainnet archives](PERFORMANCE-COVERAGE.md#two-signed-candidate-rounds)
+and [Hegotá archives with eth-cpp](HEGOTA-1.md#two-signed-candidate-rounds)
+over native loopback. Two consecutive rounds on live mainnet peers
+remain unverified.
+
 ### Two rounds from public Hegotá 1 archives
 
 On January 1, 2027 the [multi-round requester](RANGE-CLI.md#follow-consecutive-finalized-ranges)
