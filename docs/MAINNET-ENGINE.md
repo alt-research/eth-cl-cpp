@@ -167,13 +167,13 @@ arguments to exercise the format and tamper checks.
 
 ## What still prevents a stateful mainnet pair
 
-At eth-cpp revision `eee754b`, the
-[writable chain configuration](https://github.com/jiayaoqijia/eth-cpp/blob/eee754b0a5d6b3ec10eff2f95a9b38e47353379c/src/database.cpp#L80-L101)
+At eth-cpp revision `c27d6cb`, the
+[writable chain configuration](https://github.com/alt-research/eth-cpp/blob/c27d6cb50a79764dbb6a8c73caca8c16e6158017/src/database.cpp#L104-L111)
 requires London and terminal difficulty at genesis. Mainnet reached both
-later. [Archive sync](https://github.com/jiayaoqijia/eth-cpp/blob/eee754b0a5d6b3ec10eff2f95a9b38e47353379c/src/sync.cpp#L1619-L1643)
+later. [Archive sync](https://github.com/alt-research/eth-cpp/blob/c27d6cb50a79764dbb6a8c73caca8c16e6158017/docs/mainnet-sync.md#L44-L51)
 extends a checked tip by a bounded number of blocks and rejects safe and
 finalized labels. Increasing the extension limit still requires the intervening
-chain. [Archive serving](https://github.com/jiayaoqijia/eth-cpp/blob/eee754b0a5d6b3ec10eff2f95a9b38e47353379c/src/server.cpp#L1026-L1039)
+chain. [Archive serving](https://github.com/alt-research/eth-cpp/blob/c27d6cb50a79764dbb6a8c73caca8c16e6158017/src/server.cpp#L1094-L1109)
 omits the Engine listener.
 
 The EL needs a writable mainnet path with validated parent state and durable

@@ -353,6 +353,70 @@ median wall time fell 2.7% and peak memory rose 1.7 MB. C++ used less
 memory than Rattle in all four pairs but consumed 48% more CPU time at
 the median. Header reuse alone leaves most of the CPU gap open.
 
+### Consuming all eight decisions in each shuffle byte
+
+[Lighthouse](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/consensus/swap_or_not_shuffle/src/shuffle_list.rs#L110-L159)
+retains the current byte when visiting mirrored positions in descending
+order. C++ already shared a digest across 256 positions. It now processes
+eight masked swaps at a time within each digest. Partial bytes at pivots
+and worker boundaries still use individual swaps.
+
+Each sample processes four 90-round reverse shuffles of 644,039 indices,
+after one warmup. Seeds are 32-byte little-endian integers 1 through 4.
+Timing includes pivot generation and permutation. It excludes filling
+the input, hashing the entire output and checking every 503rd position
+against the C++ indexed implementation. All four output hashes matched
+across both C++ builds and the upstream Rust function. Each row used six
+alternating pairs on the same GCP guest.
+
+| Reference | CPUs | Median wall ms, C++ / reference | CPU ms, C++ / reference | C++ wall wins |
+| --- | ---: | ---: | ---: | ---: |
+| [Lighthouse shuffle_list](results/shuffle-644039-lighthouse.jsonl) | 1 | 278.7 / 534.0 | 278.6 / 533.8 | 6/6 |
+| [Previous C++](results/shuffle-644039-1.jsonl) | 1 | 282.7 / 498.2 | 282.6 / 498.0 | 6/6 |
+| [Previous C++](results/shuffle-644039-8.jsonl) | 8 | 66.2 / 93.2 | 404.9 / 594.9 | 6/6 |
+
+The component took 47.8% less wall time than Lighthouse on one CPU.
+The two implementations also use different hashing libraries. The
+previous C++ comparison isolates the loop change. To reproduce on
+64-bit Linux, point `LIGHTHOUSE` at a local checkout and use a fresh
+directory for the reduced Cargo workspace. Cargo kept the package
+versions and checksums from the upstream lock file in this run.
+
+```sh
+make build/shuffle-bench
+work=$(mktemp -d)
+git -C "$LIGHTHOUSE" archive b31bb4ede94963a33392ab1925f530650dd70ea0 \
+  Cargo.lock consensus/fixed_bytes consensus/swap_or_not_shuffle | tar -x -C "$work"
+mkdir "$work/src"
+cp tools/lighthouse-shuffle.toml "$work/Cargo.toml"
+cp tools/lighthouse_shuffle.rs "$work/src/main.rs"
+(cd "$work" && cargo build --release -p shuffle-lighthouse)
+taskset -c 0 python3 -B tests/compare_shuffle.py build/shuffle-bench \
+  "$work/target/release/shuffle-lighthouse" "$work/result.jsonl" --lighthouse
+```
+
+### Cold replay through 16,002,171
+
+The component improvement did not translate into a faster cold replay.
+On [250 signed mainnet blocks](results/mainnet-16002171.sha256), C++
+`a6f1a0946268` took 1.4% longer than the previous C++ build by median.
+It beat Rattle v0.5.1 in all four pairs on elapsed time and peak memory,
+but used 38.9% more CPU time. Each comparison used CPUs 0–7, alternating
+order, identical state bytes and rejection of a substituted proposer
+signature. Peer retrieval ran on separate cores. Timings include file
+I/O and exclude networking, column checks and execution.
+
+| Reference | Median wall s, C++ / reference | CPU s, C++ / reference | Peak MB, C++ / reference | C++ wall wins |
+| --- | ---: | ---: | ---: | ---: |
+| [Previous C++](results/mainnet-16002171-byte-previous_cpp.jsonl) | 19.458 / 19.188 | 79.79 / 79.83 | 711.19 / 711.23 | 1/4 |
+| [Rattle v0.5.1](results/mainnet-16002171-byte-rattle.jsonl) | 19.170 / 29.105 | 79.87 / 57.51 | 711.29 / 1,175.82 | 4/4 |
+
+On [one CPU with the same inputs and binaries](results/mainnet-16002171-byte-1cpu-rattle.jsonl),
+Rattle finished first in both alternating pairs. Its median was 57.109 s
+against 78.760 s for C++. The C++ peak was lower in both pairs, with a
+median of 710.30 MB against 1,093.69 MB. The eight-CPU throughput win
+depends on parallelism.
+
 ### Two signed candidate rounds
 
 Rattle's lower CPU cost on cold replay motivated a test of repeated

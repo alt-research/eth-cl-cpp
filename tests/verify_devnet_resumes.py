@@ -39,7 +39,14 @@ def verify(prefix, network, chain, anchor, label, stops, native_slots=()):
             check(row["source"] == "native libp2p" and row["target_from"] == source
                   and row["anchor"] == slot and row["end"] == end and row["peer_id"]
                   and row["exchanges"] >= row["status_requests"] > 0
-                  and row["public_cl_match"] and row["public_el_match"], "missing peer evidence")
+                  and row["public_cl_match"] is True and row["public_el_match"] is True
+                  and re.fullmatch("[0-9a-f]{64}", row["range_sync_sha256"]), "missing peer evidence")
+            # These runs request 64 columns per nonempty bid by root.
+            check(0 < row["custody_providers"] <= row["status_requests"] <= row["public_peer_records"]
+                  and 0 <= row["column_fallbacks"] <= row["column_requests"]
+                  and 0 < row["columns"] <= 64 * row["column_requests"]
+                  and row["column_requests"] + row["status_requests"] < row["exchanges"],
+                  "inconsistent native custody counters")
         else:
             before, after = row["labels_before"], row["labels_after_restart"]
             check(row["resume_slot"] == row["start"] == slot and row["slot"] == end
@@ -72,7 +79,7 @@ def verify(prefix, network, chain, anchor, label, stops, native_slots=()):
 
 if __name__ == "__main__":
     verify("orb-2", "orb-devnet-2", 708091751, "2048-native", "after_restart",
-           [2080, 2144, 2240, 2272, 2304, 2400, 2464, 2560, 2656, 2688, 2720, 2752, 2784],
-           native_slots={2144, 2272, 2720, 2752})
+           [2080, 2144, 2240, 2272, 2304, 2400, 2464, 2560, 2656, 2688, 2720, 2752, 2784, 2848, 2912],
+           native_slots={2144, 2272, 2720, 2752, 2912})
     verify("hegota-1", "hegota-devnet-1", 702633016, "22624-paired", "after",
-           [22816, 22944, 23104, 23264, 23392, 23552, 23584, 23680, 23840, 24000, 24160, 24384])
+           [22816, 22944, 23104, 23264, 23392, 23552, 23584, 23680, 23840, 24000, 24160, 24384, 24448])

@@ -306,6 +306,18 @@ payloads at heights 24,080–24,304. Restart preserved latest 24,303 and
 safe and finalized 24,239. The 26,380 canonical transactions matched
 after restart. Public execution hashes and offline replay SSZ matched.
 
+The [next HTTP replay](results/hegota-1-24448-resume.json) resumed
+at 24,384 and reached finalized slot 24,448 at sampled head 24,542.
+C++ checked 64 signed blocks and fetched the next blob batch while
+extending the current batch. The 120 requests returned 533 blobs for
+536 commitment positions. Three payloads contained repeated blobs.
+Reassembling the systematic cells from the 4,160 archived columns
+confirmed these counts independently. The client checked 34,304
+cell proofs. Eth-cpp executed 65 payloads at heights 24,304–24,368.
+Restart preserved latest 24,367, safe and finalized 24,303 and all
+7,541 canonical transactions. The public execution hashes and offline
+replay SSZ matched.
+
 ### Earlier checkpoint and restart checks
 
 The public [finalized header at 21,024](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/21024)

@@ -407,6 +407,27 @@ def verify_signer_cache(joined):
             "signature_control": {"kind": "BLS", "outcomes": {"cpp": "rejected", name: "rejected"},
                                   "sha256": "445c9e0de7a7b64669b27a1d1043d6b2bbe23e153f98f667344d4aa552aae8d8"},
         }, "changed payload header comparison inputs or build")
+    for name, binary, digest in (
+            ("previous_cpp", "da6ab9384323fe91e72024991825af1783041517ccc7ab53f57fbb141ab36d4f",
+             "25c763139194d67b53e2e925e1e2b1d8bfbf5b4fb473027d9c0b66d62d755b24"),
+            ("rattle", third["binaries"]["rattle"],
+             "5b2d89d963e03a0173ea836ce054e992c2ded605e4f00349064c8e5ea50e1b18")):
+        trial, _ = verify_pairs(LOG.with_name(f"mainnet-16002171-byte-{name}.jsonl"),
+                                digest, 250, "BLS", 4)
+        check(trial == {
+            **third, "blocks": 250, "first": "00000000000016001921.ssz", "last": "00000000000016002171.ssz",
+            "start": "1baa286c0814dc499db89013311ee46e8484f525bd36f53a085bcee440264ce5",
+            "expected": "8e23715f4041a7ac5c673b57e1f001cbee1f2403bc9fb9f36471f9a597d57306",
+            "binaries": {"cpp": "a6f1a09462684e929b14823be9843aa025b49516347af6e2e692118bfa06d903",
+                         name: binary},
+            "signature_control": {"kind": "BLS", "outcomes": {"cpp": "rejected", name: "rejected"},
+                                  "sha256": "466aeab6d975b3c8e83ebf6b69ebc4cbf18efa8aad802136cc79292581efa5fc"},
+        }, "changed cold replay after shuffle optimization")
+        if name == "rattle":
+            single, _ = verify_pairs(LOG.with_name("mainnet-16002171-byte-1cpu-rattle.jsonl"),
+                                     "70399eaec54dfbfc0f1b26fd0f6dab4cbaf299adf55b79f04e55f70acff82fe6",
+                                     250, "BLS", 2, threads=1)
+            check(single == {**trial, "threads": 1, "cpus": [0]}, "different single CPU inputs")
 
 
 def verify_custody_restart(seen):
@@ -467,7 +488,7 @@ def verify_custody_restart(seen):
     check(overlap == LOG.with_name("mainnet-16001410.sha256").read_bytes().splitlines()[:66],
           "second public round changed signed history")
     for tip in (16001378, 16001410, 16001507, 16001539, 16001666, 16001701,
-                16001803, 16001827, 16001893, 16001953, 16001988):
+                16001803, 16001827, 16001893, 16001953, 16001988, 16002171):
         now = json.loads(LOG.with_name(f"mainnet-{tip}-finalized.json").read_bytes())["headers"]
         then = json.loads(LOG.with_name(f"mainnet-{tip}-headers.json").read_bytes())["headers"]
         check(now[str(tip)] == [*then[str(tip)][:3], True], "signed candidate changed at finalization")

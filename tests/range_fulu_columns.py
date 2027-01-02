@@ -567,6 +567,30 @@ def run(args, root):
             check_native_trace(spare_trace, [hello, (BY_RANGE, gap)], "complementary standby")
             print("Surviving custodian repeated the full window with a complementary standby")
 
+            # A large reserve need not cover 0..63. Pick a signed record
+            # missing at least one original index, then require exactly the
+            # same replacement-aware request on both connections.
+            script = []
+            with scripted_peers(peer, BY_RANGE, 0, script) as (broken, _), ExitStack() as stack:
+                primary, first_trace = host(stack, broken, 128)
+                for _ in range(16):
+                    with ExitStack() as candidate:
+                        spare, spare_trace = host(candidate, peer, 96)
+                        indices = sorted(spare[2])[:64]
+                        if indices[-1] >= 64:
+                            stack.enter_context(candidate.pop_all())
+                            break
+                else:
+                    raise AssertionError("could not construct non-covering 96-column reserve")
+                batch = column_range(1, 2, indices)
+                script.append((0, batch, b"".join(context + frame(columns[1][i]) for i in indices)))
+                sync(native=[primary, spare], indices=indices, limit=2, defer=True, column_slots=2,
+                     count=2, selected=1, expected_statuses=2, fallbacks=1, rejected=1,
+                     failures=[(0, BY_RANGE, 1, 2)], contributions=[(0, 2, 0), (1, 0, 128)])
+            check_native_trace(first_trace, [hello, blocks, (BY_RANGE, batch)], "full primary")
+            check_native_trace(spare_trace, [hello, (BY_RANGE, batch)], "96-column standby")
+            print("A 96-column standby missing default indices restored both rows alone")
+
             # The primary can serve any 64 indices, but only the partial
             # reserves are reachable after its first row. Neither a default
             # 0..63 selection nor a new selection after failure is acceptable.
@@ -588,7 +612,7 @@ def run(args, root):
                 for _ in range(32):
                     with ExitStack() as closed:
                         offline, _trace = host(closed, peer, 127)
-                    if set(indices) <= offline[2]:
+                    if set(indices).union(range(64)) <= offline[2]:
                         break
                 else:
                     raise AssertionError("could not construct offline standby")
@@ -650,24 +674,24 @@ def run(args, root):
                 with ExitStack() as closed:
                     pool = [host(closed, peer, 128)[0] for _ in range(dead)]
                     primary, first_trace = host(stack, broken, 127)
-                    indices = sorted(primary[2])[:64]
-                    # ENRs have random discovery IDs. Keep only proper
-                    # subsets that together cover the requested indices.
-                    for groups in (126, 125):
-                        for _ in range(32):
-                            entry, trace = host(stack, peer, groups)
-                            subset = set(indices) & entry[2]
-                            if len(subset) == 64:
+                    original = set(sorted(primary[2])[:64])
+                    # Keep two large standbys, neither covering the default
+                    # selection. Their joint coverage must require both.
+                    for _ in range(32):
+                        with ExitStack() as candidate:
+                            left, left_trace = host(candidate, peer, 90)
+                            right, right_trace = host(candidate, peer, 89)
+                            if original <= left[2] or original <= right[2]:
                                 continue
-                            if groups == 126:
-                                left, left_trace, left_set = entry, trace, subset
-                            elif len(left_set | subset) == 64:
-                                right, right_trace = entry, trace
-                            else:
+                            if len(primary[2] & left[2] & right[2]) >= 64:
                                 continue
-                            break
-                        else:
-                            raise AssertionError("could not construct joint standby coverage")
+                            indices = sorted(primary[2] & (left[2] | right[2]))[:64]
+                            left_set = set(indices) & left[2]
+                            if len(left_set) < 64 and set(indices) - right[2]:
+                                stack.enter_context(candidate.pop_all())
+                                break
+                    else:
+                        raise AssertionError("could not construct joint standby coverage")
                 pool += [primary, left, right]
                 first_row = b"".join(context + frame(columns[1][i]) for i in indices)
                 script.append((0, column_range(1, 2, indices), first_row))

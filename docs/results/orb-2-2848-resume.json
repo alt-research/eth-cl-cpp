@@ -1,0 +1,210 @@
+{
+  "network": "orb-devnet-2",
+  "slot": 2848,
+  "block_root": "0xd502e40aeb16128a1edb611d69b74db331216d26cbb0f4849af4e9280df29fbf",
+  "state_root": "0x96629069423e8d6be69f827885172c47622f3a0dbbd353c5116dd544744afc7a",
+  "engine_checked": true,
+  "finality_source": "https://beacon.orb-devnet-2.ethpandaops.io",
+  "mode": "signed_replay",
+  "start": 2784,
+  "labels_before": {
+    "latest": [
+      2777,
+      "0x6e547f4e067953f14fb302aa9007af0750998d9c67134a56da55c5de6765ae29"
+    ],
+    "safe": [
+      2681,
+      "0x027df94f128b918f1be96baea0735fac3662ad603c0eea2d8fee673833a6d8e8"
+    ],
+    "finalized": [
+      2681,
+      "0x027df94f128b918f1be96baea0735fac3662ad603c0eea2d8fee673833a6d8e8"
+    ]
+  },
+  "resume_slot": 2784,
+  "last_canonical_execution": 2841,
+  "canonical_transactions": 9165,
+  "canonical_gas": 2681734991,
+  "canonical_transactions_sha256": "ee4a856acf072864f580840e739a43b6afc39c0205101ea24baaaba8eeb0f2d1",
+  "executed": 65,
+  "first_execution": 2778,
+  "last_execution": 2842,
+  "labels_after_restart": {
+    "latest": [
+      2841,
+      "0x08c032c60145377572ea0324d47ad6c83adfeabf410adce518ba9297667c3e3c"
+    ],
+    "safe": [
+      2777,
+      "0x6e547f4e067953f14fb302aa9007af0750998d9c67134a56da55c5de6765ae29"
+    ],
+    "finalized": [
+      2777,
+      "0x6e547f4e067953f14fb302aa9007af0750998d9c67134a56da55c5de6765ae29"
+    ]
+  },
+  "eth_cpp_sha256": "7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd",
+  "blocks": 64,
+  "envelopes": 65,
+  "columns": 1536,
+  "cell_proofs": 11392,
+  "blob_recoveries": [
+    {
+      "slot": 2791,
+      "root": "0xe79bc39b83ce6d8dc8a10598704fef14fed73d3d8ac96ec676b9878d479f21ff",
+      "blobs": 10,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2794,
+      "root": "0x349a73870eebc6604e6f621a131ecbc43acba2c947408d6b21ff3dc9cf8ab4fd",
+      "blobs": 10,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2797,
+      "root": "0x015898497ae324e1d95a9f9001aac4023bbffc2cf1c336b57c7d3392d06db792",
+      "blobs": 10,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2801,
+      "root": "0x1a693124b3314a259475c6b48763289d12911ba198b9db6e38ae13d8f86a20a1",
+      "blobs": 10,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2803,
+      "root": "0xcd0806b1d8aa3c396a83a07a32c52b6640682ce0bfe3e1a7349bc6d866b8f858",
+      "blobs": 10,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2805,
+      "root": "0x2e975c84ce650fa8776bf459db536bae233990e694f529e0ad0da6f3ffb9e73e",
+      "blobs": 3,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2807,
+      "root": "0x0d3db4c32b8dadce11d0cd6d152602380b2507602d3236935f391f196be7c8fd",
+      "blobs": 6,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2809,
+      "root": "0xa873e6e975282c27d09906ce77494e2d88e7be1ef13c644ab14148197a0e2f57",
+      "blobs": 10,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2811,
+      "root": "0x8beb3b53b895e8b409c354c08d59c663eda22f10d8f2e8fc5679e0a998f5fca6",
+      "blobs": 4,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2815,
+      "root": "0xf6c878e33afc09e7745df2e398687a6cb5c53942b098f5f3823f1c6e24e5ff4c",
+      "blobs": 8,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2816,
+      "root": "0x8bf2484490bd98413dfff8a9d354e7ec41ddc3bba5127fbfdf7614a58a5a3e34",
+      "blobs": 2,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2819,
+      "root": "0x081ed8597492610a041a6c5f429d4c68f98fc7d1903fbb8d761b5008d5041c99",
+      "blobs": 8,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2820,
+      "root": "0x2ef396b6202f37afddc4d9a07125d3bc269cb7f71f66d54fca87374fcc61a7b4",
+      "blobs": 2,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2821,
+      "root": "0xe75892f39352a7341c9997a3431ca4c18286e905826515484c6ee0c20999140e",
+      "blobs": 6,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2823,
+      "root": "0xd15251068d6e429d52a62579109ebaea9c8ca46b628131fa3e7a482baef5ec2b",
+      "blobs": 10,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2825,
+      "root": "0x95a71202c2d40af538b6fad2bff987ab5fc3b7375818d29613cba542b0cb78de",
+      "blobs": 2,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2832,
+      "root": "0x7367da3ab92fbda89021506af2f57793af9e23d72fcc4d0ca9b6e162b99c3ac3",
+      "blobs": 10,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2835,
+      "root": "0xb881df949994565d0712706f121fea2d889a73d4024b438f6cb25c2299fe7400",
+      "blobs": 10,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2838,
+      "root": "0xe0a6c1c69f2e9129a5b21bd87a2e4e37b31f81d1cfbf54dbd6ce759788060129",
+      "blobs": 10,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2840,
+      "root": "0x56503051f80eac0b435926f3d034e28a0c9875cc4aff1861b5b1767dbec8c4c4",
+      "blobs": 6,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2841,
+      "root": "0xa1de4ef723a9daff94f5eac496b58145537359d5c14ee59d8ed57833feddb3c2",
+      "blobs": 4,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2843,
+      "root": "0xa4a7ff217ef9636aa353e520d6f1cd62cffc5353bfed1749ed01a429648644a2",
+      "blobs": 9,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2845,
+      "root": "0x0ad2a8bfede6d7095a570b6a0420c173d80e2d684bf3539f955a84007410aa6d",
+      "blobs": 9,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2847,
+      "root": "0xbf1bf47f61e24f7a63d58cba4ecd9cb83b9f550723b08ceb835528835a91291f",
+      "blobs": 9,
+      "restored_columns": 50
+    }
+  ],
+  "archive_checked": true,
+  "chain_id": 708091751,
+  "public_el_hashes_checked": [
+    0,
+    2681,
+    2777,
+    2841
+  ],
+  "sha256": "331d2c2da4db8043f7025c6f5e0b9fbd592bf1abd1e4a900f5216a0621fdbdf8",
+  "beacon_sha256": "a6f1a09462684e929b14823be9843aa025b49516347af6e2e692118bfa06d903",
+  "sampled_head": 2938,
+  "closed_db_sha256": "3372dd408b2df9fba53de86aaa4a94a0f4618d44a9da86324ce6ea2fc8a72cd7",
+  "closed_db_bytes": 1776099328
+}

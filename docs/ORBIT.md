@@ -385,6 +385,23 @@ reconstructed from blobs. Eth-cpp executed 33 payloads at heights
 2,746–2,778. Restart preserved latest 2,777 and safe and finalized
 2,681. Offline archive replay and public execution hashes matched.
 
+The [HTTP restart from 2,784 to 2,848](results/orb-2-2848-resume.json)
+sampled head 2,938. C++ verified 64 signed blocks, 1,536 columns and
+11,392 cell proofs, using blob recovery at 24 slots. Eth-cpp executed
+65 payloads at heights 2,778–2,842. After restart, latest was 2,841
+and safe and finalized were 2,777. All 9,165 canonical transactions,
+public execution hashes and the offline replay state matched.
+
+For the [native restart to slot 2,912](results/orb-2-2912-native.json)
+the public beacon service supplied the finalized target at sampled
+head 3,006. A fresh directory contained 38 compatible TCP identities.
+One peer supplied 64 signed blocks, 65 envelopes and 1,024 columns
+over libp2p, with one Status request and 26 total exchanges. Eth-cpp
+executed all 65 payloads. After restart latest was 2,905 and safe and
+finalized were 2,841. The state bytes and public execution hashes
+matched. This run checked a bounded finalized interval and did not
+establish independent fork choice at head.
+
 Run `python3 -B tests/verify_devnet_resumes.py` offline to check the
 published Orb 2 and Hegotá 1 reports. The check follows execution labels
 through native and HTTP restarts and compares hashes whenever a height

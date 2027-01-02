@@ -3,7 +3,10 @@
 #include "cl/beacon_http.hpp"
 #include "cl/column_subset.hpp"
 #include "cl/node.hpp"
+#include <future>
 #include <iostream>
+#include <semaphore>
+#include <thread>
 
 namespace cl {
 inline void extend_checked_rows(std::span<Kzg::Extension> rows, View blobs,
@@ -18,6 +21,44 @@ inline void extend_checked_rows(std::span<Kzg::Extension> rows, View blobs,
         }
     });
 }
+
+// Single producer, one outstanding GET. Keep the worker's thread-local
+// curl connection warm and the KZG work on the caller's existing pool.
+class BlobBatchReader {
+    std::binary_semaphore ready{0};
+    std::packaged_task<Buffer()> pending;
+    std::thread worker{[this] {
+        for (;;) {
+            ready.acquire();
+            auto read = std::move(pending);
+            if (!read.valid())
+                return;
+            read();
+        }
+    }};
+
+  public:
+    ~BlobBatchReader() {
+        // The last request has finished, leaving an empty task as the stop signal.
+        ready.release();
+        worker.join();
+    }
+    template <class Fetch, class Verify> Buffer overlap(Fetch fetch, Verify verify) {
+        std::packaged_task<Buffer()> read(std::move(fetch));
+        auto result = read.get_future();
+        pending = std::move(read);
+        ready.release();
+        try {
+            verify();
+        } catch (...) {
+            // Drain the speculative response before releasing its borrowed
+            // inputs. An earlier verification failure takes precedence.
+            result.wait();
+            throw;
+        }
+        return result.get();
+    }
+};
 
 // Gloas bids bind the ordered commitments directly. Some Beacon APIs can
 // serve blobs by versioned hash but cannot serve any historical sidecars.
@@ -50,15 +91,32 @@ inline CheckColumns derive_columns(std::string source, std::shared_ptr<Kzg> kzg,
             columns[i].kzg_proofs = std::vector<Pubkey>(keys.size());
         }
         // Bound each response to six blobs for servers enforcing the Deneb
-        // list limit. Keep just the requested cells between batches.
-        for (usize start = 0; start < unique.size();) {
-            auto batch = std::span<const Pubkey>(unique).subspan(start, std::min<usize>(6, unique.size() - start));
+        // list limit. Only fetch ahead within this authenticated bid.
+        auto batch_at = [&](usize start) {
+            return std::span<const Pubkey>(unique).subspan(start, std::min<usize>(6, unique.size() - start));
+        };
+        auto fetch = [&](usize start) {
+            auto batch = batch_at(start);
             std::vector<Root> hashes;
             for (const auto &key : batch)
                 hashes.push_back(versioned_hash(key));
-            auto blobs = beacon_blobs(source, root, batch.size() * 131072, hashes);
+            auto bytes = batch.size() * 131072;
+            auto blobs = beacon_blobs(source, root, bytes, hashes);
+            ensure(blobs.size() == bytes, "wrong recovery blob response size");
+            return blobs;
+        };
+        auto blobs = fetch(0);
+        for (usize start = 0; start < unique.size();) {
+            auto batch = batch_at(start);
             std::vector<Kzg::Extension> rows(batch.size());
-            extend_checked_rows(rows, blobs, batch, *kzg);
+            auto extend = [&] { extend_checked_rows(rows, blobs, batch, *kzg); };
+            auto next = start + batch.size();
+            if (next < unique.size()) {
+                thread_local BlobBatchReader reader;
+                blobs = reader.overlap([&] { return fetch(next); }, extend);
+            } else {
+                extend();
+            }
             for (usize i = 0; i < positions.size(); ++i) {
                 if (positions[i] < start || positions[i] >= start + batch.size())
                     continue;
@@ -68,7 +126,7 @@ inline CheckColumns derive_columns(std::string source, std::shared_ptr<Kzg> kzg,
                     c.kzg_proofs.edit(i) = row.proofs.at(c.index);
                 }
             }
-            start += batch.size();
+            start = next;
         }
         verify_column_subset(s, root, slot, keys, indices, columns, *kzg, nullptr);
         if (save)

@@ -1,0 +1,63 @@
+{
+  "network": "orb-devnet-2",
+  "source": "native libp2p",
+  "target_from": "https://beacon.orb-devnet-2.ethpandaops.io",
+  "sampled_head": 3006,
+  "anchor": 2848,
+  "end": 2912,
+  "block_root": "0x3533d4cf5ab40323d72011dec7ea5de9b2406507481b55234be8342ae0baaa17",
+  "state_root": "0xbf4ac565b7bfd7f045175ef0ff80faa25b18d457536d3d63588537865e05b970",
+  "sha256": "d4c3082d8f62a4d65b5bf69e89908024bed50009ef37d498db1aecbd90486aba",
+  "peer_id": "16Uiu2HAmHF5r1Z6p5ip1NTqFm5ugnXDG7u3R6YaNZaK2R2hYo6tm",
+  "blocks": 64,
+  "envelopes": 65,
+  "executed": 65,
+  "status_requests": 1,
+  "exchanges": 26,
+  "columns": 1024,
+  "column_requests": 16,
+  "engine_checked": true,
+  "range_sync_sha256": "429f25ee91f75ce24ddd98ecab94d1ab18b07d7c6b16d950893549956c1b9c8b",
+  "eth_cpp_sha256": "7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd",
+  "closed_db_sha256": "5fa3f724fdc9ace1973c167c5b8bbcc59f63cc7a25e3d2d61e8dee99248b9aca",
+  "chain_id": 708091751,
+  "public_el_hashes_checked": [
+    0,
+    2777,
+    2841,
+    2905
+  ],
+  "public_peer_records": 38,
+  "custody_providers": 1,
+  "column_fallbacks": 0,
+  "prior": {
+    "latest": [
+      2841,
+      "0x08c032c60145377572ea0324d47ad6c83adfeabf410adce518ba9297667c3e3c"
+    ],
+    "safe": [
+      2777,
+      "0x6e547f4e067953f14fb302aa9007af0750998d9c67134a56da55c5de6765ae29"
+    ],
+    "finalized": [
+      2777,
+      "0x6e547f4e067953f14fb302aa9007af0750998d9c67134a56da55c5de6765ae29"
+    ]
+  },
+  "after_restart": {
+    "latest": [
+      2905,
+      "0x6727911546bc5c707ba5d68004d45deb16578544a5a77288f48eb96b3244c5b5"
+    ],
+    "safe": [
+      2841,
+      "0x08c032c60145377572ea0324d47ad6c83adfeabf410adce518ba9297667c3e3c"
+    ],
+    "finalized": [
+      2841,
+      "0x08c032c60145377572ea0324d47ad6c83adfeabf410adce518ba9297667c3e3c"
+    ]
+  },
+  "public_cl_match": true,
+  "public_el_match": true
+}

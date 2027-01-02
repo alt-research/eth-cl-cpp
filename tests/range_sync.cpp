@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/archive_req.hpp"
+#include "cl/kzg.hpp"
 #include "cl/range_sync.hpp"
 #include <cstdlib>
 #include <iostream>
@@ -29,6 +30,72 @@ void check_custody_selection() {
     ensure(expanded && !custody_selection(s, id, 15), "wrong multi-column threshold");
     for (usize i = 16; i < expanded->size(); ++i)
         ensure((*expanded)[i] == (*expanded)[i - 16] + 32, "missing custody group member");
+}
+
+void check_skipped_standby(const fs::path &vectors, const fs::path &setup) {
+    const auto dir = vectors / "minimal/fulu/fork_choice/on_block/pyspec_tests/on_block_peerdas__ok";
+    auto spec = read_network(text(dir / "config.yaml"));
+    auto state = load_state_file(spec, dir / "anchor_state.ssz_snappy");
+    const auto genesis = state.genesis_validators_root;
+    const auto root = chunk(unhex("0x3b0408f6e87fe0b77962776a90450adaab24e4ed51f4f42d7348dc7833d76b1c"));
+    RangeTarget target{2, chunk(unhex("0xd46c49e774ca12f7040794ae18ed838635a828425792683f031314faad0be562")),
+                       chunk(unhex("0xc7694b45b0275e98060bce45522b254a8cac0fc345d3b25afbcfc51e2ce01ef2"))};
+    std::map<u64, SignedBeaconBlock> blocks;
+    std::map<std::pair<u64, u64>, DataColumnSidecar> columns;
+    for (const auto &file : fs::directory_iterator(dir)) {
+        auto name = file.path().filename().string();
+        if (name.starts_with("block_")) {
+            auto b = decode<SignedBeaconBlock>(spec, read_file(file.path()));
+            blocks.emplace(b.message.slot, std::move(b));
+        } else if (name.starts_with("column_")) {
+            auto c = decode<DataColumnSidecar>(spec, read_file(file.path()));
+            columns.emplace(std::pair{c.signed_block_header.message.slot, c.index}, std::move(c));
+        }
+    }
+    // The middle peer adds nothing until the primary drops its stream.
+    // Only the last peer can serve the second half of the pinned selection.
+    Kzg kzg(setup);
+    RangeSyncOptions config;
+    config.require_columns = &kzg;
+    config.retry_ranges = config.defer_reserves = true;
+    config.column_range_slots = 2;
+    CustodyMask left(0xffffffffULL);
+    config.peer_custody = {left, left, left << 32};
+    using Trace = std::vector<std::pair<usize, rpc::Protocol>>;
+    Trace seen;
+    auto peer = [&](usize id) -> RangeExchange {
+        return [&, id](rpc::Protocol method, View raw, const std::function<void(View)> &send) {
+            seen.emplace_back(id, method);
+            auto req = rpc::Request::read(spec, method, raw);
+            rpc::Response out(spec, genesis, req);
+            if (method == StatusV2) {
+                auto reply = std::get<wire::Status>(req.params);
+                reply.head_root = target.block;
+                reply.head_slot = target.slot;
+                send(out.write(reply));
+            } else if (method == BlocksByRange) {
+                for (const auto &[slot, b] : blocks)
+                    send(out.write(b));
+            } else {
+                ensure(method == ColumnsByRange, "unexpected handoff request");
+                const auto &batch = std::get<rpc::ColumnRange>(req.params);
+                for (u64 slot = 1; slot <= (id ? 2u : 1u); ++slot)
+                    for (auto index : batch.columns) {
+                        ensure(config.peer_custody[id].test(index), "column outside peer custody");
+                        send(out.write(columns.at({slot, index})));
+                    }
+            }
+            out.finish();
+        };
+    };
+    config.sync_peers = {peer(1), peer(2)};
+    auto result = sync_range(spec, std::move(state), root, target, peer(0), config);
+    ensure(seen == Trace{{0, StatusV2}, {2, StatusV2}, {0, BlocksByRange}, {0, ColumnsByRange},
+                         {1, StatusV2}, {2, ColumnsByRange}, {1, ColumnsByRange}} &&
+               result.column_fallbacks == 1 && result.verified_columns == 128 &&
+               !result.contributions[0].columns && result.contributions[1].columns == 64 &&
+               result.contributions[2].columns == 64, "wrong skipped standby handoff");
+    std::cout << "Skipped custodian replaced a failed primary without redialing the surviving peer\n";
 }
 
 struct Temporary {
@@ -836,8 +903,12 @@ void exercise(const fs::path &data, bool orb) {
 } // namespace
 int main(int argc, char **argv) {
     try {
-        ensure(argc == 2 || argc == 3, "range-sync-test DEVNET [ORB_CACHE]");
         set_threads(3);
+        if (argc == 4 && std::string_view(argv[1]) == "--fulu-handoff") {
+            check_skipped_standby(argv[2], argv[3]);
+            return 0;
+        }
+        ensure(argc == 2 || argc == 3, "range-sync-test DEVNET [ORB_CACHE] | --fulu-handoff VECTORS SETUP");
         check_custody_selection();
         exercise(argv[1], false);
         if (argc == 3)

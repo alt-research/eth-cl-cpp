@@ -98,6 +98,31 @@ the complete selection before archival or Engine submission. A successful
 line. These columns were derived locally. They provide no measurement
 of how many sidecars peers could serve.
 
+The follower issues blob requests in order. Once a response has the
+expected length, one reusable worker can fetch the next batch for that
+same bid while the caller runs KZG checks. Only one request is in flight.
+A short response stops further reads. If a commitment fails, the follower
+waits for any pending read, discards its result and reports the earlier
+failure. Neither the archive nor the checkpoint advances on failure.
+
+The [paired test](../tests/compare_blob_batches.py) replays recorded
+Orb 1 slots 7,813 and 7,814 on two CPUs with a loopback Beacon API and
+mock Engine. It checks the exact state and archived columns for the
+six-plus-one and six-plus-two blob batches. Each timing includes the
+follower process, KZG verification and archive writes. CPU time covers
+the follower alone. The optional delay is applied to each of four blob
+requests. At most two delays can overlap computation.
+
+| [Four alternating pairs](results/orb-blob-overlap.jsonl) | Median wall s, previous / current | CPU s, previous / current | Current wall wins |
+| --- | ---: | ---: | ---: |
+| No added delay | 8.503 / 7.576 | 12.188 / 11.157 | 2/4 |
+| 100 ms per blob GET | 8.237 / 7.550 | 11.514 / 10.993 | 4/4 |
+
+Run-to-run variation exceeded the 200 ms available to hide injected
+delay. The medians compare whole builds on a shared guest and cannot
+isolate the benefit of overlap. The [live Hegotá check](HEGOTA-1.md)
+used a real Engine and public blob responses.
+
 ## Offline command
 
 ```sh

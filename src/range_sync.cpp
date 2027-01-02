@@ -824,31 +824,32 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 if (!selection)
                     continue;
                 if (settings.defer_reserves && custodians.size() == 1) {
-                    // Keep every whole standby that could cover the default
-                    // request. Also try to leave a path through smaller peers
-                    // if the large custodians all disconnect. No new dials.
+                    // Preserve every standby that covers the default request.
+                    // A peer advertising 64 or more columns can still miss a
+                    // selected index. Count its other columns as backups.
                     CustodyMask original, eligible = covered;
                     // depth[n] covers columns advertised by at least n
-                    // partial reserves. Update backwards to count each
+                    // other reserves. Update backwards to count each
                     // identity only once, without opening a connection.
                     std::array<CustodyMask, 1 + RangeSyncOptions::max_deferred_peers> depth{};
                     depth[0] = covered;
-                    usize partials = 0;
+                    usize others = 0;
                     for (auto index : *selection)
                         original.set(index);
                     for (usize j = i + 1; j < advertised.size(); ++j) {
                         if (attempted[j])
                             continue;
                         const auto &mask = advertised[j];
-                        if (mask.count() < follow_column_count) {
-                            for (usize n = ++partials; n; --n)
-                                depth[n] |= depth[n - 1] & mask;
-                        } else if ((original & ~mask).none())
+                        if ((original & ~mask).none()) {
                             eligible &= mask;
+                            continue;
+                        }
+                        for (usize n = ++others; n; --n)
+                            depth[n] |= depth[n - 1] & mask;
                     }
                     // Maximize the minimum backup count over the fixed
                     // selection. Ties retain ascending column order.
-                    for (usize n = partials; n; --n)
+                    for (usize n = others; n; --n)
                         if (auto recoverable = custody_selection(eligible & depth[n])) {
                             selection = recoverable;
                             break;
@@ -874,10 +875,13 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         !settings.sync_peers.empty() || !advertised.empty())
         select_peer(0);
     if (settings.defer_reserves)
-        prepare_reserve = [&, first = next_reserve](usize failed) {
+        prepare_reserve = [&](usize failed) {
             select_peer(next_reserve, true);
+            // Initial selection can skip an undialed custodian whose
+            // columns were redundant until the failed peer disconnected.
+            // The joint search excludes every previously attempted ID.
             if (used == reserves.size() && !advertised.empty())
-                select_peer(first, true, failed);
+                select_peer(proof_count, true, failed);
         };
     if (settings.retry_columns)
         extend_custody = [&](const CustodyMask &missing) {

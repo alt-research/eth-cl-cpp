@@ -11,6 +11,7 @@ import struct
 import subprocess
 import tempfile
 from threading import Barrier, BrokenBarrierError, Event, Thread
+import time
 
 from column_sync import ANCHOR, BLOCK, POST
 from orbit import CONFIG_SHA, GENESIS, GENESIS_SHA, require
@@ -33,6 +34,8 @@ BLOB_PATH = "/eth/v1/beacon/blobs/"
 BLOB_ERRORS = {
     "swapped": "recovered blob commitment mismatch",
     "truncated": "wrong recovery blob response size",
+    "short_first": "wrong recovery blob response size",
+    "bad_both": "recovered blob commitment mismatch",
 }
 INDICES = "?indices=" + ",".join(map(str, range(64)))
 ERRORS = {
@@ -94,12 +97,25 @@ def blob_batches(state, block, columns, bad_slot, fault):
         for i in range(0, len(hashes), 6):
             path = BLOB_PATH + ROOTS[slot] + "?versioned_hashes=" + ",".join(hashes[i:i+6])
             batch = blobs[i:i+6]
-            if slot == bad_slot and i == 6:
+            if slot == bad_slot and i == 0:
+                if fault == "short_first":
+                    # No further lookahead once the first length check fails.
+                    batches[path] = slot, b"".join(batch)[:-1]
+                    break
+                elif fault == "bad_both":
+                    require(batch[0] != batch[1], "need distinct initial blobs")
+                    batch[0], batch[1] = batch[1], batch[0]
+            elif slot == bad_slot and i == 6:
                 if fault == "swapped":
                     require(len(batch) == 2 and batch[0] != batch[1], "need distinct final blobs")
                     batch.reverse()
                 elif fault == "truncated":
                     batch[-1] = batch[-1][:-1]
+                elif fault == "bad_both":
+                    # The first commitment error must win even if the
+                    # overlapping tail request returns HTTP 503 first.
+                    batches[path] = slot, None
+                    continue
             batches[path] = slot, b"".join(batch)
     return batches
 
@@ -160,7 +176,8 @@ def check_options(cmd, setup, state, out, archive):
                 and not archive.exists(), f"wrong blob option rejection {flags} {result.stderr}")
 
 
-def trial(args, columns, mode, bad_slot=None, fault=None, *, archive=None, prefetch=None):
+def trial(args, columns, mode, bad_slot=None, fault=None, *, archive=None, prefetch=None,
+          blob_delay_ms=0, timings=None):
     empty = mode == "empty"
     from_blobs = mode == "blobs"
     by_root = mode in ("by-root", "columns-only", "empty", "blobs")
@@ -208,7 +225,10 @@ def trial(args, columns, mode, bad_slot=None, fault=None, *, archive=None, prefe
             if self.path in files:
                 return self.reply(files[self.path].read_bytes())
             if self.path in batches:
-                return self.reply(batches[self.path][1])
+                raw = batches[self.path][1]
+                if blob_delay_ms:
+                    time.sleep(blob_delay_ms / 1000)
+                return self.send_error(503) if raw is None else self.reply(raw)
             if self.path not in routes:
                 return self.send_error(404)
             at = routes[self.path]
@@ -288,7 +308,10 @@ def trial(args, columns, mode, bad_slot=None, fault=None, *, archive=None, prefe
             if prefetch == 1:
                 check_options(base, args.setup, state, out, archive)
                 require(not requests, "invalid flags fetched public data")
+            start = time.perf_counter()
             result = subprocess.run([*cmd, state], capture_output=True, text=True, timeout=90)
+            if timings is not None:
+                timings.append(time.perf_counter() - start)
         finally:
             server.shutdown()
             worker.join()
@@ -385,15 +408,17 @@ def run(args):
         results = list(pool.map(lambda case: trial(args, columns, *case[1:], prefetch=case[0]),
                                 prefetched))
         blobs = list(pool.map(lambda case: trial(args, columns, "blobs", *case),
-                              [(), (7813, "truncated"), (7814, "swapped")]))
+                              [(), (7813, "truncated"), (7814, "swapped"),
+                               (7813, "short_first"), (7814, "bad_both")]))
     require(outputs[0] == outputs[2] == outputs[3] == outputs[4], "column checks changed the checkpoint")
-    require(blobs == [outputs[0], None, None], "blob-derived columns changed the checkpoint")
+    require(blobs == [outputs[0]] + [None] * 4, "blob-derived columns changed the checkpoint")
     require(results == [outputs[0]] * 4 + [None, None, outputs[0], outputs[1]],
             "column prefetch changed a checkpoint")
     print("Orb slots 7813 and 7814 verified 64 columns each, 7 and 8 blobs, numeric and by root.")
     print("Reordered, disabled and blob-free controls passed. Rejected 12 bad responses without publication.")
     print("Column windows 1–4 preserved proof and Engine order, rollback and pending terminal handling.")
     print("Blob batches 6+1 and 6+2 reproduced archived columns. Rejected truncated and swapped tails.")
+    print("Short first batch stopped lookahead. First commitment failure survived a failed tail GET.")
 
 
 if __name__ == "__main__":

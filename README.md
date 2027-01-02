@@ -234,6 +234,8 @@ The scripts below verify the stored samples offline.
 
 ```sh
 python3 -B tests/compare_mainnet.py
+python3 -B tests/compare_shuffle.py
+python3 -B tests/compare_blob_batches.py
 python3 -B tests/compare_metrics.py
 python3 -B tests/compare_performance.py
 python3 -B tests/compare_empty_slots.py

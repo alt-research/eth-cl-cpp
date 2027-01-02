@@ -45,14 +45,31 @@ void Shuffle::apply(std::span<u64> items) const {
             const auto end = l + pairs;
             while (l < end) {
                 const auto bits = source(u8(i - 1), u32(h >> 8));
-                const auto base = h & ~usize(255);
-                while (l < end && h >= base) {
-                    auto bit = (bits[(h >> 3) & 31] >> (h & 7)) & 1;
-                    const u64 mask = u64(0) - bit;
-                    const u64 d = (items[l] ^ items[h]) & mask;
-                    items[l++] ^= d;
-                    items[h--] ^= d;
+                const auto stop = std::min(end, l + (h & 255) + 1);
+                auto exchange = [&](usize a, usize b, unsigned bit) {
+                    const u64 mask = u64(0) - (bit & 1);
+                    const u64 d = (items[a] ^ items[b]) & mask;
+                    items[a] ^= d;
+                    items[b] ^= d;
+                };
+                // A pivot or worker boundary can split a byte. Once aligned,
+                // use all eight decisions in descending order, as in Lighthouse.
+                auto single = [&] {
+                    exchange(l, h, bits[(h >> 3) & 31] >> (h & 7));
+                    ++l;
+                    --h;
+                };
+                while (l < stop && (h & 7) != 7)
+                    single();
+                while (stop - l >= 8) {
+                    const auto byte = bits[(h >> 3) & 31];
+                    for (usize k = 0; k < 8; ++k)
+                        exchange(l + k, h - k, byte >> (7 - k));
+                    l += 8;
+                    h -= 8;
                 }
+                while (l < stop)
+                    single();
             }
         };
         auto round = [&](usize lo, usize hi) {

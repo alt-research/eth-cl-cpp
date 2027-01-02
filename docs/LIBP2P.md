@@ -619,6 +619,8 @@ Slot 16,002,012 was missed and all 68 overlapping signed blocks matched.
 candidate at 16,002,171 at head 16,002,181. It was still unfinalized.
 The following round stopped on a column stream reset at 16,002,150
 without replacing that checkpoint. Mainnet execution remains unchecked.
+When [public finality reached 16,002,176](results/mainnet-16002171-finalized.json),
+the candidate at 16,002,171 had finalized with both roots unchanged.
 
 ### Two rounds from public Hegotá 1 archives
 

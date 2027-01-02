@@ -1110,7 +1110,8 @@ void check_workers() {
     check_nested_workers();
     for (unsigned threads : {1, 4, 7}) {
         set_threads(threads);
-        for (usize n : {1, 7, 32, 65537, 131085, 131086}) {
+        for (usize n : {1, 7, 8, 9, 15, 16, 17, 32, 255, 256, 257, 511, 512, 513,
+                        65537, 131085, 131086}) {
             std::vector<u64> items(n);
             std::iota(items.begin(), items.end(), 0);
             Shuffle shuffle(number_chunk(n), n, 10);

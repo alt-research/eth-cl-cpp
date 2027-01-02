@@ -516,17 +516,21 @@ request fails during a block transition. It checks the new Status against
 the locally available history and rejects a previously checkable epoch
 that has since fallen outside the retained history.
 
-When choosing 64 indices for deferred retries, the client preserves
-every standby that could serve the original selection alone. Among
-the remaining choices it favors the highest number of smaller standbys
-available for the least covered index. Equal counts favor lower indices.
-This uses advertised custody and opens no additional connections.
+When one primary covers 64 indices, the client preserves every standby
+that could serve the original selection alone. For deferred retries it
+then counts all other standbys per index and maximizes the backup count
+of the least covered index. Equal counts favor lower indices. For example,
+a peer advertising 96 columns may miss one of the first 64 but cover all
+64 of a different selection. The client uses signed custody records and
+opens no additional connections to make this choice.
 
 When retrying, the client tries single reserves first.
 If none can take over, it keeps healthy sessions in the current group
 whose accepted Status covers the original history floor. It excludes the
 failed provider and checks whether the remaining sessions and unused
-data peers together advertise the original 64 indices. If coverage is
+data peers together advertise the original 64 indices. This includes
+undialed peers skipped during initial selection because their indices
+were already covered by the provider that just failed. If coverage is
 possible, it negotiates Status only with new peers that can fill a gap.
 The first member supplies blocks and all members split the selected
 indices in order of acceptance. For example, when a secondary custodian
@@ -624,7 +628,8 @@ For C++ callers, `parse_column_indices` in [column_selection.hpp](../include/cl/
 The [signed range test](../tests/range_fulu_columns.py) starts from the minimal PeerDAS anchor. It verifies two signed blocks and 128 columns in both sync directions, compares the post-state, manifest and saved sidecars byte for byte and forces eight batches with room for 17 sidecars per batch. It covers the default, parity and mixed selections. The fallback tests split the replies across peers and verify full retries after a wrong proposer signature or a changed cell proof. With no valid replacement the previous checkpoint stays intact.
 
 ```sh
-make -j6 build/beacon build/range-sync
+make -j6 build/beacon build/range-sync build/range-sync-test
+build/range-sync-test --fulu-handoff ../eth-cl-refs/vectors/tests .deps/c-kzg/src/trusted_setup.txt
 python3 -B tests/range_fulu_columns.py build --vectors ../eth-cl-refs/vectors/tests
 ```
 
