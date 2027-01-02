@@ -63,6 +63,7 @@ void check_skipped_standby(const fs::path &vectors, const fs::path &setup) {
     config.peer_custody = {left, left, left << 32};
     using Trace = std::vector<std::pair<usize, rpc::Protocol>>;
     Trace seen;
+    std::set<usize> incomplete{0};
     auto peer = [&](usize id) -> RangeExchange {
         return [&, id](rpc::Protocol method, View raw, const std::function<void(View)> &send) {
             seen.emplace_back(id, method);
@@ -79,7 +80,7 @@ void check_skipped_standby(const fs::path &vectors, const fs::path &setup) {
             } else {
                 ensure(method == ColumnsByRange, "unexpected handoff request");
                 const auto &batch = std::get<rpc::ColumnRange>(req.params);
-                for (u64 slot = 1; slot <= (id ? 2u : 1u); ++slot)
+                for (u64 slot = 1; slot <= (incomplete.contains(id) ? 1u : 2u); ++slot)
                     for (auto index : batch.columns) {
                         ensure(config.peer_custody[id].test(index), "column outside peer custody");
                         send(out.write(columns.at({slot, index})));
@@ -96,6 +97,26 @@ void check_skipped_standby(const fs::path &vectors, const fs::path &setup) {
                !result.contributions[0].columns && result.contributions[1].columns == 64 &&
                result.contributions[2].columns == 64, "wrong skipped standby handoff");
     std::cout << "Skipped custodian replaced a failed primary without redialing the surviving peer\n";
+
+    // A whole standby displaces both partials, but only the second
+    // partial failed. After the standby also fails the first session
+    // must serve its original columns again, with a new second half.
+    seen.clear();
+    incomplete = {1, 2};
+    const auto right = left << 32;
+    config.peer_custody = {left, right, left | right, right};
+    config.sync_peers.push_back(peer(3));
+    auto resumed = sync_range(spec, load_state_file(spec, dir / "anchor_state.ssz_snappy"),
+                              root, target, peer(0), config);
+    ensure(seen == Trace{{0, StatusV2}, {1, StatusV2}, {0, BlocksByRange},
+                         {0, ColumnsByRange}, {1, ColumnsByRange}, {2, StatusV2},
+                         {2, ColumnsByRange}, {3, StatusV2}, {0, ColumnsByRange}, {3, ColumnsByRange}} &&
+               resumed.column_fallbacks == 2 && resumed.rejected_column_responses == 2 &&
+               resumed.verified_columns == 128 && resumed.custody_providers == std::vector<usize>{0, 3} &&
+               resumed.contributions[0].columns == 64 && !resumed.contributions[1].columns &&
+               !resumed.contributions[2].columns && resumed.contributions[3].columns == 64,
+           "lost healthy partial after full standby failure");
+    std::cout << "Healthy partial resumed after a second failure without reusing any discarded columns\n";
 }
 
 struct Temporary {

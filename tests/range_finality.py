@@ -732,6 +732,18 @@ def exercise(build, data, tmp, native=None):
                                    (1, FINAL, b"", None), *data_two],
               extra=pool, providers=2, success=True)
         split("proof-pool-empty", [status(15, b""), status(15, b"", 1)], extra=pool, providers=2)
+        unavailable = (0, FINAL, b"", b"\3\0")
+        split("proof-pool-unavailable", [status(15), unavailable, status(15, provider=1),
+                                         (1, FINAL, b"", None), *data_two],
+              extra=pool, providers=2, success=True)
+        split("proof-pool-exhausted", [status(15), unavailable, status(15, provider=1),
+                                        (1, FINAL, b"", b"\3\0")],
+              extra=pool, providers=2, error="ResourceUnavailable")
+        run("unavailable-primary", [status(15), unavailable], alternate=True, error="error 3")
+        for name, value in (("truncated", b"\3"), ("trailing", b"\3\0\0"),
+                            ("server-error", b"\2\0"), ("after-proof", packet(proof) + b"\3\0")):
+            split("proof-pool-" + name, [status(15), (0, FINAL, b"", value)],
+                  extra=pool, providers=2)
         split("proof-pool-forged", [status(15), (0, FINAL, b"", packet(damaged(proof, -9)))],
               extra=pool, providers=2, error="bad sync committee signature")
         split("proof-pool-broken", [status(15), (0, FINAL, b"", packet(proof) + b"\0")],

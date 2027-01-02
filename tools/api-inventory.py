@@ -134,7 +134,7 @@ def dispatch(text):
         'const bool ids_only = route == "validator_balances" || route == "validator_identities";',
         'const bool collection = route == "validators" || ids_only || route == "builders";',
         'const bool post_only = attesters || liveness || ptc || sync || rewards || prepare || registrations || '
-        'route == "validator_identities" || route == "builders";',
+        'selections || route == "validator_identities" || route == "builders";',
         'const bool post = method == "POST";',
         'if (post_only ? !post : method != "GET" && !head && !(collection && post))',
         'const bool rewards = req.path.starts_with(sync_rewards_route) || '
@@ -162,6 +162,10 @@ def dispatch(text):
     if ("const bool registrations = req.path == register_route;" in read and
             "if (registrations) return register_validators(snapshot, req, body, type, builder_port);" in read):
         add(constants["register_route"], "POST")
+    if ("const bool selections = req.path == beacon_selections_route || req.path == sync_selections_route;" in read
+            and "if (selections) return committee_selections(snapshot, req, body, selection_port);" in read):
+        for route in ("beacon_selections_route", "sync_selections_route"):
+            add(constants[route], "POST")
     # A single gate selects one of three cached archive responses. A route
     # needs both its gate and the corresponding response assignment.
     debug_routes = ("/eth/v2/debug/beacon/heads", "/eth/v2/debug/fork_choice",

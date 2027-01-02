@@ -49,7 +49,11 @@ The static target needs Linux system archives. For the network-capable
 command select `light=build/light` in the script. For the optional
 [compact build](../../docs/LIGHT-JSON.md), run
 `make -j6 COMPILER_CACHE=sccache build/light-compact` and select
-`light=build/light-compact`. To reproduce the
+`light=build/light-compact`. On Linux with RELR support use
+`build/light-packed` for the packed variant. For a direct comparison,
+pass the packed executable first, replace the Ethrex executable with
+`build/light-compact` and add `--reference-label compact --advance`.
+To reproduce the
 intermediate offline build that still uses shared libc, use
 `make -j6 RECOMPILE=1 COMPILER_CACHE=sccache LDFLAGS='-static-libstdc++ -static-libgcc' build/light-offline`
 and select `light=build/light-offline`. The

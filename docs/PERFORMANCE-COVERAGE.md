@@ -769,11 +769,21 @@ substituted signatures.
 | [Repeat the same signed heads eight times](results/ethrex-light-jan1-8round-8cpu-x86_64.jsonl) | 8 | 62.55 | 748.78 | 11.97× | 11.87 / 2.72 |
 | [Advance rerun, regular C++](results/ethrex-light-sync-advance-1round-8cpu-x86_64.jsonl) | 8 | 29.40 | 135.47 | 4.61× | 11.96 / 2.75 |
 | [Advance rerun, compact C++](results/ethrex-light-synccompact-advance-1round-8cpu-x86_64.jsonl) | 8 | 22.52 | 135.13 | 6.00× | 5.46 / 2.78 |
+| [Advance, packed C++](results/ethrex-light-packed-advance-1round-1cpu-x86_64.jsonl) | 1 | 55.01 | 136.09 | 2.47× | 5.13 / 2.70 |
+| [Advance, packed C++](results/ethrex-light-packed-advance-1round-8cpu-x86_64.jsonl) | 8 | 22.33 | 135.39 | 6.06× | 4.88 / 2.78 |
 
 Across 288 additional pairs the two network-capable C++ builds used
 less elapsed and CPU time but more peak memory than ethrex. On the
 eight-CPU advance the median CPU times in milliseconds were 62.96 vs
 137.68 for regular and 58.06 vs 137.28 for compact.
+
+To narrow the memory gap, the [packed build](LIGHT-JSON.md) removes
+unused sections and compresses relative relocations. In 48 direct pairs
+against the same compact objects it reduced peak RSS every time.
+Median peak fell from 5.86 to 5.14 MB on [one CPU](results/light-packed-vs-compact-1.jsonl)
+and from 5.59 to 4.88 MB on [eight](results/light-packed-vs-compact-8.jsonl).
+Elapsed time was mixed, moving from 55.40 to 54.65 ms and from 21.81 to
+21.94 ms respectively. Ethrex still used less memory in every packed pair.
 
 The advance checks three signed updates. It skips replay of intervening
 blocks. The compact build keeps both transports and loads libcurl only
@@ -823,7 +833,7 @@ workloads and cannot be added to estimate a slot budget.
 | Public mainnet sync | [96 signed blocks across two discovered peers](results/mainnet-15985120-native.json). The second peer also served finality. Both states matched Sigma Prime. HTTP supplied 5,504 columns. [Earlier attempts](LIBP2P.md#public-mainnet-observations) ended with zero chunks. | Time to an independent head with execution enabled, steady-state lag and recovery after peer loss. |
 | Engine and restart | [39 Orb restarts](results/orb-12064-paired.jsonl) with eth-cpp covered 2,647 signed blocks and 159,872 sidecars. [Two attempts](ORBIT.md) needed another run after a timeout and an HTTP 500. The [mainnet archive](ENGINE-CHECKPOINT.md#derive-a-mainnet-execution-target) reached 24,575 and rejected a target outside its extension limit. | Mainnet execution sync, Engine latency distribution and recovery time under equivalent load. |
 | Discovery and gossip | [Discovery queries](results/discovery-2026-12-30.json) returned signed records. [Four loopback replays](results/mainnet-15982658-mesh.jsonl) each delivered two signed proposals over one subscription through Yamux or Mplex. | Persistent peer retention, bandwidth, propagation delay and fork-choice latency under competing branches. |
-| Beacon REST | [72 of 94 operations routed](BEACON-API-COVERAGE.md). [216 of 251 historical requests](UPSTREAM-REST.md) matched Nimbus or Lodestar expectations against Grandine genesis. | Equivalent endpoints at equal concurrency, requests per second, errors and p50/p95/p99 latency while syncing. |
+| Beacon REST | [74 of 94 operations routed](BEACON-API-COVERAGE.md). [216 of 251 historical requests](UPSTREAM-REST.md) matched Nimbus or Lodestar expectations against Grandine genesis. | Equivalent endpoints at equal concurrency, requests per second, errors and p50/p95/p99 latency while syncing. |
 | Validator duties | For Orb validator 45221 the [12,949 vote was absent](results/orb-missed-12949.json) and the [13,441 vote was included at 13,442](results/orb-included-13441.json). A [second next-block inclusion at 14,774](results/orb-included-14773.json) was verified through finalized slot 14,784. | Representative duty counts, inclusion delays, missed proposals and signing latency. These observations cannot establish a success rate. |
 | Storage and pruning | [In-memory pruning](PRUNING.md) retained 60 of 178 entries after the 192-slot replay with identical terminal roots. [Offline retention](ARCHIVE-RETENTION.md) exports and replays a retained archive without deleting the source. | Disk growth per day, write amplification, compaction stalls, restart time and peak memory during stalled finality. |
 | Conformance | [96,365 release cases and 1,587 supplemental checks](CONFORMANCE.md) passed. [Upstream fixtures](results/client-audit-76.txt) test selected compatibility cases. | Full upstream suites and equal-work timings for individual verification paths. Passing a fixture gives no speed ranking. |

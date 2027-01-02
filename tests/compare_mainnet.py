@@ -488,7 +488,7 @@ def verify_custody_restart(seen):
     check(overlap == LOG.with_name("mainnet-16001410.sha256").read_bytes().splitlines()[:66],
           "second public round changed signed history")
     for tip in (16001378, 16001410, 16001507, 16001539, 16001666, 16001701,
-                16001803, 16001827, 16001893, 16001953, 16001988, 16002171):
+                16001803, 16001827, 16001893, 16001953, 16001988, 16002171, 16002322, 16002342):
         now = json.loads(LOG.with_name(f"mainnet-{tip}-finalized.json").read_bytes())["headers"]
         then = json.loads(LOG.with_name(f"mainnet-{tip}-headers.json").read_bytes())["headers"]
         check(now[str(tip)] == [*then[str(tip)][:3], True], "signed candidate changed at finalization")
@@ -592,8 +592,17 @@ def verify_custody_restart(seen):
     check(LOG.with_name("mainnet-16002171.sha256").read_bytes().splitlines()[-91:] ==
           LOG.with_name("mainnet-16002322.sha256").read_bytes().splitlines()[:91],
           "different signed history after custody retry")
+    advanced, fresh_ids = verify_public_round(
+        updated, 16002342, set(), 511, 5504, 2, 643944,
+        "a77a15e52b9f8f8d1cd3ef86dc7b170767cac1350334d126a63a11567e88856a")
+    check(advanced[0] == 16002272 and len(fresh_ids) == 2 and fresh_ids.isdisjoint(prior_ids | custodians),
+          "unexpected checkpoint or repeated peer on the second signed range")
+    check(LOG.with_name("mainnet-16002322.sha256").read_bytes().splitlines()[-82:] ==
+          LOG.with_name("mainnet-16002342.sha256").read_bytes().splitlines()[:82],
+          "second signed range changed overlapping history")
     sets = []
-    for tip in (16001666, 16001701, 16001803, 16001827, 16001893, 16001953, 16001988, 16002171, 16002322):
+    for tip in (16001666, 16001701, 16001803, 16001827, 16001893, 16001953,
+                16001988, 16002171, 16002322, 16002342):
         lines = LOG.with_name(f"mainnet-{tip}-native.txt").read_text().splitlines()
         encoded, = (line.split()[1] for line in lines if line.startswith("custody_indices "))
         indices = list(map(int, encoded.split(",")))

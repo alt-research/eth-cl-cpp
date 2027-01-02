@@ -93,6 +93,8 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/validator/liveness/{epoch}` | POST validator indices for observed activity in the checkpoint epoch or its predecessor. |
 | `v1/validator/prepare_beacon_proposer` | POST fee recipients to the opt-in [pre-Gloas preparation cache](#preparing-pre-gloas-proposers). |
 | `v1/validator/register_validator` | POST signed JSON or SSZ [builder registrations](#pre-gloas-builder-registrations) to a configured loopback Builder API. |
+| `v1/validator/beacon_committee_selections` | POST partial proofs for one epoch of attester duties to [distributed validator middleware](#distributed-validator-selections). |
+| `v1/validator/sync_committee_selections` | POST partial proofs for current-slot sync subcommittees to [distributed validator middleware](#distributed-validator-selections). |
 | `v1/validator/duties/proposer/{epoch}`, `v2/validator/duties/proposer/{epoch}` | Both versions serve this epoch. V2 also serves the next epoch from Fulu when the lookahead covers it. |
 | `v1/validator/duties/attester/{epoch}` | POST decimal validator index strings for current or next epoch duties in slot, committee and position order. |
 | `v1/validator/duties/sync/{epoch}` | POST decimal validator index strings for all positions assigned to each participating validator in the current or following sync period. |
@@ -366,6 +368,41 @@ The [loopback test](../tests/rest.py) with `--replay-fork` uses a
 synthetic Fulu registries and a disposable local HTTP receiver. It checks
 both encodings, filtering, invalid signatures, domain changes, redirects
 and builder status handling.
+
+### Distributed validator selections
+
+Set `--selection-middleware-port PORT` to connect a trusted local DVT
+middleware. The middleware exchanges shares and combines proofs. The
+beacon listener checks duties before forwarding and verifies the combined
+proofs before returning them. Both routes return 501 by default. Any local
+client can use an enabled listener. Neither route signs messages.
+
+Send a JSON array following the [Beacon API selection schemas](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/types/selection.yaml)
+and [Lodestar's field layout](https://github.com/ChainSafe/lodestar/blob/f11afa9f565b31ac42039bf17119d20b1973f711/packages/api/src/beacon/routes/validator.ts#L214-L243).
+Each entry carries decimal strings for `validator_index` and `slot`, and
+a 96-byte hex `selection_proof`. Sync entries also include a decimal
+`subcommittee_index`. The listener requires a loopback Host, rejects
+Origin headers and accepts up to 512 entries and 256 KiB.
+
+- [Beacon selections](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/validator/beacon_committee_selections.yaml)
+  cover one epoch per request, either current or next, with each validator
+  assigned to the given slot.
+- [Sync selections](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/validator/sync_committee_selections.yaml)
+  cover the current slot. The following slot selects committee membership
+  at rotation. The current slot determines the signing domain.
+
+Both require a non-optimistic checkpoint in the current wall-clock epoch
+and support BLS duties through Heze. The listener posts the array to the
+same path on `127.0.0.1:PORT` without forwarding caller headers, following
+redirects or using proxies. Only the middleware can validate individual
+shares. It must return one combined proof per entry in request order
+within four seconds. The listener checks every proof against the validator
+public key and network domain. A changed duty or invalid proof rejects
+the whole response with 500. Expired duty windows return 503.
+
+The [loopback test](../tests/rest_selections.py) uses published Altair
+networking vectors for the combined proofs and a mock middleware. Run
+`python3 -B tests/rest_selections.py build --vectors ../eth-cl-refs/vectors/tests`.
 
 ### Local validator envelope
 

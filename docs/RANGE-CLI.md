@@ -78,6 +78,8 @@ the first byte of the plaintext multistream greeting, an unsupported
 RPC or a recognized pre-response disconnect. Closing the negotiated
 Status stream before its first response byte also counts as unavailable.
 The same close after one byte is a truncated reply and blocks rotation.
+A dedicated LightFinality service can also return one fully decoded
+`ResourceUnavailable` frame (code 3) followed by clean EOF.
 A partial greeting,
 malformed token or failed Noise handshake prevents rotation even if the
 last candidate closes immediately. The requester closes the sessions, reloads
@@ -220,7 +222,10 @@ keep their given order.
 A failed initial Status or clean refusal to negotiate LightFinality can
 advance within the proof list. A reset, GOAWAY or Goodbye from a dedicated
 proof peer before the first response byte also moves to the next dedicated
-peer. Even a single response byte rules out that retry. A partial update,
+peer. Even a single response byte rules out that disconnect retry.
+A complete code 3 reply can advance to the next dedicated service.
+The same reply from a combined proof and data peer ends the run.
+Other error codes, trailing data, a partial update,
 invalid proof or ordinary I/O error ends the run. If the proof list is
 exhausted, only the [batch rotation rules](#rotate-unavailable-proof-services)
 can start a new selection. After verifying the update, the
@@ -525,10 +530,12 @@ a peer advertising 96 columns may miss one of the first 64 but cover all
 opens no additional connections to make this choice.
 
 When retrying, the client tries single reserves first.
-If none can take over, it keeps healthy sessions in the current group
-whose accepted Status covers the original history floor. It excludes the
-failed provider and checks whether the remaining sessions and unused
-data peers together advertise the original 64 indices. This includes
+If none can take over, it prefers healthy sessions in the current group,
+then considers earlier sessions whose accepted Status covers the original
+history floor. Following [Lighthouse's treatment of failed column providers](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/beacon_node/network/src/sync/range_data_column_batch_request.rs#L104-L116),
+the client retires only the session that failed. It checks whether the
+remaining sessions and unused data peers together advertise the original
+64 indices. This includes
 undialed peers skipped during initial selection because their indices
 were already covered by the provider that just failed. If coverage is
 possible, it negotiates Status only with new peers that can fill a gap.
@@ -536,6 +543,8 @@ The first member supplies blocks and all members split the selected
 indices in order of acceptance. For example, when a secondary custodian
 disconnects after one slot, the primary sends its partition again for
 the entire window and a standby can supply just the missing indices.
+Even if a single reserve took over and then failed, the original healthy
+primary can still contribute without a second Status exchange.
 
 Use `--peer-limit 12` to allow a larger automatic selection. The count
 can be 2 through 64 including any dedicated proof peers. Leave at least

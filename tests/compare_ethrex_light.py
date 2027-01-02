@@ -110,11 +110,12 @@ def measure(launcher, command, expected):
 
 
 def run(args, tmp):
-    binaries = {name: getattr(args, name).resolve(strict=True) for name in ("cpp", "ethrex")}
+    reference = args.reference_label
+    binaries = {"cpp": args.cpp.resolve(strict=True), reference: args.reference.resolve(strict=True)}
     hashes = {k: digest(p) for k, p in binaries.items()}
     launcher = args.launcher.resolve(strict=True)
     launcher_digest = digest(launcher)
-    require(hashes["cpp"] != hashes["ethrex"], "expected distinct light clients")
+    require(hashes["cpp"] != hashes[reference], "expected distinct light executables")
     prefix, packets, updates, heads = inputs(args.refs, tmp, args.rounds, args.advance)
     expected = ("\n".join(heads) + "\n").encode()
     paths = [prefix[1], *dict.fromkeys(packets)]
@@ -139,18 +140,20 @@ def run(args, tmp):
             hashes == {k: digest(p) for k, p in binaries.items()}, "changed inputs or executables")
     summary = {}
     for metric in ("seconds", "cpu_s", "peak_bytes"):
-        cpp, ethrex = [[r[metric] for r in rows] for rows in results.values()]
-        summary[metric] = dict(cpp=median(cpp), ethrex=median(ethrex),
-                               ethrex_over_cpp=median(ethrex) / median(cpp),
-                               cpp_lower=sum(a < b for a, b in zip(cpp, ethrex)),
-                               tied=sum(a == b for a, b in zip(cpp, ethrex)))
+        cpp, other = [[r[metric] for r in rows] for rows in results.values()]
+        summary[metric] = {"cpp": median(cpp), reference: median(other),
+                           reference + "_over_cpp": median(other) / median(cpp),
+                           "cpp_lower": sum(a < b for a, b in zip(cpp, other)),
+                           "tied": sum(a == b for a, b in zip(cpp, other))}
     print(json.dumps(dict(medians=summary)))
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("cpp", "ethrex", "refs"):
+    for name in ("cpp", "reference", "refs"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("--reference-label", choices=("ethrex", "compact"), default="ethrex",
+                        help="label the second executable when comparing C++ linker settings")
     parser.add_argument("--launcher", type=Path, required=True, help="compiled tests/measure_child.c")
     parser.add_argument("--pairs", type=int, default=24)
     parser.add_argument("--advance", action="store_true",

@@ -318,6 +318,14 @@ Restart preserved latest 24,367, safe and finalized 24,303 and all
 7,541 canonical transactions. The public execution hashes and offline
 replay SSZ matched.
 
+The [following restart](results/hegota-1-24608-resume.json) reached
+finalized slot 24,608 at sampled head 24,685. C++ verified 160 signed
+blocks, 161 envelopes and 81,344 cell proofs across 10,304 columns
+derived from 1,251 blobs. Eth-cpp executed payloads 24,368–24,528.
+After restart, latest was 24,527 and safe and finalized were 24,463.
+All five public execution hash checks passed. Offline replay reproduced
+the state SSZ exactly.
+
 ### Earlier checkpoint and restart checks
 
 The public [finalized header at 21,024](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/21024)

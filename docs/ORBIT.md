@@ -402,6 +402,13 @@ finalized were 2,841. The state bytes and public execution hashes
 matched. This run checked a bounded finalized interval and did not
 establish independent fork choice at head.
 
+The [next native run](results/orb-2-3008-native.json) resumed at
+2,912 and reached finalized slot 3,008 at sampled head 3,087. After
+two Status requests the client obtained 96 signed blocks, 97 envelopes
+and 2,368 columns from a new peer. Eth-cpp executed all 97 payloads.
+Restart preserved latest 3,001 and safe and finalized 2,937. The public
+state bytes and the five checked execution hashes matched.
+
 Run `python3 -B tests/verify_devnet_resumes.py` offline to check the
 published Orb 2 and Hegotá 1 reports. The check follows execution labels
 through native and HTTP restarts and compares hashes whenever a height

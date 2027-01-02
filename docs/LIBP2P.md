@@ -633,6 +633,21 @@ overlapping signed blocks matched. PublicNode returned 404 for slots
 at slot 16,002,322, six slots behind the sampled head. This candidate
 was still unfinalized. The requester did not check mainnet execution.
 
+The [second round](results/mainnet-16002342-native.txt) restarted at
+16,002,240. A different proof peer supplied finality at 16,002,272
+with 511 participants. The finalized SSZ matched Sigma Prime. One
+data peer supplied [102 signed blocks](results/mainnet-16002342.sha256)
+and 5,504 columns. All 82 overlapping blocks matched the first round.
+[PublicNode](results/mainnet-16002342-headers.json) confirmed both roots
+for the candidate at 16,002,342 at sampled head 16,002,345.
+Later the same endpoint reported both candidates finalized, with
+unchanged block and state roots at [16,002,322](results/mainnet-16002322-finalized.json)
+and [16,002,342](results/mainnet-16002342-finalized.json).
+The following restart stopped when a dedicated proof peer returned
+`ResourceUnavailable`. The requester now [tries the next dedicated
+peer](RANGE-CLI.md#rotate-unavailable-proof-services) after a complete
+code 3 frame and clean end of stream.
+
 ### Two rounds from public Hegotá 1 archives
 
 On January 1, 2027 the [multi-round requester](RANGE-CLI.md#follow-consecutive-finalized-ranges)

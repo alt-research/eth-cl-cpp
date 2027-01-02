@@ -282,7 +282,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         return true;
     };
     auto request = [&](rpc::Request q, auto consume, const RangeExchange *source = nullptr,
-                       usize *remaining = nullptr) {
+                       usize *remaining = nullptr, bool *proof_unavailable = nullptr) {
         auto bytes = q.write(network);
         rpc::Response response(network, state.genesis_validators_root, q);
         ++calls;
@@ -301,8 +301,16 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             if (remaining)
                 peak = std::max(peak, settings.max_buffered_bytes - *remaining);
             ensure(packet.empty(), "trailing range response bytes");
-            if (auto error = std::get_if<rpc::Error>(&reply))
+            if (auto error = std::get_if<rpc::Error>(&reply)) {
+                // Only a dedicated proof request permits ResourceUnavailable.
+                // Keep reading to EOF so a reset or trailing bytes still fail.
+                if (proof_unavailable && q.method == LightFinality && error->code == 3) {
+                    *proof_unavailable = true;
+                    complete = true;
+                    return;
+                }
                 throw Invalid("range peer returned error " + std::to_string(error->code));
+            }
             if constexpr (keep)
                 consume(reply, std::move(raw));
             else
@@ -542,10 +550,11 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     const auto initial_head_slot = state.latest_block_header.slot;
     const auto initial_finality = state.finalized_checkpoint;
     usize next_reserve = 0;
-    auto select_peer = [&](usize first, bool reserve_only = false,
-                           std::optional<usize> failed = std::nullopt,
+    enum class Search { Initial, Reserve, Joint };
+    auto select_peer = [&](usize first, Search search = Search::Initial,
                            const CustodyMask *needed = nullptr) {
-        const bool joint = failed.has_value();
+        const bool reserve_only = search != Search::Initial;
+        const bool joint = search == Search::Joint;
         const auto &genesis = state.genesis_validators_root;
         const auto &cp = initial_finality;
         auto method = network.has(Fork::Fulu) ? StatusV2 : StatusV1;
@@ -633,14 +642,19 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 outstanding.set(c);
             // A failed stream invalidates the entire window, but the other
             // live sessions can still serve a fresh, disjoint partition.
-            // Use only accepted Status claims from the current data group.
-            for (auto i : custodians) {
-                if (i == *failed || !accepted[i] || (advertised[i] & outstanding).none() ||
+            // Prefer the current group. A whole standby can temporarily
+            // displace healthy partials, so also consider earlier sessions.
+            auto retain = [&](usize i) {
+                if (!accepted[i] || (advertised[i] & outstanding).none() ||
                     accepted[i]->earliest_available_slot.value_or(0) > initial_slot + 1)
-                    continue;
+                    return;
                 group.push_back(i);
                 outstanding &= ~advertised[i];
-            }
+            };
+            for (auto i : custodians)
+                retain(i);
+            for (usize i = first; i < advertised.size() && outstanding.any(); ++i)
+                retain(i);
             if (outstanding.none()) {
                 reserves.push_back(std::move(group));
                 return;
@@ -757,11 +771,12 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 // before the request is sent. No proof bytes, Status claims
                 // or custody from that unselected peer enter the replay.
                 std::optional<LightClientFinalityUpdate> reply;
+                bool unavailable = false;
                 try {
                     request({LightFinality}, [&](rpc::Chunk &chunk) {
                         ensure(!reply, "multiple range finality updates");
                         reply.emplace(std::get<LightClientFinalityUpdate>(std::move(chunk)));
-                    });
+                    }, nullptr, nullptr, proof_only ? &unavailable : nullptr);
                 } catch (const rpc::multistream::Unsupported &failure) {
                     if (settings.rejected_peer)
                         settings.rejected_peer(i, LightFinality, 0, 0, failure.what());
@@ -782,6 +797,16 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                         throw ProofPeersExhausted(failure.what());
                     if (last_candidate)
                         throw;
+                    continue;
+                }
+                if (unavailable) {
+                    ensure(!reply, "unexpected finality error after update");
+                    constexpr auto reason = "range peer returned error 3 (ResourceUnavailable)";
+                    if (settings.rejected_peer)
+                        settings.rejected_peer(i, LightFinality, 0, 0, reason);
+                    if (last_candidate && only_unavailable)
+                        throw ProofPeersExhausted(reason);
+                    ensure(!last_candidate, reason);
                     continue;
                 }
                 ensure(reply.has_value(), "missing range finality update");
@@ -876,17 +901,20 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
         select_peer(0);
     if (settings.defer_reserves)
         prepare_reserve = [&](usize failed) {
-            select_peer(next_reserve, true);
+            // Retire only this session, even if a whole standby takes
+            // over. Keep its original claim and never dial the ID again.
+            accepted[failed].reset();
+            select_peer(next_reserve, Search::Reserve);
             // Initial selection can skip an undialed custodian whose
             // columns were redundant until the failed peer disconnected.
             // The joint search excludes every previously attempted ID.
             if (used == reserves.size() && !advertised.empty())
-                select_peer(proof_count, true, failed);
+                select_peer(proof_count, Search::Joint);
         };
     if (settings.retry_columns)
         extend_custody = [&](const CustodyMask &missing) {
             const auto before = custodians.size();
-            select_peer(selected_peer + 1, true, std::nullopt, &missing);
+            select_peer(selected_peer + 1, Search::Reserve, &missing);
             return custodians.size() > before;
         };
     std::optional<CheckpointFile> restart;

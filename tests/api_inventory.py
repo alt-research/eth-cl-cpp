@@ -114,6 +114,8 @@ class Inventory(unittest.TestCase):
         source = (ROOT / "src/rest_main.cpp").read_text()
         routes = TOOL["dispatch"](source)
         for route, handler, name in (("prepare_route", "preparations.submit", "prepare_beacon_proposer"),
+                                     ("beacon_selections_route", "committee_selections", "beacon_committee_selections"),
+                                     ("sync_selections_route", "committee_selections", "sync_committee_selections"),
                                      ("register_route", "register_validators", "register_validator")):
             path = "/eth/v1/validator/" + name
             self.assertIn(("POST", path), routes)

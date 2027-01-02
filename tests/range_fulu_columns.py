@@ -536,36 +536,49 @@ def run(args, root):
             # Only the surviving primary and the spare together cover the
             # fixed selection. Keep the primary session but discard its rows
             # when the second provider stops after the first slot.
-            script = []
-            with scripted_peers(peer, BY_RANGE, 0, script) as (broken, _), ExitStack() as stack:
-                primary, primary_trace = host(stack, peer, 63)
-                secondary, secondary_trace = host(stack, broken, 128)
-                indices = list(range(64))
-                retained = sorted(set(indices) & primary[2])
-                missing = sorted(set(indices) - primary[2])
-                require(retained and missing, "need a split initial selection")
-                # Discovery IDs are random. Pick a standby that can fill
-                # the gap but cannot replace both peers on its own.
-                for _ in range(64):
-                    with ExitStack() as candidate:
-                        spare, spare_trace = host(candidate, peer, 126)
-                        if set(missing) <= spare[2] and set(retained) - spare[2]:
-                            stack.enter_context(candidate.pop_all())
-                            break
-                else:
-                    raise AssertionError("could not construct complementary standby")
-                part = column_range(1, 2, retained)
-                gap = column_range(1, 2, missing)
-                script.append((0, gap, b"".join(context + frame(columns[1][i]) for i in missing)))
-                sync(native=[primary, secondary, spare], indices=indices, column_slots=2, count=4,
-                     selected=0, defer=True, expected_statuses=3, custodians=2, fallbacks=1, rejected=1,
-                     budget=base + width * 128, failures=[(1, BY_RANGE, 1, 2)],
-                     contributions=[(0, 2, 2 * len(retained)), (2, 0, 2 * len(missing))])
-            check_native_trace(primary_trace, [hello, blocks, (BY_RANGE, part), (BY_RANGE, part)],
-                               "surviving primary")
-            check_native_trace(secondary_trace, [hello, (BY_RANGE, gap)], "retired secondary")
-            check_native_trace(spare_trace, [hello, (BY_RANGE, gap)], "complementary standby")
-            print("Surviving custodian repeated the full window with a complementary standby")
+            for with_full in (False, True):
+                script = []
+                with scripted_peers(peer, BY_RANGE, 0, script) as (broken, _), ExitStack() as stack:
+                    primary, primary_trace = host(stack, peer, 63)
+                    secondary, secondary_trace = host(stack, broken, 128)
+                    indices = list(range(64))
+                    retained = sorted(set(indices) & primary[2])
+                    missing = sorted(set(indices) - primary[2])
+                    require(retained and missing, "need a split initial selection")
+                    # Discovery IDs are random. Pick a standby that can fill
+                    # the gap but cannot replace both peers on its own.
+                    for _ in range(64):
+                        with ExitStack() as candidate:
+                            spare, spare_trace = host(candidate, peer, 126)
+                            if set(missing) <= spare[2] and set(retained) - spare[2]:
+                                stack.enter_context(candidate.pop_all())
+                                break
+                    else:
+                        raise AssertionError("could not construct complementary standby")
+                    part = column_range(1, 2, retained)
+                    gap = column_range(1, 2, missing)
+                    script.append((0, gap, b"".join(context + frame(columns[1][i]) for i in missing)))
+                    pool = [primary, secondary]
+                    failures = [(1, BY_RANGE, 1, 2)]
+                    if with_full:
+                        # A whole standby displaces both peers, then drops
+                        # the final sidecar. Reuse only the healthy session.
+                        standby, standby_trace = host(stack, broken, 128)
+                        pool.append(standby)
+                        script.append((0, both, prefix))
+                        failures.append((2, BY_RANGE, 1, 2))
+                    sync(native=[*pool, spare], indices=indices, column_slots=2, count=3 + len(failures),
+                         selected=0, defer=True, expected_statuses=len(pool) + 1, custodians=2,
+                         fallbacks=len(failures), rejected=len(failures), failures=failures,
+                         budget=base + width * 128,
+                         contributions=[(0, 2, 2 * len(retained)), (len(pool), 0, 2 * len(missing))])
+                check_native_trace(primary_trace, [hello, blocks, (BY_RANGE, part), (BY_RANGE, part)],
+                                   "surviving primary")
+                check_native_trace(secondary_trace, [hello, (BY_RANGE, gap)], "retired secondary")
+                check_native_trace(spare_trace, [hello, (BY_RANGE, gap)], "complementary standby")
+                if with_full:
+                    check_native_trace(standby_trace, [hello, (BY_RANGE, both)], "retired full standby")
+            print("Surviving custodian resumed after one and two failures, with one Status per peer")
 
             # A large reserve need not cover 0..63. Pick a signed record
             # missing at least one original index, then require exactly the

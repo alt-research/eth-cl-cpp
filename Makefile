@@ -57,7 +57,10 @@ $(BUILD)/light: $(LIGHT_OBJS) $(LIBS)
 $(BUILD)/compact/light_sync.o: src/light_sync.cpp $(RECOMPILE_DEP) | .deps/blst.ready
 	@mkdir -p $(@D)
 	$(COMPILER_CACHE) $(CXX) $(CPPFLAGS) $(NET_INCLUDES) $(CXXFLAGS) -DCL_LIGHT_LAZY_CURL -std=c++20 -pthread -MMD -MP -c $< -o $@
-$(BUILD)/light-compact: $(subst /src/light_sync.o,/compact/light_sync.o,$(LIGHT_OBJS)) $(LIBS)
+# RELR needs a recent Linux loader. Keep the portable compact binary
+# available and reuse the same objects for an apples-to-apples comparison.
+$(BUILD)/light-packed: LDFLAGS += -Wl,--gc-sections,-z,pack-relative-relocs
+$(BUILD)/light-compact $(BUILD)/light-packed: $(subst /src/light_sync.o,/compact/light_sync.o,$(LIGHT_OBJS)) $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL $^ -Wl,-Bstatic -lcrypto -Wl,-Bdynamic -ldl -o $@
 # Same file inputs and verification as light, without network transports.
 # Separate sections let the linker select the BLS and Merkle proof routines

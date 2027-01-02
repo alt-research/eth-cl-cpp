@@ -397,12 +397,12 @@ slot 11,393,472 and optimistic slot 11,393,552, including the block,
 state and execution hashes. Each client had to reject three substituted
 signatures, including substitutions in the final round.
 
-The eight advance rows start from the [earlier proven committee](../tests/ethrex_finality.py)
+The sixteen advance rows start from the [earlier proven committee](../tests/ethrex_finality.py)
 at slot 11,386,944. The last update must move the finalized head to
 11,393,472. The January 1 command took 60.79 / 135.33 ms on one CPU
 and 28.70 / 138.47 ms on eight, in C++ / Ethrex order. The other rows
 start at the published finalized header and only advance the optimistic
-head. Across all 864 pairs, C++ finished sooner and used less CPU time.
+head. Across all 1,440 pairs, C++ finished sooner and used less CPU time.
 
 Each row reports medians in C++ / Ethrex order after four warm-up pairs.
 The 24 measured pairs alternated launch order on the same logical CPUs.
@@ -451,6 +451,36 @@ memory samples. The table uses only the native launcher.
 | [compact](results/ethrex-light-compact-8round-8cpu-x86_64.jsonl) | 8 | 8 | 57.40 / 752.20 | 13.10× | 93.83 / 759.76 | 5.55 / 2.78 | 24 / 24 / 0 |
 | [compact-advance](results/ethrex-light-compact-advance-1round-1cpu-x86_64.jsonl) | 1 | 1 | 55.15 / 136.09 | 2.47× | 54.80 / 135.63 | 5.76 / 2.68 | 24 / 24 / 0 |
 | [compact-advance](results/ethrex-light-compact-advance-1round-8cpu-x86_64.jsonl) | 8 | 1 | 23.98 / 137.19 | 5.72× | 60.00 / 139.30 | 5.52 / 2.70 | 24 / 24 / 0 |
+| [packed](results/ethrex-light-packed-1round-1cpu-x86_64.jsonl) | 1 | 1 | 54.89 / 135.52 | 2.47× | 54.60 / 135.16 | 5.12 / 2.78 | 24 / 24 / 0 |
+| [packed](results/ethrex-light-packed-1round-8cpu-x86_64.jsonl) | 8 | 1 | 22.87 / 136.02 | 5.95× | 58.08 / 138.06 | 4.93 / 2.77 | 24 / 24 / 0 |
+| [packed](results/ethrex-light-packed-8round-1cpu-x86_64.jsonl) | 1 | 8 | 87.25 / 741.81 | 8.50× | 86.94 / 741.25 | 5.08 / 2.75 | 24 / 24 / 0 |
+| [packed](results/ethrex-light-packed-8round-8cpu-x86_64.jsonl) | 8 | 8 | 55.68 / 741.60 | 13.32× | 90.78 / 748.99 | 4.90 / 2.78 | 24 / 24 / 0 |
+| [packed-advance](results/ethrex-light-packed-advance-1round-1cpu-x86_64.jsonl) | 1 | 1 | 55.01 / 136.09 | 2.47× | 54.70 / 135.76 | 5.13 / 2.70 | 24 / 24 / 0 |
+| [packed-advance](results/ethrex-light-packed-advance-1round-8cpu-x86_64.jsonl) | 8 | 1 | 22.33 / 135.39 | 6.06× | 57.59 / 137.46 | 4.88 / 2.78 | 24 / 24 / 0 |
+| [stdcompact](results/ethrex-light-stdcompact-1round-1cpu-x86_64.jsonl) | 1 | 1 | 54.78 / 135.00 | 2.46× | 54.39 / 134.72 | 5.77 / 2.74 | 24 / 24 / 0 |
+| [stdcompact](results/ethrex-light-stdcompact-1round-8cpu-x86_64.jsonl) | 8 | 1 | 23.84 / 138.21 | 5.80× | 58.38 / 140.48 | 5.56 / 2.68 | 24 / 24 / 0 |
+| [stdcompact](results/ethrex-light-stdcompact-8round-1cpu-x86_64.jsonl) | 1 | 8 | 89.10 / 760.40 | 8.53× | 88.77 / 759.80 | 5.86 / 2.68 | 24 / 24 / 0 |
+| [stdcompact](results/ethrex-light-stdcompact-8round-8cpu-x86_64.jsonl) | 8 | 8 | 57.67 / 748.17 | 12.97× | 91.37 / 755.34 | 5.47 / 2.72 | 24 / 24 / 0 |
+| [stdcompact-advance](results/ethrex-light-stdcompact-advance-1round-1cpu-x86_64.jsonl) | 1 | 1 | 54.81 / 135.35 | 2.47× | 54.51 / 135.08 | 5.82 / 2.79 | 24 / 24 / 0 |
+| [stdcompact-advance](results/ethrex-light-stdcompact-advance-1round-8cpu-x86_64.jsonl) | 8 | 1 | 24.61 / 137.46 | 5.59× | 58.60 / 139.49 | 5.45 / 2.68 | 24 / 24 / 0 |
+| [sync](results/ethrex-light-sync-1round-1cpu-x86_64.jsonl) | 1 | 1 | 60.71 / 137.64 | 2.27× | 60.38 / 137.27 | 12.51 / 2.78 | 24 / 24 / 0 |
+| [sync](results/ethrex-light-sync-1round-8cpu-x86_64.jsonl) | 8 | 1 | 28.53 / 135.43 | 4.75× | 62.98 / 137.51 | 11.95 / 2.68 | 24 / 24 / 0 |
+| [sync](results/ethrex-light-sync-8round-1cpu-x86_64.jsonl) | 1 | 8 | 93.19 / 745.92 | 8.00× | 92.85 / 745.37 | 12.47 / 2.78 | 24 / 24 / 0 |
+| [sync](results/ethrex-light-sync-8round-8cpu-x86_64.jsonl) | 8 | 8 | 63.74 / 748.63 | 11.75× | 97.85 / 756.15 | 11.93 / 2.72 | 24 / 24 / 0 |
+| [sync-advance](results/ethrex-light-sync-advance-1round-1cpu-x86_64.jsonl) | 1 | 1 | 61.37 / 136.47 | 2.22× | 61.06 / 136.18 | 12.38 / 2.68 | 24 / 24 / 0 |
+| [sync-advance](results/ethrex-light-sync-advance-1round-8cpu-x86_64.jsonl) | 8 | 1 | 29.40 / 135.47 | 4.61× | 62.96 / 137.68 | 11.96 / 2.75 | 24 / 24 / 0 |
+| [synccompact](results/ethrex-light-synccompact-1round-1cpu-x86_64.jsonl) | 1 | 1 | 54.82 / 137.64 | 2.51× | 54.50 / 137.36 | 5.84 / 2.75 | 24 / 24 / 0 |
+| [synccompact](results/ethrex-light-synccompact-1round-8cpu-x86_64.jsonl) | 8 | 1 | 23.65 / 135.56 | 5.73× | 57.55 / 137.54 | 5.54 / 2.71 | 24 / 24 / 0 |
+| [synccompact](results/ethrex-light-synccompact-8round-1cpu-x86_64.jsonl) | 1 | 8 | 87.90 / 744.80 | 8.47× | 87.57 / 744.25 | 5.91 / 2.72 | 24 / 24 / 0 |
+| [synccompact](results/ethrex-light-synccompact-8round-8cpu-x86_64.jsonl) | 8 | 8 | 56.09 / 749.49 | 13.36× | 90.76 / 757.10 | 5.53 / 2.78 | 24 / 24 / 0 |
+| [synccompact-advance](results/ethrex-light-synccompact-advance-1round-1cpu-x86_64.jsonl) | 1 | 1 | 55.39 / 135.74 | 2.45× | 55.06 / 135.19 | 5.83 / 2.78 | 24 / 24 / 0 |
+| [synccompact-advance](results/ethrex-light-synccompact-advance-1round-8cpu-x86_64.jsonl) | 8 | 1 | 22.52 / 135.13 | 6.00× | 58.06 / 137.28 | 5.46 / 2.78 | 24 / 24 / 0 |
+
+The `sync` and `synccompact` runs repeated the network-capable comparison.
+The later `stdcompact` and `packed` runs used the same C++ object files.
+Packing relocations and discarding unused sections reduced the executable
+from 9,529,016 to 8,341,760 bytes. The [direct comparison](PERFORMANCE-COVERAGE.md#light-client-verification)
+isolates the impact on peak memory. Both still lost to Ethrex on RSS.
 
 The [compact build](LIGHT-JSON.md) (`fd5e8d1998b2`) retains HTTP and
 libp2p. It loads libcurl on demand and links libcrypto and the C++

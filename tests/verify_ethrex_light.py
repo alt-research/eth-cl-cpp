@@ -16,6 +16,26 @@ from orbit import require
 RESULTS = Path(__file__).resolve().parents[1] / "docs/results"
 # SHA-256 of each complete JSONL, keyed by (rounds per process, CPU count).
 LOGS = {
+    "ethrex-light-packed": {
+        (1, 1): "c660b69110a31419b8cc667d46027dc55d8db2e7baabb016f13bed72b632b6c7",
+        (1, 8): "3494312bffbe174145fb05a9f1a2f1f602f198e302adfc8e6dd567d1b08cfed3",
+        (8, 1): "93551daa3f7f72128a4f32d7dac54ec703cf0e25d77c6782018ad83b15918032",
+        (8, 8): "c0360a95b92d4b4817d17fb955d5ec2d4559d194fd5ea94c36e5fc0b964d5143",
+    },
+    "ethrex-light-packed-advance": {
+        (1, 1): "b20d1549ad25478961f61e9b4be2931db5d7ddb71090983c427c151f13d38980",
+        (1, 8): "4123c9f434b5572a0af9d0b21f6e6a5defcba45700218d9d96d58c5623e2f121",
+    },
+    "ethrex-light-stdcompact": {
+        (1, 1): "8e33505a898c5d05881dfc347670900a9cfd2a2f5cccda789073338f255c3944",
+        (1, 8): "e91b4b50dceb296dc21f154a615c86eb97db0ebf9edea2536a5eeccecb65c5d2",
+        (8, 1): "5beccbb01f0294e094f6c7521a5b3d9137c250a24de858e4a576b6a17b6d5fee",
+        (8, 8): "bc411dfc811d1ffee5b0bb9cfc64d9b70d6aae64df774ea131d21afb3237203d",
+    },
+    "ethrex-light-stdcompact-advance": {
+        (1, 1): "db9a893231cd83a2a56f080d3040e97e9fd4e411f050237fd2b8b5436f4e6beb",
+        (1, 8): "8b4a2303037045cdfd3d9008d0e166206f47cc55be6cc92ffd0bdda243731c2a",
+    },
     "ethrex-light-sync": {
         (1, 1): "70ec6abb22a9ad51ce56495c70f224e1832b58e60f1f5e073bbc528919434e58",
         (1, 8): "52fbedb9ceedae0fa34caf98c2b62120a1ebe2142a6b7cb1b439581fc670c40b",
@@ -168,7 +188,7 @@ def exact(actual, expected):
     return json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True)
 
 
-def header(record, rounds, cpu_count, advance):
+def header(record, rounds, cpu_count, advance, clients=CLIENTS):
     platform = record.pop("platform")
     cpus = record.pop("cpus")
     require(platform.startswith("Linux-") and "x86_64" in platform, "wrong platform")
@@ -176,11 +196,11 @@ def header(record, rounds, cpu_count, advance):
             and cpus == sorted(set(cpus)), "wrong CPU affinity")
     binaries, launcher = record.pop("binaries"), record.pop("launcher")
     hashes = [*binaries.values(), launcher]
-    require(set(binaries) == set(CLIENTS) and len(set(hashes)) == 3 and
+    require(set(binaries) == set(clients) and len(set(hashes)) == 3 and
             all(re.fullmatch("[0-9a-f]{64}", h) for h in hashes), "bad executable digests")
     packets = ["bootstrap.json", "full.json"] + ["optimistic.json", "finality_update.json"] * rounds
     controls = {packets[pos]: dict(position=pos, sha256=ALTERED[packets[pos]],
-                                   outcomes=dict.fromkeys(CLIENTS, "rejected"))
+                                   outcomes=dict.fromkeys(clients, "rejected"))
                 for pos in (1, len(packets) - 2, len(packets) - 1)}
     expected = dict(measurement="native_wait4", ethrex_commit=REVISION, config=INPUTS["config.yaml"],
                     genesis=GENESIS, anchor=ANCHOR, current_slot=NOW, inputs=INPUTS, packets=packets,
@@ -193,13 +213,13 @@ def header(record, rounds, cpu_count, advance):
     return (binaries, launcher), (platform, cpus)
 
 
-def samples(rows, summary):
+def samples(rows, summary, clients=CLIENTS):
     require(len(rows) == PAIRS * 2, "incomplete pairs")
-    results = {client: [] for client in CLIENTS}
+    results = {client: [] for client in clients}
     times = ("seconds", "cpu_s", "user_s", "system_s")
     for i, row in enumerate(rows):
         pair, pos = divmod(i, 2)
-        client = CLIENTS[(pair + pos) % 2]
+        client = clients[(pair + pos) % 2]
         require(set(row) == {"pair", "client", *times, "peak_bytes", "output"}, "wrong sample fields")
         require(type(row["pair"]) is int and row["pair"] == pair + 1 and row["client"] == client,
                 f"wrong client order at pair {pair + 1}")
@@ -212,11 +232,11 @@ def samples(rows, summary):
         results[client].append(row)
     medians = {}
     for metric in ("seconds", "cpu_s", "peak_bytes"):
-        a, b = [[r[metric] for r in results[k]] for k in CLIENTS]
-        cpp, ethrex = median(a), median(b)
-        medians[metric] = dict(cpp=cpp, ethrex=ethrex, ethrex_over_cpp=ethrex / cpp,
-                               cpp_lower=sum(x < y for x, y in zip(a, b)),
-                               tied=sum(x == y for x, y in zip(a, b)))
+        a, b = [[r[metric] for r in results[k]] for k in clients]
+        cpp, other = median(a), median(b)
+        medians[metric] = {"cpp": cpp, clients[1]: other, clients[1] + "_over_cpp": other / cpp,
+                           "cpp_lower": sum(x < y for x, y in zip(a, b)),
+                           "tied": sum(x == y for x, y in zip(a, b))}
     require(exact(summary, {"medians": medians}), "wrong paired summary")
 
 
@@ -260,6 +280,22 @@ def check(directory, table):
             require(binaries["cpp"] not in builds_by_name.values(), "duplicated C++ build")
         reference = pair
         builds_by_name[name] = binaries["cpp"]
+    for cpus, digest in (
+        (1, "cd5ec111c64844295d70f08050506a4f1ef1e6b9d883392f47c04ef423c08db8"),
+        (8, "4dfc2299f8a01505d37180d9d689ab245e0ed838fbee18732072f5091a890e5a"),
+    ):
+        path = directory / f"light-packed-vs-compact-{cpus}.jsonl"
+        raw = path.read_bytes()
+        require(sha256(raw).hexdigest() == digest, f"changed record {path.name}")
+        first, *rows, last = [json.loads(line, object_pairs_hook=unique) for line in raw.splitlines()]
+        clients = ("cpp", "compact")
+        (binaries, launcher), _ = header(first, 1, cpus, True, clients)
+        require(launcher == reference[1] and binaries == {
+            "cpp": builds_by_name["ethrex-light-packed"],
+            "compact": builds_by_name["ethrex-light-stdcompact"],
+        }, "direct comparison changed builds")
+        samples(rows, last, clients)
+    print(f"Verified {2 * PAIRS} direct packed / compact pairs")
     count = sum(map(len, LOGS.values()))
     print(f"Verified {count} C++ / Ethrex light records, {count * PAIRS} pairs and {count * 6} signature rejections")
 
