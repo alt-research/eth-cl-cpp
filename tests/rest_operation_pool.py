@@ -22,6 +22,9 @@ from rest_rewards import JSON, SSZ, uint
 SLASHING, CHANGE, EXIT = "proposer_slashing", "bls_to_execution_change", "voluntary_exit"
 FLAGS = {SLASHING: "--pool-proposer-slashings", CHANGE: "--pool-bls-changes", EXIT: "--pool-voluntary-exits"}
 ROUTES = {name: "/eth/v1/beacon/pool/" + name + "s" for name in FLAGS}
+EVIDENCE = "attester_slashing"
+FLAGS[EVIDENCE] = "--pool-attester-slashings"
+ROUTES[EVIDENCE] = "/eth/v2/beacon/pool/attester_slashings"
 
 
 def hexstr(raw):
@@ -137,20 +140,53 @@ def pending_partial(state, validator):
     return state[:pos] + (len(state) + len(partial)).to_bytes(4, "little") + state[pos + 4:] + partial
 
 
+def submit_evidence(send, relay, fork, proof):
+    send(proof, 400, version=None)
+    send(proof, 400, version="deneb")
+    send(proof, 400, **{"eth-consensus-version": fork})
+    for key in ("attestation_1", "data", "target", "root", "attesting_indices"):
+        duplicate = json.dumps(proof).replace(f'"{key}":', f'"{key}":null,"{key}":')
+        send(duplicate.encode(), 400)
+    first, second = proof["attestation_1"], proof["attestation_2"]
+    data = second["data"]
+    bad_signature = (dict(second, pq_signatures=["0x" + "00" * 2264] * len(second["attesting_indices"]))
+                     if fork == "izar" else dict(second, signature="0x" + "00" * 96))
+    for vote in (first, bad_signature, dict(second, extra=True), dict(second, attesting_indices=[]),
+                 dict(second, attesting_indices=["0", "0"]), dict(second, attesting_indices=[0]),
+                 dict(second, attesting_indices=["9999999"]), dict(second, attesting_indices=[["0"]]),
+                 dict(second, data=dict(data, slot="01")), dict(second, data=dict(data, source={})),
+                 dict(second, data=dict(data, beacon_block_root="0x01"))):
+        send(dict(proof, attestation_2=vote), 400)
+    send([proof], 400)
+    send(json.dumps(proof).encode() + b"\0", 400)
+    require(not relay.calls, "invalid attester slashing reached publisher")
+    for code in (307, 400, 500):
+        relay.code = code
+        send(proof, 500)
+    relay.code = 200
+    send(proof)
+    send(proof)
+    send(dict(proof, attestation_2=bad_signature), 400)
+
+
 def submission(common, work, fork, name, raw, pool, invalid_exits=()):
     from rest_selections import Middleware
 
     change_flag = "--bls-change-publisher-port"
     exit_flag = "--exit-publisher-port"
-    flag = {CHANGE: change_flag, EXIT: exit_flag, SLASHING: "--slashing-publisher-port"}[name]
+    flag = {CHANGE: change_flag, EXIT: exit_flag, SLASHING: "--slashing-publisher-port",
+            EVIDENCE: "--attester-slashing-publisher-port"}[name]
     path = ROUTES[name]
-    proof = row(fork, name, raw)
+    proof = raw if name == EVIDENCE else row(fork, name, raw)
     payload = [proof] if name == CHANGE else proof
+    consensus = fork if name == EVIDENCE else None
 
-    def send(obj, expected=200, suffix="", route=path, **headers):
+    def send(obj, expected=200, suffix="", route=path, version=consensus, **headers):
         conn = HTTPConnection("127.0.0.1", port, timeout=10)
         try:
             body = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
+            if version is not None:
+                headers["Eth-Consensus-Version"] = version
             conn.request("POST", route + suffix, body, {"Content-Type": JSON, "X-Local": "private", **headers})
             response = conn.getresponse()
             data = response.read()
@@ -187,10 +223,12 @@ def submission(common, work, fork, name, raw, pool, invalid_exits=()):
         def do_POST(self):
             # The previous version must remain available until acknowledgment.
             self.server.observed.append(request(port, "", route=path)[0])
+            self.server.versions.append(self.headers.get_all("Eth-Consensus-Version"))
             super().do_POST()
 
     with HTTPServer(("127.0.0.1", 0), Publisher) as relay:
         relay.calls, relay.observed, relay.result = [], [], {}
+        relay.versions = []
         publish = [flag, str(relay.server_port)]
         if fork == "izar":
             publish += [change_flag, str(relay.server_port), exit_flag, str(relay.server_port)]
@@ -206,6 +244,8 @@ def submission(common, work, fork, name, raw, pool, invalid_exits=()):
                     send(proof, 400)
             with serve([*command, *publish]) as port:
                 empty = {"data": []}
+                if consensus:
+                    empty["version"] = consensus
                 if fork == "izar":
                     send([], 503, route=ROUTES[CHANGE])
                     send({}, 503, route=ROUTES[EXIT])
@@ -213,9 +253,12 @@ def submission(common, work, fork, name, raw, pool, invalid_exits=()):
                 send(payload, 403, Origin="null")
                 send(payload, 415, **{"Content-Type": SSZ})
                 send(payload, 400, suffix="?extra=1")
-                send(b"", 413, **{"Content-Length": "262145" if name == CHANGE else "16385"})
+                limit = {CHANGE: 262144, EVIDENCE: 4 << 20}.get(name, 16384)
+                send(b"", 413, **{"Content-Length": str(limit + 1)})
                 if name == CHANGE:
                     change_batch(send, relay, port, proof)
+                elif name == EVIDENCE:
+                    submit_evidence(send, relay, fork, proof)
                 elif name == EXIT:
                     msg = proof["message"]
                     for key in ("message", "signature", "epoch", "validator_index"):
@@ -259,10 +302,11 @@ def submission(common, work, fork, name, raw, pool, invalid_exits=()):
                     send(proof)
                     send(dict(signed_header_1=two, signed_header_2=one))
                     send(dict(proof, signed_header_1=wrong), 400)
-                require(relay.calls == [(path, JSON, None, payload)] * 4 and relay.observed == [empty] * 4,
+                require(relay.calls == [(path, JSON, None, payload)] * 4 and relay.observed == [empty] * 4
+                        and relay.versions == [([consensus] if consensus else None)] * 4,
                         "unexpected publish, caller header leakage or premature pool update")
                 data, size = request(port, "", route=path)
-                require(data == {"data": [proof]}, "wrong acknowledged operation")
+                require(data == dict(empty, data=[proof]), "wrong acknowledged operation")
                 require(request(port, "", method="HEAD", route=path) == size, "wrong pool HEAD length")
                 request(port, "", 406, accept=SSZ, route=path)
                 request(port, "?extra=1", 400, route=path)

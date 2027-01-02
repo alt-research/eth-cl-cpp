@@ -498,7 +498,7 @@ void check_signer_reduction() {
         set_threads(threads);
         Shared partial;
         ensure(aggregate(partial, warm) == expected(warm), "sparse signer cache");
-        for (usize count : {63, 64, 65, 511, 512, 513}) {
+        for (usize count : {63, 64, 65, 127, 128, 129, 255, 256, 257, 511, 512, 513}) {
             // The last three cases also have exactly 63, 64 and 65 cold keys.
             Shared cache = count < 511 ? Shared{} : partial;
             auto ids = std::span<const u64>(indices).first(count);
@@ -529,6 +529,19 @@ void check_signer_reduction() {
             }
         }
     }
+    // A full warm batch can cancel to infinity, including at intermediate
+    // nodes of the reduction. Its nonempty tail must still contribute.
+    for (usize i = 1; i < 256; i += 2) {
+        auto opposite = vals[indices[i - 1]].pubkey;
+        opposite[0] ^= 0x20;
+        vals.edit(indices[i]).pubkey = opposite;
+    }
+    Shared cache;
+    const auto ids = std::span<const u64>(indices);
+    ensure(aggregate(cache, ids.first(257)) == vals[indices[256]].pubkey, "cold cancellation");
+    const auto cancelled = cache.sum_indices(vals, ids.first(256));
+    ensure(blst_p1_affine_is_inf(&cancelled), "warm cancellation");
+    ensure(aggregate(cache, ids.first(257)) == vals[indices[256]].pubkey, "lost warm signer tail");
 }
 void check_validator_encoding() {
     for (auto fork : {Fork::Phase0, Fork::Fulu, Fork::Heze, Fork::Izar}) {

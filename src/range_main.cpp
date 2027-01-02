@@ -25,6 +25,12 @@ using stream_detail::Clock;
 using stream_detail::LocalSocket;
 using stream_detail::Stream;
 
+// Native transport classifies resets before the first response byte.
+// Keep Status, proof, and other RPC failures out of the data retry path.
+struct DataDisconnected : RangeDisconnected {
+    using RangeDisconnected::RangeDisconnected;
+};
+
 struct SocketPair {
     int fd[2];
     SocketPair() { ensure(socketpair(AF_UNIX, SOCK_STREAM, 0, fd) == 0, "cannot create local stream"); }
@@ -228,6 +234,8 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --proof-peers N          reserve first N split proof candidates (1..7, default 1)
   --proof-batches N        try up to N automatic selections on proof service exhaustion
                            (1..3, default 1, requires --peer-attempt-log)
+  --retry-data-batch       use remaining proof batches on a pre-response block or
+                           column range disconnect (no Engine, forward sync only)
   --finality-rounds N      commit 1..16 consecutive signed ranges with fresh native peers
                            with --attested-head, require --finalized-out and append .2, .3, ... to both paths
                            (requires automatic split selection, attempt log and --out)
@@ -271,7 +279,7 @@ int main(int argc, char *argv[]) {
         fs::path config, endpoint, column_dir, setup, attempt_path;
         std::string column_source, proof_source;
         std::optional<int> listener;
-        bool collect_light = false, wall_clock = false, custody = false;
+        bool collect_light = false, wall_clock = false, custody = false, retry_data_batch = false;
         std::vector<fs::path> files, sync_peers, column_peers, head_peers, envelope_peers, range_peers;
         std::optional<Root> trusted, head, state_root;
         std::optional<u64> slot;
@@ -330,6 +338,8 @@ int main(int argc, char *argv[]) {
                 opts.max_attested_lag = number(value());
             else if (flag == "--split-finality")
                 opts.split_finality = true;
+            else if (flag == "--retry-data-batch")
+                retry_data_batch = true;
             else if (flag == "--proof-peers") {
                 auto count = number(value());
                 ensure(count && count <= RangeSyncOptions::max_sync_peers,
@@ -511,6 +521,10 @@ int main(int argc, char *argv[]) {
         ensure(!seen.contains("--proof-batches") ||
                    (opts.split_finality && targets.automatic() && !attempt_path.empty()),
                "--proof-batches requires --split-finality, automatic --peer-cache and --peer-attempt-log");
+        ensure(!retry_data_batch || (proof_batches > 1 && !opts.by_head && engine.engine.empty() &&
+                                     range_peers.empty() && column_peers.empty() && column_source.empty() &&
+                                     envelope_peers.empty()),
+               "--retry-data-batch requires --proof-batches 2 or 3 and forward native sync without an Engine");
         ensure(!seen.contains("--finality-rounds") ||
                    (opts.split_finality && targets.automatic() && !attempt_path.empty() &&
                     !opts.output.empty() && (wall_clock || (targets.loopback && opts.current_slot))),
@@ -744,6 +758,18 @@ int main(int argc, char *argv[]) {
                 };
                 auto rpc = p2p::requester(peers[i], targets.loopback, timeout, network, genesis, now,
                                          opts.slot_clock, std::move(mesh), dial_timeout);
+                if (retry_data_batch && i >= opts.proof_peers) {
+                    rpc = [send = std::move(rpc)](rpc::Protocol method, View bytes,
+                                                  const std::function<void(View)> &receive) {
+                        try {
+                            send(method, bytes, receive);
+                        } catch (const RangeDisconnected &failure) {
+                            if (method == rpc::Protocol::BlocksByRange || method == rpc::Protocol::ColumnsByRange)
+                                throw DataDisconnected(failure.what());
+                            throw;
+                        }
+                    };
+                }
                 if (reserve_on_dial) {
                     // Copies of a requester share a single lazy session. Persist
                     // the identity once, before even a failed connection attempt.
@@ -823,13 +849,18 @@ int main(int argc, char *argv[]) {
                         throw;
                     std::cerr << "exhausted_proof_batch " << batch << " reason "
                               << std::string_view(failure.what()).substr(0, 512) << "\n";
-                    // No block or Engine work has started. Drop all sessions
-                    // before resolving a disjoint batch. The next sync checks
-                    // the checkpoint against the same trusted root again.
-                    disconnect();
-                    state = load_state_file(spec, checkpoint);
-                    select_batch(round);
+                } catch (const DataDisconnected &failure) {
+                    if (!retry_data_batch || batch == proof_batches)
+                        throw;
+                    std::cerr << "disconnected_data_batch " << batch << " reason "
+                              << std::string_view(failure.what()).substr(0, 512) << "\n";
                 }
+                // No outputs were committed. Discard the entire partial
+                // replay and all sessions. Recheck the same anchor root
+                // and obtain a new signed proof before accepting any data.
+                disconnect();
+                state = load_state_file(spec, checkpoint);
+                select_batch(round);
             }
         };
         auto report = [&](const RangeSyncResult &result) {

@@ -115,6 +115,7 @@ constexpr string_view sync_subscriptions_route = "/eth/v1/validator/sync_committ
 constexpr string_view sync_pool_route = "/eth/v1/beacon/pool/sync_committees";
 constexpr string_view contribution_proofs_route = "/eth/v1/validator/contribution_and_proofs";
 constexpr string_view slashing_route = "/eth/v1/beacon/pool/proposer_slashings";
+constexpr string_view evidence_route = "/eth/v2/beacon/pool/attester_slashings";
 constexpr string_view change_route = "/eth/v1/beacon/pool/bls_to_execution_changes";
 constexpr string_view exit_route = "/eth/v1/beacon/pool/voluntary_exits";
 constexpr string_view block_rewards_route = "/eth/v1/beacon/rewards/blocks/";
@@ -735,6 +736,10 @@ struct Snapshot {
     ForkRecord signing_fork;
     mutable std::mutex slashing_writer, slashing_reader;
     mutable std::map<u64, string> published_slashings;
+    mutable std::mutex evidence_writer, evidence_reader;
+    mutable std::map<u64, string> published_evidence;
+    mutable std::set<usize> reported_attesters;
+    mutable usize evidence_bytes = 0;
     mutable std::mutex change_writer, change_reader;
     mutable std::map<u64, string> published_changes;
     mutable std::mutex exit_writer, exit_reader;
@@ -3512,12 +3517,16 @@ class ProposerPreparations {
 
 // Only fixed API paths on operator-selected loopback ports. Never forward
 // request headers, proxy settings or redirects to a validator service.
-long local_post(u16 port, string_view path, const string &body, string *output = nullptr) {
+long local_post(u16 port, string_view path, const string &body, string *output = nullptr,
+                string_view version = {}) {
     const auto url = "http://127.0.0.1:" + to_string(port) + string(path);
     std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> handle(curl_easy_init(), curl_easy_cleanup);
     std::unique_ptr<curl_slist, decltype(&curl_slist_free_all)> headers(
         curl_slist_append(nullptr, "Content-Type: application/json"), curl_slist_free_all);
     if (!handle || !headers)
+        return 0;
+    if (!version.empty() &&
+        !curl_slist_append(headers.get(), ("Eth-Consensus-Version: " + string(version)).c_str()))
         return 0;
     auto set = [&](CURLoption option, auto value) {
         if (curl_easy_setopt(handle.get(), option, value) != CURLE_OK)
@@ -3674,12 +3683,14 @@ Response register_validators(const Snapshot &snapshot, const Request &req, strin
 #include "rest_sync_pool.hpp"
 #include "rest_proposer_slashings.hpp"
 
-Response published_operations(const Request &req, std::mutex &reader, const std::map<u64, string> &pool) {
+Response published_operations(const Request &req, std::mutex &reader, const std::map<u64, string> &pool,
+                              string_view version = {}) {
     ensure(req.query.empty(), "unexpected operation pool query");
     if (!req.accepts("application/json"))
         return Response::error(406, "Request application/json");
     Response result;
-    result.body = R"({"data":[)";
+    result.version = version;
+    result.body = version.empty() ? R"({"data":[)" : R"({"version":")" + result.version + R"(","data":[)";
     std::lock_guard lock(reader);
     for (const auto &[id, row] : pool) {
         if (result.body.back() != '[')
@@ -3690,14 +3701,17 @@ Response published_operations(const Request &req, std::mutex &reader, const std:
     return result;
 }
 
-bool current_bls_checkpoint(const Snapshot &snap) {
+bool current_checkpoint(const Snapshot &snap) {
     using namespace std::chrono;
     const auto seconds_now = duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
     const auto slot = snap.wall_time().first;
     const auto &spec = snap.spec;
-    return spec.checks_signatures && !spec.has(Fork::Izar) &&
-           seconds_now >= 0 && u64(seconds_now) >= snap.genesis_time && snap.slot <= slot &&
-           snap.slot / spec.slots_per_epoch == slot / spec.slots_per_epoch;
+    return spec.checks_signatures && seconds_now >= 0 && u64(seconds_now) >= snap.genesis_time &&
+           snap.slot <= slot && snap.slot / spec.slots_per_epoch == slot / spec.slots_per_epoch;
+}
+
+bool current_bls_checkpoint(const Snapshot &snap) {
+    return !snap.spec.has(Fork::Izar) && current_checkpoint(snap);
 }
 
 // A single signed exit or a batch of signed credential changes. Each
@@ -3734,6 +3748,8 @@ void pool_hex(const Json &field, auto &out) {
     const auto bytes = unhex(text);
     std::copy(bytes.begin(), bytes.end(), out.begin());
 }
+
+#include "rest_attester_slashings.hpp"
 
 Response submit_voluntary_exit(const Snapshot &snap, const Request &req, const string &body, u16 port) {
     ensure(req.query.empty(), "unexpected voluntary exit query");
@@ -3864,7 +3880,7 @@ Response submit_bls_changes(const Snapshot &snap, const Request &req, const stri
 Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bool el_offline,
                       ProposerPreparations &preparations, u16 builder_port, u16 selection_port,
                       u16 subscription_port, u16 sync_publisher_port, u16 slashing_port, u16 change_port,
-                      u16 exit_port) {
+                      u16 exit_port, u16 evidence_port) {
     // Read one bounded request. There is no keepalive or pipelining.
     std::array<char, 16384> input{};
     string_view raw;
@@ -3910,7 +3926,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
     const bool slashings = slashing_port && req.path == slashing_route;
     const bool changes = change_port && req.path == change_route;
     const bool exits = exit_port && req.path == exit_route;
-    const bool pool_update = slashings || changes || exits;
+    const bool evidence = evidence_port && req.path == evidence_route;
+    const bool pool_update = slashings || changes || exits || evidence;
     const bool ptc = req.path.starts_with(ptc_route);
     const bool sync = req.path.starts_with(sync_route);
     const bool rewards =
@@ -3932,7 +3949,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
         return error;
     }
     std::optional<u64> length;
-    string_view content_type;
+    string_view content_type, consensus_version;
     bool host = false, origin = false;
     while (raw != "\r\n") {
         auto line = split(raw, "\r\n");
@@ -3960,6 +3977,9 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
         } else if (name == "content-type") {
             ensure(content_type.empty() && !value.empty(), "invalid content type");
             content_type = value;
+        } else if (name == "eth-consensus-version" && post && evidence) {
+            ensure(consensus_version.empty() && !value.empty(), "invalid consensus version");
+            consensus_version = value;
         } else if (name == "transfer-encoding")
             throw Invalid("unexpected body framing");
     }
@@ -3974,6 +3994,9 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
             return event_request(req);
         if (slashings)
             return published_proposer_slashings(snapshot, req);
+        if (evidence)
+            return published_operations(req, snapshot.evidence_reader, snapshot.published_evidence,
+                                        names[usize(snapshot.spec.fork)]);
         if (changes)
             return published_operations(req, snapshot.change_reader, snapshot.published_changes);
         if (exits)
@@ -3986,7 +4009,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
     }
     ensure(length && (*length || registrations) && initial.size() <= *length, "invalid body length");
     const auto max_body = collection || ptc || sync || rewards || update ? 262144u : 65536u;
-    if (*length > (slashings || exits ? 16384u : max_body))
+    if (*length > (slashings || exits ? 16384u : evidence ? 4u << 20 : max_body))
         return Response::error(413, "Request body too large");
     string body(initial);
     body.resize(*length);
@@ -4014,6 +4037,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
         return submit_sync_messages(snapshot, req, body, sync_publisher_port);
     if (slashings)
         return submit_proposer_slashing(snapshot, req, body, slashing_port);
+    if (evidence)
+        return submit_attester_slashing(snapshot, req, body, evidence_port, consensus_version);
     if (changes)
         return submit_bls_changes(snapshot, req, body, change_port);
     if (exits)
@@ -4040,12 +4065,12 @@ class Views {
     std::optional<EventStreams> events;
     ProposerPreparations preparations;
     const u16 builder_port, selection_port, subscription_port, sync_publisher_port;
-    const u16 slashing_port, change_port, exit_port;
+    const u16 slashing_port, change_port, exit_port, evidence_port;
     Views(std::shared_ptr<const Snapshot> start, bool follow, usize capacity, u16 relay, u16 middleware,
-          u16 subnets, u16 publisher, u16 slashings, u16 changes, u16 exits)
+          u16 subnets, u16 publisher, u16 slashings, u16 changes, u16 exits, u16 evidence)
         : current(std::move(start)), preparations(capacity), builder_port(relay),
           selection_port(middleware), subscription_port(subnets), sync_publisher_port(publisher),
-          slashing_port(slashings), change_port(changes), exit_port(exits) {
+          slashing_port(slashings), change_port(changes), exit_port(exits), evidence_port(evidence) {
         if (follow)
             events.emplace();
     }
@@ -4206,7 +4231,8 @@ void worker(int server, Views &views, u16 port) {
             auto response = read_request(peer.fd, *snapshot, head, port, el_offline,
                                          views.preparations, views.builder_port, views.selection_port,
                                          views.subscription_port, views.sync_publisher_port,
-                                         views.slashing_port, views.change_port, views.exit_port);
+                                         views.slashing_port, views.change_port, views.exit_port,
+                                         views.evidence_port);
             if (response.event_topics) {
                 snapshot.reset();
                 if (views.events && views.events->subscribe(peer, response.event_topics))
@@ -4247,6 +4273,7 @@ void listen_local(Views &views, u16 port, const NetworkIdentity &identity, const
     ensure(port != views.subscription_port, "subscription and REST ports must differ");
     ensure(port != views.sync_publisher_port, "sync publisher and REST ports must differ");
     ensure(port != views.slashing_port, "slashing publisher and REST ports must differ");
+    ensure(port != views.evidence_port, "attester slashing publisher and REST ports must differ");
     ensure(port != views.change_port, "BLS change publisher and REST ports must differ");
     ensure(port != views.exit_port, "exit publisher and REST ports must differ");
     std::cout << "http://127.0.0.1:" << port << std::endl;
@@ -4281,6 +4308,7 @@ int main(int argc, char *argv[]) {
         u64 subscription_port = 0;
         u64 sync_publisher_port = 0;
         u64 slashing_port = 0;
+        u64 evidence_port = 0;
         u64 change_port = 0;
         u64 exit_port = 0;
         string proof_source;
@@ -4301,6 +4329,7 @@ int main(int argc, char *argv[]) {
                              "[--subscription-port PORT] "
                              "[--sync-publisher-port PORT] "
                              "[--slashing-publisher-port PORT] "
+                             "[--attester-slashing-publisher-port PORT] "
                              "[--bls-change-publisher-port PORT] "
                              "[--exit-publisher-port PORT] "
                              "[--pool-proposer-slashings FILE] [--pool-bls-changes FILE] "
@@ -4391,6 +4420,10 @@ int main(int argc, char *argv[]) {
                 sync_publisher_port = decimal(value());
                 ensure(sync_publisher_port && sync_publisher_port <= 65535,
                        "expected a sync publisher port of 1..65535");
+            } else if (arg == "--attester-slashing-publisher-port" && !evidence_port) {
+                evidence_port = decimal(value());
+                ensure(evidence_port && evidence_port <= 65535,
+                       "expected an attester slashing publisher port of 1..65535");
             } else if (arg == "--slashing-publisher-port" && !slashing_port) {
                 slashing_port = decimal(value());
                 ensure(slashing_port && slashing_port <= 65535,
@@ -4528,18 +4561,20 @@ int main(int argc, char *argv[]) {
                "sync publisher conflicts with static sync messages");
         ensure(!slashing_port || inputs.slashings.empty(),
                "slashing publisher conflicts with static proposer slashings");
+        ensure(!evidence_port || inputs.attester_slashings.empty(),
+               "attester slashing publisher conflicts with static attester slashings");
         ensure(!change_port || inputs.changes.empty(),
                "BLS change publisher conflicts with static BLS changes");
         ensure(!exit_port || inputs.exits.empty(), "exit publisher conflicts with static voluntary exits");
         if (builder_port || selection_port || subscription_port || sync_publisher_port ||
-            slashing_port || change_port || exit_port)
+            slashing_port || change_port || exit_port || evidence_port)
             ensure(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK, "cannot initialize local HTTP");
         Views views(std::make_shared<const Snapshot>(spec, identity, read_file(path), *expected,
                                                      std::move(signed_block), source, std::nullopt,
                                                      inputs),
                     opts.watch, preparation_capacity, u16(builder_port), u16(selection_port),
                     u16(subscription_port), u16(sync_publisher_port), u16(slashing_port), u16(change_port),
-                    u16(exit_port));
+                    u16(exit_port), u16(evidence_port));
         std::shared_ptr<Kzg> kzg;
         if (opts.watch && !setup.empty()) {
             const auto &s = views.get()->spec;

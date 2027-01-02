@@ -223,6 +223,49 @@ def status_batches(binary, peer, common, start, tmp, expected, verified):
     print("Native Yamux and Mplex rotated on empty Status but stopped on a one-byte response")
 
 
+def data_batches(binary, peer, common, start, tmp, expected, verified):
+    from libp2p_replay import service
+
+    base = [binary, peer, "637c25d280000038ffffffffffffffff"]
+    for mux, fault, retry in (("--both", "--reset-range", False),
+                              ("--both", "--reset-range", True),
+                              ("--mplex", "--goodbye-range", True),
+                              ("--both", "--partial-range", True),
+                              ("--mplex", "--partial-range", True)):
+        directory = tmp / f"data{mux}{fault}-{retry}"
+        directory.mkdir()
+        cache, records, out, log, history = (directory / n for n in
+                                             ("cache", "pool.enr", "out.ssz", "attempts", "history"))
+        with ExitStack() as stack:
+            # Full fork metadata ranks the first batch ahead of both
+            # healthy hosts. Proof works in both batches.
+            broken = [stack.enter_context(service([*base, mux, "--custody-groups", "4", fault]))
+                      for _ in range(8)]
+            healthy = [stack.enter_context(service([*base, mux])) for _ in range(2)]
+            records.write_text("".join(h.split()[2] + "\n" for h, _ in broken + healthy))
+            subprocess.run([common[0].parent / "beacon-peers", "--cache", cache, records],
+                           check=True, timeout=30, stdout=subprocess.PIPE)
+            flags = ["--retry-data-batch"] if retry else []
+            result = subprocess.run([*common, "--peer-cache", cache, "--allow-loopback",
+                                     "--split-finality", "--proof-batches", "2", *flags,
+                                     "--peer-attempt-log", log, "--archive-dir", history, "--out", out, start],
+                                    text=True, capture_output=True, timeout=60)
+        rows = log.read_text().splitlines()
+        require(rows[:8] == sorted("0x" + h.split()[4] for h, _ in broken), rows)
+        require(sorted(len(t.result()) for _, t in broken) == [0] * 6 + [2, 2], result)
+        attempts = result.stderr.count("disconnected_data_batch")
+        calls = sorted(len(t.result()) for _, t in healthy)
+        published = list((history / "ranges").glob("*/manifest.tsv"))
+        if retry and fault != "--partial-range":
+            require(result.returncode == 0 and verified in result.stdout.splitlines()
+                    and out.read_bytes() == expected and len(published) == attempts == 1
+                    and len(rows) == len(set(rows)) == 10 and calls == [2, 3], result)
+        else:
+            require(result.returncode == 1 and not result.stdout and not out.exists()
+                    and not published and attempts == 0 and len(rows) == 8 and calls == [0, 0], result)
+    print("Split finality restarted disconnected ranges with a fresh proof and stopped on partial replies")
+
+
 def proof_batches(binary, peer, common, start, tmp, expected, verified):
     from libp2p_replay import service
 
@@ -244,6 +287,10 @@ def proof_batches(binary, peer, common, start, tmp, expected, verified):
             rows = log.read_text().splitlines()
             require(len(rows) == len(set(rows)) == total and rows == sorted(rows), rows)
         for flags, error in ((["--proof-batches", "2"], "requires --split-finality"),
+                             (["--retry-data-batch"], "requires --proof-batches"),
+                             (["--proof-batches", "2", "--peer-attempt-log", tmp / "no-engine",
+                               "--retry-data-batch", "--execution-endpoint", "http://127.0.0.1:1"],
+                              "without an Engine"),
                              (["--proof-batches", "4"], "must be 1..3"),
                              (["--dial-timeout-ms", "0"], "--dial-timeout-ms requires"),
                              (["--dial-timeout-ms", "301", "--timeout-ms", "300"],
@@ -539,6 +586,7 @@ def exercise(build, data, tmp, native=None):
             native_split(native, peer, common, states[15], tmp / "native.ssz", expected, verified)
             proof_batches(native, peer, common, states[15], tmp, expected, verified)
             status_batches(native, peer, common, states[15], tmp, expected, verified)
+            data_batches(native, peer, common, states[15], tmp, expected, verified)
             finality_rounds(native, peer, common, states[15], tmp, expected, states[38].read_bytes(), verified)
             for mux in ("--both", "--mplex"):
                 for fault in ("--reset-range", "--goodbye-range", "--partial-range", "--no-finality"):

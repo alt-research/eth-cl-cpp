@@ -13,7 +13,7 @@ from branch_bids_gossip import chunks, fields, pair, tree
 from branch_slashing_gossip import GENESIS, GROUP_SHA, message, pinned, root, uncompressed
 from orbit import require
 from rest_block_rewards import request, serve
-from rest_operation_pool import EXIT, hexstr, reject, row as operation_row, submission
+from rest_operation_pool import EVIDENCE, EXIT, hexstr, reject, row as operation_row, submission
 from rest_rewards import JSON, SSZ, uint
 
 EXITS = "/eth/v1/beacon/pool/voluntary_exits"
@@ -128,6 +128,7 @@ def slashings(build, vectors, work, fork):
         require(trusted == GENESIS[fork] and case == "valid", "unexpected valid slashing")
         check_response(cmd, path, SLASHINGS, [slashing(item, fork) for item in items], fork)
         check_response(cmd, path, SLASHINGS, [], fork)
+        submission(common, work, fork, EVIDENCE, slashing(items[0], fork), path)
         reject([*cmd, "--follow-source", "http://127.0.0.1:1"], "operation pools conflict")
         if fork == "izar":
             reject([*common, EXIT_FLAG, path], "voluntary exits unavailable from Izar")

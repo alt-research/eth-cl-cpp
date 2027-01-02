@@ -303,28 +303,20 @@ def connected_peers(binary, tmp, records):
 
     log = tmp / "prior-attempts"
     tcp = records[QUIC]["node_id"]
-    orb2_native.check_fresh([tcp], log)
+    require(orb2_native.reservations(log) == [], "missing log was not empty")
     reserved = (tcp + "\n").encode()
     log.write_bytes(reserved)
-    orb2_native.check_fresh([tcp, records[TCP]["node_id"]], log)
-    try:
-        orb2_native.check_fresh([tcp], log)
-    except ValueError as exc:
-        require(str(exc) == "no fresh signed public TCP peers", exc)
-    else:
-        raise AssertionError("accepted exhausted public peer list")
+    prior = orb2_native.reservations(log)
+    require(prior == [tcp], "lost prior reservation")
     coverage = [dict(node_id=tcp, peer_id="reserved", custody_columns=[63]),
                 dict(node_id="left", peer_id="left", custody_columns=range(32)),
                 dict(node_id="right", peer_id="right", custody_columns=range(31, 63)),
                 dict(node_id="other", peer_id="other", custody_columns=[63])]
     candidates = {"reserved", "left", "right"}
-    try:
-        orb2_native.check_coverage(coverage, candidates, log)
-    except ValueError as exc:
-        require(str(exc) == "insufficient fresh custody coverage (63/64)", exc)
-    else:
-        raise AssertionError("counted an overlap, excluded peer or prior reservation")
-    orb2_native.check_coverage(coverage, candidates | {"other"}, log)
+    require(orb2_native.coverage(coverage, candidates, prior) == dict(fresh=2, columns=63),
+            "counted an overlap, excluded peer or prior reservation")
+    require(orb2_native.coverage(coverage, candidates | {"other"}, prior) == dict(fresh=3, columns=64),
+            "missed a complementary custodian")
     require(log.read_bytes() == reserved, "preflight changed reservations")
     for explicit in (None, PEER):
         flags = ["--peer-id", explicit] if explicit else ["--retry-columns", "--reserve-on-dial"]
@@ -333,6 +325,81 @@ def connected_peers(binary, tmp, records):
     require(orb2_native.peer_selection(None, None, tmp) ==
             ["--retry-columns", "--reserve-on-dial", "--peer-attempt-log", tmp / "attempts"],
             "missing automatic reservation")
+
+
+def discovery_coverage(binary, tmp, records):
+    import orb2_native
+
+    # Exercise the runner's policy without sending public UDP traffic.
+    # C++ cache validation and the identity endpoint are tested above.
+    old = records[TCP]
+    udp = records[DISCOVERY]
+    replacement = records[QUIC]
+    prior = old["node_id"] + "\n"
+    contact = udp["node_id"] + "\n"
+    full = list(range(64))
+    cases = [
+        ("disabled", "no fresh signed public TCP peers"),
+        ("missing", "discovery requires a shared attempt log"),
+        ("alias", "discovery report aliases attempt log"),
+        ("injected", "invalid public ENR"),
+        ("truncated", "invalid peer attempt log"),
+        ("duplicate", "invalid peer attempt log"),
+        ("sufficient", None),
+        ("unlogged", "inconsistent discovery reservations"),
+        ("short", "insufficient fresh custody coverage (63/64)"),
+        ("recovered", None),
+    ]
+    for case, error in cases:
+        with tempfile.TemporaryDirectory(dir=tmp) as folder:
+            work = Path(folder)
+            log = work / ("discovery.json" if case == "alias" else "attempts")
+            log.write_text({"truncated": prior[:-1], "duplicate": prior * 2,
+                            "sufficient": ""}.get(case, prior))
+            cache = work / "peer-cache"
+            identity = subprocess.CompletedProcess([], 0, stdout=json.dumps(dict(peers=[old])))
+            public = [dict(old, state="connected", enr=TCP + "\n" + QUIC)] if case == "injected" else []
+            lookups = []
+
+            def response(cmd, **kwargs):
+                if "--discover-cache" in cmd:
+                    require("--preserve-custody" in cmd and cmd[cmd.index("--discovery-log") + 1] == log
+                            and cmd[cmd.index("--cache") + 1] == cache and "--custody-columns" in cmd,
+                            "wrong UDP reservation or cache policy")
+                    lookups.append(cmd)
+                    if case != "unlogged":
+                        log.write_text(prior + contact)
+                    cache.mkdir()
+                    (cache / "peers.enr").write_text(QUIC + "\n")
+                    return json.dumps(dict(discovery=dict(rounds=1, succeeded=1, failed=0,
+                                                          attempts=[dict(node_id=udp["node_id"])])))
+                if "--custody-columns" in cmd:
+                    peers = [dict(old, custody_columns=full)]
+                    if lookups:
+                        peers += [dict(udp, custody_columns=full),
+                                  dict(replacement, custody_columns=full[:-1] if case == "short" else full)]
+                else:
+                    # A refreshed directory can drop the previous TCP identity.
+                    peers = [replacement, dict(udp, multiaddrs=[ADDRESS])] if lookups else [old]
+                return json.dumps(dict(peers=peers))
+
+            with patch.object(orb2_native, "fetch", return_value=dict(data=public)), \
+                    patch.object(subprocess, "run", return_value=identity), \
+                    patch.object(subprocess, "check_output", side_effect=response):
+                try:
+                    _, peers = orb2_native.public_peers(binary, work, tmp / "holesky.yaml", 29696, HOLESKY,
+                                                       None if case == "missing" else log,
+                                                       discover_if_needed=case != "disabled")
+                except ValueError as exc:
+                    require(str(exc) == error, (case, exc))
+                else:
+                    require(error is None and (PEER in peers) == (case == "sufficient"), (case, peers))
+            require(len(lookups) == int(case in ("unlogged", "short", "recovered")), case)
+            if case in ("short", "recovered"):
+                audit = json.loads((work / "discovery.json").read_bytes())
+                require(audit["before"] == dict(fresh=0, columns=0)
+                        and audit["after"] == dict(fresh=1, columns=63 if case == "short" else 64)
+                        and log.read_text() == prior + contact, "lost discovery reservations")
 
 
 def public_lists(binary, refs):
@@ -358,6 +425,7 @@ if __name__ == "__main__":
         cache_checks(args.binary, root)
         api(args.binary, root, peers)
         connected_peers(args.binary, root, peers)
+        discovery_coverage(args.binary, root, peers)
         if args.refs:
             public_lists(args.binary, args.refs)
     print("Checked signed peer roles, cache quarantine and loopback Beacon identity binding")

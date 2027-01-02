@@ -31,34 +31,43 @@ def digest(path):
     return h.hexdigest()
 
 
-def check_fresh(nodes, log):
-    # Avoid copying the execution snapshot when the public list hasn't
-    # rotated. The C++ client still locks, validates and reserves the IDs.
-    require(nodes, "no fresh signed public TCP peers")
+def reservations(log):
+    # Match AttemptLog's canonical format. Only the C++ clients may append
+    # reservations, under lock, before making a network request.
     try:
         fd = os.open(log, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        return set(nodes)
+        return []
     with os.fdopen(fd, "rb") as f:
         info = os.fstat(f.fileno())
         require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= 67 * 65536,
                 "invalid peer attempt log")
-        prior = set(f.read(info.st_size).splitlines())
-    fresh = {node for node in nodes if node.encode() not in prior}
-    require(fresh, "no fresh signed public TCP peers")
-    return fresh
+        rows = f.read(info.st_size + 1)
+    require(len(rows) == info.st_size == 67 * rows.count(b"\n"), "invalid peer attempt log")
+    ids = rows.splitlines(keepends=True)
+    require(len(ids) == len(set(ids)) and
+            all(re.fullmatch(rb"0x[0-9a-f]{64}\n", row) for row in ids), "invalid peer attempt log")
+    return [row[:-1].decode() for row in ids]
 
 
-def check_coverage(peers, candidates, log):
+def coverage(peers, candidates, reserved):
     # Even several fresh peers can advertise the same columns. Only
     # range-sync can establish whether those columns are actually served.
-    usable = [p for p in peers if p["peer_id"] in candidates]
-    fresh = check_fresh([p["node_id"] for p in usable], log)
-    columns = {c for p in usable if p["node_id"] in fresh for c in p["custody_columns"]}
-    require(len(columns) >= 64, f"insufficient fresh custody coverage ({len(columns)}/64)")
+    prior = set(reserved)
+    fresh = [p for p in peers if p["peer_id"] in candidates and p["node_id"] not in prior]
+    return dict(fresh=len(fresh), columns=len({c for p in fresh for c in p["custody_columns"]}))
 
 
-def public_peers(tool, work, config, epoch, genesis_root, attempt_log=None, discovered=None):
+def tcp_peers(result):
+    return {p["peer_id"] for p in result["peers"] if any("/tcp/" in a for a in p["multiaddrs"])}
+
+
+def public_peers(tool, work, config, epoch, genesis_root, attempt_log=None, discovered=None,
+                 discover_if_needed=False):
+    require(not discover_if_needed or attempt_log is not None, "discovery requires a shared attempt log")
+    if discover_if_needed:
+        require(attempt_log.resolve() != (work / "discovery.json").resolve(),
+                "discovery report aliases attempt log")
     # The API node need not appear in its own peer list. Let beacon-peers
     # verify its identity even if its ENR has no usable consensus address.
     record, cache = work / "public.enr", work / "peer-cache"
@@ -103,15 +112,40 @@ def public_peers(tool, work, config, epoch, genesis_root, attempt_log=None, disc
                                   capture_output=True, timeout=30)
         require(verified.returncode == 0, "invalid discovery cache")
         result = json.loads(subprocess.check_output([*cmd, extra], timeout=30))
-    candidates = {p["peer_id"] for p in result["peers"]
-                  if any("/tcp/" in a for a in p["multiaddrs"])}
-    require(candidates, "no compatible public TCP peers")
+    candidates = tcp_peers(result)
     if attempt_log is not None:
         # A fresh consensus peer may lack the custody metadata required
         # by automatic range selection. Apply the same C++ filter first.
-        custody = json.loads(subprocess.check_output(
-            [*base, "--role", "custody", "--custody-columns"], timeout=30))
-        check_coverage(custody["peers"], candidates, attempt_log)
+        custody = [*base, "--role", "custody", "--custody-columns"]
+        prior = reservations(attempt_log)
+        available = coverage(json.loads(subprocess.check_output(custody, timeout=30))["peers"], candidates, prior)
+        if discover_if_needed and available["columns"] < 64:
+            # Keep TCP custodians out of the UDP reservations. Use the
+            # same durable log as range-sync, including failed contacts.
+            lookup = [*custody, "--preserve-custody", "--discover-cache", "8",
+                      "--discovery-log", attempt_log, "--discovery-rounds", "3",
+                      "--distances", "0,255,256", "--timeout-ms", "2800"]
+            report = json.loads(subprocess.check_output(lookup, timeout=30))["discovery"]
+            contacts = [p["node_id"] for p in report["attempts"]]
+            reserved = reservations(attempt_log)
+            require(1 <= report["rounds"] <= 3 and 0 < report["succeeded"] <= len(contacts)
+                    and report["succeeded"] + report["failed"] == len(contacts) <= 8 * report["rounds"]
+                    and reserved == prior + contacts, "inconsistent discovery reservations")
+            # New records can supersede or quarantine previously selected
+            # identities. Reopen the persisted cache for both roles.
+            candidates = tcp_peers(json.loads(subprocess.check_output(cmd, timeout=30)))
+            before = available
+            available = coverage(json.loads(subprocess.check_output(custody, timeout=30))["peers"],
+                                 candidates, reserved)
+            audit = dict(before=before, after=available, rounds=report["rounds"],
+                         succeeded=report["succeeded"], failed=report["failed"],
+                         reserved_before=len(prior), reserved_after=len(reserved),
+                         cache_sha256=digest(cache / "peers.enr"))
+            with (work / "discovery.json").open("x") as output:
+                output.write(json.dumps(audit, indent=2) + "\n")
+        require(available["fresh"], "no fresh signed public TCP peers")
+        require(available["columns"] >= 64, f"insufficient fresh custody coverage ({available['columns']}/64)")
+    require(candidates, "no compatible public TCP peers")
     return cache, candidates
 
 
@@ -142,7 +176,7 @@ def run(args):
     if args.public_peers:
         cache, candidates = public_peers(args.public_peers, work, args.config, head // 32,
                                          genesis["genesis_validators_root"], args.attempt_log or work / "attempts",
-                                         args.discovered_enrs)
+                                         args.discovered_enrs, args.discover_if_needed)
     else:
         cache, candidates = args.peer_cache, {args.peer_id}
     selection = peer_selection(args.peer_id, args.attempt_log, work)
@@ -226,6 +260,8 @@ def run(args):
                       column_fallbacks=int(rows["column_fallbacks"][0]))
         if args.discovered_enrs:
             result.update(discovery_sha256=digest(work / "discovered" / "peers.enr"))
+        if args.discover_if_needed and (work / "discovery.json").exists():
+            result.update(discovery=json.loads((work / "discovery.json").read_bytes()))
     result.update(prior=result.pop("labels_before"), after_restart=result.pop("labels_after_restart"),
                   public_cl_match=True, public_el_match=True)
     record = json.dumps(result, indent=2)
@@ -253,11 +289,15 @@ if __name__ == "__main__":
                         help="exclude prior reservations in both automatic and pinned peer modes")
     parser.add_argument("--discovered-enrs", type=Path, metavar="FILE",
                         help="merge a signed peers.enr from public discovery into automatic selection")
+    parser.add_argument("--discover-if-needed", action="store_true",
+                        help="try up to three rounds of eight UDP discovery contacts if fresh custody is short")
     parser.add_argument("--peer-id")
     parser.set_defaults(jobs=4)
     args = parser.parse_args()
     if args.discovered_enrs and not (args.public_peers and args.attempt_log):
         parser.error("--discovered-enrs requires --public-peers and --attempt-log")
+    if args.discover_if_needed and not (args.public_peers and args.attempt_log):
+        parser.error("--discover-if-needed requires --public-peers and --attempt-log")
     if args.dial_timeout_ms is not None and not 1 <= args.dial_timeout_ms <= 45000:
         parser.error("--dial-timeout-ms must be 1..45000")
     if bool(args.peer_cache) != (args.peer_id is not None) or args.peer_id == "":

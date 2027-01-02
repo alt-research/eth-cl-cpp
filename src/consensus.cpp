@@ -210,30 +210,44 @@ blst_p1_affine Shared::sum_indices(const Validators &vals, std::span<const u64> 
     // whose validation dominates cache hits and varies across CPU cores.
     const usize count = indices.size();
     const bool cold = missing >= 64;
-    const usize chunk = cold ? 16 : 256;
+    constexpr usize warm_chunk = 256;
+    const usize chunk = cold ? 16 : warm_chunk;
     const usize parts = ceil_div(count, chunk);
     std::vector<blst_p1> sums(parts);
     std::atomic<usize> next{0};
+    auto validated = [&](usize k) {
+        auto &entry = points[slots[k]];
+        const auto &encoded = vals.lookup(indices[k]).pubkey;
+        if (slots[k] < cached && entry.encoded == encoded)
+            return restore_point(entry.encoded, entry.y);
+        auto point = unpack(encoded);
+        entry = {encoded, point.y};
+        return point;
+    };
     auto load = [&](usize, usize) {
+        std::array<blst_p1_affine, warm_chunk> batch;
         for (;;) {
             const auto j = next.fetch_add(1, std::memory_order_relaxed);
             if (j >= parts)
                 return;
-            blst_p1 acc{};
+            const usize begin = j * chunk;
             const usize end = std::min(count, (j + 1) * chunk);
-            for (usize k = j * chunk; k < end; ++k) {
-                auto i = indices[k];
-                auto &entry = points[slots[k]];
-                const auto &encoded = vals.lookup(i).pubkey;
-                blst_p1_affine point;
-                if (slots[k] >= cached || entry.encoded != encoded) {
-                    point = unpack(encoded);
-                    entry = {encoded, point.y};
-                } else
-                    point = restore_point(entry.encoded, entry.y);
-                blst_p1_add_or_double_affine(&acc, &acc, &point);
+            if (end - begin >= 128) {
+                // Like Rattle's msm::add_up, amortize inversions across
+                // public points. blst takes a null-terminated contiguous
+                // run here. Every entry still needs its own key check.
+                for (usize k = begin; k < end; ++k)
+                    batch[k - begin] = validated(k);
+                const blst_p1_affine *run[] = {batch.data(), nullptr};
+                blst_p1s_add(&sums[j], run, end - begin);
+            } else {
+                blst_p1 acc{};
+                for (usize k = begin; k < end; ++k) {
+                    const auto point = validated(k);
+                    blst_p1_add_or_double_affine(&acc, &acc, &point);
+                }
+                sums[j] = acc;
             }
-            sums[j] = acc;
         }
     };
     if (!points.capacity())

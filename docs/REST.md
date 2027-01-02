@@ -118,7 +118,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/pool/proposer_slashings` | GET imported evidence or enable [proposer slashing submission](#proposer-slashing-submission) and read acknowledged evidence. |
 | `v1/beacon/pool/bls_to_execution_changes` | GET imported operations or enable [BLS change submission](#bls-change-submission) and read acknowledged changes. |
 | `v1/beacon/pool/voluntary_exits` | GET imported exits or enable [voluntary exit submission](#voluntary-exit-submission) and read acknowledged exits. |
-| `v2/beacon/pool/attester_slashings` | Conflicting indexed attestations from [operation pools](#operation-pools). |
+| `v2/beacon/pool/attester_slashings` | GET imported evidence or enable [attester slashing submission](#attester-slashing-submission) and read acknowledged evidence. |
 | `v1/beacon/pool/payload_attestations` | Gloas and Heze payload attestations from a [verified pool](#operation-pools), with an optional `slot` filter. |
 | `v2/beacon/pool/attestations` | Signed [committee attestations](#committee-attestations) in file order. Filter by `slot`, `committee_index` or both. |
 | `v1/beacon/blinded_blocks/{block_id}` | Deprecated companion route through Fulu. Returns 404 from Gloas. |
@@ -573,6 +573,35 @@ stale checkpoint or full pool returns 503.
 The pool starts empty on each snapshot, holds up to 1,024 proposers
 and lists records by ascending proposer index. Reads continue during
 publication. Submissions never change the checkpoint or its balances.
+
+### Attester slashing submission
+
+`--attester-slashing-publisher-port PORT` enables
+[POST /eth/v2/beacon/pool/attester_slashings](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/pool/attester_slashings.v2.yaml)
+with a trusted Beacon API publisher on IPv4 loopback for the same network.
+It conflicts with `--pool-attester-slashings`. POST returns 405 by default.
+When enabled, any local non-browser process can submit evidence that
+could lead to penalties on chain.
+
+Send one JSON object containing `attestation_1` and `attestation_2` with
+`Eth-Consensus-Version` set to the checkpoint fork. The limit is 4 MiB.
+Following [Lighthouse's slashing handler](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/beacon_node/http_api/src/beacon/pool.rs#L383-L455),
+the server verifies conflicting votes and both signatures before
+publishing new evidence. Both indexed attestations must have strictly
+increasing indices and share at least one slashable validator. Izar
+uses one entry in `pq_signatures` per attester as an extension.
+
+Malformed or invalid evidence returns 400. A checkpoint outside the
+current epoch, a configured slashing pause, a busy writer or a full
+pool returns 503. A valid submission covering only previously reported
+validators succeeds without another publication.
+
+The loopback publisher receives canonical JSON and the checkpoint fork
+header on the same path. It handles gossip. HTTP 200 makes the evidence
+visible to GET and HEAD. Other responses and timeouts return 500 and
+allow retry even if the publisher already broadcast the evidence.
+The pool starts empty per snapshot and holds up to 1,024 proofs and
+8 MiB of encoded records. The checkpoint remains unchanged.
 
 ### BLS change submission
 

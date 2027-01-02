@@ -132,7 +132,7 @@ def dispatch(text):
     # instead of crediting both methods for a shared path.
     for guard in (
         'const bool ids_only = route == "validator_balances" || route == "validator_identities";',
-        'const bool pool_update = slashings || changes || exits;',
+        'const bool pool_update = slashings || changes || exits || evidence;',
         'const bool collection = route == "validators" || ids_only || route == "builders" || pool_update;',
         'const bool post_only = attesters || liveness || ptc || sync || rewards || prepare || registrations || '
         'selections || subscriptions || sync_pool || route == "validator_identities" || route == "builders";',
@@ -179,6 +179,10 @@ def dispatch(text):
     if ("const bool slashings = slashing_port && req.path == slashing_route;" in read and
             "if (slashings) return submit_proposer_slashing(snapshot, req, body, slashing_port);" in read):
         add(constants["slashing_route"], "POST")
+    if ("const bool evidence = evidence_port && req.path == evidence_route;" in read and
+            "if (evidence) return submit_attester_slashing(snapshot, req, body, evidence_port, consensus_version);"
+            in read):
+        add(constants["evidence_route"], "POST")
     if ("const bool changes = change_port && req.path == change_route;" in read and
             "if (changes) return submit_bls_changes(snapshot, req, body, change_port);" in read):
         add(constants["change_route"], "POST")
