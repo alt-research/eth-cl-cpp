@@ -622,6 +622,17 @@ without replacing that checkpoint. Mainnet execution remains unchecked.
 When [public finality reached 16,002,176](results/mainnet-16002171-finalized.json),
 the candidate at 16,002,171 had finalized with both roots unchanged.
 
+The first restart at 16,002,080 exhausted replacements after an
+incomplete column response at 16,002,273. A [fresh peer batch](results/mainnet-16002322-native.txt)
+verified finality at 16,002,240 with 511 participants. The finalized
+SSZ matched Sigma Prime byte for byte. Three peers supplied
+[240 signed blocks](results/mainnet-16002322.sha256) and 13,120
+columns, with two replacements after Goodbye messages. All 91
+overlapping signed blocks matched. PublicNode returned 404 for slots
+16,002,191 and 16,002,200 and [confirmed both candidate roots](results/mainnet-16002322-headers.json)
+at slot 16,002,322, six slots behind the sampled head. This candidate
+was still unfinalized. The requester did not check mainnet execution.
+
 ### Two rounds from public Hegotá 1 archives
 
 On January 1, 2027 the [multi-round requester](RANGE-CLI.md#follow-consecutive-finalized-ranges)

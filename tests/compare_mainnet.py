@@ -581,8 +581,19 @@ def verify_custody_restart(seen):
     check(LOG.with_name("mainnet-16001988.sha256").read_bytes().splitlines()[-68:] ==
           LOG.with_name("mainnet-16002171.sha256").read_bytes().splitlines()[:68],
           "shorter windows changed overlapping signed blocks")
+    updated, custodians = verify_public_round(
+        smaller, 16002322, {16002191, 16002200}, 511, 13120, 1, 643944,
+        "c28ec049b4cd85148901636c151e3800d7a03730f23fa8151bd33534e510c51e")
+    prior_ids = used | fallback | next_ids | replacements
+    check(updated[0] == 16002240 and len(custodians) == 4 and custodians.isdisjoint(prior_ids)
+          and "column_fallbacks 2 rejected_column_responses 2" in
+          LOG.with_name("mainnet-16002322-native.txt").read_text().splitlines(),
+          "wrong checkpoint or provider changes after custody retry")
+    check(LOG.with_name("mainnet-16002171.sha256").read_bytes().splitlines()[-91:] ==
+          LOG.with_name("mainnet-16002322.sha256").read_bytes().splitlines()[:91],
+          "different signed history after custody retry")
     sets = []
-    for tip in (16001666, 16001701, 16001803, 16001827, 16001893, 16001953, 16001988, 16002171):
+    for tip in (16001666, 16001701, 16001803, 16001827, 16001893, 16001953, 16001988, 16002171, 16002322):
         lines = LOG.with_name(f"mainnet-{tip}-native.txt").read_text().splitlines()
         encoded, = (line.split()[1] for line in lines if line.startswith("custody_indices "))
         indices = list(map(int, encoded.split(",")))

@@ -1,0 +1,27 @@
+rejected_peer 0 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p TCP connect /eth2/beacon_chain/req/status/2/ssz_snappy range stream timed out (accepted chunks 0)
+rejected_peer 1 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p Noise negotiation /eth2/beacon_chain/req/status/2/ssz_snappy closed before multistream greeting (accepted chunks 0)
+rejected_peer 7 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p response /eth2/beacon_chain/req/status/2/ssz_snappy peer Goodbye (reason 129) (accepted chunks 0)
+rejected_peer 8 protocol /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy start 16002106 count 3 reason libp2p RPC negotiation /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy peer Goodbye (reason 129) (accepted chunks 0)
+rejected_peer 9 protocol /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy start 16002156 count 3 reason libp2p response /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy peer Goodbye (reason 129) (accepted chunks 0)
+rejected_peer 10 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p TCP connect /eth2/beacon_chain/req/status/2/ssz_snappy cannot establish stream (accepted chunks 0)
+verified_finality 16002240 0x5787bb129b2bf6e1154be00b250ce61789f025265dada1359cbf105c9e2e1c3c signature_slot 16002323 participants 511
+finalized_state_root 0xc3e6af687ca9de538a827113c4f95e11665d817eea2b031ab0bb88b99372bd47
+attested_head 16002322 0x83b5995d9ff60df1825d5e205d79ac7b99749d3e0fb3a270745e9fbddf3ac4c9 unfinalized
+slot 16002322
+block_root 0x83b5995d9ff60df1825d5e205d79ac7b99749d3e0fb3a270745e9fbddf3ac4c9
+state_root 0xda686d2d56c05e80fb6165c657f350d1fb73e5be0972a8e0cf9e7b5f6c6f0789
+blocks 240 envelopes 0 engine unchecked
+exchanges 107 peak_buffered_bytes 8876455
+libp2p_finality_peer 16Uiu2HAmP5E6MQckgj9u956ktYrE4smEw56xDP3UPJ3g5ubd7Ski
+libp2p_peer 16Uiu2HAkyubp55n7bRk6D28SQjBQ26soyLpns8kcvqTJnk2HbTEd
+libp2p_remote_topics 144 frames 3
+status_requests 8 selected_peer 11
+custody_indices 1,2,4,5,7,10,14,21,22,23,26,27,28,29,30,36,37,38,39,47,49,50,51,52,53,54,55,56,57,59,60,62,63,64,66,67,70,71,73,76,77,79,81,83,88,90,91,92,94,97,99,100,102,104,105,106,107,110,112,114,115,116,118,119
+custody_providers 1
+verified_columns 13120 column_requests 82
+column_fallbacks 2 rejected_column_responses 2
+range_requests 16 range_fallbacks 0 rejected_range_responses 0
+range_provider 8 blocks 32 columns 1472 peer_id 16Uiu2HAmCsM9UbwLdNj3s5b1ukVaY6fuWVw2xWwpQtnk8torhREH
+range_provider 9 blocks 48 columns 2944 peer_id 16Uiu2HAkzB4SMzigtnJ1cZ63D2YqNJoHf3joRyMUqssNzEz7LEro
+range_provider 11 blocks 160 columns 8704 peer_id 16Uiu2HAkyubp55n7bRk6D28SQjBQ26soyLpns8kcvqTJnk2HbTEd
+finality_round 1 cached_signers 643944
