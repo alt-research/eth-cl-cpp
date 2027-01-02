@@ -600,10 +600,18 @@ def verify_custody_restart(seen):
     check(LOG.with_name("mainnet-16002322.sha256").read_bytes().splitlines()[-82:] ==
           LOG.with_name("mainnet-16002342.sha256").read_bytes().splitlines()[:82],
           "second signed range changed overlapping history")
-    verify_http_restart(advanced)
+    anchored = verify_http_restart(advanced)
+    finalized, latest_ids = verify_public_round(
+        anchored, 16002791, {16002674}, 511, 10432, 1, None,
+        "407699df035f820cc6ea858fb4c2f9ee189f4b8ec96b19ba090d08c85279768c")
+    check(finalized[0] == 16002720 and len(latest_ids) == 7 and
+          latest_ids.isdisjoint(prior_ids | custodians | fresh_ids) and
+          "column_fallbacks 4 rejected_column_responses 4" in
+          LOG.with_name("mainnet-16002791-native.txt").read_text().splitlines(),
+          "unexpected restart or providers after HTTP checkpoint")
     sets = []
     for tip in (16001666, 16001701, 16001803, 16001827, 16001893, 16001953,
-                16001988, 16002171, 16002322, 16002342):
+                16001988, 16002171, 16002322, 16002342, 16002791):
         lines = LOG.with_name(f"mainnet-{tip}-native.txt").read_text().splitlines()
         encoded, = (line.split()[1] for line in lines if line.startswith("custody_indices "))
         indices = list(map(int, encoded.split(",")))
@@ -671,6 +679,13 @@ def verify_http_restart(previous):
     audit = load("contacts", "5bf1cf33f363b64f13ea9a465141893449293c65e673d520ce376cb6ce2896bd")
     check(audit["new_udp_contacts"] == 345 and audit["tcp_custodians_among_contacts"] == 26 and
           audit["unreserved_tcp_custodians"] == 25, "different discovery sample")
+    sample = load("preserved", "fd9e7b0d3e964637e52db8cd8929615a7a2f40914382e643046c1b26fb107772")
+    before, after = sample["windows"]
+    check(all(sample[k] == audit[k] for k in ("epoch", "genesis_validators_root", "config_sha256"))
+          and not before["preserve_custody"] and after["preserve_custody"]
+          and all(w["contacts"] == w["succeeded"] + w["failed"] == 72 for w in (before, after))
+          and before["tcp_custodians_among_contacts"] == 7 and after["tcp_custodians_among_contacts"] == 0,
+          "different custody reservation sample")
     return [local["slot"], local["block_root"], local["state_root"], True]
 
 

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/discovery.hpp"
+#include "cl/range_sync.hpp"
 #include "http.hpp"
 #include "attempt_log.hpp"
 #include "yaml_document.hpp"
@@ -277,6 +278,7 @@ int main(int argc, char **argv) {
                          "  [--discovery-rounds 1..3] [--discovery-skip FILE] [--discovery-log FILE]\n"
                          "  [--discover-cache 1..8]  use unused seeds from --cache with --discovery-log\n"
                          "  [--preserve-custody]    leave matching TCP custodians for range sync\n"
+                         "  [--custody-columns]     list advertised range-sync indices per custodian\n"
                          "  [--config YAML] [--epoch N --genesis-root ROOT]\n";
             return 0;
         }
@@ -296,7 +298,7 @@ int main(int argc, char **argv) {
             }
             ensure(key == "--beacon" || key == "--discover" || seen.insert(key).second,
                    "duplicate peer option");
-            if (key == "--preserve-custody")
+            if (key == "--preserve-custody" || key == "--custody-columns")
                 continue;
             if (key == "--allow-loopback") {
                 query.loopback_only = true;
@@ -381,6 +383,8 @@ int main(int argc, char **argv) {
         if (epoch)
             spec.fork = spec.fork_at(*epoch);
         const bool preserve_custody = seen.contains("--preserve-custody");
+        const bool report_columns = seen.contains("--custody-columns");
+        ensure(!report_columns || kind == PeerRole::Custody, "--custody-columns requires --role custody");
         ensure(!preserve_custody || (cached && kind == PeerRole::Custody && spec.has(Fork::Fulu)),
                "--preserve-custody requires --discover-cache and --role custody at Fulu or later");
         // A shared exclusion log would also retire these identities for
@@ -413,6 +417,14 @@ int main(int argc, char **argv) {
                              {"enr", entry->text}, {"sequence", std::to_string(e.sequence)},
                              {"multiaddrs", e.multiaddrs()},
                              {"discovery_addresses", e.discovery_addresses()}});
+            if (report_columns) {
+                const auto mask = custody_mask(spec, e.node_id, e.custody_group_count.value());
+                auto indices = Json::array();
+                for (usize i = 0; i < mask.size(); ++i)
+                    if (mask.test(i))
+                        indices.push_back(i);
+                peers.back()["custody_columns"] = std::move(indices);
+            }
         }
         Json report{{"role", role}, {"identities", directory.size()}, {"quarantined", quarantined},
                     {"duplicates", inputs.duplicates}, {"stale", inputs.stale},

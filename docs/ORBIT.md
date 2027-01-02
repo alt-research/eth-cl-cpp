@@ -449,6 +449,14 @@ finalized were 3,289 after restart. The public state bytes and four
 sampled execution hashes agreed. The public Beacon API supplied the
 target and peers. This run did not select a live head independently.
 
+The next attempt from 3,360 stopped before dialing. Fresh TCP custodians
+collectively advertised only four distinct columns. The runner now uses
+`beacon-peers --role custody --custody-columns` to count the union for
+unused peers before copying the execution snapshot and archive. On that
+same peer list the check avoids a 2.1 GiB database copy and 1.1 GiB of
+archive copies. The 64-column minimum is necessary but cannot guarantee
+that peers will serve their advertised columns.
+
 Run `python3 -B tests/verify_devnet_resumes.py` offline to check the
 published Orb 2 and Hegotá 1 reports. The check follows execution labels
 through native and HTTP restarts and compares hashes whenever a height

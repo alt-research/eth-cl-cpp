@@ -1,0 +1,32 @@
+{
+  "epoch": 500084,
+  "genesis_validators_root": "0x4b363db94e286120d76eb905340fdd4e54bfe9f06bf33ff6cf5ad27f511bfe95",
+  "config_sha256": "018d5589e77de9732a03aa82f52ad8a62d19032c4cc7e134fc28b2cd604f3ed5",
+  "directory_sha256": "38e4a1ed1dda1dc3939f0982be0f91b5498937a020f653f74b303c64053ccdbe",
+  "selector_sha256": "5976093fd367a139190c6553e38606ff9bc85e2420197abc44d71885b4bf65d5",
+  "exclusions_sha256": "b246cc1f652f8156f70f59d3e3cdbb7ebedcec9d56ba4e63227c8de207cf6c6c",
+  "identities": 14115,
+  "quarantined": 520,
+  "tcp_custodians": 3208,
+  "unreserved_tcp_custodians": 54,
+  "windows": [
+    {
+      "first": 167,
+      "last": 169,
+      "preserve_custody": false,
+      "contacts": 72,
+      "succeeded": 62,
+      "failed": 10,
+      "tcp_custodians_among_contacts": 7
+    },
+    {
+      "first": 170,
+      "last": 172,
+      "preserve_custody": true,
+      "contacts": 72,
+      "succeeded": 63,
+      "failed": 9,
+      "tcp_custodians_among_contacts": 0
+    }
+  ]
+}

@@ -256,6 +256,9 @@ def custody(binary, oracle, work):
         source.write_text(seed["ENR"] + "\n")
         subprocess.check_output([*base, source], timeout=5)
         reply = json.loads(subprocess.check_output(query, timeout=6))
+        detailed = json.loads(subprocess.check_output([*base, "--custody-columns"], timeout=5))
+        require(detailed["peers"][0].pop("custody_columns") == list(range(128))
+                and detailed["peers"] == reply["peers"], "incorrect signed coverage")
         require(reply["discovery"]["rounds"] == 1 and log.read_text() == seed["ID"] + "\n"
                 and [p["node_id"] for p in reply["peers"]] == [spare["ID"]],
                 "dialed a newly announced custodian or lost its signed record")

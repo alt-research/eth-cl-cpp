@@ -291,6 +291,18 @@ def connected_peers(binary, tmp, records):
         require(str(exc) == "no fresh signed public TCP peers", exc)
     else:
         raise AssertionError("accepted exhausted public peer list")
+    coverage = [dict(node_id=tcp, peer_id="reserved", custody_columns=[63]),
+                dict(node_id="left", peer_id="left", custody_columns=range(32)),
+                dict(node_id="right", peer_id="right", custody_columns=range(31, 63)),
+                dict(node_id="other", peer_id="other", custody_columns=[63])]
+    candidates = {"reserved", "left", "right"}
+    try:
+        orb2_native.check_coverage(coverage, candidates, log)
+    except ValueError as exc:
+        require(str(exc) == "insufficient fresh custody coverage (63/64)", exc)
+    else:
+        raise AssertionError("counted an overlap, excluded peer or prior reservation")
+    orb2_native.check_coverage(coverage, candidates | {"other"}, log)
     require(log.read_bytes() == reserved, "preflight changed reservations")
     for explicit in (None, PEER):
         flags = ["--peer-id", explicit] if explicit else ["--retry-columns"]

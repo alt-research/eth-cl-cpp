@@ -679,6 +679,16 @@ column request starting at 16,002,613. The last provider sent
 The requester published no state. [Custody-aware discovery](DISCOVERY.md#keep-signed-custodians-available-for-sync)
 can reserve more signed identities for the next replay.
 
+After refreshing the directory, a [second native run](results/mainnet-16002791-native.txt)
+from that same HTTP checkpoint verified [198 signed blocks](results/mainnet-16002791.sha256)
+and 10,432 columns. Slot 16,002,674 was skipped. Six peers supplied data
+across two block and four column fallbacks. A separate peer provided
+the finality proof with 511 participants. The restart state at 16,002,720
+matched Sigma Prime byte for byte. The [public headers](results/mainnet-16002791-headers.json)
+matched both that checkpoint and the unfinalized candidate at 16,002,791,
+nine slots behind the sampled head. This was a bounded attested replay
+without independent head selection or Engine validation.
+
 ### Two rounds from public Hegotá 1 archives
 
 On January 1, 2027 the [multi-round requester](RANGE-CLI.md#follow-consecutive-finalized-ranges)

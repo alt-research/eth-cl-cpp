@@ -62,6 +62,12 @@ contacts were TCP custodians in the resulting directory. Only 25
 unreserved TCP custodians remained. These are signed advertisements.
 The count does not establish that an endpoint would accept a connection.
 
+In [two subsequent windows](results/mainnet-16002592-preserved.json),
+7 of 72 UDP contacts before enabling the filter and 0 of 72 afterwards
+were TCP custodians in the same final directory. Replies came from 62
+and 63 contacts respectively. The windows used different peers, so the
+reply counts alone cannot establish an improvement in reachability.
+
 For a Fulu or later network, add `--preserve-custody` with
 `--discover-cache` and `--role custody`. For example, use a single
 attempt log with nonoverlapping discovery and sync invocations.

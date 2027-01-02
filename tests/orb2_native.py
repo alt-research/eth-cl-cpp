@@ -38,13 +38,24 @@ def check_fresh(nodes, log):
     try:
         fd = os.open(log, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        return
+        return set(nodes)
     with os.fdopen(fd, "rb") as f:
         info = os.fstat(f.fileno())
         require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= 67 * 65536,
                 "invalid peer attempt log")
         prior = set(f.read(info.st_size).splitlines())
-    require(any(node.encode() not in prior for node in nodes), "no fresh signed public TCP peers")
+    fresh = {node for node in nodes if node.encode() not in prior}
+    require(fresh, "no fresh signed public TCP peers")
+    return fresh
+
+
+def check_coverage(peers, candidates, log):
+    # Even several fresh peers can advertise the same columns. Only
+    # range-sync can establish whether those columns are actually served.
+    usable = [p for p in peers if p["peer_id"] in candidates]
+    fresh = check_fresh([p["node_id"] for p in usable], log)
+    columns = {c for p in usable if p["node_id"] in fresh for c in p["custody_columns"]}
+    require(len(columns) >= 64, f"insufficient fresh custody coverage ({len(columns)}/64)")
 
 
 def public_peers(tool, work, config, epoch, genesis_root, attempt_log=None):
@@ -80,9 +91,9 @@ def public_peers(tool, work, config, epoch, genesis_root, attempt_log=None):
     if attempt_log is not None:
         # A fresh consensus peer may lack the custody metadata required
         # by automatic range selection. Apply the same C++ filter first.
-        custody = json.loads(subprocess.check_output([*base, "--role", "custody"], timeout=30))
-        check_fresh([p["node_id"] for p in custody["peers"] if p["peer_id"] in candidates],
-                    attempt_log)
+        custody = json.loads(subprocess.check_output(
+            [*base, "--role", "custody", "--custody-columns"], timeout=30))
+        check_coverage(custody["peers"], candidates, attempt_log)
     return cache, candidates
 
 
