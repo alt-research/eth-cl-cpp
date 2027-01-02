@@ -112,6 +112,7 @@ constexpr string_view beacon_selections_route = "/eth/v1/validator/beacon_commit
 constexpr string_view sync_selections_route = "/eth/v1/validator/sync_committee_selections";
 constexpr string_view beacon_subscriptions_route = "/eth/v1/validator/beacon_committee_subscriptions";
 constexpr string_view sync_subscriptions_route = "/eth/v1/validator/sync_committee_subscriptions";
+constexpr string_view sync_pool_route = "/eth/v1/beacon/pool/sync_committees";
 constexpr string_view block_rewards_route = "/eth/v1/beacon/rewards/blocks/";
 constexpr string_view sync_rewards_route = "/eth/v1/beacon/rewards/sync_committee/";
 constexpr string_view attestation_rewards_route = "/eth/v1/beacon/rewards/attestations/";
@@ -739,7 +740,12 @@ struct Snapshot {
         std::map<u64, Attestation> aggregates;
     };
     std::optional<VotePool> attestation_pool;
-    std::array<string, SYNC_COMMITTEE_SUBNET_COUNT> sync_contributions;
+    using SyncContributions = std::array<string, SYNC_COMMITTEE_SUBNET_COUNT>;
+    // One writer per snapshot. Readers keep the last published contributions
+    // throughout signature checks and the bounded loopback request.
+    mutable std::mutex sync_writer, sync_reader;
+    mutable std::map<u64, Signature> published_sync;
+    mutable SyncContributions sync_contributions;
     Root attester_anchor, proposer_anchor, proposer_v2_anchor;
     Json proposers;
     std::optional<Json> next_proposers;
@@ -1504,6 +1510,14 @@ struct Snapshot {
         // A swapped pair of signatures can preserve the sum. Verify each
         // participant separately before counting any of its committee seats.
         step.settle();
+        sync_contributions = render_sync(members, signatures, state.validators, cache, signing);
+    }
+    SyncContributions render_sync(std::span<const usize> members,
+                                  const std::map<u64, Signature> &signatures,
+                                  const Validators &registry, Shared &cache, const Root &signing) const {
+        ensure(!members.empty() && members.size() % SYNC_COMMITTEE_SUBNET_COUNT == 0,
+               "invalid sync committee width");
+        SyncContributions result;
         const auto width = members.size() / SYNC_COMMITTEE_SUBNET_COUNT;
         for (usize subnet = 0; subnet < SYNC_COMMITTEE_SUBNET_COUNT; ++subnet) {
             auto vote = zero<SyncCommitteeContribution>(spec);
@@ -1519,7 +1533,7 @@ struct Snapshot {
                     continue;
                 // Repeated committee positions each contribute to the sum.
                 vote.aggregation_bits.set(bit, true);
-                participants.push_back(keys[seat]);
+                participants.push_back(registry[members[seat]].pubkey);
                 blst_p2_affine point;
                 ensure(blst_p2_uncompress(&point, it->second.data()) == BLST_SUCCESS,
                        "invalid sync signature");
@@ -1528,10 +1542,11 @@ struct Snapshot {
             if (participants.empty())
                 continue;
             blst_p2_compress(vote.signature.data(), &sum);
-            step.expect_signature(participants, signing, vote.signature);
-            sync_contributions[subnet] = Json{{"data", BlockJson(spec).field(vote)}}.dump();
+            ensure(cache.signature_set(participants, signing, vote.signature).valid(),
+                   "invalid aggregate sync signature");
+            result[subnet] = Json{{"data", BlockJson(spec).field(vote)}}.dump();
         }
-        step.settle();
+        return result;
     }
     Response sync_contribution(const Request &req) const {
         auto query = req.query;
@@ -1552,6 +1567,7 @@ struct Snapshot {
         }
         ensure(selected && subnet && head, "missing sync contribution parameters");
         ensure(*subnet < SYNC_COMMITTEE_SUBNET_COUNT, "invalid sync subcommittee index");
+        std::lock_guard guard(sync_reader);
         if (*selected != slot || *head != block_root || sync_contributions[*subnet].empty())
             return Response::error(404, "No matching sync committee contribution");
         if (head_optimistic)
@@ -1559,7 +1575,7 @@ struct Snapshot {
         if (!req.accepts("application/json"))
             return Response::error(406, "Request application/json");
         Response result;
-        result.cached_json = sync_contributions[*subnet];
+        result.body = sync_contributions[*subnet];
         return result;
     }
     std::pair<u64, u64> wall_time() const {
@@ -3640,10 +3656,11 @@ Response register_validators(const Snapshot &snapshot, const Request &req, strin
 
 #include "rest_selections.hpp"
 #include "rest_subscriptions.hpp"
+#include "rest_sync_pool.hpp"
 
 Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bool el_offline,
                       ProposerPreparations &preparations, u16 builder_port, u16 selection_port,
-                      u16 subscription_port) {
+                      u16 subscription_port, u16 sync_publisher_port) {
     // Read one bounded request. There is no keepalive or pipelining.
     std::array<char, 16384> input{};
     string_view raw;
@@ -3685,6 +3702,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
     const bool registrations = req.path == register_route;
     const bool selections = req.path == beacon_selections_route || req.path == sync_selections_route;
     const bool subscriptions = req.path == beacon_subscriptions_route || req.path == sync_subscriptions_route;
+    const bool sync_pool = req.path == sync_pool_route;
     const bool ptc = req.path.starts_with(ptc_route);
     const bool sync = req.path.starts_with(sync_route);
     const bool rewards =
@@ -3697,7 +3715,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
     const bool ids_only = route == "validator_balances" || route == "validator_identities";
     const bool collection = route == "validators" || ids_only || route == "builders";
     const bool post_only = attesters || liveness || ptc || sync || rewards || prepare || registrations ||
-                           selections || subscriptions || route == "validator_identities" || route == "builders";
+                           selections || subscriptions || sync_pool || route == "validator_identities" ||
+                           route == "builders";
     const bool post = method == "POST";
     if (post_only ? !post : method != "GET" && !head && !(collection && post)) {
         auto error = Response::error(405, "Method not allowed");
@@ -3737,7 +3756,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
             throw Invalid("unexpected body framing");
     }
     ensure(host || first == "HTTP/1.0", "missing host");
-    const bool update = prepare || registrations || selections || subscriptions;
+    const bool update = prepare || registrations || selections || subscriptions || sync_pool;
     if (update && (!host || origin))
         return Response::error(403, "Validator updates require a local non-browser client");
     if (!post) {
@@ -3775,6 +3794,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
         return committee_selections(snapshot, req, body, selection_port);
     if (subscriptions)
         return committee_subscriptions(snapshot, req, body, subscription_port);
+    if (sync_pool)
+        return submit_sync_messages(snapshot, req, body, sync_publisher_port);
     if (prepare)
         return preparations.submit(snapshot, req, body);
     if (ptc)
@@ -3796,11 +3817,11 @@ class Views {
   public:
     std::optional<EventStreams> events;
     ProposerPreparations preparations;
-    const u16 builder_port, selection_port, subscription_port;
+    const u16 builder_port, selection_port, subscription_port, sync_publisher_port;
     Views(std::shared_ptr<const Snapshot> start, bool follow, usize capacity, u16 relay, u16 middleware,
-          u16 subnets)
+          u16 subnets, u16 publisher)
         : current(std::move(start)), preparations(capacity), builder_port(relay),
-          selection_port(middleware), subscription_port(subnets) {
+          selection_port(middleware), subscription_port(subnets), sync_publisher_port(publisher) {
         if (follow)
             events.emplace();
     }
@@ -3960,7 +3981,7 @@ void worker(int server, Views &views, u16 port) {
             auto [snapshot, el_offline] = views.request_view();
             auto response = read_request(peer.fd, *snapshot, head, port, el_offline,
                                          views.preparations, views.builder_port, views.selection_port,
-                                         views.subscription_port);
+                                         views.subscription_port, views.sync_publisher_port);
             if (response.event_topics) {
                 snapshot.reset();
                 if (views.events && views.events->subscribe(peer, response.event_topics))
@@ -3999,6 +4020,7 @@ void listen_local(Views &views, u16 port, const NetworkIdentity &identity, const
     ensure(port != views.builder_port, "builder and REST ports must differ");
     ensure(port != views.selection_port, "middleware and REST ports must differ");
     ensure(port != views.subscription_port, "subscription and REST ports must differ");
+    ensure(port != views.sync_publisher_port, "sync publisher and REST ports must differ");
     std::cout << "http://127.0.0.1:" << port << std::endl;
     std::vector<std::thread> workers;
     if (opts.watch) {
@@ -4029,6 +4051,7 @@ int main(int argc, char *argv[]) {
         u64 builder_port = 0;
         u64 selection_port = 0;
         u64 subscription_port = 0;
+        u64 sync_publisher_port = 0;
         string proof_source;
         u64 port = 5052;
         for (int i = 1; i < argc; ++i) {
@@ -4045,6 +4068,7 @@ int main(int argc, char *argv[]) {
                              "[--builder-registration-port PORT] "
                              "[--selection-middleware-port PORT] "
                              "[--subscription-port PORT] "
+                             "[--sync-publisher-port PORT] "
                              "[--pool-proposer-slashings FILE] [--pool-bls-changes FILE] "
                              "[--pool-voluntary-exits FILE] [--pool-attester-slashings FILE] "
                              "[--pool-payload-attestations FILE] [--pool-attestations FILE] "
@@ -4129,6 +4153,10 @@ int main(int argc, char *argv[]) {
             } else if (arg == "--subscription-port" && !subscription_port) {
                 subscription_port = decimal(value());
                 ensure(subscription_port && subscription_port <= 65535, "expected a subscription port of 1..65535");
+            } else if (arg == "--sync-publisher-port" && !sync_publisher_port) {
+                sync_publisher_port = decimal(value());
+                ensure(sync_publisher_port && sync_publisher_port <= 65535,
+                       "expected a sync publisher port of 1..65535");
             } else if (arg == "--builder-registration-port" && !builder_port) {
                 builder_port = decimal(value());
                 ensure(builder_port && builder_port <= 65535, "expected a builder port of 1..65535");
@@ -4251,13 +4279,15 @@ int main(int argc, char *argv[]) {
         std::optional<Buffer> signed_block;
         if (!block.empty())
             signed_block = read_file(block);
-        if (builder_port || selection_port || subscription_port)
+        ensure(!sync_publisher_port || inputs.sync_messages.empty(),
+               "sync publisher conflicts with static sync messages");
+        if (builder_port || selection_port || subscription_port || sync_publisher_port)
             ensure(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK, "cannot initialize local HTTP");
         Views views(std::make_shared<const Snapshot>(spec, identity, read_file(path), *expected,
                                                      std::move(signed_block), source, std::nullopt,
                                                      inputs),
                     opts.watch, preparation_capacity, u16(builder_port), u16(selection_port),
-                    u16(subscription_port));
+                    u16(subscription_port), u16(sync_publisher_port));
         std::shared_ptr<Kzg> kzg;
         if (opts.watch && !setup.empty()) {
             const auto &s = views.get()->spec;

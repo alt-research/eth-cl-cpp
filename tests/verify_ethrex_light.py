@@ -16,6 +16,26 @@ from orbit import require
 RESULTS = Path(__file__).resolve().parents[1] / "docs/results"
 # SHA-256 of each complete JSONL, keyed by (rounds per process, CPU count).
 LOGS = {
+    "ethrex-light-affinity": {
+        (1, 1): "70e41ed16ceebba307238677b8d7f2c38177b83a108d4cd9daf11c5c20de27ab",
+        (1, 8): "d93d6320b5aec2a185d85ea86aca25c666d84be325149e95c97c3a09978f61d3",
+        (8, 1): "726d8eb7fd70527084f20355fbe93aae5744051203e5c69b5135fdf37402be65",
+        (8, 8): "9c5168d89dc8261de07c10316817d2b5428e4688d0ce86257f80c6b03c48ff01",
+    },
+    "ethrex-light-affinity-advance": {
+        (1, 1): "56a226373621da99da8818f79c21a59994f0938212ed965d990ef6e4c8adce1e",
+        (1, 8): "2d23ea31fe6dffd459ee3fe7ae8adb9411ae2201b273629ebc74c13cb4e879a4",
+    },
+    "ethrex-light-stdio": {
+        (1, 1): "e068dfb6da95cdfcf52e795cba313bb7f63f24b6dde848a65006715f482b3f03",
+        (1, 8): "4a25cd7f4f9183ac749e66f9a7e1d9d32bea483702bd167c61146b1bc5e8eac8",
+        (8, 1): "f22df16cd34ce085fad25233a20040343b015ca2b315a7eab6a5b1826ce06d27",
+        (8, 8): "a9967758d8e911b28290afbe1be0d321fffdd2a21fa3d4c203a1f150525dd0d9",
+    },
+    "ethrex-light-stdio-advance": {
+        (1, 1): "062401d64c33a362822e33767f22cb00429ec6b0c8e47ae1cd0c78887c1e6d5e",
+        (1, 8): "ebcb37338ecb48ef9adb4240f203b934489b06937f768558e08878acb089efb7",
+    },
     "ethrex-light-size": {
         (1, 1): "f7608bd1218d732069d2306b4ba150541851f1829efc3d88d8a9b031ece7ff4f",
         (1, 8): "ac92e7bd3170f02104d61edb94f590a206fa0ba4cdcf498d023a1d22b5e52deb",
@@ -302,6 +322,14 @@ def check(directory, table):
         builds_by_name[name] = binaries["cpp"]
     packed_control = "c72dbd3c26e6acec88ae2e50e1cfad485c131a44ce8eb92b50ac7437ab5229be"
     for candidate, control, baseline, cpus, digest in (
+        ("affinity", "stdio", builds_by_name["ethrex-light-stdio"], 1,
+         "4de0fb575ce356774c51cca9038a0fa600d88296a731995af88df83a33bb3719"),
+        ("affinity", "stdio", builds_by_name["ethrex-light-stdio"], 8,
+         "72944f33b241038036f46ba38266f79cdd56674ce1ef4ccf576f56c102056ba9"),
+        ("stdio", "size", builds_by_name["ethrex-light-size"], 1,
+         "5f43a46c874b0383790b8a4120aa6d7c919efa24ba7e670901de96615be57f84"),
+        ("stdio", "size", builds_by_name["ethrex-light-size"], 8,
+         "558520e9bd41fa8fd7db1b5316f51abc15e82c9bb8f7327720ce92208b50bfca"),
         ("packed", "compact", builds_by_name["ethrex-light-stdcompact"], 1,
          "cd5ec111c64844295d70f08050506a4f1ef1e6b9d883392f47c04ef423c08db8"),
         ("packed", "compact", builds_by_name["ethrex-light-stdcompact"], 8,
@@ -322,7 +350,7 @@ def check(directory, table):
             control: baseline,
         }, "direct comparison changed builds")
         samples(rows, last, clients)
-    print(f"Verified {2 * PAIRS} packed / compact and {2 * PAIRS} lazy / packed pairs")
+    print(f"Verified {2 * PAIRS} pairs each for packed / compact, lazy / packed, stdio / size and affinity / stdio")
     count = sum(map(len, LOGS.values()))
     print(f"Verified {count} C++ / Ethrex light records, {count * PAIRS} pairs and {count * 6} signature rejections")
 

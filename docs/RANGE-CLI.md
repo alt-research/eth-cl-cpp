@@ -574,8 +574,8 @@ Explicit ENR and ID lists retain the eight-peer limit.
 
 On a failed block stream or an incomplete column window, the client
 discards the entire affected response, including any rows from other
-custodians in that window. It retries the same request interval and fixed
-selection on the next reserve. That peer or group becomes the source for all
+custodians in that window. It keeps the fixed selection and normally
+retries the same interval. That peer or group becomes the source for all
 subsequent blocks and columns. No failed provider is retried. The signed
 target, accepted Status claims and already applied blocks remain fixed.
 A clean stream that starts with a block whose parent differs from the
@@ -583,6 +583,11 @@ local head also triggers a retry. For example, a peer can omit the first
 block and return only its child. The requester discards the suffix and
 asks a standby for the same interval. A conflicting target remains fatal.
 An empty block response before the target can still represent missed slots.
+Until a child links to the local head, these gaps are provisional. If a
+later block request fails, the replacement starts at the first unchecked
+slot, including any preceding empty pages. An empty page reaching the gap
+limit triggers an immediate switch. The client never rewinds a checked
+block or skips a required parent on the strength of an empty reply.
 Proof, replay, KZG, storage and Engine failures remain fatal.
 
 `selected_peer` and `libp2p_peer` identify the last selected data source.

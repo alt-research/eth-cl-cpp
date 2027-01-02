@@ -174,7 +174,8 @@ std::set<Root> skip_ids(const string &path) {
 }
 
 Json discover(Imports &inputs, std::vector<string> seeds, const discovery::Query &query,
-              usize rounds, const std::set<Root> &skip, const string &log_path, usize cached) {
+              usize rounds, const std::set<Root> &skip, const string &log_path, usize cached,
+              const auto &preserve) {
     const auto &entries = inputs.dir.entries();
     peer_cache::AttemptLog log;
     log.load(log_path);
@@ -182,7 +183,7 @@ Json discover(Imports &inputs, std::vector<string> seeds, const discovery::Query
         std::vector<Enr> selected;
         for (const auto &[id, entry] : entries) {
             if (entry.conflicted || skip.contains(id) || log.ids.contains(id) ||
-                !discovery::allowed_seed(entry.enr, query.loopback_only) ||
+                !discovery::allowed_seed(entry.enr, query.loopback_only) || preserve(entry.enr) ||
                 discovery::contains_endpoint(selected, entry.enr))
                 continue;
             selected.push_back(entry.enr);
@@ -249,7 +250,7 @@ Json discover(Imports &inputs, std::vector<string> seeds, const discovery::Query
         for (const auto &[id, entry] : entries) {
             if (entry.conflicted || skip.contains(id) || log.ids.contains(id) || !announced.contains(entry.text) ||
                 std::ranges::find(contacts, id, &Enr::node_id) != contacts.end() ||
-                discovery::contains_endpoint(contacts, entry.enr))
+                preserve(entry.enr) || discovery::contains_endpoint(contacts, entry.enr))
                 continue;
             batch.push_back(entry.text);
             contacts.push_back(entry.enr);
@@ -275,6 +276,7 @@ int main(int argc, char **argv) {
                          "  [--discover ENR ... (up to 8) [--distances 0,255,256] [--timeout-ms N] [--allow-loopback]]\n"
                          "  [--discovery-rounds 1..3] [--discovery-skip FILE] [--discovery-log FILE]\n"
                          "  [--discover-cache 1..8]  use unused seeds from --cache with --discovery-log\n"
+                         "  [--preserve-custody]    leave matching TCP custodians for range sync\n"
                          "  [--config YAML] [--epoch N --genesis-root ROOT]\n";
             return 0;
         }
@@ -294,6 +296,8 @@ int main(int argc, char **argv) {
             }
             ensure(key == "--beacon" || key == "--discover" || seen.insert(key).second,
                    "duplicate peer option");
+            if (key == "--preserve-custody")
+                continue;
             if (key == "--allow-loopback") {
                 query.loopback_only = true;
                 continue;
@@ -376,6 +380,15 @@ int main(int argc, char **argv) {
         auto spec = config.empty() ? Spec{} : read_network(text(config));
         if (epoch)
             spec.fork = spec.fork_at(*epoch);
+        const bool preserve_custody = seen.contains("--preserve-custody");
+        ensure(!preserve_custody || (cached && kind == PeerRole::Custody && spec.has(Fork::Fulu)),
+               "--preserve-custody requires --discover-cache and --role custody at Fulu or later");
+        // A shared exclusion log would also retire these identities for
+        // TCP. Check each newly merged relay, not just the initial cache.
+        auto preserve = [&](const Enr &e) {
+            return preserve_custody && ((e.ip && e.tcp) || (e.ip6 && (e.tcp6 || e.tcp))) &&
+                   enr_custody_eligible(e, spec, *epoch, *genesis);
+        };
         PeerDirectory directory(capacity);
         Cache cache;
         if (!cache_path.empty())
@@ -387,7 +400,8 @@ int main(int argc, char **argv) {
             inputs.beacon(source);
         Json discovery_result;
         if (cached || !seeds.empty())
-            discovery_result = discover(inputs, seeds, query, rounds, skip_ids(skip_path), log_path, cached);
+            discovery_result = discover(inputs, seeds, query, rounds, skip_ids(skip_path), log_path,
+                                        cached, preserve);
         ensure(directory.size(), "no signed records");
         usize quarantined = 0;
         for (const auto &[id, entry] : directory.entries())

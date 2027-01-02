@@ -1,0 +1,13 @@
+{
+  "source": "mainnet discovery rounds 117-139",
+  "epoch": 500084,
+  "genesis_validators_root": "0x4b363db94e286120d76eb905340fdd4e54bfe9f06bf33ff6cf5ad27f511bfe95",
+  "config_sha256": "018d5589e77de9732a03aa82f52ad8a62d19032c4cc7e134fc28b2cd604f3ed5",
+  "records_sha256": "65ae33437f72d9f2b85619eb9323b38f00b417d61584ebdb07981c30f268885c",
+  "selector_sha256": "b34736270c437e88d68550ee17059cb4222ada3bf5c33d4d20fe3be36e05e411",
+  "signed_udp_records": 13193,
+  "tcp_custodians": 3095,
+  "new_udp_contacts": 345,
+  "tcp_custodians_among_contacts": 26,
+  "unreserved_tcp_custodians": 25
+}

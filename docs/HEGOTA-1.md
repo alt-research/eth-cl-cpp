@@ -334,6 +334,13 @@ Eth-cpp executed payloads 24,528–24,656. Restart preserved latest
 24,655 and safe and finalized 24,591. Public execution hashes matched
 at all five sampled heights. The archive reproduced the same state SSZ.
 
+The [following HTTP run](results/hegota-1-24896-resume.json) reached
+finalized slot 24,896 at sampled head 24,982. It verified 160 signed
+blocks and 161 envelopes, derived 10,112 columns from 1,289 blobs and
+checked 83,008 cell proofs. Eth-cpp executed heights 24,656–24,816.
+After restart, latest was 24,815 and safe and finalized were 24,751.
+All five public execution hashes and the offline replay state matched.
+
 ### Earlier checkpoint and restart checks
 
 The public [finalized header at 21,024](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/21024)

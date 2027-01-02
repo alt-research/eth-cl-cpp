@@ -97,7 +97,7 @@ def run(args, root):
              indices=None, fallbacks=2, range_peer=None, column_slots=None, reserves=(),
              selected=1, block_retries=0, split=False, native=(), defer=False,
              expected_statuses=None, failures=None, contributions=None, limit=None, custodians=1,
-             archive_bytes=None, reserved=None, retry_columns=False):
+             archive_bytes=None, reserved=None, retry_columns=False, empty_pages=0, max_gap=None):
         with TemporaryDirectory(dir=root) as folder:
             dest, out = Path(folder) / "archive", Path(folder) / "received.ssz"
             out.write_bytes(anchor)
@@ -105,6 +105,8 @@ def run(args, root):
                     "--archive-dir", dest, "--out", out]
             if budget is not None:
                 argv += ["--max-buffered-bytes", str(budget)]
+            if max_gap is not None:
+                argv += ["--max-gap", str(max_gap)]
             if archive_bytes is not None:
                 argv += ["--archive-column-bytes", str(archive_bytes)]
             if by_head:
@@ -187,7 +189,7 @@ def run(args, root):
                 if native:
                     require(all(p[6:] == ["peer_id", native[int(p[1])][0]] for p in providers), problem)
                 statuses = expected_statuses or (3 if native else len(reserves) + 1)
-                intervals = (2 if split else 1) + block_retries
+                intervals = (2 if split else 1) + block_retries + empty_pages
                 require(f"status_requests {statuses} selected_peer {selected}" in lines and
                         f"range_requests {intervals} range_fallbacks {block_retries} "
                         f"rejected_range_responses {block_retries}" in lines and
@@ -324,6 +326,22 @@ def run(args, root):
                  failures=[(0, RANGE, 1, 2)], contributions=[(1, 2, 128)])
         deferred([(0, *blocks, suffix), (1, *hello, None), (1, *blocks, suffix)],
                  1, error="disconnected range response", failures=[(0, RANGE, 1, 2), (1, RANGE, 1, 2)])
+        # The first page hid the parent. Retrying only slot 2 would
+        # disconnect every honest replacement from the anchor.
+        for reply in (None, b""):
+            deferred([(0, RANGE, interval(1, 1), b""), (0, RANGE, interval(2, 1), reply),
+                      (1, *hello, None), (1, RANGE, interval(1, 1), None),
+                      (1, BY_RANGE, column_range(1, 1), None),
+                      (1, RANGE, interval(2, 1), None), (1, BY_RANGE, column_range(2, 1), None)],
+                     1, split=True, count=2, block_retries=1, empty_pages=1, fallbacks=0,
+                     failures=[(0, RANGE, 2, 1)], contributions=[(1, 2, 128)])
+        # At the gap limit there is no room to ask for a later child.
+        # Switch before treating a peer's empty page as a permanent gap.
+        deferred([(0, RANGE, interval(1, 1), b""), (1, *hello, None),
+                  (1, RANGE, interval(1, 1), None), (1, BY_RANGE, column_range(1, 1), None),
+                  (1, RANGE, interval(2, 1), None), (1, BY_RANGE, column_range(2, 1), None)],
+                 1, split=True, count=2, block_retries=1, max_gap=1, fallbacks=0,
+                 failures=[(0, RANGE, 1, 1)], contributions=[(1, 2, 128)])
         # A conflicting terminal root is fatal even if the parent also differs.
         deferred([(0, *blocks, context + frame(changed(last.read_bytes(), 148)))],
                  1, error="range target mismatch", failures=[])

@@ -7,6 +7,7 @@ import (
 	"bytes"
 	"crypto/ecdsa"
 	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"io"
 	"log"
@@ -78,6 +79,15 @@ func walk(db *enode.DB, socket *net.UDPConn, first *enode.LocalNode, key *ecdsa.
 	a := first.Node()
 	alias, _ := neighbor(socket, a)
 	next, nextKey := neighbor(second, a)
+	if strings.HasPrefix(mode, "walk-custody-") {
+		fork, err := hex.DecodeString(strings.TrimPrefix(mode, "walk-custody-"))
+		require(err == nil && len(fork) == 16, "custody fork ID")
+		next.Set(enr.WithEntry("eth2", fork))
+		next.Set(enr.WithEntry("cgc", uint64(128)))
+		next.Set(enr.WithEntry("nfd", [4]byte{}))
+		next.Set(enr.TCP(9000))
+		mode = "walk-stop"
+	}
 	b := next.Node()
 	last, lastKey := neighbor(third, b)
 	c := last.Node()

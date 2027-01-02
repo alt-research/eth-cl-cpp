@@ -1100,7 +1100,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                     count = std::min(count, range_end - cursor);
                 }
             }
-            const rpc::Request q{BlocksByRange, wire::BlocksByRange{cursor + 1, count, 1}};
+            rpc::Request q{BlocksByRange, wire::BlocksByRange{cursor + 1, count, 1}};
             bool empty = false;
             bool handoff = false;
             for (usize attempt = 0; attempt < range_providers; ++attempt) {
@@ -1129,12 +1129,14 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 };
                 if (settings.retry_ranges) {
                     // Stage the entire response before touching the parent
-                    // cursor, replay or Engine. Retry exactly this interval.
+                    // cursor, replay or Engine. Empty intervals remain
+                    // provisional until a child links to the checked branch.
                     for (;;) {
                         auto room = settings.max_buffered_bytes;
                         try {
                             request(q, receive, primary, &room);
-                            ensure(!fresh.empty() || count < target.slot - cursor,
+                            ensure(!fresh.empty() || (count < target.slot - cursor &&
+                                                      count < settings.max_gap - gap),
                                    "required range block unavailable");
                             // A clean suffix can omit the block that joins
                             // this window to our checked branch. Reject it
@@ -1151,6 +1153,18 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                             fresh.clear();
                             if (!replace_source(selected_peer))
                                 throw;
+                            // An empty page can hide a required parent. Do
+                            // not carry its cursor over to a new provider.
+                            // Preserve any independently verified skip at
+                            // the checkpoint, and never replay applied data.
+                            const auto checked = std::max(state.slot, opts.resume_after);
+                            if (cursor > checked) {
+                                cursor = checked;
+                                gap = cursor - state.slot;
+                                count = std::min({limit, settings.slots_per_request,
+                                                  settings.max_gap - gap, target.slot - cursor});
+                                q.params = wire::BlocksByRange{cursor + 1, count, 1};
+                            }
                             valid_target = true;
                             ++range_requests;
                             ++range_fallbacks;

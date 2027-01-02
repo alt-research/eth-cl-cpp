@@ -600,6 +600,7 @@ def verify_custody_restart(seen):
     check(LOG.with_name("mainnet-16002322.sha256").read_bytes().splitlines()[-82:] ==
           LOG.with_name("mainnet-16002342.sha256").read_bytes().splitlines()[:82],
           "second signed range changed overlapping history")
+    verify_http_restart(advanced)
     sets = []
     for tip in (16001666, 16001701, 16001803, 16001827, 16001893, 16001953,
                 16001988, 16002171, 16002322, 16002342):
@@ -641,6 +642,36 @@ def verify_custody_restart(seen):
                   list(map(int, report["anchor_indices"].split(","))) == sets[anchor] and
                   list(map(int, report["indices"].split(","))) == sets[anchor + 1],
                   "wrong snapshot build or custody transition")
+
+
+def verify_http_restart(previous):
+    """Link the later HTTP checkpoint to previously verified native roots."""
+    from orbit_siblings import header_root
+
+    def load(part, expected):
+        raw = LOG.with_name(f"mainnet-16002592-{part}.json").read_bytes()
+        check(hashlib.sha256(raw).hexdigest() == expected, f"changed mainnet {part}")
+        return json.loads(raw)
+
+    api = load("anchor", "09d457d4c72ab592158b050eab5eb3234410f6ff7d8b0a1783abf36bfb05963b")
+    local = load("history", "1697513349a1e33005c8cf7e0d47e02526cdd9b1acc4e3f4fecd37c8c3e943fc")
+    message = api["data"]["header"]["message"]
+    check(api["finalized"] and api["data"]["canonical"] and not api["execution_optimistic"] and
+          int(message["slot"]) == local["slot"] == 16002592 and
+          header_root(message) == api["data"]["root"] == local["block_root"] and
+          message["state_root"] == local["state_root"] and int(local["number"], 16) == 26761429,
+          "mismatched HTTP checkpoint")
+    history = local["history"]
+    check(len(history) == local["slot"] - previous[0] and history[0] == previous[1] and
+          history[-1] == message["parent_root"], "disconnected checkpoint history")
+    for tip in (16002322, 16002342):
+        confirmed = json.loads(LOG.with_name(f"mainnet-{tip}-finalized.json").read_bytes())
+        check(history[tip - previous[0]] == confirmed["headers"][str(tip)][1],
+              "HTTP history differs from finalized native candidate")
+    audit = load("contacts", "5bf1cf33f363b64f13ea9a465141893449293c65e673d520ce376cb6ce2896bd")
+    check(audit["new_udp_contacts"] == 345 and audit["tcp_custodians_among_contacts"] == 26 and
+          audit["unreserved_tcp_custodians"] == 25, "different discovery sample")
+    return [local["slot"], local["block_root"], local["state_root"], True]
 
 
 def verify_public_round(anchor, tip, missed, participants, columns, round_no, cached, digest):

@@ -53,6 +53,34 @@ fails before any network request. A single selected seed still uses
 the batch report format. Later rounds use records announced during
 this invocation. Keep the UDP log across refreshes.
 
+### Keep signed custodians available for sync
+
+When UDP and TCP attempts share an exclusion policy, discovery can
+spend a candidate before sync gets to use it. In a [mainnet cache
+sample](results/mainnet-16002592-contacts.json), 26 of 345 discovery
+contacts were TCP custodians in the resulting directory. Only 25
+unreserved TCP custodians remained. These are signed advertisements.
+The count does not establish that an endpoint would accept a connection.
+
+For a Fulu or later network, add `--preserve-custody` with
+`--discover-cache` and `--role custody`. For example, use a single
+attempt log with nonoverlapping discovery and sync invocations.
+
+```sh
+build/beacon-peers --cache "$DIR" --discover-cache 5 \
+  --discovery-log "$WORK/attempts" --discovery-rounds 3 --distances 0,255,256 \
+  --config "$CONFIG" --epoch "$EPOCH" --genesis-root "$GENESIS_VALIDATORS_ROOT" \
+  --role custody --preserve-custody --limit 1
+```
+
+Both the initial scan and every relay scan leave matching TCP
+custodians untouched. The client still imports their signed records.
+If no eligible seed remains, discovery fails before sending a packet.
+The output limit affects only the printed selection. The full cache
+remains available for [range sync](RANGE-CLI.md#select-peers-from-a-signed-directory).
+The [geth loopback regression](../tests/discovery_multipart.py)
+checks both newly relayed and previously cached custodians.
+
 ## Query independent seeds
 
 Repeat `--discover` once per seed. For example, to refresh a directory

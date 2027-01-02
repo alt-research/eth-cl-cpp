@@ -2,17 +2,22 @@
 # SPDX-License-Identifier: GPL-3.0-only
 """Check signed sync messages at a missed slot just before committee rotation."""
 import argparse
+from http.client import HTTPConnection
+from http.server import HTTPServer
+import json
 from pathlib import Path
 import re
 import subprocess
 import tempfile
+import threading
+import time
 
 from branch_bids_gossip import chunks, fields, tree
 from branch_slashing_gossip import message, root, uncompressed
 from orbit import require
 from rest_block_rewards import request, serve
 from rest_operation_pool import hexstr, reject
-from rest_rewards import SSZ, uint
+from rest_rewards import JSON, SSZ, uint
 
 FLAG = "--pool-sync-messages"
 ROUTE = "/eth/v1/validator/sync_committee_contribution"
@@ -68,6 +73,89 @@ def replay(build, folder, head, work):
     require("block_root " + head in report, "missed slot changed head")
     cmd = [build / "beacon-rest", "--config", config, "--port", "0", "--state-root", trusted, checkpoint]
     return cmd, checkpoint.read_bytes()
+
+
+def submission(build, work, common, state, votes, outside, answers):
+    from rest_selections import Middleware
+
+    path = "/eth/v1/beacon/pool/sync_committees"
+    rows = [dict(slot="127", beacon_block_root=root(vote[8:40]), validator_index=str(idx),
+                 signature=hexstr(vote[48:])) for idx, vote in votes.items()]
+    first, second = rows[:2]
+
+    def send(batch, expected=200, method="POST", suffix="", **headers):
+        conn = HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            body = batch if isinstance(batch, bytes) else json.dumps(batch).encode()
+            conn.request(method, path + suffix, body, {"Content-Type": JSON, "X-Local": "private", **headers})
+            reply = conn.getresponse()
+            raw = reply.read()
+            require(reply.status == expected, f"got {reply.status}, expected {expected}: {raw[:120]}")
+            if method == "GET":
+                require(reply.getheader("Allow") == "POST", "wrong sync message method gate")
+            return json.loads(raw) if raw else None
+        finally:
+            conn.close()
+
+    def contribution(subnet, code=200):
+        query = f"?subcommittee_index={subnet}&beacon_block_root={first['beacon_block_root']}&slot=127"
+        return request(port, query, code, route=ROUTE)[0]
+
+    # Only alter the disposable checkpoint's time origin and slot duration.
+    # The missed slot still refers to the same signed block and committee.
+    config, live = work / "clock.yaml", work / "clock.ssz"
+    lines = common[2].read_text().splitlines()
+    config.write_text("\n".join(s for s in lines if not s.startswith("SLOT_DURATION_MS:"))
+                      + "\nSLOT_DURATION_MS: 60000\n")
+    live.write_bytes((int(time.time()) - 60 * 127).to_bytes(8, "little") + state[8:])
+    report = subprocess.check_output([build / "beacon", "state", "--config", config, live],
+                                     text=True, timeout=20)
+    trusted, = re.findall(r"^state_root (0x[0-9a-f]{64})$", report, re.M)
+    command = [common[0], "--config", config, "--port", "0", "--state-root", trusted, live]
+    with serve(command) as port:
+        send(rows, 501)
+    with HTTPServer(("127.0.0.1", 0), Middleware) as publisher:
+        flag = ["--sync-publisher-port", str(publisher.server_port)]
+        publisher.calls, publisher.code, publisher.result = [], 200, {}
+        thread = threading.Thread(target=publisher.serve_forever, args=(0.05,), daemon=True)
+        thread.start()
+        try:
+            with serve([*common, *flag]) as port:
+                send(rows, 503)
+            with serve([*command, *flag]) as port:
+                send(b"", 405, method="GET")
+                send(rows, 403, Origin="null")
+                send(rows, 415, **{"Content-Type": SSZ})
+                send(rows, 400, suffix="?other=1")
+                send([], 200)
+                send([{}] * 513, 413)
+                send(json.dumps(rows).replace('"slot":', '"slot":"127","slot":').encode(), 400)
+                bad = [dict(first, signature=second["signature"]), dict(second, signature=first["signature"]),
+                       dict(first, validator_index=str(outside)), dict(first, slot="126"),
+                       dict(first, beacon_block_root=root(bytes(32))), dict(first, signature="0x00"),
+                       dict(first, slot=127), dict(first, extra=True)]
+                errors = send(bad, 400)
+                require([e["index"] for e in errors["failures"] if e["message"]] == list(range(len(bad)))
+                        and not publisher.calls, "invalid rows reached publisher or lost failure indices")
+                for code in (307, 400, 500):
+                    publisher.code = code
+                    send([first], 500)
+                    for sub in answers:
+                        contribution(sub, 404)
+                require(publisher.calls == [(path, JSON, None, [first])] * 3, "unexpected publish retry")
+                publisher.code = 200
+                errors = send([first, bad[2], first], 400)
+                require([e["index"] for e in errors["failures"]] == [1], "lost mixed batch error")
+                send(rows)
+                send(rows[::-1])
+                require(publisher.calls[3:] == [(path, JSON, None, [first]), (path, JSON, None, rows[1:])],
+                        "duplicate publication, leaked caller headers or lost valid signatures")
+                for sub, expected in answers.items():
+                    require(contribution(sub) == expected, "submitted contribution differs from signed import")
+        finally:
+            publisher.shutdown()
+            thread.join(timeout=5)
+    print("Checked signed sync submissions, indexed failures, acknowledgment and contribution readback")
 
 
 def check(build, vectors, fork, work):
@@ -142,6 +230,8 @@ def check(build, vectors, fork, work):
     # Signature swapping can preserve an aggregate while invalidating its inputs.
     a, b = list(votes.values())[:2]
     outside = next(i for i in range(64) if i not in members)
+    if fork == "altair":
+        submission(build, work, common, raw, votes, outside, answers)
     for data, error in ((a[:48] + b[48:] + b[:48] + a[48:], "invalid BLS signature"),
                         (a * 2, "duplicate sync message"),
                         (a[:40] + outside.to_bytes(8, "little") + a[48:], "not on sync committee"),

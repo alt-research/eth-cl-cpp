@@ -67,6 +67,15 @@ make -j6 COMPILER_CACHE=sccache BUILD=slim \
 light=slim/light-lazy
 ```
 
+The `size` control uses [revision f707ebf](https://github.com/alt-research/eth-cl-cpp/commit/f707ebfa1de181db4148f51b85bf33b7043d0ac1).
+The `stdio` control uses the new bounded reader and output routines
+with the Linux `sched_getaffinity` block in `main` omitted. The
+`affinity` build includes that block. Use the same size flags for
+each. Run the new executable first with `--advance --rounds 1` and
+set `--reference-label size` or `--reference-label stdio` to match
+the old executable in each direct pair. Keep both commands on the
+same CPU set. The worker cap never changes the process affinity.
+
 To reproduce the
 intermediate offline build that still uses shared libc, use
 `make -j6 RECOMPILE=1 COMPILER_CACHE=sccache LDFLAGS='-static-libstdc++ -static-libgcc' build/light-offline`

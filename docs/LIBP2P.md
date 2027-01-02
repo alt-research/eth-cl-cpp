@@ -664,6 +664,21 @@ after a Goodbye during column retrieval for slot 16,002,464. It published
 no state. The last independently cross-checked native candidate in this
 series remains 16,002,342.
 
+A further attempt from 16,002,272 ran out of providers after a Goodbye
+at 16,002,401. The separate HTTP follower verified the [finalized header
+at 16,002,592](results/mainnet-16002592-anchor.json) with 474 sync
+committee participants. Its state matched Sigma Prime byte for byte.
+The [C++ history](results/mainnet-16002592-history.json) contains the
+same roots at 16,002,272, 16,002,322 and 16,002,342 and commits to
+execution block 26,761,429. This checkpoint bridges the gap via HTTP.
+No mainnet execution was performed.
+
+The first native run from 16,002,592 exhausted replacements on a
+column request starting at 16,002,613. The last provider sent
+[Goodbye 129](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/beacon_node/lighthouse_network/src/rpc/methods.rs#L271).
+The requester published no state. [Custody-aware discovery](DISCOVERY.md#keep-signed-custodians-available-for-sync)
+can reserve more signed identities for the next replay.
+
 ### Two rounds from public Hegotá 1 archives
 
 On January 1, 2027 the [multi-round requester](RANGE-CLI.md#follow-consecutive-finalized-ranges)

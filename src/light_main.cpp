@@ -4,8 +4,12 @@
 #include "cl/light_json.hpp"
 #include "light_sync.hpp"
 #include <charconv>
-#include <fstream>
-#include <iostream>
+#include <cinttypes>
+#include <cstdio>
+#include <memory>
+#ifdef __linux__
+#include <sched.h>
+#endif
 
 using namespace cl;
 static Root root_arg(std::string_view text) {
@@ -19,14 +23,27 @@ static std::pair<Fork, Buffer> input(std::string_view arg) {
     auto fork = parse_fork(arg.substr(0, split));
     return {fork, read_file(arg.substr(split + 1))};
 }
-static std::string response(const fs::path &path) {
-    std::ifstream file(path, std::ios::binary | std::ios::ate);
-    auto n = file.tellg();
-    ensure(n > 0 && n <= std::streamoff(max_light_json_bytes), "invalid light client JSON file size");
+// Like the Ethrex file driver, read directly into the parser's input.
+// Keep the response cap and measure and read through the same descriptor.
+static std::string contents(const fs::path &path, usize limit) {
+    auto close = [](std::FILE *file) { std::fclose(file); };
+#ifdef _WIN32
+    std::unique_ptr<std::FILE, decltype(close)> file(_wfopen(path.c_str(), L"rb"));
+#else
+    std::unique_ptr<std::FILE, decltype(close)> file(std::fopen(path.c_str(), "rb"));
+#endif
+    if (!file)
+        throw std::runtime_error("cannot open " + path.string());
+    ensure(std::fseek(file.get(), 0, SEEK_END) == 0, "cannot seek light client input");
+    const auto n = std::ftell(file.get());
+    ensure(n > 0 && usize(n) <= limit, "invalid light client input size");
+    ensure(std::fseek(file.get(), 0, SEEK_SET) == 0, "cannot rewind light client input");
     std::string raw(usize(n), '\0');
-    file.seekg(0);
-    ensure(bool(file.read(raw.data(), n)), "failed to read light client JSON");
+    ensure(std::fread(raw.data(), 1, raw.size(), file.get()) == raw.size(), "short light client input");
     return raw;
+}
+static std::string response(const fs::path &path) {
+    return contents(path, max_light_json_bytes);
 }
 static LightHeads local(const Spec &s, const Root &genesis, const Root &trusted, u64 now, bool json,
                         std::span<const std::string_view> files) {
@@ -73,12 +90,12 @@ int main(int argc, char *argv[]) {
 #endif
     const bool json = mode == "--beacon-json";
     if (mode == "--help" || args.size() < (remote || json ? 6u : 5u)) {
-        std::cout
-            << "light CONFIG GENESIS_VALIDATORS_ROOT TRUSTED_BLOCK_ROOT CURRENT_SLOT "
+        std::fputs(
+               "light CONFIG GENESIS_VALIDATORS_ROOT TRUSTED_BLOCK_ROOT CURRENT_SLOT "
                "FORK:BOOTSTRAP [FORK:UPDATE ...]\n"
                "light --beacon-json CONFIG GENESIS_VALIDATORS_ROOT TRUSTED_BLOCK_ROOT CURRENT_SLOT "
 #ifdef CL_LIGHT_OFFLINE
-               "BOOTSTRAP.json [UPDATE.json ...]\n";
+               "BOOTSTRAP.json [UPDATE.json ...]\n",
 #else
                "BOOTSTRAP.json [UPDATE.json ...]\n"
                "light (--source URL | --ssz-source URL) [--polls N] [--out NEW_FILE]\n"
@@ -95,11 +112,22 @@ int main(int argc, char *argv[]) {
                "  Dial one signed TCP peer with Noise and Yamux or Mplex. --allow-loopback restricts\n"
                "  the endpoint to 127.0.0.1 or ::1.\n"
                "  Default: sync committee periods, finality and optimistic updates.\n"
-               "  ACTION: updates:START_PERIOD:COUNT, finality, optimistic or bootstrap alone.\n";
+               "  ACTION: updates:START_PERIOD:COUNT, finality, optimistic or bootstrap alone.\n",
 #endif
+               stdout);
         return mode == "--help" && args.size() == 1 ? 0 : 2;
     }
     try {
+#if defined(__linux__) && defined(CPU_COUNT)
+        // hardware_concurrency may report the entire host inside a cpuset.
+        // Limit the verification pool without changing the caller's mask.
+        cpu_set_t allowed{};
+        if (sched_getaffinity(0, sizeof(allowed), &allowed) == 0) {
+            const auto count = CPU_COUNT(&allowed);
+            if (count > 0 && count < 16)
+                set_threads(unsigned(count));
+        }
+#endif
 #ifdef CL_LIGHT_OFFLINE
         if (json)
             args = args.subspan(1);
@@ -176,7 +204,13 @@ int main(int argc, char *argv[]) {
         ensure(!polls || args.size() == 4, "--polls requires automatic sync");
 #endif
         ensure(!args.front().starts_with("--"), "unexpected light client option");
+#if defined(CL_FIXTURE_AUDIT) || defined(_WIN32)
         Spec s = read_network(text(args[0]));
+#else
+        const fs::path config(args[0]);
+        Spec s = read_network(config.extension() == ".ssz_snappy" ? text(config)
+                                                                  : contents(config, UINT32_MAX));
+#endif
         auto genesis = root_arg(args[1]), trusted = root_arg(args[2]);
         u64 now = 0;
         auto slot = args[3];
@@ -185,18 +219,18 @@ int main(int argc, char *argv[]) {
                "invalid current slot");
         auto fork_at = [&](u64 at) { return s.fork_at(at / s.slots_per_epoch); };
         auto print = [&](const char *type, const LightHead &h) {
-            std::cout << type << " slot " << h.beacon.slot << " block_root "
-                      << hex(hash_tree_root(s, h.beacon)) << " state_root " << hex(h.beacon.state_root);
+            std::fprintf(stdout, "%s slot %" PRIu64 " block_root %s state_root %s", type, h.beacon.slot,
+                         hex(hash_tree_root(s, h.beacon)).c_str(), hex(h.beacon.state_root).c_str());
             if ((json || remote) && fork_at(h.beacon.slot) >= Fork::Capella)
-                std::cout << (fork_at(h.beacon.slot) >= Fork::Gloas ? " execution_hash "
-                                                                    : " execution_root ")
-                          << hex(h.execution);
-            std::cout << "\n";
+                std::fprintf(stdout, " %s %s", fork_at(h.beacon.slot) >= Fork::Gloas ? "execution_hash"
+                                                                                     : "execution_root",
+                             hex(h.execution).c_str());
+            std::fputc('\n', stdout);
         };
         auto report = [&](const LightHeads &heads) {
             print("finalized", heads.finalized);
             print("optimistic", heads.optimistic);
-            std::cout.flush();
+            std::fflush(stdout);
         };
 #ifndef CL_LIGHT_OFFLINE
         if (polls)
@@ -210,7 +244,7 @@ int main(int argc, char *argv[]) {
             report(local(s, genesis, trusted, now, json, args.subspan(4)));
         return 0;
     } catch (const std::exception &e) {
-        std::cerr << "light: " << e.what() << "\n";
+        std::fprintf(stderr, "light: %s\n", e.what());
         return 1;
     }
 }

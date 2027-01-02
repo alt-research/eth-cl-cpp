@@ -118,6 +118,10 @@ def local(binary, tmp):
     require(selected["peers"] == [records[QUIC]] and records[QUIC]["sequence"] == "20", selected)
     require(not run(binary, *options, "--role", "custody", path, duplicates=1)["peers"],
             "selected a pre-Fulu custody peer")
+    for extra in ([], ["--preserve-custody"], ["--role", "custody", *options]):
+        run(binary, "--cache", directory, "--discover-cache", "1", "--allow-loopback",
+            "--discovery-log", tmp / "unused", "--preserve-custody", *extra, reject=True)
+    require(not (tmp / "unused").exists(), "reserved an invalid discovery request")
     for bad in ([], ["--epoch", "0", path], ["--genesis-root", HOLESKY, path],
                 ["--allow-loopback", path], ["--distances", "0", path],
                 ["--timeout-ms", "300", path], ["--discover", "enr:", path],

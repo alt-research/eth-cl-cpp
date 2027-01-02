@@ -800,6 +800,22 @@ the same eight-CPU advance peaked at 3.77 vs 2.77 MB and took 23.66 vs
 134.98 ms. Both network transports passed the fixture checks with these
 flags. The regular `light-lazy` build remains faster on these files.
 
+We then isolated two changes to the size build. Direct file reads reduced
+median peak RSS from 4.12 to 4.04 MB on [one CPU](results/light-stdio-vs-size-1.jsonl)
+and from 3.84 to 3.70 MB on [eight](results/light-stdio-vs-size-8.jsonl).
+Time improved by 0.20 ms on one CPU and regressed by 0.09 ms on eight.
+
+[Ethrex](https://github.com/lambdaclass/ethrex/blob/bf2962772cfb218d11bd0379dc0b3415a99244d0/crates/common/utils.rs)
+and [Grandine](https://github.com/grandinetech/grandine/blob/22ffb10bd55688f8ccf75dbc4f19779a5bc39504/shuffling/src/lib.rs)
+use available parallelism when sizing worker pools. The Linux C++ light
+command now caps its pool at the number of CPUs in the calling thread's
+affinity mask, up to 16. The Ethrex measurement adapter is unchanged.
+On [one CPU](results/light-affinity-vs-stdio-1.jsonl) this took 54.23
+versus 56.21 ms with 3.64 versus 4.12 MB peak RSS. On [eight CPUs](results/light-affinity-vs-stdio-8.jsonl)
+it won 21 of 24 wall-time pairs at 19.07 versus 22.33 ms. Peak RSS
+increased from 3.74 to 3.87 MB. Ethrex still used less memory in all
+288 additional pairs against both builds.
+
 The advance checks three signed updates. It skips replay of intervening
 blocks. The compact build keeps both transports and loads libcurl only
 for HTTP. The repeated-head case reuses committee keys. The [static

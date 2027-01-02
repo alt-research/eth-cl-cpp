@@ -101,7 +101,8 @@ Until all 64 indices are covered, the group receives no data requests.
 The optional `rejected_peer` callback reports each failed Status or staged
 range exchange before advancing to another candidate.
 The client stages the full block response and retries a failed exchange
-or a disconnected first parent before updating the cursor. A conflicting
+or a disconnected first parent. A replacement rechecks any empty pages
+since the last verified block or restored checkpoint. A conflicting
 terminal root still ends the run. For a failed column window it releases
 all rows before allocating the replacement window. Each reserve gets one
 connection attempt. A complete response that fails binding

@@ -240,6 +240,36 @@ def traversal(binary, oracle, work):
                 [meta["seed"]["ID"], meta["records"][2]["ID"]], "rolled back discovery log")
 
 
+def custody(binary, oracle, work):
+    from branch_gossip import fork_digest
+
+    genesis = bytes(32)
+    digest = fork_digest(bytes.fromhex("06000000"), genesis, 419072, 21)
+    fork = digest + "07000000" + (505600).to_bytes(8, "little").hex()
+    with fixture(oracle, "walk-custody-" + fork) as meta:
+        seed, _, spare, _, _ = meta["records"]
+        cache, log, source = work / "custody", work / "contacts", work / "inputs"
+        base = [binary, "--cache", cache, "--role", "custody", "--epoch", "500000",
+                "--genesis-root", "0x" + genesis.hex()]
+        query = [*base, "--allow-loopback", "--discovery-log", log, "--discover-cache", "1",
+                 "--discovery-rounds", "2", "--distances", "0,255,256", "--preserve-custody"]
+        source.write_text(seed["ENR"] + "\n")
+        subprocess.check_output([*base, source], timeout=5)
+        reply = json.loads(subprocess.check_output(query, timeout=6))
+        require(reply["discovery"]["rounds"] == 1 and log.read_text() == seed["ID"] + "\n"
+                and [p["node_id"] for p in reply["peers"]] == [spare["ID"]],
+                "dialed a newly announced custodian or lost its signed record")
+        # The only unused endpoint in this separate cache is a custodian.
+        query[2] = work / "protected"
+        source.write_text(spare["ENR"] + "\n")
+        subprocess.check_output([binary, "--cache", query[2], source], timeout=5)
+        before = (query[2] / "peers.enr").read_bytes()
+        refused = subprocess.run(query, capture_output=True, timeout=5)
+        require(refused.returncode == 1 and b"no eligible cached discovery seeds" in refused.stderr
+                and log.read_text() == seed["ID"] + "\n" and (query[2] / "peers.enr").read_bytes() == before,
+                "spent a cached custodian or changed the exhausted cache")
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path)
@@ -251,5 +281,6 @@ if __name__ == "__main__":
             check(args.binary, args.oracle, Path(tmp), mode, expected)
         multiple(args.binary, args.oracle, Path(tmp))
         traversal(args.binary, args.oracle, Path(tmp))
+        custody(args.binary, args.oracle, Path(tmp))
     print(f"Verified geth multipart NODES, {len(expected)} signed identities, self plus 16 neighbors, "
           f"bounded relay traversal, seed updates, conflict quarantine and {len(ERRORS)} rejections")

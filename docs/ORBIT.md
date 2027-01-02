@@ -434,6 +434,21 @@ canonical height was 3,257 and safe and finalized were 3,193. All
 five sampled public execution hashes matched. Offline replay produced
 the same state bytes.
 
+The [following HTTP restart](results/orb-2-3296-resume.json) reached
+finalized slot 3,296 at head 3,380. It verified 32 blocks, 896 columns
+and 8,192 cell proofs. Eth-cpp executed 33 payloads. After restart,
+latest was 3,289 and safe and finalized stayed at 3,193. All four
+public execution hashes and the offline state matched.
+
+When fresh signed custodians appeared, the [native client](results/orb-2-3360-native.json)
+resumed from 3,296 and reached finalized slot 3,360 at sampled head
+3,447. It used one Status and 39 total libp2p exchanges to verify
+64 blocks, 65 envelopes and 1,856 columns. No fallback was needed.
+Eth-cpp executed all 65 payloads. Latest was 3,353 and safe and
+finalized were 3,289 after restart. The public state bytes and four
+sampled execution hashes agreed. The public Beacon API supplied the
+target and peers. This run did not select a live head independently.
+
 Run `python3 -B tests/verify_devnet_resumes.py` offline to check the
 published Orb 2 and Hegotá 1 reports. The check follows execution labels
 through native and HTTP restarts and compares hashes whenever a height

@@ -397,12 +397,12 @@ slot 11,393,472 and optimistic slot 11,393,552, including the block,
 state and execution hashes. Each client had to reject three substituted
 signatures, including substitutions in the final round.
 
-The twenty advance rows start from the [earlier proven committee](../tests/ethrex_finality.py)
+The twenty-four advance rows start from the [earlier proven committee](../tests/ethrex_finality.py)
 at slot 11,386,944. The last update must move the finalized head to
 11,393,472. The January 1 command took 60.79 / 135.33 ms on one CPU
 and 28.70 / 138.47 ms on eight, in C++ / Ethrex order. The other rows
 start at the published finalized header and only advance the optimistic
-head. Across all 1,728 pairs, C++ finished sooner and used less CPU time.
+head. Across all 2,016 pairs, C++ finished sooner and used less CPU time.
 
 Each row reports medians in C++ / Ethrex order after four warm-up pairs.
 The 24 measured pairs alternated launch order on the same logical CPUs.
@@ -415,6 +415,18 @@ memory samples. The table uses only the native launcher.
 
 | C++ build | CPUs | Rounds | Elapsed ms | Speedup | CPU ms | Peak MB | C++ wins |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [affinity](results/ethrex-light-affinity-1round-1cpu-x86_64.jsonl) | 1 | 1 | 54.01 / 134.88 | 2.50× | 53.80 / 134.63 | 3.64 / 2.68 | 24 / 24 / 0 |
+| [affinity](results/ethrex-light-affinity-1round-8cpu-x86_64.jsonl) | 8 | 1 | 19.38 / 136.73 | 7.06× | 56.92 / 138.88 | 3.86 / 2.68 | 24 / 24 / 0 |
+| [affinity](results/ethrex-light-affinity-8round-1cpu-x86_64.jsonl) | 1 | 8 | 88.70 / 753.01 | 8.49× | 88.47 / 752.56 | 3.67 / 2.70 | 24 / 24 / 0 |
+| [affinity](results/ethrex-light-affinity-8round-8cpu-x86_64.jsonl) | 8 | 8 | 53.59 / 748.86 | 13.97× | 92.25 / 755.80 | 3.84 / 2.72 | 24 / 24 / 0 |
+| [affinity-advance](results/ethrex-light-affinity-advance-1round-1cpu-x86_64.jsonl) | 1 | 1 | 54.14 / 135.05 | 2.49× | 53.90 / 134.76 | 3.64 / 2.68 | 24 / 24 / 0 |
+| [affinity-advance](results/ethrex-light-affinity-advance-1round-8cpu-x86_64.jsonl) | 8 | 1 | 19.36 / 135.96 | 7.02× | 57.02 / 138.12 | 3.87 / 2.68 | 24 / 24 / 0 |
+| [stdio](results/ethrex-light-stdio-1round-1cpu-x86_64.jsonl) | 1 | 1 | 55.28 / 135.26 | 2.45× | 54.98 / 134.95 | 4.13 / 2.67 | 24 / 24 / 0 |
+| [stdio](results/ethrex-light-stdio-1round-8cpu-x86_64.jsonl) | 8 | 1 | 23.26 / 135.98 | 5.84× | 59.04 / 138.13 | 3.71 / 2.70 | 24 / 24 / 0 |
+| [stdio](results/ethrex-light-stdio-8round-1cpu-x86_64.jsonl) | 1 | 8 | 89.08 / 744.75 | 8.36× | 88.77 / 744.10 | 4.09 / 2.70 | 24 / 24 / 0 |
+| [stdio](results/ethrex-light-stdio-8round-8cpu-x86_64.jsonl) | 8 | 8 | 60.17 / 746.57 | 12.41× | 93.59 / 754.30 | 3.81 / 2.72 | 24 / 24 / 0 |
+| [stdio-advance](results/ethrex-light-stdio-advance-1round-1cpu-x86_64.jsonl) | 1 | 1 | 56.07 / 136.22 | 2.43× | 55.78 / 135.88 | 4.11 / 2.78 | 24 / 24 / 0 |
+| [stdio-advance](results/ethrex-light-stdio-advance-1round-8cpu-x86_64.jsonl) | 8 | 1 | 23.39 / 136.08 | 5.82× | 59.04 / 138.20 | 3.83 / 2.70 | 24 / 24 / 0 |
 | [size](results/ethrex-light-size-1round-1cpu-x86_64.jsonl) | 1 | 1 | 56.20 / 135.37 | 2.41× | 55.91 / 135.05 | 4.12 / 2.78 | 24 / 24 / 0 |
 | [size](results/ethrex-light-size-1round-8cpu-x86_64.jsonl) | 8 | 1 | 23.39 / 136.65 | 5.84× | 59.21 / 138.71 | 3.69 / 2.70 | 24 / 24 / 0 |
 | [size](results/ethrex-light-size-8round-1cpu-x86_64.jsonl) | 1 | 8 | 89.90 / 747.22 | 8.31× | 89.58 / 746.40 | 4.09 / 2.74 | 24 / 24 / 0 |
@@ -504,6 +516,15 @@ uses the same code with `-Os` and separate sections. It reduced median
 peak RSS further, to 3.65–4.12 MB, at the cost of higher median elapsed
 time in each of the six workloads compared with the separate `lazy`
 runs. Ethrex used less memory in all 144 pairs with this variant.
+
+The next two builds used the same size flags. The `stdio` variant
+(`92d046ada327`) reads bounded JSON files directly into the parser's
+input buffer and uses C output functions. The `affinity` variant
+(`7b873ac2cf4f`) also limits verification workers to the CPUs allowed
+by Linux. The [eight-CPU advance](results/ethrex-light-affinity-advance-1round-8cpu-x86_64.jsonl)
+took 19.36 ms versus 135.96 ms in Ethrex. Peak RSS was still higher
+at 3.87 versus 2.68 MB. [Direct measurements](PERFORMANCE-COVERAGE.md#light-client-verification)
+separate the effects of file handling and worker count.
 
 The [compact build](LIGHT-JSON.md) (`fd5e8d1998b2`) retains HTTP and
 libp2p. It loads libcurl on demand and links libcrypto and the C++

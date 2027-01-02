@@ -10,6 +10,7 @@ from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
+from branch_gossip import raw_snappy
 from orbit import require
 from orbit_siblings import header_root
 
@@ -182,6 +183,23 @@ def run(args, tmp):
         ("trailing data", json.dumps(optimistic) + "{}"),
     ):
         check(name, obj, error="")
+    # Exercise the file reader separately from the response validation matrix.
+    # A compressed config still uses the normal Snappy path. The JSON size
+    # bound applies to every update, even after a trusted bootstrap.
+    compressed = tmp / "config.ssz_snappy"
+    compressed.write_bytes(raw_snappy(config.read_bytes()))
+    cmd = [args.light, "--beacon-json", compressed, genesis, trusted["root"], str(now), root / "bootstrap.json"]
+    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env=env)
+    require(proc.returncode == 0 and not proc.stderr and
+            proc.stdout == status("finalized", start) + "\n" + status("optimistic", start) + "\n",
+            "changed heads with compressed configuration")
+    extra = tmp / "large.json"
+    for size in (0, (16 << 20) + 1):
+        with extra.open("wb") as f:
+            f.truncate(size)
+        proc = subprocess.run([*cmd, extra], capture_output=True, text=True, timeout=30, env=env)
+        require(proc.returncode == 1 and not proc.stdout and proc.stderr == "light: invalid light client input size\n",
+                f"wrong file limit result for {size} bytes")
     print(f"Ethrex Sepolia Gloas verified {len(files)} fixtures, {accepted} accepted and {rejected} rejected.")
     print(status("finalized", start))
     print(status("optimistic", newest))
