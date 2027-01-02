@@ -223,6 +223,9 @@ Set `START` and `END` to the zero-padded slot and block root used as the file st
 
 ## Compare signed replay
 
+See [250 signed mainnet blocks across consensus clients](docs/REPLAY-250.md)
+for elapsed time, CPU time, peak memory and the checks on each output.
+
 The [timings and raw samples](docs/RESULTS.md#comparing-client-commands-on-eight-cpus)
 separate [single-block command latency](docs/RESULTS.md#signed-mainnet-block-15976033)
 from replay of complete signed ranges. Each comparison checks the starting
@@ -239,6 +242,7 @@ The scripts below verify the stored samples offline.
 
 ```sh
 python3 -B tests/compare_mainnet.py
+python3 -B tools/replay250/summary.py
 python3 -B tests/compare_shuffle.py
 python3 -B tests/compare_blob_batches.py
 python3 -B tests/compare_metrics.py

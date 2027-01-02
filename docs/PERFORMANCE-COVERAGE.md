@@ -1,5 +1,8 @@
 # What the client comparisons cover
 
+The [250-block mainnet comparison](REPLAY-250.md) uses the same signed
+Fulu blocks for every client and includes CPU time and peak resident memory.
+
 The [paired replay results](RESULTS.md#comparing-client-commands-on-eight-cpus)
 measure signed blocks from a saved checkpoint. They cover elapsed time and,
 where available, process CPU time and peak resident memory. The [single-block

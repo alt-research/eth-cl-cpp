@@ -1,0 +1,18 @@
+[package]
+name = "grandine-replay"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"
+bls = { path = "../upstream/bls", features = ["blst"] }
+pubkey_cache = { path = "../upstream/pubkey_cache" }
+ssz = { path = "../upstream/ssz" }
+transition_functions = { path = "../upstream/transition_functions" }
+types = { path = "../upstream/types" }
+
+[profile.release]
+overflow-checks = true
+
+[workspace]
