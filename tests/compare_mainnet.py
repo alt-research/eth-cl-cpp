@@ -705,9 +705,24 @@ def verify_custody_restart(seen):
           "range_requests 13 range_fallbacks 1 rejected_range_responses 1" in rows and
           "column_fallbacks 0 rejected_column_responses 0" in rows,
           "different handoff during first round")
+    wide, wide_ids = verify_public_round(
+        resumed_again, 16003383, {16003321}, 511, 8960, 1, None,
+        "0f473974228dd8f091e9a53a605475aaad500e844b126002369fefece02d7a0f")
+    check(wide[0] == 16003296 and len(wide_ids) == 3 and
+          wide_ids.isdisjoint(restarted_ids) and
+          LOG.with_name("mainnet-16003284.sha256").read_bytes().splitlines()[-84:] ==
+          LOG.with_name("mainnet-16003383.sha256").read_bytes().splitlines()[:84],
+          "wrong signed history or peer reuse on eight-slot column restart")
+    rows = LOG.with_name("mainnet-16003383-native.txt").read_text().splitlines()
+    check("verified_columns 8960 column_requests 24" in rows and
+          "column_fallbacks 1 rejected_column_responses 1" in rows and
+          "range_requests 12 range_fallbacks 0 rejected_range_responses 0" in rows and
+          "status_requests 7 selected_peer 7" in rows,
+          "different eight-slot column recovery")
     sets = []
     for tip in (16001666, 16001701, 16001803, 16001827, 16001893, 16001953,
-                16001988, 16002171, 16002322, 16002342, 16002791, 16002907, 16003019, 16003182, 16003284):
+                16001988, 16002171, 16002322, 16002342, 16002791, 16002907, 16003019, 16003182,
+                16003284, 16003383):
         lines = LOG.with_name(f"mainnet-{tip}-native.txt").read_text().splitlines()
         encoded, = (line.split()[1] for line in lines if line.startswith("custody_indices "))
         indices = list(map(int, encoded.split(",")))

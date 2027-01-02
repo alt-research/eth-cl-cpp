@@ -1,0 +1,68 @@
+{
+  "network": "orb-devnet-2",
+  "source": "native libp2p",
+  "target_from": "https://beacon.orb-devnet-2.ethpandaops.io",
+  "sampled_head": 4088,
+  "anchor": 3936,
+  "end": 4000,
+  "block_root": "0x9fe5aa95be675c169253071d721c76a2bac32d022866066de578baaf337f4900",
+  "state_root": "0x4d42d4235e9044f5bc6133afd93f919985879886cf023156338a6c16fc397782",
+  "sha256": "aff8aec18ef27332331e87d96891f911a4f565e3cea7acc1903e99f47a33ddfb",
+  "peer_id": "16Uiu2HAmF6i6z9ghxNudoKo26cHJ3DywZTbRL47y1gzeaLtoqQuP",
+  "blocks": 64,
+  "envelopes": 65,
+  "executed": 65,
+  "status_requests": 1,
+  "exchanges": 32,
+  "columns": 1408,
+  "column_requests": 22,
+  "engine_checked": true,
+  "range_sync_sha256": "895f77389a8a69446e1c592b96ae53e66d4df95a7925e628ea598dbebd22bfc5",
+  "eth_cpp_sha256": "7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd",
+  "closed_db_sha256": "288cfd97a7a170b7af3767ee51bcafdc03d645a7fcfe9460ab087ebac587ffdd",
+  "chain_id": 708091751,
+  "public_el_hashes_checked": [
+    0,
+    3861,
+    3924,
+    3988
+  ],
+  "dial_timeout_ms": 3000,
+  "public_peer_records": 162,
+  "range_requests": 4,
+  "range_fallbacks": 0,
+  "rejected_range_responses": 0,
+  "custody_providers": 1,
+  "column_fallbacks": 0,
+  "discovery_sha256": "8b39abd666fb955766e13568ed90006b1d1fd71f6f41148f04eb6f893e917298",
+  "prior": {
+    "latest": [
+      3924,
+      "0xbfa0b97b1b2f033801167f27c6e5cbd4f1f3f1687abd8c78d75f9fce278c82c7"
+    ],
+    "safe": [
+      3861,
+      "0xbdfcb4be0703f2347cbe0066097c7b876f33aebb1572af628621e1dfa87e3dea"
+    ],
+    "finalized": [
+      3861,
+      "0xbdfcb4be0703f2347cbe0066097c7b876f33aebb1572af628621e1dfa87e3dea"
+    ]
+  },
+  "after_restart": {
+    "latest": [
+      3988,
+      "0xa278f4d283d0319a8acb12ac3a0567f455d89d44fed33f2fced92bc8e1ea1c88"
+    ],
+    "safe": [
+      3924,
+      "0xbfa0b97b1b2f033801167f27c6e5cbd4f1f3f1687abd8c78d75f9fce278c82c7"
+    ],
+    "finalized": [
+      3924,
+      "0xbfa0b97b1b2f033801167f27c6e5cbd4f1f3f1687abd8c78d75f9fce278c82c7"
+    ]
+  },
+  "public_cl_match": true,
+  "public_el_match": true
+}

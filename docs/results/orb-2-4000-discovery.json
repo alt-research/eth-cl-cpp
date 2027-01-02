@@ -1,0 +1,54 @@
+{
+  "network": "orb-devnet-2",
+  "anchor": 3936,
+  "end": 4000,
+  "epoch": 127,
+  "beacon_peers_sha256": "1671a477fde789b2d153477b5421525c5ed44088ede7b95b478ad69b28063d34",
+  "discovery_sha256": "8b39abd666fb955766e13568ed90006b1d1fd71f6f41148f04eb6f893e917298",
+  "discovery_replies": 17,
+  "discovery_failures": 0,
+  "attempts": [
+    {
+      "count": 109,
+      "sha256": "6b5ac442d0e3ca4252f3083cd50b2c8443b2efe5be427e3e309781f846400c3d"
+    },
+    {
+      "count": 126,
+      "sha256": "4d2638f78670e045dcb8328fb9e12eeef5d2cad33ff5be2f3152b618d41bdd71"
+    },
+    {
+      "count": 127,
+      "sha256": "0c43fac5e7144fba4d9d087ea7fa04e41b6111c382b8398b1f123374ddd3f789"
+    }
+  ],
+  "before": {
+    "fresh": 16,
+    "columns": 51,
+    "full": 0,
+    "includes_provider": false
+  },
+  "discovered": {
+    "fresh": 22,
+    "columns": 128,
+    "full": 5,
+    "includes_provider": true
+  },
+  "connected_at_join": {
+    "fresh": 5,
+    "columns": 18,
+    "full": 0,
+    "includes_provider": false
+  },
+  "merged_at_join": {
+    "fresh": 22,
+    "columns": 128,
+    "full": 5,
+    "includes_provider": true
+  },
+  "remaining": {
+    "fresh": 21,
+    "columns": 128,
+    "full": 4,
+    "includes_provider": false
+  }
+}

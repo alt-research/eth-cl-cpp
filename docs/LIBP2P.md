@@ -749,6 +749,20 @@ at 16,003,296. The second round failed after a Goodbye 3
 during column retrieval. It published no new checkpoint. Neither run
 used a mainnet execution engine.
 
+A restart with four-slot column windows failed at 16,003,297 with
+Goodbye 129. After discovery, a [new run](results/mainnet-16003383-native.txt)
+with eight-slot windows recovered from an incomplete column response
+at 16,003,233. Two providers served [182 signed blocks](results/mainnet-16003383.sha256)
+and 8,960 verified columns. All 84 overlapping blocks matched, with a
+missed slot at 16,003,321. The new peer set and changed window size
+prevent attributing the recovery to either change alone.
+
+The 511-participant proof finalized 16,003,296. The restart state
+matched Sigma Prime byte for byte. Both candidate roots at 16,003,383
+matched [PublicNode](results/mainnet-16003383-headers.json) at sampled
+head 16,003,387. This attested candidate was unfinalized at sampling.
+Execution remained unchecked.
+
 ### Two rounds from public Hegotá 1 archives
 
 On January 1, 2027 the [multi-round requester](RANGE-CLI.md#follow-consecutive-finalized-ranges)

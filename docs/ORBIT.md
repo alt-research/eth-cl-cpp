@@ -532,6 +532,20 @@ After restart latest reached 3,924 and safe and finalized reached
 3,861. The public state bytes and all five public execution hashes
 matched. The successful public run did not exercise the retry.
 
+Two restarts lost their peers during column retrieval at slots 3,966
+and 3,960. Neither published a checkpoint. The remaining 16 fresh
+TCP peers advertised just 51 of the required 64 indices. In three
+rounds, [17 discovery responses](results/orb-2-4000-discovery.json)
+expanded coverage to 128 indices, with five peers each advertising
+at least 64. The public node's connected list alone covered 18 at join.
+
+One newly discovered peer served the [restart from 3,936 to 4,000](results/orb-2-4000-native.json)
+at sampled head 4,088. The client verified 64 signed blocks, 65 envelopes
+and 1,408 columns in 32 exchanges. Eth-cpp executed 65 payloads, reopened
+at latest 3,988 and reported safe and finalized at 3,924. The public
+state bytes and all four public execution hashes matched. The target
+still came from the public Beacon API.
+
 Run `python3 -B tests/verify_devnet_resumes.py` offline to check the
 published Orb 2 and Hegotá 1 reports. The check follows execution labels
 through native and HTTP restarts and compares hashes whenever a height

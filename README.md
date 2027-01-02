@@ -141,6 +141,9 @@ reached 1,216, then 1,344. A [third native session](docs/results/orb-2-1376-nati
 reached 1,376 with 32 blocks, 832 columns and 33 eth-cpp executions.
 After another HTTP catch-up, [native sync to 1,504](docs/results/orb-2-1504-native.json)
 matched the public state and both execution hashes after restart.
+The [restart through finalized slot 4,000](docs/results/orb-2-4000-native.json)
+used a [newly discovered public peer](docs/results/orb-2-4000-discovery.json).
+It verified 64 signed blocks and 1,408 columns and ran 65 payloads in eth-cpp.
 Live validator duties on Orb 2 remain unsupported.
 
 ## Replay Orbit devnet 1 with eth-cpp

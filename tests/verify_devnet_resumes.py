@@ -49,24 +49,36 @@ def verify(prefix, network, chain, anchor, label, stops, native_slots=()):
                   "inconsistent native custody counters")
             if "discovery_sha256" in row:
                 check(re.fullmatch("[0-9a-f]{64}", row["discovery_sha256"]), "invalid discovery digest")
-            if prefix == "orb-2" and end == 3808:
-                audit = json.loads((RESULTS / "orb-2-3808-discovery.json").read_bytes())
+            if prefix == "orb-2" and end in (3808, 4000):
+                audit = json.loads((RESULTS / f"orb-2-{end}-discovery.json").read_bytes())
+                expected = {
+                    3808: "c2d96be70b764bcd9ca9e34c71c77f711f1aadd4ca3ee7325bb0ac4562c7e88b",
+                    4000: "8b39abd666fb955766e13568ed90006b1d1fd71f6f41148f04eb6f893e917298",
+                }
                 check(audit["network"] == network and audit["anchor"] == slot and audit["end"] == end
                       and audit["epoch"] == row["sampled_head"] // 32 and
-                      audit["discovery_sha256"] == row["discovery_sha256"] ==
-                      "c2d96be70b764bcd9ca9e34c71c77f711f1aadd4ca3ee7325bb0ac4562c7e88b",
+                      audit["discovery_sha256"] == row["discovery_sha256"] == expected[end],
                       "different discovery cache or network")
                 start, udp, tcp = (a["count"] for a in audit["attempts"])
-                check(udp - start == audit["discovery_replies"] == 8 and audit["discovery_failures"] == 0
+                replies, fresh = (8, 17) if end == 3808 else (17, 22)
+                check(udp - start == audit["discovery_replies"] == replies and audit["discovery_failures"] == 0
                       and tcp - udp == row["status_requests"] == 1
-                      and audit["initial"]["columns"] == 21 and audit["combined"]["columns"] == 40
                       and audit["connected_at_join"]["columns"] == 18
                       and not audit["connected_at_join"]["includes_provider"]
-                      and not audit["combined"]["includes_provider"] and audit["discovered"]["includes_provider"]
-                      and audit["merged_at_join"] == audit["discovered"] ==
-                      dict(fresh=17, columns=128, includes_provider=True)
-                      and audit["remaining"] == dict(fresh=16, columns=128, includes_provider=False),
+                      and audit["merged_at_join"] == audit["discovered"]
+                      and audit["discovered"] == dict(fresh=fresh, columns=128, includes_provider=True,
+                                                      **({"full": 5} if end == 4000 else {}))
+                      and audit["remaining"] == dict(fresh=fresh - 1, columns=128, includes_provider=False,
+                                                     **({"full": 4} if end == 4000 else {})),
                       "inconsistent discovery and reservation counts")
+                if end == 3808:
+                    check(audit["initial"]["columns"] == 21 and audit["combined"]["columns"] == 40
+                          and not audit["combined"]["includes_provider"], "changed initial coverage")
+                else:
+                    check(audit["before"] == dict(fresh=16, columns=51, full=0, includes_provider=False)
+                          and start == 109 and row["range_requests"] == 4 and row["column_requests"] == 22
+                          and row["range_fallbacks"] == row["column_fallbacks"] == 0,
+                          "changed custody recovery at slot 4000")
             if prefix == "orb-2" and end == 3840:
                 prior = json.loads((RESULTS / "orb-2-3808-native.json").read_bytes())
                 check(row["discovery_sha256"] == prior["discovery_sha256"]
@@ -112,8 +124,8 @@ def verify(prefix, network, chain, anchor, label, stops, native_slots=()):
 if __name__ == "__main__":
     verify("orb-2", "orb-devnet-2", 708091751, "2048-native", "after_restart",
            [2080, 2144, 2240, 2272, 2304, 2400, 2464, 2560, 2656, 2688, 2720, 2752, 2784, 2848, 2912,
-            3008, 3136, 3264, 3296, 3360, 3456, 3520, 3616, 3680, 3744, 3808, 3840, 3936],
-           native_slots={2144, 2272, 2720, 2752, 2912, 3008, 3136, 3360, 3616, 3808, 3840, 3936})
+            3008, 3136, 3264, 3296, 3360, 3456, 3520, 3616, 3680, 3744, 3808, 3840, 3936, 4000],
+           native_slots={2144, 2272, 2720, 2752, 2912, 3008, 3136, 3360, 3616, 3808, 3840, 3936, 4000})
     verify("hegota-1", "hegota-devnet-1", 702633016, "22624-paired", "after",
            [22816, 22944, 23104, 23264, 23392, 23552, 23584, 23680, 23840, 24000, 24160, 24384, 24448,
             24608, 24736, 24896, 25056, 25216, 25280, 25344, 25408, 25504, 25568])

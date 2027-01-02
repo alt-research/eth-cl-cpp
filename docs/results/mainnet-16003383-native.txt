@@ -1,0 +1,23 @@
+rejected_peer 0 protocol /eth2/beacon_chain/req/light_client_finality_update/1/ssz_snappy start 0 count 0 reason libp2p RPC negotiation /eth2/beacon_chain/req/light_client_finality_update/1/ssz_snappy no mutual multistream protocol (accepted chunks 0)
+rejected_peer 1 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p TCP connect /eth2/beacon_chain/req/status/2/ssz_snappy range stream timed out (accepted chunks 0)
+rejected_peer 2 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p response /eth2/beacon_chain/req/status/2/ssz_snappy range peer does not advertise selected target (finalized epoch outside range, head 15920448, clock 16003384, target 0, finalized epoch 497512, earliest 14020480) (accepted chunks 0)
+rejected_peer 3 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p Noise negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)
+rejected_peer 6 protocol /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy start 16003233 count 7 reason incomplete column response
+verified_finality 16003296 0x9759db74198532448dcfa432e13bd6e8b3a15977327ecc2dda423d6581e3143e signature_slot 16003384 participants 511
+finalized_state_root 0xad306d70b648ab59339a7d5c4f58b8b90d82e89193611131499b27ebab8c1e16
+attested_head 16003383 0xd1ab5e1e2201d1576e6d6fd732edf8fdb9f9b7fc0b048ba5a2e7558a90764f49 unfinalized
+slot 16003383
+block_root 0xd1ab5e1e2201d1576e6d6fd732edf8fdb9f9b7fc0b048ba5a2e7558a90764f49
+state_root 0x6a5084cfbffd149d8ba22b3b34bae25d7e7c1cd123b961bade090ee6b65b6cb7
+blocks 182 envelopes 0 engine unchecked
+exchanges 45 peak_buffered_bytes 10053942
+libp2p_finality_peer 16Uiu2HAmDAfruq2vcYRMcqUjpZXoSPk5AD9PyVVFHPVLstF2zjbM
+libp2p_peer 16Uiu2HAmPynE4g9qzLVae8M7gGqFQmviavchF73TEiJSu7wpkXcF
+status_requests 7 selected_peer 7
+custody_indices 0,1,2,4,5,9,11,12,13,15,16,17,21,24,25,27,28,29,30,31,32,34,36,37,38,39,40,41,42,43,45,46,48,49,51,52,54,56,58,59,62,63,64,66,67,68,69,70,71,72,74,76,77,79,80,81,82,83,84,85,86,88,89,91
+custody_providers 1
+verified_columns 8960 column_requests 24
+column_fallbacks 1 rejected_column_responses 1
+range_requests 12 range_fallbacks 0 rejected_range_responses 0
+range_provider 6 blocks 48 columns 1536 peer_id 16Uiu2HAkw3smx38Ue3k37i9D149jQvo4KRd82sPx7CB9S7JqXkNY
+range_provider 7 blocks 134 columns 7424 peer_id 16Uiu2HAmPynE4g9qzLVae8M7gGqFQmviavchF73TEiJSu7wpkXcF
