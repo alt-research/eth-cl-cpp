@@ -282,6 +282,30 @@ sampled head 24,238. C++ verified 160 signed blocks, 10,240 columns and
 After restart latest was 24,079 and safe and finalized were 24,015.
 Public execution hashes and offline replay state bytes matched.
 
+### When the debug sidecar API is unavailable
+
+The next resume from 24,160 stopped on HTTP 500 from the public Teku
+debug sidecar route. The unfiltered blob route also rejected the eight
+blobs in the first bid because its response limit was six. No failed
+database became a new anchor.
+
+To use the [filtered blob route](COLUMN-SYNC.md#derive-all-selected-columns-from-blobs),
+pass `--columns-from-blobs` to `tests/public_devnet_checkpoint.py` with
+the trusted setup. At 24,162 the signed bid had 12 commitments but only
+10 distinct values. The first implementation expected 12 blobs and
+rejected the short response. The client now requests the ten distinct
+blobs and restores the original order. All 64 archived columns contained
+identical cells and proofs at zero-based positions 6, 10 and 11.
+
+The [retry through 24,384](results/hegota-1-24384-resume.json) started
+from 24,160 at sampled head 24,453. C++ verified 224 signed blocks.
+Across 222 payloads with blobs, 403 filtered requests returned 1,779
+blobs covering 1,811 commitment positions. The client derived 14,208
+columns locally and checked 115,904 cell proofs. Eth-cpp executed 225
+payloads at heights 24,080–24,304. Restart preserved latest 24,303 and
+safe and finalized 24,239. The 26,380 canonical transactions matched
+after restart. Public execution hashes and offline replay SSZ matched.
+
 ### Earlier checkpoint and restart checks
 
 The public [finalized header at 21,024](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/21024)

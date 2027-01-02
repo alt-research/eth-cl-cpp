@@ -385,6 +385,11 @@ reconstructed from blobs. Eth-cpp executed 33 payloads at heights
 2,746–2,778. Restart preserved latest 2,777 and safe and finalized
 2,681. Offline archive replay and public execution hashes matched.
 
+Run `python3 -B tests/verify_devnet_resumes.py` offline to check the
+published Orb 2 and Hegotá 1 reports. The check follows execution labels
+through native and HTTP restarts and compares hashes whenever a height
+appears again. The live runners check the underlying SSZ and databases.
+
 To repeat a native session, use a signed peer cache, an explicit peer ID
 and a paired checkpoint. The [runner](../tests/orb2_native.py) copies the
 closed database into a new private directory. Supply earlier archive
