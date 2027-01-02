@@ -310,6 +310,25 @@ Replay used CPUs 0–7 while a separate peer session used CPUs 16–23
 on the same guest. This command maintains one chain state, so the
 fork-choice memory savings do not carry over directly.
 
+We compared [84709a1](https://github.com/alt-research/eth-cl-cpp/commit/84709a1217a8c24896a12624a063b79ac9e89a52)
+on those same 99 blocks with two reference clients. Each row is a
+separate set of four alternating pairs. The commands ran on logical
+CPUs 0–7. Live retrieval used sibling hardware threads during part of
+the Prysm comparison. All 16 outputs matched and each command rejected
+the altered proposer signature.
+
+| Reference | Median wall s, C++ / reference | CPU s, C++ / reference | Peak MB, C++ / reference |
+| --- | ---: | ---: | ---: |
+| [Prysm transition adapter](results/mainnet-16001827-index-prysm.jsonl) | 13.277 / 75.005 | 67.13 / 103.62 | 634.27 / 3,817.29 |
+| [Rattle v0.5.1](results/mainnet-16001827-index-rattle.jsonl) | 13.229 / 15.733 | 66.65 / 44.64 | 634.41 / 1,174.09 |
+
+C++ used less wall time and peak memory in every pair. It used less
+CPU time in all four Prysm pairs and 49.3% more at the median against
+Rattle, losing all four. This measures offline consensus transitions,
+including process startup and SSZ I/O. The Prysm adapter checks the
+proposer before calling the transition API. The comparison excludes
+peer sync, fork choice, data availability and execution.
+
 ### Two signed candidate rounds
 
 Rattle's lower CPU cost on cold replay motivated a test of repeated

@@ -219,6 +219,8 @@ def verify_archive(args, tmp, result, anchor, root, expected, log):
 
 def run(args, tmp):
     orb = args.network == "orb-devnet-2"
+    recover_blobs = getattr(args, "recover_blobs", False)
+    require(not recover_blobs or args.setup, "blob recovery requires a trusted setup")
     pair = (args.execution, args.execution_genesis, args.execution_snapshot)
     require(not args.verify_archive or args.setup, "archive replay requires a trusted setup")
     if args.verify_public_el:
@@ -276,7 +278,8 @@ def run(args, tmp):
         if orb and start == 0:
             require(sha256(anchor.read_bytes()).hexdigest() == orb2.GENESIS, "wrong genesis bytes")
         cmd = ["follow", *common, "--state-root", root, "--source", source, "--by-root",
-               "--finalized-slot", str(end), "--require-columns", args.setup, "--recover-columns",
+               "--finalized-slot", str(end), "--require-columns", args.setup,
+               "--recover-blobs" if recover_blobs else "--recover-columns",
                "--prefetch-ancestry", "3", "--prefetch-envelopes", "2", "--prefetch-columns", "2", anchor]
         if args.resume_slot is not None:
             cmd[-1:-1] = ["--retry-root-reads", "--retry-envelopes"]
@@ -300,6 +303,15 @@ def run(args, tmp):
         result.update(blocks=int(counts[1]), envelopes=int(counts[2]),
                       columns=sum(int(c) for c, _ in columns),
                       cell_proofs=sum(int(c) * int(b) for c, b in columns))
+        if recover_blobs:
+            def recoveries(label):
+                rows = re.findall(rf"^{label} (\d+) (0x[0-9a-f]{{64}}) count (\d+)$", log, re.M)
+                return {(int(slot), root): int(n) for slot, root, n in rows}
+            blobs, missing = recoveries("recovery_blobs"), recoveries("recovered_columns")
+            require(blobs.keys() == missing.keys(), "inconsistent recovery reports")
+            result["blob_recoveries"] = [
+                dict(slot=slot, root=root, blobs=n, restored_columns=missing[slot, root])
+                for (slot, root), n in sorted(blobs.items())]
         if args.verify_archive:
             verify_archive(args, tmp, result, anchor, root, expected, log)
         if args.verify_public_el:
@@ -314,6 +326,8 @@ if __name__ == "__main__":
     parser.add_argument("network", choices=NETWORKS)
     parser.add_argument("config", type=Path)
     parser.add_argument("--setup", type=Path)
+    parser.add_argument("--recover-blobs", action="store_true",
+                        help="rebuild missing columns from full blobs instead of spare columns")
     parser.add_argument("--verify-archive", action="store_true",
                         help="repeat signed replay offline with the archived columns and envelopes")
     parser.add_argument("--verify-public-el", action="store_true",

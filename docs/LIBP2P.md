@@ -602,6 +602,8 @@ All 65 overlapping blocks matched. [PublicNode](results/mainnet-16001988-headers
 saw the candidate at 16,001,988 with head 16,001,991. Both candidates
 were unfinalized when sampled. Both finalized states matched Sigma
 Prime byte for byte. The requester did not validate mainnet execution.
+At public finality 16,001,984, the [candidate at 16,001,953](results/mainnet-16001953-finalized.json)
+had finalized with both roots unchanged.
 
 ### Two rounds from public Hegotá 1 archives
 

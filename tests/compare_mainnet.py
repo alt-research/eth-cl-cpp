@@ -379,6 +379,18 @@ def verify_signer_cache(joined):
         "signature_control": {**cfg["signature_control"],
                               "sha256": "988a0e13edab918549ab98dea20b3a1687611e8d891e10c3500baaf1b7993c09"},
     }, "different shared-page build or signed restart inputs")
+    for name, binary, digest in (
+            ("prysm", "d232a6b6f3367f4ddf5fd6b5746da53dec549e452d175a07cdccd4c6f7f81834",
+             "9e5e4eb4934ed5f21466626c69a708d94097f79f8980930f966e1267f964e8db"),
+            ("rattle", third["binaries"]["rattle"],
+             "09c60e5a390567d6f51e13ab901d831d698b50ad0dfa99233fae7e3b1af075f0")):
+        trial, _ = verify_pairs(LOG.with_name(f"mainnet-16001827-index-{name}.jsonl"), digest, 99, "BLS", 4)
+        check(trial == {
+            **third,
+            "binaries": {"cpp": "be5a9bdd8ad5a7e3aa136a8bdbe000788bb0e7c6792628ed9dd3414e74144ac9",
+                         name: binary},
+            "signature_control": {**third["signature_control"], "outcomes": {"cpp": "rejected", name: "rejected"}},
+        }, "changed 99-block replay inputs or build")
 
 
 def verify_custody_restart(seen):
@@ -438,7 +450,8 @@ def verify_custody_restart(seen):
     overlap = LOG.with_name("mainnet-16001378.sha256").read_bytes().splitlines()[-66:]
     check(overlap == LOG.with_name("mainnet-16001410.sha256").read_bytes().splitlines()[:66],
           "second public round changed signed history")
-    for tip in (16001378, 16001410, 16001507, 16001539, 16001666, 16001701, 16001803, 16001827, 16001893):
+    for tip in (16001378, 16001410, 16001507, 16001539, 16001666, 16001701,
+                16001803, 16001827, 16001893, 16001953):
         now = json.loads(LOG.with_name(f"mainnet-{tip}-finalized.json").read_bytes())["headers"]
         then = json.loads(LOG.with_name(f"mainnet-{tip}-headers.json").read_bytes())["headers"]
         check(now[str(tip)] == [*then[str(tip)][:3], True], "signed candidate changed at finalization")

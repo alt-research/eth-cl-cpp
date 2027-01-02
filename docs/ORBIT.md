@@ -337,6 +337,23 @@ unreserved peers. The three consensus bootnodes in the public
 [devnetctl file](PEER-DIRECTORY.md) passed signature checks but timed out
 during UDP discovery. This retry did not advance the native checkpoint.
 
+Two subsequent HTTP attempts from 2,560 stopped at slot 2,563. The
+public API returned only 14 of the first 64 columns and 12 of the
+other 64. Those 26 columns alone cannot reconstruct a blob. No failed
+database was reused. The same block's full blob endpoint supplied all
+ten blobs. With [blob recovery](COLUMN-SYNC.md#rebuild-from-full-blobs)
+the follower kept the 14 returned columns byte for byte and rebuilt
+the 50 missing indices from the signed commitments and blob data.
+
+The [paired retry through 2,656](results/orb-2-2656-resume.json)
+sampled head 2,722. It verified 96 signed blocks and used 274 full blobs
+to reconstruct 1,500 of the 1,920 selected sidecars across 30 slots.
+The full selection passed 17,536 cell proof checks. Eth-cpp executed
+97 payloads at heights 2,554–2,650. After restart latest was 2,649
+and safe and finalized were 2,585. The public execution hashes and
+offline archive replay matched. This was HTTP recovery with local
+execution. The sidecar count includes reconstructed data.
+
 To repeat a native session, use a signed peer cache, an explicit peer ID
 and a paired checkpoint. The [runner](../tests/orb2_native.py) copies the
 closed database into a new private directory. Supply earlier archive
@@ -372,7 +389,8 @@ ETHCPP_NATIVE_BOGOTA=1 python3 -B tests/public_devnet_checkpoint.py \
 The [resume checks](HEGOTA-1.md#resume-from-a-paired-checkpoint) require
 a closed snapshot at the starting slot. Omit `--end-slot` to use the
 latest finalized target. A fresh run from genesis still needs an
-explicit end slot.
+explicit end slot. To repeat the recovery above, use the snapshot at
+2,560 with `--resume-slot 2560 --end-slot 2656 --recover-blobs`.
 
 ### Orb 2 GossipSub and execution
 

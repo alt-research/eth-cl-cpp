@@ -65,6 +65,21 @@ configured indices. The log records the slot, block root and count under
 The [Fulu regression](../tests/follow_fulu_columns.py) compares the resulting
 SSZ with official sidecars and checks the Engine call order and rollback.
 
+### Rebuild from full blobs
+
+Use `beacon follow --require-columns SETUP --recover-blobs` when the
+source serves full blobs but stores fewer than 64 columns. This option
+and `--recover-columns` are mutually exclusive. Only a valid, nonempty
+partial response triggers a binary GET to
+`/eth/v1/beacon/blobs/{block_root}` on the primary source. The maximum
+response size is 131,072 bytes per signed commitment, capped at 64 MiB.
+The follower checks the exact length and recomputes each commitment
+in order with c-kzg. It retains the supplied columns, fills the gaps,
+then verifies all 64 selected sidecars before archival or Engine submission.
+An empty list, a malformed response or a bad proof still fails the import.
+`recovery_blobs` reports the number of full blobs used and
+`recovered_columns` reports how many indices were reconstructed.
+
 ## Offline command
 
 ```sh

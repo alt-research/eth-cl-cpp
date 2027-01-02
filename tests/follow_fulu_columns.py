@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from branch_slashing_gossip import number, root, uncompressed
 from orbit import require
 from orbit_availability import BLOCKS, COLUMNS, FINALIZED, INDICES, check_archived_columns, response
+from rest_blobs import ROUTE as BLOBS
 from rest_fulu_columns import ANCHOR, FIRST, HEAD, POST, archive
 
 ROOTS = {1: FIRST, 2: HEAD}
@@ -45,6 +46,8 @@ FAULTS = {
     "parity incomplete": "wrong column subset response size",
     "partial duplicate": "unrequested or repeated column response",
     "partial proof": "invalid column subset KZG proof",
+    "blob order": "recovered blob commitment mismatch",
+    "blob truncated": "wrong recovery blob response size",
 }
 
 
@@ -74,8 +77,12 @@ def fixture(args):
         payloads[slot] = (root(payload[472:504]), hashes, root(msg[16:48]))
     require(root(blocks[2][148:180]) == POST and payloads[2][2] == FIRST,
             "wrong terminal signed commitments")
+    # Original systematic cells, independent of the requested subset.
+    blobs = [b"".join(row[i:i+2048] for row in columns[2][:64]) for i in (356, 2404)]
+    require(blobs[0] != blobs[1], "blob order control requires distinct blobs")
     return SimpleNamespace(config=case / "config.yaml", state=case / "anchor_state.ssz_snappy",
-                           reference=reference, blocks=blocks, columns=columns, payloads=payloads)
+                           reference=reference, blocks=blocks, columns=columns, payloads=payloads,
+                           blobs=blobs)
 
 
 def reply(columns, slot, fault):
@@ -102,7 +109,7 @@ def reply(columns, slot, fault):
     return data
 
 
-def trial(args, data, mode, bad_slot=None, fault=None, selection=None, recover=False):
+def trial(args, data, mode, bad_slot=None, fault=None, selection=None, recover=None):
     """Require out-of-order downloads but in-order authentication and Engine calls."""
     by_root = mode in ("root", "parallel", "disabled")
     concurrent = mode == "parallel"
@@ -116,7 +123,9 @@ def trial(args, data, mode, bad_slot=None, fault=None, selection=None, recover=F
         order = sorted(selection) + sorted(set(range(128)) - set(selection))
         columns = {s: [rows[i] for i in order] for s, rows in data.columns.items()}
     routes = {COLUMNS + key + query: s for s, key in ROOTS.items()} if enabled else {}
-    if recover:
+    if recover == "blobs":
+        spare = BLOBS + HEAD
+    elif recover == "columns":
         # Two omitted indices inside a reordered list. Check one further
         # exact-root query and preserve the initial selection in the archive.
         extra = columns[2][64:66]
@@ -152,6 +161,9 @@ def trial(args, data, mode, bad_slot=None, fault=None, selection=None, recover=F
                     body[4] ^= 1
                 return self.send(body)
             if recover and self.path == spare:
+                if recover == "blobs":
+                    body = b"".join(data.blobs[::-1] if fault == "blob order" else data.blobs)
+                    return self.send(body[:-1] if fault == "blob truncated" else body)
                 rows = extra[::-1]
                 if fault == "parity proof":
                     rows[0] = rows[0][:-48] + rows[1][-48:]
@@ -200,7 +212,7 @@ def trial(args, data, mode, bad_slot=None, fault=None, selection=None, recover=F
             self.send(json.dumps(dict(jsonrpc="2.0", id=request["id"], result=result)).encode(),
                       "application/json")
 
-    label = f"{mode} {fault or 'valid'} slot {bad_slot or 2}"
+    label = f"{mode} {recover or 'strict'} {fault or 'valid'} slot {bad_slot or 2}"
     with tempfile.TemporaryDirectory() as folder, ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
         tmp = Path(folder)
         out, history = tmp / "checkpoint.ssz", tmp / "history"
@@ -218,7 +230,7 @@ def trial(args, data, mode, bad_slot=None, fault=None, selection=None, recover=F
         if enabled:
             command.extend(["--require-columns", args.setup])
         if recover:
-            command.append("--recover-columns")
+            command.append("--recover-" + recover)
         if selection is not None:
             command.extend(["--column-indices", ",".join(map(str, selection))])
         if by_root:
@@ -275,6 +287,9 @@ def trial(args, data, mode, bad_slot=None, fault=None, selection=None, recover=F
         recovered = [line for line in lines if line.startswith("recovered_columns ")]
         require(recovered == ([f"recovered_columns 2 {HEAD} count 2"] if recover and not fault else []),
                 f"{label} wrong recovery report")
+        blob_reads = [line for line in lines if line.startswith("recovery_blobs ")]
+        require(blob_reads == ([f"recovery_blobs 2 {HEAD} count 2"] if recover == "blobs" and not fault else []),
+                f"{label} wrong blob recovery report")
         trace = [line if line.startswith("verified_columns ") else " ".join(line.split()[:2])
                  for line in lines if line.startswith(("verified_columns ", "payload "))]
         require(trace == expected_trace, f"{label} payload before verification {trace}")
@@ -305,8 +320,11 @@ def bad_selections(args, data):
     flag = "--column-indices"
     good = [flag, ",".join(valid)]
     required = ["--require-columns", args.setup]
-    options = [good, [*required, *good, *good], ["--recover-columns"],
-               [*required, "--recover-columns", "--recover-columns"]]
+    options = [good, [*required, *good, *good]]
+    for first in ("--recover-columns", "--recover-blobs"):
+        options.append([first])
+        for second in ("--recover-columns", "--recover-blobs"):
+            options.append([*required, first, second])
     for values in (valid[:-1], valid + ["65"], valid + [""], *(
             valid[:-1] + [last] for last in ("0", "063", "-1", " 63", "128", "63x", "", "+63"))):
         options.append([*required, flag, ",".join(values)])
@@ -314,7 +332,8 @@ def bad_selections(args, data):
         cmd = [args.build / "beacon", "follow", "--source", "http://127.0.0.1:1",
                "--config", data.config, *extra, data.state]
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
-        require(result.returncode == 1 and "column" in result.stderr and not result.stdout
+        require(result.returncode == 1 and ("column" in result.stderr or "--recover-blobs" in result.stderr)
+                and not result.stdout
                 and "Sanitizer" not in result.stderr and "runtime error:" not in result.stderr,
                 f"unexpected selection validation: {result}")
 
@@ -329,13 +348,22 @@ def main():
     data = fixture(args)
     bad_selections(args, data)
     tests = [(mode,) for mode in ("numeric", "root", "parallel", "disabled", "no-archive")]
-    tests.extend(("parallel" if fault in ("proof", "signature") else "root", 2, fault, None,
-                  fault.startswith(("partial", "parity"))) for fault in FAULTS)
+    for fault in FAULTS:
+        mode = "parallel" if fault in ("proof", "signature") else "root"
+        if fault.startswith("partial"):
+            tests.extend((mode, 2, fault, None, method) for method in ("columns", "blobs"))
+        elif fault.startswith("blob "):
+            tests.append((mode, 2, fault, None, "blobs"))
+        elif fault.startswith("parity"):
+            tests.append((mode, 2, fault, None, "columns"))
+        else:
+            tests.append((mode, 2, fault))
     tests.extend([("parallel", 1, "proof"), ("direct", 1, "404")])
     parity = list(range(127, 63, -1))
     mixed = list(range(1, 128, 2))
-    tests.extend([("parallel", None, None, None, True), ("root", None, None, parity, True),
-                  ("numeric", None, None, mixed, True)])
+    for method in ("columns", "blobs"):
+        tests.extend([("parallel", None, None, None, method), ("root", None, None, parity, method),
+                      ("numeric", None, None, mixed, method)])
     tests.extend([("parallel", None, None, parity), ("numeric", None, None, mixed),
                   ("parallel", 2, "unrequested", parity), ("root", 1, "proof", mixed)])
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:

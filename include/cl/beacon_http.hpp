@@ -7,5 +7,6 @@ Buffer beacon_query(const std::string &url, bool binary = false, const std::stri
                     long timeout_ms = 45000);
 Buffer beacon_columns(const std::string &base, const Root &, std::span<const u64> indices,
                       usize limit, long timeout_ms);
+Buffer beacon_blobs(const std::string &base, const Root &, usize limit);
 void submit_izar_attestation(const std::string &url, View bytes, long timeout_ms);
 } // namespace cl
