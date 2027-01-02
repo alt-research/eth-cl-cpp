@@ -4,8 +4,8 @@ $(BUILD)/peer-directory-test: $(BASE) $(addprefix $(BUILD)/src/,proof.o enr.o pe
 test-peer-directory: $(BUILD)/peer-directory-test
 	$<
 
-$(BUILD)/src/peer_main.o: CPPFLAGS += -I.deps $(NET_INCLUDES)
-$(BUILD)/src/peer_main.o: .deps/json.hpp
+$(BUILD)/src/peer_main.o: CPPFLAGS += -I.deps -I.deps/yaml/include $(NET_INCLUDES)
+$(BUILD)/src/peer_main.o: .deps/json.hpp | .deps/yaml.ready
 DISCOVERY := $(addprefix $(BUILD)/src/,discovery.o discovery_messages.o discovery_session.o)
 $(BUILD)/src/discovery.o: CPPFLAGS += $(NET_INCLUDES)
 $(BUILD)/src/discovery_session.o $(BUILD)/tests/discovery_session.o: CPPFLAGS += $(NET_INCLUDES) -I.deps/ethash/include

@@ -276,6 +276,12 @@ sampled head 24,072. It verified 160 signed blocks, 10,176 columns and
 After restart latest reached 23,919 and safe and finalized reached 23,855.
 The public execution hashes and offline replay state bytes matched.
 
+The [HTTP resume from 24,000 through 24,160](results/hegota-1-24160-resume.json)
+sampled head 24,238. C++ verified 160 signed blocks, 10,240 columns and
+83,456 cell proofs. Eth-cpp executed 161 payloads at heights 23,920–24,080.
+After restart latest was 24,079 and safe and finalized were 24,015.
+Public execution hashes and offline replay state bytes matched.
+
 ### Earlier checkpoint and restart checks
 
 The public [finalized header at 21,024](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/21024)

@@ -13,6 +13,44 @@ namespace cl {
 // unchanged before comparing its store with a compacted copy.
 struct PruneFixture {
     static usize signer_count(const ForkChoice &store) { return store.block_signers.size(); }
+    static bool index_probe(const ForkChoice &store, const SignedBeaconBlock &block,
+                            const ValidatePayload &valid) {
+        const auto &b = block.message;
+        if (store.shuffle_parent != b.parent_root || !store.block_index.size())
+            return false;
+        const auto root = hash_tree_root(store.spec, b);
+        if (store.contains(root))
+            return false;
+        auto warm = store;
+        warm.block(block, true, valid);
+        ensure(warm.shuffle_parent == root &&
+                   warm.block_index.size() == warm.state(root).validators.size(),
+               "missing validator index after direct child");
+        auto compare = [&](ForkChoice &copy) {
+            copy.block(block, true, valid);
+            ensure(copy.state(root) == warm.state(root) && copy.head() == warm.head() &&
+                       copy.block_index.size() == warm.block_index.size(),
+                   "validator index changed child import");
+        };
+        auto cold = store;
+        cold.block_index = {};
+        compare(cold);
+
+        // The bad commitment fails after the sync committee lookup. The
+        // rejected child must not publish the index it borrowed.
+        auto retry = store;
+        auto bad = block;
+        bad.message.state_root[0] ^= 1;
+        try {
+            retry.block(bad, true, valid);
+            throw std::runtime_error("accepted a changed child state root");
+        } catch (const Invalid &) {
+            ensure(!retry.block_index.size() && retry.size() == store.size(),
+                   "failed child retained a borrowed validator index");
+        }
+        compare(retry);
+        return true;
+    }
     static auto observation(const Confirmation &c) {
         return std::tie(c.previous, c.current, c.greatest, c.previous_head, c.current_head, c.confirmed,
                         c.safe);
@@ -187,6 +225,8 @@ struct PruneFixture {
         ensure(removed && copy.size() + removed == original.size() && copy.prune() == 0,
                "wrong prune count or non-idempotent prune");
         ensure(signer_count(copy) == signer_count(original), "pruning changed the signer cache");
+        ensure(copy.block_index.size() == original.block_index.size(),
+               "pruning changed the validator index");
         ensure(copy.head() == tip && copy.leaves() == original.leaves() &&
                    copy.proposer_head() == original.proposer_head() &&
                    copy.boost_root() == original.boost_root() && copy.time_ms() == original.time_ms() &&
@@ -471,6 +511,7 @@ void spec_case(Spec s, const fs::path &dir, bool check_attestations, bool prune 
         return it == responses.end() ? Verdict{Verdict::Valid} : it->second;
     };
     usize i = 0;
+    bool checked_index = false;
     for (auto &row : steps) {
         auto apply = [&]() {
             if (row.contains("payload_status")) {
@@ -498,6 +539,9 @@ void spec_case(Spec s, const fs::path &dir, bool check_attestations, bool prune 
                 bool ok = available(s, row, dir, hash_tree_root(s, b), b.body.blob_kzg_commitments);
                 const auto before = prune ? PruneFixture::signer_count(store) : 0;
                 const auto prior = store.size();
+                if (prune && !checked_index && ok && !s.has(Fork::Izar) &&
+                    (!row.contains("valid") || row.at("valid") == "true"))
+                    checked_index = PruneFixture::index_probe(store, signed_block, valid);
                 store.block(signed_block, ok, valid);
                 if (prune && prior != store.size() && s.checks_signatures && !s.has(Fork::Izar) &&
                     s.fork_at(b.slot / s.slots_per_epoch) == s.fork) {
@@ -547,6 +591,7 @@ void spec_case(Spec s, const fs::path &dir, bool check_attestations, bool prune 
         ++i;
     }
     if (prune) {
+        ensure(s.has(Fork::Izar) || checked_index, "missing consecutive indexed block imports");
         std::optional<Attestation> last;
         if (steps.back().at("checks").contains("confirmed_root"))
             last = load<Attestation>(s, dir, steps.at(steps.size() - 2).at("attestation"));

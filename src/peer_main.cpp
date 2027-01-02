@@ -2,6 +2,7 @@
 #include "cl/discovery.hpp"
 #include "http.hpp"
 #include "attempt_log.hpp"
+#include "yaml_document.hpp"
 #include <json.hpp>
 #include <charconv>
 #include <future>
@@ -68,6 +69,23 @@ struct Imports {
             throw Invalid("peer directory full");
         }
     }
+    // devnetctl publishes discovery, execution and consensus ENRs together.
+    // Neither the unsigned IP nor either of the other ENRs is a CL fallback.
+    void bootnodes(string_view raw) {
+        Document d(raw);
+        auto fields = d.fields(yaml_document_get_root_node(&d.doc));
+        ensure(fields.size() == 1 && fields.contains("bootnodes"), "expected bootnodes mapping");
+        auto *nodes = fields.at("bootnodes");
+        ensure(nodes && nodes->type == YAML_SEQUENCE_NODE, "expected bootnodes list");
+        const auto &items = nodes->data.sequence.items;
+        std::set<int> seen;
+        for (auto *it = items.start; it != items.top; ++it) {
+            ensure(seen.insert(*it).second, "repeated bootnode mapping");
+            auto row = d.fields(yaml_document_get_node(&d.doc, *it));
+            ensure(row.contains("cl_enr"), "missing consensus bootnode ENR");
+            add(Document::scalar(row.at("cl_enr")));
+        }
+    }
     void file(const fs::path &path) {
         const auto raw = read_bounded(path, 8u << 20);
         string_view rows(raw);
@@ -82,6 +100,10 @@ struct Imports {
             }
             if (value.empty())
                 continue;
+            if (total == before && value == "bootnodes:") {
+                bootnodes(raw);
+                break;
+            }
             if (value.starts_with("- ") || value.starts_with("-\t"))
                 value = trim(value.substr(2));
             if (value.size() >= 2 && (value.front() == '\'' || value.front() == '"') &&

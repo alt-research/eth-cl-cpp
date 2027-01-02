@@ -1,0 +1,27 @@
+rejected_peer 0 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p Noise negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)
+rejected_peer 1 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p Noise negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)
+rejected_peer 2 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p Noise negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)
+rejected_peer 3 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p TCP connect /eth2/beacon_chain/req/status/2/ssz_snappy range stream timed out (accepted chunks 0)
+rejected_peer 7 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p Noise negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)
+rejected_peer 8 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p Noise negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)
+rejected_peer 9 protocol /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy start 16001849 count 4 reason libp2p RPC negotiation /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy peer Goodbye (reason 129) (accepted chunks 0)
+verified_finality 16001887 0xf8cb32456b32f96d14da6d7c88e8f3abeda4f1dc4077352dc9f920a40c1c9c26 signature_slot 16001954 participants 511
+finalized_state_root 0x4cc107cc2962638de1e48ed226de0d5fbf0116ed67d0a13196d8af512c5fc5cd
+attested_head 16001953 0xe90b114a78761e8ba169838eb75485faf25eb54f60c1589c082f416acec9a28e unfinalized
+slot 16001953
+block_root 0xe90b114a78761e8ba169838eb75485faf25eb54f60c1589c082f416acec9a28e
+state_root 0x77fad4a3f865a3aee822801fbb269b0984548473c4b9f61c46fad009604c59cd
+blocks 128 envelopes 0 engine unchecked
+exchanges 49 peak_buffered_bytes 10199370
+libp2p_finality_peer 16Uiu2HAmKzh9tGqtxAc8dJMBrjD554N1pFLLjX6LTchY2XmsedYU
+libp2p_peer 16Uiu2HAkwMEeMoY8rXEtAqeDaE1VKbE39wUMnsnPfVYnD1AZf5nL
+libp2p_remote_topics 137 frames 1
+status_requests 9 selected_peer 10
+custody_indices 1,2,10,12,14,15,16,17,19,20,21,23,27,28,29,30,31,32,34,35,38,40,41,42,43,47,48,50,55,58,59,61,62,63,65,66,70,71,72,73,74,77,78,79,80,81,82,83,84,87,89,91,92,94,95,96,97,98,99,100,104,105,108,109
+custody_providers 1
+verified_columns 7424 column_requests 34
+column_fallbacks 1 rejected_column_responses 1
+range_requests 5 range_fallbacks 0 rejected_range_responses 0
+range_provider 9 blocks 32 columns 1344 peer_id 16Uiu2HAm3evpuPEMSQdocXhZPty1ijMdJPHWCTwCibfpPdmMW6pb
+range_provider 10 blocks 96 columns 6080 peer_id 16Uiu2HAkwMEeMoY8rXEtAqeDaE1VKbE39wUMnsnPfVYnD1AZf5nL
+finality_round 1 cached_signers 644041

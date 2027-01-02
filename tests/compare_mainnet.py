@@ -438,7 +438,7 @@ def verify_custody_restart(seen):
     overlap = LOG.with_name("mainnet-16001378.sha256").read_bytes().splitlines()[-66:]
     check(overlap == LOG.with_name("mainnet-16001410.sha256").read_bytes().splitlines()[:66],
           "second public round changed signed history")
-    for tip in (16001378, 16001410, 16001507, 16001539, 16001666, 16001701, 16001803):
+    for tip in (16001378, 16001410, 16001507, 16001539, 16001666, 16001701, 16001803, 16001827, 16001893):
         now = json.loads(LOG.with_name(f"mainnet-{tip}-finalized.json").read_bytes())["headers"]
         then = json.loads(LOG.with_name(f"mainnet-{tip}-headers.json").read_bytes())["headers"]
         check(now[str(tip)] == [*then[str(tip)][:3], True], "signed candidate changed at finalization")
@@ -503,8 +503,25 @@ def verify_custody_restart(seen):
     check(LOG.with_name("mainnet-16001827.sha256").read_bytes().splitlines()[-67:] ==
           LOG.with_name("mainnet-16001893.sha256").read_bytes().splitlines()[:67],
           "single round restart changed signed history")
+    indexed, fallback = verify_public_round(
+        restarted, 16001953, {16001888}, 511, 7424, 1, 644041,
+        "b149f4da04244251d4485cf020c139f22ae723c5ffff62c2a7c05b303da82789")
+    used = previous | services | participants | replacements
+    check(indexed[0] == 16001887 and len(fallback) == 3 and fallback.isdisjoint(used),
+          "wrong checkpoint at missed boundary or repeated provider")
+    check(LOG.with_name("mainnet-16001893.sha256").read_bytes().splitlines()[-68:] ==
+          LOG.with_name("mainnet-16001953.sha256").read_bytes().splitlines()[:68],
+          "different signed history across the missed boundary")
+    next_checkpoint, next_ids = verify_public_round(
+        indexed, 16001988, {16001888}, 501, 5312, 2, 644043,
+        "8067428cae7ea772277d255a882e73091e9ac5a4f05dad1550b8ee5750ef8f8e")
+    check(next_checkpoint[0] == 16001920 and len(next_ids) == 2 and next_ids.isdisjoint(used | fallback),
+          "wrong restart from pre-boundary checkpoint or reused provider")
+    check(LOG.with_name("mainnet-16001953.sha256").read_bytes().splitlines()[-65:] ==
+          LOG.with_name("mainnet-16001988.sha256").read_bytes().splitlines()[:65],
+          "second round changed the signed history after a missed slot")
     sets = []
-    for tip in (16001666, 16001701, 16001803, 16001827):
+    for tip in (16001666, 16001701, 16001803, 16001827, 16001893, 16001953, 16001988):
         lines = LOG.with_name(f"mainnet-{tip}-native.txt").read_text().splitlines()
         encoded, = (line.split()[1] for line in lines if line.startswith("custody_indices "))
         indices = list(map(int, encoded.split(",")))
@@ -518,7 +535,9 @@ def verify_custody_restart(seen):
             (16001504, 16001666, 32, 33, 1792, "wrong_anchor_rejected",
              "dd6e1bdbfe5ba47cd204dba9de15bb1b64c2cd3042000f5d722eebc4242bd113"),
             (16001696, 16001803, 64, 65, 3712, "wrong_anchor_rejected",
-             "ed17a4af531c3588ee4d62d3c766aaa4f277d17b4b4f8bf07a22f5a4cedadcd5")):
+             "ed17a4af531c3588ee4d62d3c766aaa4f277d17b4b4f8bf07a22f5a4cedadcd5"),
+            (16001889, 16001953, 64, 66, 3840, "wrong_anchor_rejected",
+             "5eaea49c622fb62a1bbc6c7a8ac596e5742a9ff1eb60e4be5a1e937ef9f6e90b")):
         raw = LOG.with_name(f"mainnet-{tip}-availability.json").read_bytes()
         check(hashlib.sha256(raw).hexdigest() == digest, "changed fork-choice availability report")
         report = json.loads(raw)
@@ -534,11 +553,12 @@ def verify_custody_restart(seen):
         if tip == 16001504:
             check(list(map(int, report["indices"].split(","))) == sets[0],
                   "new branch indices differ from requester")
-        if tip == 16001696:
-            pages = json.loads(LOG.with_name("mainnet-16001410-pages.jsonl").read_bytes().splitlines()[0])
-            check(report["binary"] == pages["binaries"]["after"] and
-                  list(map(int, report["anchor_indices"].split(","))) == sets[1] and
-                  list(map(int, report["indices"].split(","))) == sets[2],
+        if tip in (16001696, 16001889):
+            build, anchor = ("pages", 1) if tip == 16001696 else ("index", 4)
+            pair = json.loads(LOG.with_name(f"mainnet-16001410-{build}.jsonl").read_bytes().splitlines()[0])
+            check(report["binary"] == pair["binaries"]["after"] and
+                  list(map(int, report["anchor_indices"].split(","))) == sets[anchor] and
+                  list(map(int, report["indices"].split(","))) == sets[anchor + 1],
                   "wrong snapshot build or custody transition")
 
 
@@ -636,6 +656,7 @@ def main():
     verify_restart_replay()
     verify_fork_pairs("signers", "63ac86035ba38a2ca32e574e2a71f05972d025d13d4472dd0899b3cb2f98124e")
     verify_fork_pairs("pages", "8ed8c4577c5c0cb6aceb7733cef0eb8066af2357dd11c431c918ad8657928fab")
+    verify_fork_pairs("index", "14aeffa40b98f2bc545b8453ec1f8f0e366fd8ae4798fe5f656b43b81a69a169")
     tool = runpy.run_path(str(TOOL))
     reject = tool["rejected_signature"]
     for diagnostic in ("invalid BLS signature", "signature verification failed",

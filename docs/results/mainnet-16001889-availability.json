@@ -1,0 +1,25 @@
+{
+  "sha256": "8b01011b18f7fc1d500482a29fdb5f2d305d5e303c39bedfd09b45b106ce0873",
+  "binary": "87217c65a74ca893aad7b1ddbd584edd7286754e9dac9fbd57b0552f47e0781d",
+  "observations": 66,
+  "final": {
+    "slot": 16001889,
+    "head_slot": 16001889,
+    "head": "0x2ce87a51c34530d05ab4340292256efc8abd28c5177d29cfd62272b83b6df8a1",
+    "state": "0x8fb7c0ca1e43e68e90694f5bd96dde311a720868745e4a6bb819efb9cff10917",
+    "branch": "pending",
+    "finalized_epoch": 500057,
+    "removed": 0,
+    "retained": 65,
+    "confirmed": "0xf8cb32456b32f96d14da6d7c88e8f3abeda4f1dc4077352dc9f920a40c1c9c26",
+    "availability": "verified",
+    "verified_columns": 3840,
+    "execution_mode": "consensus_only",
+    "verified": true
+  },
+  "wrong_anchor_rejected": true,
+  "indices": "1,2,10,12,14,15,16,17,19,20,21,23,27,28,29,30,31,32,34,35,38,40,41,42,43,47,48,50,55,58,59,61,62,63,65,66,70,71,72,73,74,77,78,79,80,81,82,83,84,87,89,91,92,94,95,96,97,98,99,100,104,105,108,109",
+  "blocks": 64,
+  "anchor_indices": "0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,18,19,20,21,22,23,24,25,26,28,30,31,32,33,34,35,36,37,38,39,40,42,43,44,47,48,49,50,51,52,53,54,55,56,58,60,61,62,63,64,65,66,67,68,69,70,71",
+  "manifest": "b149f4da04244251d4485cf020c139f22ae723c5ffff62c2a7c05b303da82789"
+}

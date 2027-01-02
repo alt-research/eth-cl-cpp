@@ -516,7 +516,13 @@ request fails during a block transition. It checks the new Status against
 the locally available history and rejects a previously checkable epoch
 that has since fallen outside the retained history.
 
-With deferred custody retries, the client tries single reserves first.
+When choosing 64 indices for deferred retries, the client preserves
+every standby that could serve the original selection alone. Among
+the remaining choices it favors the highest number of smaller standbys
+available for the least covered index. Equal counts favor lower indices.
+This uses advertised custody and opens no additional connections.
+
+When retrying, the client tries single reserves first.
 If none can take over, it keeps healthy sessions in the current group
 whose accepted Status covers the original history floor. It excludes the
 failed provider and checks whether the remaining sessions and unused

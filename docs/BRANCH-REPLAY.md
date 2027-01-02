@@ -224,6 +224,14 @@ anchor override failed. With the two correct selections the client checked
 [finalized slot 16,001,696](results/mainnet-16001696-finalized.json).
 This run verified availability and excluded execution.
 
+The [validator index build](results/mainnet-16001889-availability.json)
+started at 16,001,824 and imported 64 blocks through
+[finalized slot 16,001,889](results/mainnet-16001889-finalized.json).
+It reproduced 66 head and state observations, including the anchor and
+the missed slot at 16,001,888. Using the descendants' selection on the
+anchor failed. With the correct selections the client verified 3,840
+columns. Execution was disabled.
+
 * [Fulu](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/fulu/fork-choice.md#modified-is_data_available) checks each signed block, including a signed checkpoint. Its sidecars must carry the same header and proposer signature as that block, the ordered commitments from its body and a valid commitments branch to the body root. At a missed boundary, use the earlier block's root and slot.
 * [Gloas and later](https://github.com/ethereum/consensus-specs/blob/v1.7.3/specs/gloas/fork-choice.md#modified-is_data_available) check each delivered signed envelope against the corresponding block's bid. Its sidecars must carry that block's slot and root. An undelivered bid requires no file.
 

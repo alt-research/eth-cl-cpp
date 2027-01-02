@@ -415,12 +415,16 @@ void ForkChoice::block(const SignedBeaconBlock &signed_block, bool available,
     // Unlike shuffles, validated points are reusable across sibling branches.
     // sum_indices compares the entire compressed key, including its sign.
     shared.swap_signers(block_signers);
-    // Only lend the last successful block's shuffles to a direct child.
-    // Step::committees still checks the epoch and decision root on every hit.
-    if (shuffle_parent == b.parent_root)
+    // Only direct children inherit the last block's validator indices.
+    // Full key checks on hits cannot detect a stale miss on a sibling.
+    // Borrow by swap so a failed transition leaves no speculative entries.
+    if (shuffle_parent == b.parent_root) {
         shared.cache.swap(recent_shuffles);
-    else
+        shared.swap_index(block_index);
+    } else {
         recent_shuffles.clear();
+        block_index = {};
+    }
     Step transition(spec, state, shared);
     transition.apply(signed_block);
     bool syncing = false;
@@ -473,6 +477,10 @@ void ForkChoice::block(const SignedBeaconBlock &signed_block, bool available,
             shared.cache.pop_front();
         recent_shuffles.swap(shared.cache);
         shuffle_parent = root;
+        // Through Heze, validator public keys are immutable after admission.
+        // Izar can replace keys and uses a different lookup domain.
+        if (!spec.has(Fork::Izar))
+            shared.swap_index(block_index);
         shared.swap_signers(block_signers);
     }
 }

@@ -325,6 +325,18 @@ signed blocks, 1,408 columns and 11,392 cell proofs. Eth-cpp executed
 finalized reached 2,393 after restart. Public hashes and offline replay
 state bytes matched.
 
+The [HTTP resume from 2,464 through 2,560](results/orb-2-2560-resume.json)
+sampled head 2,644. C++ verified 96 signed blocks, 2,176 columns and
+18,880 cell proofs. Eth-cpp executed 97 payloads at heights 2,458–2,554.
+After restart latest was 2,553 and safe and finalized were 2,489.
+Public execution hashes and offline replay state bytes matched.
+
+The separate native retry had 38 signed records and insufficient coverage
+after the previous 24 reservations. Combining caches left eight eligible
+unreserved peers. The three consensus bootnodes in the public
+[devnetctl file](PEER-DIRECTORY.md) passed signature checks but timed out
+during UDP discovery. This retry did not advance the native checkpoint.
+
 To repeat a native session, use a signed peer cache, an explicit peer ID
 and a paired checkpoint. The [runner](../tests/orb2_native.py) copies the
 closed database into a new private directory. Supply earlier archive

@@ -827,20 +827,32 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                     // Keep every whole standby that could cover the default
                     // request. Also try to leave a path through smaller peers
                     // if the large custodians all disconnect. No new dials.
-                    CustodyMask original, partial, eligible = covered;
+                    CustodyMask original, eligible = covered;
+                    // depth[n] covers columns advertised by at least n
+                    // partial reserves. Update backwards to count each
+                    // identity only once, without opening a connection.
+                    std::array<CustodyMask, 1 + RangeSyncOptions::max_deferred_peers> depth{};
+                    depth[0] = covered;
+                    usize partials = 0;
                     for (auto index : *selection)
                         original.set(index);
                     for (usize j = i + 1; j < advertised.size(); ++j) {
                         if (attempted[j])
                             continue;
                         const auto &mask = advertised[j];
-                        if (mask.count() < follow_column_count)
-                            partial |= mask;
-                        else if ((original & ~mask).none())
+                        if (mask.count() < follow_column_count) {
+                            for (usize n = ++partials; n; --n)
+                                depth[n] |= depth[n - 1] & mask;
+                        } else if ((original & ~mask).none())
                             eligible &= mask;
                     }
-                    if (auto recoverable = custody_selection(eligible & partial))
-                        selection = recoverable;
+                    // Maximize the minimum backup count over the fixed
+                    // selection. Ties retain ascending column order.
+                    for (usize n = partials; n; --n)
+                        if (auto recoverable = custody_selection(eligible & depth[n])) {
+                            selection = recoverable;
+                            break;
+                        }
                 }
                 opts.column_indices = *selection;
                 initial_custodians = custodians.size();

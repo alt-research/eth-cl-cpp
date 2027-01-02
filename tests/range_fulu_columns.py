@@ -606,6 +606,44 @@ def run(args, root):
                 check_native_trace(trace, [hello, (BY_RANGE, column_range(1, 2, part))], "partial reserve")
             print("A full custodian selected 64 indices recoverable from two partial reserves")
 
+            # The lowest 64 in the standby union include a column only
+            # the offline peer advertises. A different 64 have two or
+            # more copies each, so losing that peer is survivable.
+            script = []
+            with scripted_peers(peer, BY_RANGE, 0, script) as (broken, _), ExitStack() as stack:
+                primary, first_trace = host(stack, broken, 128)
+                for _ in range(16):
+                    with ExitStack() as candidate:
+                        live = [host(candidate, peer, n) for n in (62, 61, 60)]
+                        with ExitStack() as closed:
+                            offline, _trace = host(closed, peer, 63)
+                        masks = [entry[2] for entry, _ in live]
+                        depth = [sum(i in mask for mask in [offline[2], *masks]) for i in range(128)]
+                        union = sorted(set.union(offline[2], *masks))[:64]
+                        indices = [i for i, n in enumerate(depth) if n >= 2][:64]
+                        if (len(indices) < 64 or sum(n >= 3 for n in depth) >= 64
+                                or not set(union).difference(*masks) or not offline[2].intersection(indices)):
+                            continue
+                        parts = [sorted(set(indices).intersection(mask).difference(*masks[:i]))
+                                 for i, mask in enumerate(masks)]
+                        if all(parts):
+                            stack.enter_context(candidate.pop_all())
+                            break
+                else:
+                    raise AssertionError("could not construct redundant standby coverage")
+                first_row = b"".join(context + frame(columns[1][i]) for i in indices)
+                script.append((0, column_range(1, 2, indices), first_row))
+                sync(native=[primary, offline, *(entry for entry, _ in live)], indices=indices,
+                     limit=5, defer=True, column_slots=2, count=4, selected=2, custodians=3,
+                     expected_statuses=5, fallbacks=1, rejected=1,
+                     failures=[(0, BY_RANGE, 1, 2), (1, status, 0, 0)],
+                     contributions=[(0, 2, 0), *((i, 0, 2 * len(part)) for i, part in enumerate(parts, 2))])
+            check_native_trace(first_trace, [hello, blocks, (BY_RANGE, column_range(1, 2, indices))],
+                               "redundant selection")
+            for (_, trace), part in zip(live, parts):
+                check_native_trace(trace, [hello, (BY_RANGE, column_range(1, 2, part))], "surviving reserve")
+            print("Doubly covered indices survived an offline partial reserve and incomplete primary")
+
             script = []
             with scripted_peers(peer, BY_RANGE, 0, script) as (broken, _), ExitStack() as stack:
                 dead = args.pool_size - 3

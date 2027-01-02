@@ -1,0 +1,65 @@
+{
+  "network": "hegota-devnet-1",
+  "slot": 24160,
+  "block_root": "0x393778903a6b06a2bb80fa19994db059de63b39d67ada9d483d30e9fcba1f199",
+  "state_root": "0x5dd92e55d394a25caf727105e960be777834e268ac44fda7aa6346c2455b3a5a",
+  "engine_checked": true,
+  "finality_source": "https://beacon.hegota-devnet-1.ethpandaops.io",
+  "mode": "signed_replay",
+  "start": 24000,
+  "labels_before": {
+    "latest": [
+      23919,
+      "0x6e55be839ae0579f1fccd369aea926d635ca44c859b5c11d0c657a4623b36607"
+    ],
+    "safe": [
+      23855,
+      "0x3fe4a7538d6fd7e90754acd9a0256b1799331bf791f1b43820f3337e6bec88b6"
+    ],
+    "finalized": [
+      23855,
+      "0x3fe4a7538d6fd7e90754acd9a0256b1799331bf791f1b43820f3337e6bec88b6"
+    ]
+  },
+  "resume_slot": 24000,
+  "last_canonical_execution": 24079,
+  "canonical_transactions": 18875,
+  "canonical_gas": 2823151413,
+  "canonical_transactions_sha256": "937a788681dbe9f69553b7f3c2306d08121308e09df8ec01722d9e19dec22cc7",
+  "executed": 161,
+  "first_execution": 23920,
+  "last_execution": 24080,
+  "labels_after_restart": {
+    "latest": [
+      24079,
+      "0x98c263f81dca50b6b3d366f6dee04b0a5087fd08ab04444b82dc78a56ed9e29a"
+    ],
+    "safe": [
+      24015,
+      "0xfca3e47a4a660ee8061f39b1739d105a410c1e798f388589260cee10c78568e0"
+    ],
+    "finalized": [
+      24015,
+      "0xfca3e47a4a660ee8061f39b1739d105a410c1e798f388589260cee10c78568e0"
+    ]
+  },
+  "eth_cpp_sha256": "7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd",
+  "blocks": 160,
+  "envelopes": 161,
+  "columns": 10240,
+  "cell_proofs": 83456,
+  "archive_checked": true,
+  "chain_id": 702633016,
+  "public_el_hashes_checked": [
+    0,
+    23855,
+    23919,
+    24015,
+    24079
+  ],
+  "sha256": "96940b46b133a7b44cf7630e4ddffd6fbac7d72332ab922ba9bc0afab22d56bc",
+  "beacon_sha256": "be5a9bdd8ad5a7e3aa136a8bdbe000788bb0e7c6792628ed9dd3414e74144ac9",
+  "sampled_head": 24238,
+  "closed_db_sha256": "2822f00a321adbd52d67d196f800ee78a0c48998755247e6e4eb303dc56763fc",
+  "closed_db_bytes": 13821612032
+}

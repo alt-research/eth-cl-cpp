@@ -20,7 +20,16 @@ to include its scheduled forks. Without a file the client uses its built-in
 defaults. Keep different networks in separate dedicated cache directories.
 
 File inputs accept one `enr:` per line, optional list dashes, simple quotes
-and whitespace-separated `#` comments. The parser accepts up to 32 files
+and whitespace-separated `#` comments. A file whose first non-comment
+line is `bootnodes:` uses the devnetctl format. Each list entry must
+contain a signed `cl_enr`. The importer ignores unsigned IPs, generic
+discovery records and execution records. Invalid entries abort the
+whole import. On the pinned ethPandaOps files this selected all three
+[Orb 2](https://github.com/ethpandaops/ethereum-devnets/blob/b796790f986737f3c8541eaf0f2171c2e4fd3980/networks/orb/devnet-2/config/bootnodes.yaml)
+and both [Hegotá 1](https://github.com/ethpandaops/ethereum-devnets/blob/b796790f986737f3c8541eaf0f2171c2e4fd3980/networks/hegota/devnet-1/config/bootnodes.yaml)
+consensus records. Selection proves neither reachability nor chain identity.
+
+The parser accepts up to 32 files
 of 8 MiB each and at most 131,072 new submissions including API responses.
 Each of up to eight operator-supplied HTTP(S) base URLs receives one
 [`GET /eth/v1/node/identity`](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/node/identity.yaml).

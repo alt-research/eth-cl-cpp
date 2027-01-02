@@ -107,10 +107,12 @@ std::vector<u64> Step::slot_committee(u64 slot) {
     return indices;
 }
 std::optional<usize> Shared::place(const Validators &vals, const Pubkey &key, bool pq) {
-    if (pq_registry != pq) {
+    auto &registry = index.slots;
+    auto &scanned = index.scanned;
+    if (index.pq != pq) {
         registry.clear();
         scanned = 0;
-        pq_registry = pq;
+        index.pq = pq;
     }
     auto key_at = [&](usize i) { return pq ? as_pubkey(vals.lookup(i).pq().pq_pubkey) : vals.lookup(i).pubkey; };
     ensure(vals.size() < UINT32_MAX, "validator index capacity");

@@ -12,6 +12,12 @@ This is an in-memory operation. Each retained entry owns a snapshot. Snapshots c
 
 Gossip and fork choice each keep one slot of committee indices. Gossip evaluates duties on the current head. Fork choice verifies an individual vote against its target checkpoint. Each entry is keyed by block root, committee decision root, state slot, vote slot, epoch and fork. The indices are owned values and hold no references to pruned entries.
 
+Through Heze, the store also keeps one table of validator indices for
+the next direct child. It contains integers and a scan position, with
+no references into snapshots. Pruning can leave the table intact.
+A parent mismatch discards it before use. A failed transition drops
+the borrowed table, so a retry can rebuild it from the parent state.
+
 ## Reproduce the checks
 
 ```sh

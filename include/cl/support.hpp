@@ -200,17 +200,26 @@ class SignerPoints {
   public:
     usize size() const { return points.size(); }
 };
+// The open-addressed table and scan cursor refer to one append-only
+// history. A different branch can have the same length but different keys.
+class ValidatorIndex {
+    friend class Shared;
+    std::vector<u32> slots;
+    usize scanned = 0;
+    bool pq = false;
+
+  public:
+    usize size() const { return scanned; }
+};
 class Shared {
     std::unordered_map<Pubkey, blst_p1_affine, KeyHash> keys;
-    // Open-addressed validator indices. Resolve collisions against the registry.
-    std::vector<u32> registry;
+    ValidatorIndex index;
     SignerPoints signers;
-    usize scanned = 0;
-    bool pq_registry = false;
     blst_p1_affine sum(std::span<const Pubkey>);
 
   public:
     std::deque<Committees> cache;
+    void swap_index(ValidatorIndex &other) noexcept { std::swap(index, other); }
     void swap_signers(SignerPoints &other) noexcept { std::swap(signers, other); }
     blst_p1_affine sum_indices(const Validators &, std::span<const u64>);
     std::optional<usize> place(const Validators &, const Pubkey &, bool pq = false);

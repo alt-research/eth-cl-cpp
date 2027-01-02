@@ -585,6 +585,36 @@ These measurements compare C++ storage strategies. They do not measure
 Lighthouse or Prysm on this schedule. The snapshot budget still uses
 the encoded state size, so the default limit on retained states is unchanged.
 
+### Keeping a validator index for direct children
+
+[Rattle](https://github.com/alt-research/eth-cl-rattle/blob/v0.5.1/crates/transition/src/shared.rs#L413-L477)
+retains known validator positions and compares keys with the current
+registry. [Lighthouse](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/beacon_node/beacon_chain/src/validator_pubkey_cache.rs#L91-L111)
+accounts for diverging deposits. In C++ the first sync committee lookup
+on each block rebuilt an 8,388,608-slot table for 2,429,088 validators.
+The table now follows a successful block to its direct child through
+Heze. A lookup scans newly appended validators and compares complete
+keys on collisions. A sibling can have a different key at the same
+position, so a parent mismatch discards the table. A failed transition
+also drops it. Izar permits key changes and skips reuse.
+
+Both builds in the [four alternating pairs](results/mainnet-16001410-index.jsonl)
+used shared pages and signer caching. They rejected the altered signature
+and matched all 67 head and state observations on the same 64 signed
+Fulu blocks. The comparison used logical CPUs 0–3 on a shared GCP guest.
+Live sync used 16–23, which includes sibling hardware threads. The timed
+command assumed availability and excluded execution.
+
+| Median cost | Rebuild per block | Reuse on children | Pairs improved |
+| --- | ---: | ---: | ---: |
+| Elapsed seconds | 80.639 | 63.906 | 4/4 |
+| CPU seconds | 134.93 | 115.62 | 4/4 |
+| Peak RSS, GB | 3.820 | 3.853 | 0/4 |
+
+Elapsed time fell 20.8% and CPU time fell 14.3%. Retaining the table
+cost about 33.5 MB of peak memory. This compares two C++ fork-choice
+builds. The single-state replay command already retained its index.
+
 ### Reusing shuffles on direct children
 
 On January 1, 2027, two C++ builds imported consecutive signed Fulu blocks

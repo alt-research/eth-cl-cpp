@@ -510,6 +510,12 @@ replacements. The selection stays fixed throughout a run. The
 128 groups and an offline standby with 127. Two peers with 40 and 39
 groups supplied the original selection after the partial window was discarded.
 
+A second regression gives an offline peer 63 groups and three live
+reserves 62, 61 and 60. The first 64 indices covered by their union
+include a column available only from the offline peer. Counting distinct
+backups per index finds 64 with at least two each. The live peers then
+serve the same window and indices after the primary disconnects.
+
 Public checks confirmed both [16,001,507](results/mainnet-16001507-finalized.json)
 and [16,001,539](results/mainnet-16001539-finalized.json) finalized unchanged.
 Our first restart from 16,001,472 exhausted its providers at 16,001,561.
@@ -574,6 +580,28 @@ All 67 overlapping blocks matched. The public header service returned
 Prime byte for byte. [PublicNode](results/mainnet-16001893-headers.json)
 confirmed the unfinalized candidate at 16,001,893 at head 16,001,900.
 This was a bounded consensus replay without mainnet execution validation.
+
+### Restarting at a missed epoch boundary
+
+PublicNode later confirmed unchanged finalized roots for
+[16,001,827](results/mainnet-16001827-finalized.json) and
+[16,001,893](results/mainnet-16001893-finalized.json). Starting at
+16,001,824, the [first round](results/mainnet-16001953-native.txt)
+verified a 511-participant update. The checkpoint was 16,001,887,
+the last block before the missed boundary. Two providers supplied
+[128 signed blocks](results/mainnet-16001953.sha256) and 7,424 columns
+with one column retry. All 68 blocks shared with the prior run
+matched. [PublicNode](results/mainnet-16001953-headers.json) saw the
+candidate at 16,001,953 with head 16,001,958.
+
+The [second round](results/mainnet-16001988-native.txt) restarted from
+16,001,887, crossed the missed slot again and advanced finality to
+16,001,920 with 501 participants. One provider supplied
+[100 signed blocks](results/mainnet-16001988.sha256) and 5,312 columns.
+All 65 overlapping blocks matched. [PublicNode](results/mainnet-16001988-headers.json)
+saw the candidate at 16,001,988 with head 16,001,991. Both candidates
+were unfinalized when sampled. Both finalized states matched Sigma
+Prime byte for byte. The requester did not validate mainnet execution.
 
 ### Two rounds from public Hegotá 1 archives
 
