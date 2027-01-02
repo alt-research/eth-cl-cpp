@@ -152,7 +152,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("cpp", "reference", "refs"):
         parser.add_argument(name, type=Path)
-    parser.add_argument("--reference-label", choices=("ethrex", "compact"), default="ethrex",
+    parser.add_argument("--reference-label", choices=("ethrex", "compact", "packed"), default="ethrex",
                         help="label the second executable when comparing C++ linker settings")
     parser.add_argument("--launcher", type=Path, required=True, help="compiled tests/measure_child.c")
     parser.add_argument("--pairs", type=int, default=24)

@@ -409,6 +409,31 @@ and 2,368 columns from a new peer. Eth-cpp executed all 97 payloads.
 Restart preserved latest 3,001 and safe and finalized 2,937. The public
 state bytes and the five checked execution hashes matched.
 
+The [subsequent native run](results/orb-2-3136-native.json) reached
+finalized slot 3,136 at sampled head 3,225. The first peer sent Goodbye.
+A second supplied 128 signed blocks, 129 envelopes and 2,816 columns.
+Eth-cpp executed all 129 payloads. After restart, latest was 3,129 and
+safe and finalized were 3,065. The public state bytes and all five
+sampled execution hashes matched.
+
+On a subsequent restart from 3,136 the first peer sent Goodbye and
+the second reset the by-root column stream before the first chunk.
+The client stopped without publishing a new checkpoint. Two more
+public lists yielded no eligible unreserved providers. The second
+included 25 consensus TCP peers but only 13 with suitable custody
+metadata, all already reserved. The runner now checks signed custody
+records against the attempt log before copying the database. The
+new [disconnect recovery](RANGE-CLI.md#fill-gaps-in-by-root-column-responses)
+passed a signed Fulu fixture. A public Orb recovery remains unverified.
+
+A [separate HTTP restart](results/orb-2-3264-resume.json) from 3,136
+reached finalized slot 3,264 at sampled head 3,340. The C++ client
+verified 128 blocks, 2,688 columns and 25,024 cell proofs. Eth-cpp
+executed 129 payloads through height 3,258. After restart the latest
+canonical height was 3,257 and safe and finalized were 3,193. All
+five sampled public execution hashes matched. Offline replay produced
+the same state bytes.
+
 Run `python3 -B tests/verify_devnet_resumes.py` offline to check the
 published Orb 2 and Hegotá 1 reports. The check follows execution labels
 through native and HTTP restarts and compares hashes whenever a height
@@ -438,6 +463,8 @@ sampled head epoch and TCP availability in the records. Automatic
 selection enables [by-root column retries](RANGE-CLI.md#fill-gaps-in-by-root-column-responses).
 The explicit peer mode also accepts `--attempt-log`.
 Reuse the attempt log across runs to exclude previously reserved peers.
+Add `--dial-timeout-ms 3000` to cap connection setup at three seconds
+within the existing 45-second request budget.
 Use a new work directory for each invocation.
 
 For HTTP replay with an independent offline archive check, run

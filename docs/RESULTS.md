@@ -397,12 +397,12 @@ slot 11,393,472 and optimistic slot 11,393,552, including the block,
 state and execution hashes. Each client had to reject three substituted
 signatures, including substitutions in the final round.
 
-The sixteen advance rows start from the [earlier proven committee](../tests/ethrex_finality.py)
+The twenty advance rows start from the [earlier proven committee](../tests/ethrex_finality.py)
 at slot 11,386,944. The last update must move the finalized head to
 11,393,472. The January 1 command took 60.79 / 135.33 ms on one CPU
 and 28.70 / 138.47 ms on eight, in C++ / Ethrex order. The other rows
 start at the published finalized header and only advance the optimistic
-head. Across all 1,440 pairs, C++ finished sooner and used less CPU time.
+head. Across all 1,728 pairs, C++ finished sooner and used less CPU time.
 
 Each row reports medians in C++ / Ethrex order after four warm-up pairs.
 The 24 measured pairs alternated launch order on the same logical CPUs.
@@ -415,6 +415,18 @@ memory samples. The table uses only the native launcher.
 
 | C++ build | CPUs | Rounds | Elapsed ms | Speedup | CPU ms | Peak MB | C++ wins |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [size](results/ethrex-light-size-1round-1cpu-x86_64.jsonl) | 1 | 1 | 56.20 / 135.37 | 2.41× | 55.91 / 135.05 | 4.12 / 2.78 | 24 / 24 / 0 |
+| [size](results/ethrex-light-size-1round-8cpu-x86_64.jsonl) | 8 | 1 | 23.39 / 136.65 | 5.84× | 59.21 / 138.71 | 3.69 / 2.70 | 24 / 24 / 0 |
+| [size](results/ethrex-light-size-8round-1cpu-x86_64.jsonl) | 1 | 8 | 89.90 / 747.22 | 8.31× | 89.58 / 746.40 | 4.09 / 2.74 | 24 / 24 / 0 |
+| [size](results/ethrex-light-size-8round-8cpu-x86_64.jsonl) | 8 | 8 | 57.96 / 747.64 | 12.90× | 92.89 / 755.22 | 3.65 / 2.68 | 24 / 24 / 0 |
+| [size-advance](results/ethrex-light-size-advance-1round-1cpu-x86_64.jsonl) | 1 | 1 | 56.31 / 137.10 | 2.43× | 55.99 / 136.81 | 4.12 / 2.77 | 24 / 24 / 0 |
+| [size-advance](results/ethrex-light-size-advance-1round-8cpu-x86_64.jsonl) | 8 | 1 | 23.66 / 134.98 | 5.70× | 58.50 / 137.04 | 3.77 / 2.77 | 24 / 24 / 0 |
+| [lazy](results/ethrex-light-lazy-1round-1cpu-x86_64.jsonl) | 1 | 1 | 54.94 / 137.68 | 2.51× | 54.66 / 137.40 | 4.62 / 2.72 | 24 / 24 / 0 |
+| [lazy](results/ethrex-light-lazy-1round-8cpu-x86_64.jsonl) | 8 | 1 | 22.50 / 137.30 | 6.10× | 57.42 / 139.54 | 4.35 / 2.78 | 24 / 24 / 0 |
+| [lazy](results/ethrex-light-lazy-8round-1cpu-x86_64.jsonl) | 1 | 8 | 87.97 / 765.82 | 8.71× | 87.61 / 763.17 | 4.59 / 2.78 | 24 / 24 / 0 |
+| [lazy](results/ethrex-light-lazy-8round-8cpu-x86_64.jsonl) | 8 | 8 | 55.74 / 742.93 | 13.33× | 91.52 / 750.46 | 4.32 / 2.68 | 24 / 24 / 0 |
+| [lazy-advance](results/ethrex-light-lazy-advance-1round-1cpu-x86_64.jsonl) | 1 | 1 | 54.33 / 135.96 | 2.50× | 54.00 / 135.67 | 4.62 / 2.78 | 24 / 24 / 0 |
+| [lazy-advance](results/ethrex-light-lazy-advance-1round-8cpu-x86_64.jsonl) | 8 | 1 | 22.18 / 137.83 | 6.21× | 59.12 / 139.91 | 4.37 / 2.70 | 24 / 24 / 0 |
 | [initial](results/ethrex-light-1round-1cpu-x86_64.jsonl) | 1 | 1 | 62.65 / 136.80 | 2.18× | 62.25 / 136.47 | 12.40 / 2.75 | 24 / 24 / 0 |
 | [initial](results/ethrex-light-1round-8cpu-x86_64.jsonl) | 8 | 1 | 37.30 / 163.88 | 4.39× | 82.46 / 166.13 | 11.98 / 2.68 | 24 / 24 / 0 |
 | [initial](results/ethrex-light-8round-1cpu-x86_64.jsonl) | 1 | 8 | 94.87 / 745.65 | 7.86× | 94.54 / 745.22 | 12.47 / 2.68 | 24 / 24 / 0 |
@@ -481,6 +493,17 @@ The later `stdcompact` and `packed` runs used the same C++ object files.
 Packing relocations and discarding unused sections reduced the executable
 from 9,529,016 to 8,341,760 bytes. The [direct comparison](PERFORMANCE-COVERAGE.md#light-client-verification)
 isolates the impact on peak memory. Both still lost to Ethrex on RSS.
+
+The `lazy` build (`b84ff681d270`) also defers OpenSSL loading. The
+paired control (`c72dbd3c26e6`) rebuilt `packed` from the same sources
+after the dial deadline change. The new build reduced peak RSS on file
+inputs in all 48 direct pairs. Ethrex retained its memory advantage.
+
+The [size-optimized build](../tools/ethrex-light/README.md) (`7246dbec17d4`)
+uses the same code with `-Os` and separate sections. It reduced median
+peak RSS further, to 3.65–4.12 MB, at the cost of higher median elapsed
+time in each of the six workloads compared with the separate `lazy`
+runs. Ethrex used less memory in all 144 pairs with this variant.
 
 The [compact build](LIGHT-JSON.md) (`fd5e8d1998b2`) retains HTTP and
 libp2p. It loads libcurl on demand and links libcrypto and the C++

@@ -63,6 +63,16 @@ fail the run. The log shares the
 Use separate files to keep UDP discovery attempts independent of TCP
 selection. This option is unavailable with raw ENRs or Unix sockets.
 
+### Limit the time spent connecting
+
+For native peers, `--dial-timeout-ms 3000 --timeout-ms 16000` allows
+three seconds for TCP, Noise and mux negotiation combined. The initial
+Status exchange must still finish within 16 seconds of starting the
+connection. Later RPCs each get their own 16 seconds. This follows
+[Prysm's practice of bounding connection setup](https://github.com/OffchainLabs/prysm/blob/24cc458b58fcd0a5c054d9f7f0313974d06ec1f4/beacon-chain/p2p/sender.go#L37-L41).
+The default uses the entire stream deadline. A shorter deadline may
+exclude slow peers. It does not change which errors permit retries.
+
 ### Rotate unavailable proof services
 
 With automatic cache selection, `--split-finality` and a dedicated
@@ -462,6 +472,13 @@ requester negotiates Status with another reserved peer advertising at
 least one missing index. It keeps the block provider and original 64
 indices. Later blocks can reuse that additional session.
 
+If the sole custodian disconnects before any response bytes arrive,
+the requester can instead move the whole session to a fresh peer.
+The replacement must pass Status, cover the original history and
+advertise all 64 selected indices. It receives the same by-root request
+and serves subsequent requests. This path never retains part of a
+broken stream or replaces a group of cooperating custodians.
+
 The `column_fallbacks` counter counts requests to these extra peers.
 Truncated data, malformed replies, failed proofs and exhausted coverage
 still stop the replay. This option also works for Gloas and later
@@ -561,6 +578,10 @@ custodians in that window. It retries the same request interval and fixed
 selection on the next reserve. That peer or group becomes the source for all
 subsequent blocks and columns. No failed provider is retried. The signed
 target, accepted Status claims and already applied blocks remain fixed.
+A clean stream that starts with a block whose parent differs from the
+local head also triggers a retry. For example, a peer can omit the first
+block and return only its child. The requester discards the suffix and
+asks a standby for the same interval. A conflicting target remains fatal.
 An empty block response before the target can still represent missed slots.
 Proof, replay, KZG, storage and Engine failures remain fatal.
 

@@ -5,6 +5,7 @@ import argparse
 from copy import deepcopy
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
@@ -80,6 +81,24 @@ def run(args, tmp):
             previous["data"]["next_sync_committee"] == boot["data"]["current_sync_committee"],
             "wrong sync committee transition")
     accepted = rejected = 0
+    env = None
+    if getattr(args, "without_transports", False):
+        # Linux resolves these empty files first. File verification must
+        # still work and each unavailable transport must fail explicitly.
+        for name in ("libcrypto.so.3", "libcurl.so.4"):
+            (tmp / name).touch()
+        env = dict(os.environ, LD_LIBRARY_PATH=str(tmp))
+        # EIP-778 loopback record. No genesis block root is provided, so
+        # the command cannot dial even if the library is unexpectedly found.
+        enr = ("enr:-IS4QHCYrYZbAKWCBRlAy5zzaDZXJBGkcnh4MHcBFZntXNFrdvJjX04jRzjzCBOo"
+               "nrkTfj499SZuOh8R33Ls8RRcy5wBgmlkgnY0gmlwhH8AAAGJc2VjcDI1NmsxoQPK"
+               "Y0yuDUmstAHYpMa2_oxVtw0RW_QAdpzBQA8yWM0xOIN1ZHCCdl8")
+        for flags, library in ((["--peer-enr", enr, "--allow-loopback"], "libcrypto.so.3"),
+                               (["--source", "http://127.0.0.1:1"], "libcurl.so.4")):
+            proc = subprocess.run([args.light, *flags, config, genesis, trusted["root"], str(now),
+                                   "bootstrap"], env=env, capture_output=True, text=True, timeout=10)
+            require(proc.returncode == 1 and not proc.stdout and f"requires {library}" in proc.stderr,
+                    f"unexpected missing library result: {proc}")
 
     def check(name, *updates, bootstrap=boot, anchor=trusted["root"], validators=genesis,
               slot=now, head=start, error=None):
@@ -89,7 +108,7 @@ def run(args, tmp):
             path = tmp / f"response-{i}.json"
             path.write_text(obj if isinstance(obj, str) else json.dumps(obj))
             cmd.append(path)
-        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30)
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=30, env=env)
         problem = f"{name} returned {proc.returncode} {proc.stdout} {proc.stderr}"
         require("Sanitizer" not in proc.stderr and "runtime error:" not in proc.stderr, problem)
         if error is None:
@@ -172,5 +191,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("light", type=Path)
     parser.add_argument("refs", type=Path)
+    parser.add_argument("--without-transports", action="store_true",
+                        help="exercise Linux light-lazy with both transport libraries unavailable")
     with TemporaryDirectory() as folder:
         run(parser.parse_args(), Path(folder))

@@ -8,6 +8,9 @@
 #include <openssl/evp.h>
 #include <openssl/kdf.h>
 #include <openssl/params.h>
+#ifdef CL_LIGHT_LAZY_CRYPTO
+#include "light_crypto.hpp"
+#endif
 
 namespace cl::p2p {
 namespace {
@@ -18,7 +21,12 @@ using Digest = std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)>;
 
 template <usize N> struct Secret {
     Bytes<N> bytes{};
+#ifdef CL_LIGHT_LAZY_CRYPTO
+    // Resolve OPENSSL_cleanse before the first secret can need destruction.
+    Secret() { LightCrypto::get(); }
+#else
     Secret() = default;
+#endif
     Secret(const Secret &) = delete;
     Secret &operator=(const Secret &) = delete;
     ~Secret() { OPENSSL_cleanse(bytes.data(), bytes.size()); }

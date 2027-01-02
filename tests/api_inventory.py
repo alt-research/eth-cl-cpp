@@ -116,6 +116,10 @@ class Inventory(unittest.TestCase):
         for route, handler, name in (("prepare_route", "preparations.submit", "prepare_beacon_proposer"),
                                      ("beacon_selections_route", "committee_selections", "beacon_committee_selections"),
                                      ("sync_selections_route", "committee_selections", "sync_committee_selections"),
+                                     ("beacon_subscriptions_route", "committee_subscriptions",
+                                      "beacon_committee_subscriptions"),
+                                     ("sync_subscriptions_route", "committee_subscriptions",
+                                      "sync_committee_subscriptions"),
                                      ("register_route", "register_validators", "register_validator")):
             path = "/eth/v1/validator/" + name
             self.assertIn(("POST", path), routes)

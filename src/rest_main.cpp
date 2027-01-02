@@ -110,6 +110,8 @@ constexpr string_view prepare_route = "/eth/v1/validator/prepare_beacon_proposer
 constexpr string_view register_route = "/eth/v1/validator/register_validator";
 constexpr string_view beacon_selections_route = "/eth/v1/validator/beacon_committee_selections";
 constexpr string_view sync_selections_route = "/eth/v1/validator/sync_committee_selections";
+constexpr string_view beacon_subscriptions_route = "/eth/v1/validator/beacon_committee_subscriptions";
+constexpr string_view sync_subscriptions_route = "/eth/v1/validator/sync_committee_subscriptions";
 constexpr string_view block_rewards_route = "/eth/v1/beacon/rewards/blocks/";
 constexpr string_view sync_rewards_route = "/eth/v1/beacon/rewards/sync_committee/";
 constexpr string_view attestation_rewards_route = "/eth/v1/beacon/rewards/attestations/";
@@ -3637,9 +3639,11 @@ Response register_validators(const Snapshot &snapshot, const Request &req, strin
 }
 
 #include "rest_selections.hpp"
+#include "rest_subscriptions.hpp"
 
 Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bool el_offline,
-                      ProposerPreparations &preparations, u16 builder_port, u16 selection_port) {
+                      ProposerPreparations &preparations, u16 builder_port, u16 selection_port,
+                      u16 subscription_port) {
     // Read one bounded request. There is no keepalive or pipelining.
     std::array<char, 16384> input{};
     string_view raw;
@@ -3680,6 +3684,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
     const bool prepare = req.path == prepare_route;
     const bool registrations = req.path == register_route;
     const bool selections = req.path == beacon_selections_route || req.path == sync_selections_route;
+    const bool subscriptions = req.path == beacon_subscriptions_route || req.path == sync_subscriptions_route;
     const bool ptc = req.path.starts_with(ptc_route);
     const bool sync = req.path.starts_with(sync_route);
     const bool rewards =
@@ -3692,7 +3697,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
     const bool ids_only = route == "validator_balances" || route == "validator_identities";
     const bool collection = route == "validators" || ids_only || route == "builders";
     const bool post_only = attesters || liveness || ptc || sync || rewards || prepare || registrations ||
-                           selections || route == "validator_identities" || route == "builders";
+                           selections || subscriptions || route == "validator_identities" || route == "builders";
     const bool post = method == "POST";
     if (post_only ? !post : method != "GET" && !head && !(collection && post)) {
         auto error = Response::error(405, "Method not allowed");
@@ -3732,7 +3737,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
             throw Invalid("unexpected body framing");
     }
     ensure(host || first == "HTTP/1.0", "missing host");
-    if ((prepare || registrations || selections) && (!host || origin))
+    const bool update = prepare || registrations || selections || subscriptions;
+    if (update && (!host || origin))
         return Response::error(403, "Validator updates require a local non-browser client");
     if (!post) {
         ensure(!length.value_or(0) && initial.empty(), "unexpected body");
@@ -3745,7 +3751,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
         return snapshot.get(req, string_view{});
     }
     ensure(length && (*length || registrations) && initial.size() <= *length, "invalid body length");
-    if (*length > (collection || ptc || sync || rewards || prepare || registrations || selections ? 262144 : 65536))
+    if (*length > (collection || ptc || sync || rewards || update ? 262144 : 65536))
         return Response::error(413, "Request body too large");
     string body(initial);
     body.resize(*length);
@@ -3767,6 +3773,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
         return Response::error(415, "Expected application/json");
     if (selections)
         return committee_selections(snapshot, req, body, selection_port);
+    if (subscriptions)
+        return committee_subscriptions(snapshot, req, body, subscription_port);
     if (prepare)
         return preparations.submit(snapshot, req, body);
     if (ptc)
@@ -3788,9 +3796,11 @@ class Views {
   public:
     std::optional<EventStreams> events;
     ProposerPreparations preparations;
-    const u16 builder_port, selection_port;
-    Views(std::shared_ptr<const Snapshot> start, bool follow, usize capacity, u16 relay, u16 middleware)
-        : current(std::move(start)), preparations(capacity), builder_port(relay), selection_port(middleware) {
+    const u16 builder_port, selection_port, subscription_port;
+    Views(std::shared_ptr<const Snapshot> start, bool follow, usize capacity, u16 relay, u16 middleware,
+          u16 subnets)
+        : current(std::move(start)), preparations(capacity), builder_port(relay),
+          selection_port(middleware), subscription_port(subnets) {
         if (follow)
             events.emplace();
     }
@@ -3949,7 +3959,8 @@ void worker(int server, Views &views, u16 port) {
         try {
             auto [snapshot, el_offline] = views.request_view();
             auto response = read_request(peer.fd, *snapshot, head, port, el_offline,
-                                         views.preparations, views.builder_port, views.selection_port);
+                                         views.preparations, views.builder_port, views.selection_port,
+                                         views.subscription_port);
             if (response.event_topics) {
                 snapshot.reset();
                 if (views.events && views.events->subscribe(peer, response.event_topics))
@@ -3987,6 +3998,7 @@ void listen_local(Views &views, u16 port, const NetworkIdentity &identity, const
     port = ntohs(addr.sin_port);
     ensure(port != views.builder_port, "builder and REST ports must differ");
     ensure(port != views.selection_port, "middleware and REST ports must differ");
+    ensure(port != views.subscription_port, "subscription and REST ports must differ");
     std::cout << "http://127.0.0.1:" << port << std::endl;
     std::vector<std::thread> workers;
     if (opts.watch) {
@@ -4016,6 +4028,7 @@ int main(int argc, char *argv[]) {
         u64 preparation_capacity = 0;
         u64 builder_port = 0;
         u64 selection_port = 0;
+        u64 subscription_port = 0;
         string proof_source;
         u64 port = 5052;
         for (int i = 1; i < argc; ++i) {
@@ -4031,6 +4044,7 @@ int main(int argc, char *argv[]) {
                              "[--prepare-proposers LIMIT] "
                              "[--builder-registration-port PORT] "
                              "[--selection-middleware-port PORT] "
+                             "[--subscription-port PORT] "
                              "[--pool-proposer-slashings FILE] [--pool-bls-changes FILE] "
                              "[--pool-voluntary-exits FILE] [--pool-attester-slashings FILE] "
                              "[--pool-payload-attestations FILE] [--pool-attestations FILE] "
@@ -4112,6 +4126,9 @@ int main(int argc, char *argv[]) {
             } else if (arg == "--selection-middleware-port" && !selection_port) {
                 selection_port = decimal(value());
                 ensure(selection_port && selection_port <= 65535, "expected a middleware port of 1..65535");
+            } else if (arg == "--subscription-port" && !subscription_port) {
+                subscription_port = decimal(value());
+                ensure(subscription_port && subscription_port <= 65535, "expected a subscription port of 1..65535");
             } else if (arg == "--builder-registration-port" && !builder_port) {
                 builder_port = decimal(value());
                 ensure(builder_port && builder_port <= 65535, "expected a builder port of 1..65535");
@@ -4234,12 +4251,13 @@ int main(int argc, char *argv[]) {
         std::optional<Buffer> signed_block;
         if (!block.empty())
             signed_block = read_file(block);
-        if (builder_port || selection_port)
+        if (builder_port || selection_port || subscription_port)
             ensure(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK, "cannot initialize local HTTP");
         Views views(std::make_shared<const Snapshot>(spec, identity, read_file(path), *expected,
                                                      std::move(signed_block), source, std::nullopt,
                                                      inputs),
-                    opts.watch, preparation_capacity, u16(builder_port), u16(selection_port));
+                    opts.watch, preparation_capacity, u16(builder_port), u16(selection_port),
+                    u16(subscription_port));
         std::shared_ptr<Kzg> kzg;
         if (opts.watch && !setup.empty()) {
             const auto &s = views.get()->spec;

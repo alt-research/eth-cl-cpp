@@ -53,6 +53,20 @@ command select `light=build/light` in the script. For the optional
 `build/light-packed` for the packed variant. For a direct comparison,
 pass the packed executable first, replace the Ethrex executable with
 `build/light-compact` and add `--reference-label compact --advance`.
+For the later OpenSSL comparison, build `build/light-lazy` and
+`build/light-packed` together, pass them in that order and use
+`--reference-label packed --advance --rounds 1`. The Ethrex comparisons
+use the default reference label.
+
+To reproduce the `size` measurements, use a fresh build directory
+so the compiler flags apply to every C++ object.
+
+```sh
+make -j6 COMPILER_CACHE=sccache BUILD=slim \
+    CXXFLAGS='-Os -g0 -Wall -Wextra -ffunction-sections -fdata-sections' slim/light-lazy
+light=slim/light-lazy
+```
+
 To reproduce the
 intermediate offline build that still uses shared libc, use
 `make -j6 RECOMPILE=1 COMPILER_CACHE=sccache LDFLAGS='-static-libstdc++ -static-libgcc' build/light-offline`

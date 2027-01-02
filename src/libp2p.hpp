@@ -32,7 +32,8 @@ struct Targets {
 // checkpoint before its initial Status and chooses among known identities.
 RangeExchange requester(const Enr &peer, bool loopback, u64 timeout_ms,
                         const Spec &network, const Root &genesis, u64 now,
-                        std::function<u64()> slot_clock = {}, InboundFactory mesh = {});
+                        std::function<u64()> slot_clock = {}, InboundFactory mesh = {},
+                        u64 dial_timeout_ms = 0);
 // For light bootstraps and backfill, check compatibility before the first
 // data request. Range sync has its own target and ancestry checks. A live
 // clock is sampled at receipt, with the original fork and digest pinned.

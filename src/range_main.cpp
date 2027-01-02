@@ -247,6 +247,7 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --max-gap N              maximum gap from the latest block (default 8192)
   --max-buffered-bytes N   queued SSZ cap (default 64 MiB)
   --timeout-ms N           per-stream deadline (1..300000, default 30000)
+  --dial-timeout-ms N      limit native TCP, Noise and mux setup within the stream deadline
   --threads N              verification workers
   --execution-endpoint URL --execution-jwt-secret FILE
   --bogota-time SEC        require Engine V6 from this execution timestamp
@@ -272,7 +273,7 @@ int main(int argc, char *argv[]) {
         std::vector<fs::path> files, sync_peers, column_peers, head_peers, envelope_peers, range_peers;
         std::optional<Root> trusted, head, state_root;
         std::optional<u64> slot;
-        u64 timeout = 30000;
+        u64 timeout = 30000, dial_timeout = 0;
         u64 proof_batches = 1, finality_rounds = 1;
         usize peer_limit = 1 + RangeSyncOptions::max_sync_peers;
         usize archive_column_bytes = ArchiveColumns::default_bytes;
@@ -403,6 +404,8 @@ int main(int argc, char *argv[]) {
                 opts.archive_dir = value();
             else if (flag == "--timeout-ms")
                 timeout = number(value());
+            else if (flag == "--dial-timeout-ms")
+                dial_timeout = number(value());
             else if (flag == "--max-gap")
                 opts.max_gap = number(value());
             else if (flag == "--post-block-state")
@@ -432,6 +435,9 @@ int main(int argc, char *argv[]) {
         ensure(attempt_path.empty() || !targets.cache.empty(), "--peer-attempt-log requires --peer-cache");
         ensure(!targets.enabled() || (!listener && endpoint.empty()), "conflicting stream modes");
         const bool remote = targets.enabled() || !endpoint.empty();
+        if (seen.contains("--dial-timeout-ms"))
+            ensure(targets.enabled() && dial_timeout && dial_timeout <= timeout,
+                   "--dial-timeout-ms requires native peers and 1..--timeout-ms");
         ensure(!seen.contains("--archive-column-bytes") || !column_dir.empty(),
                "--archive-column-bytes requires --archive-columns");
         if (seen.contains("--peer-limit")) {
@@ -723,7 +729,7 @@ int main(int argc, char *argv[]) {
                     };
                 };
                 auto rpc = p2p::requester(peers[i], targets.loopback, timeout, network, genesis, now,
-                                         opts.slot_clock, std::move(mesh));
+                                         opts.slot_clock, std::move(mesh), dial_timeout);
                 if (!i)
                     exchange = std::move(rpc);
                 else

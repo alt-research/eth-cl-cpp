@@ -134,7 +134,7 @@ def dispatch(text):
         'const bool ids_only = route == "validator_balances" || route == "validator_identities";',
         'const bool collection = route == "validators" || ids_only || route == "builders";',
         'const bool post_only = attesters || liveness || ptc || sync || rewards || prepare || registrations || '
-        'selections || route == "validator_identities" || route == "builders";',
+        'selections || subscriptions || route == "validator_identities" || route == "builders";',
         'const bool post = method == "POST";',
         'if (post_only ? !post : method != "GET" && !head && !(collection && post))',
         'const bool rewards = req.path.starts_with(sync_rewards_route) || '
@@ -165,6 +165,11 @@ def dispatch(text):
     if ("const bool selections = req.path == beacon_selections_route || req.path == sync_selections_route;" in read
             and "if (selections) return committee_selections(snapshot, req, body, selection_port);" in read):
         for route in ("beacon_selections_route", "sync_selections_route"):
+            add(constants[route], "POST")
+    if ("const bool subscriptions = req.path == beacon_subscriptions_route || "
+            "req.path == sync_subscriptions_route;" in read and
+            "if (subscriptions) return committee_subscriptions(snapshot, req, body, subscription_port);" in read):
+        for route in ("beacon_subscriptions_route", "sync_subscriptions_route"):
             add(constants[route], "POST")
     # A single gate selects one of three cached archive responses. A route
     # needs both its gate and the corresponding response assignment.

@@ -316,6 +316,17 @@ def run(args, root):
 
         deferred([(0, *blocks, None), (0, *batch, None)], 2, selected=0,
                  count=1, fallbacks=0, expected_statuses=1, failures=[])
+        # Slot 2 is genuine, but its parent is slot 1, not the anchor.
+        # Discard a clean suffix before replay and retry the whole window.
+        suffix = context + frame(last.read_bytes())
+        deferred([(0, *blocks, suffix), (1, *hello, None), (1, *blocks, None),
+                  (1, *batch, None)], 1, count=1, fallbacks=0, block_retries=1,
+                 failures=[(0, RANGE, 1, 2)], contributions=[(1, 2, 128)])
+        deferred([(0, *blocks, suffix), (1, *hello, None), (1, *blocks, suffix)],
+                 1, error="disconnected range response", failures=[(0, RANGE, 1, 2), (1, RANGE, 1, 2)])
+        # A conflicting terminal root is fatal even if the parent also differs.
+        deferred([(0, *blocks, context + frame(changed(last.read_bytes(), 148)))],
+                 1, error="range target mismatch", failures=[])
         deferred([(0, RANGE, interval(1, 1), None), (0, BY_RANGE, column_range(1, 1), None),
                   (0, RANGE, interval(2, 1), None), (0, BY_RANGE, column_range(2, 1), b""),
                   (1, *hello, pruned), (2, *hello, None), (2, BY_RANGE, column_range(2, 1), None)],

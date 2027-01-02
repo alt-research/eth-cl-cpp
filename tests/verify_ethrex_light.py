@@ -16,6 +16,26 @@ from orbit import require
 RESULTS = Path(__file__).resolve().parents[1] / "docs/results"
 # SHA-256 of each complete JSONL, keyed by (rounds per process, CPU count).
 LOGS = {
+    "ethrex-light-size": {
+        (1, 1): "f7608bd1218d732069d2306b4ba150541851f1829efc3d88d8a9b031ece7ff4f",
+        (1, 8): "ac92e7bd3170f02104d61edb94f590a206fa0ba4cdcf498d023a1d22b5e52deb",
+        (8, 1): "bcaa2e355a3efb9b250bd930b9bd48660a0879c2e2667dbe7c03f8ef187be18c",
+        (8, 8): "e034da3f99cbd8fad9e90d18cf90b3cf4b89d43cece322899b95dfc85c7102e9",
+    },
+    "ethrex-light-size-advance": {
+        (1, 1): "37f594b0900b734c3ae82688f9260c1db4b99ed3f111ddca58ede247d32548f2",
+        (1, 8): "5392a4fad58c59902b7cf7df05479aed9b23ab27cfb07f19b0b6ca5e90027876",
+    },
+    "ethrex-light-lazy": {
+        (1, 1): "aaf307d9e52088eddc888cf303cd4c625947069e211dbd46e5a1350b484b47bf",
+        (1, 8): "88ec60b553763b39c8d840aad60a79f61f9abaf2cea9fab251f81ce9ec6bdef9",
+        (8, 1): "edd88c238d4cf67d6bde0cb133abe9e9739d61a74a942e4b4d7bb44c34523cf3",
+        (8, 8): "9cd0fe4eea1c1ea6b35a3001d6c46760dfe9626e3b74ef7f2207ddb911463d7e",
+    },
+    "ethrex-light-lazy-advance": {
+        (1, 1): "d6bd845ae385a337bac41384249692cb190390226ff1cbbd3f3a1de3fbd70013",
+        (1, 8): "3789830663b0fcb0a929344a3ef81f23a1d94c84f7653be3094fbf4e57ff6258",
+    },
     "ethrex-light-packed": {
         (1, 1): "c660b69110a31419b8cc667d46027dc55d8db2e7baabb016f13bed72b632b6c7",
         (1, 8): "3494312bffbe174145fb05a9f1a2f1f602f198e302adfc8e6dd567d1b08cfed3",
@@ -280,22 +300,29 @@ def check(directory, table):
             require(binaries["cpp"] not in builds_by_name.values(), "duplicated C++ build")
         reference = pair
         builds_by_name[name] = binaries["cpp"]
-    for cpus, digest in (
-        (1, "cd5ec111c64844295d70f08050506a4f1ef1e6b9d883392f47c04ef423c08db8"),
-        (8, "4dfc2299f8a01505d37180d9d689ab245e0ed838fbee18732072f5091a890e5a"),
+    packed_control = "c72dbd3c26e6acec88ae2e50e1cfad485c131a44ce8eb92b50ac7437ab5229be"
+    for candidate, control, baseline, cpus, digest in (
+        ("packed", "compact", builds_by_name["ethrex-light-stdcompact"], 1,
+         "cd5ec111c64844295d70f08050506a4f1ef1e6b9d883392f47c04ef423c08db8"),
+        ("packed", "compact", builds_by_name["ethrex-light-stdcompact"], 8,
+         "4dfc2299f8a01505d37180d9d689ab245e0ed838fbee18732072f5091a890e5a"),
+        ("lazy", "packed", packed_control, 1,
+         "4dd791b8d759fb8576d0923dd278569ddd7414faf9ceb63179d5064bcd214d14"),
+        ("lazy", "packed", packed_control, 8,
+         "4288a90790c5835c6bba1ed678bc43608c092c3c5fb2b78070e560d226d3538d"),
     ):
-        path = directory / f"light-packed-vs-compact-{cpus}.jsonl"
+        path = directory / f"light-{candidate}-vs-{control}-{cpus}.jsonl"
         raw = path.read_bytes()
         require(sha256(raw).hexdigest() == digest, f"changed record {path.name}")
         first, *rows, last = [json.loads(line, object_pairs_hook=unique) for line in raw.splitlines()]
-        clients = ("cpp", "compact")
+        clients = ("cpp", control)
         (binaries, launcher), _ = header(first, 1, cpus, True, clients)
         require(launcher == reference[1] and binaries == {
-            "cpp": builds_by_name["ethrex-light-packed"],
-            "compact": builds_by_name["ethrex-light-stdcompact"],
+            "cpp": builds_by_name[f"ethrex-light-{candidate}"],
+            control: baseline,
         }, "direct comparison changed builds")
         samples(rows, last, clients)
-    print(f"Verified {2 * PAIRS} direct packed / compact pairs")
+    print(f"Verified {2 * PAIRS} packed / compact and {2 * PAIRS} lazy / packed pairs")
     count = sum(map(len, LOGS.values()))
     print(f"Verified {count} C++ / Ethrex light records, {count * PAIRS} pairs and {count * 6} signature rejections")
 

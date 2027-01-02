@@ -4,10 +4,12 @@
 import argparse
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import socket
+import stat
 import subprocess
 
 from hegota_pair import SETUP, labels
@@ -29,13 +31,30 @@ def digest(path):
     return h.hexdigest()
 
 
-def public_peers(tool, work, config, epoch, genesis_root):
+def check_fresh(nodes, log):
+    # Avoid copying the execution snapshot when the public list hasn't
+    # rotated. The C++ client still locks, validates and reserves the IDs.
+    require(nodes, "no fresh signed public TCP peers")
+    try:
+        fd = os.open(log, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return
+    with os.fdopen(fd, "rb") as f:
+        info = os.fstat(f.fileno())
+        require(stat.S_ISREG(info.st_mode) and info.st_nlink == 1 and info.st_size <= 67 * 65536,
+                "invalid peer attempt log")
+        prior = set(f.read(info.st_size).splitlines())
+    require(any(node.encode() not in prior for node in nodes), "no fresh signed public TCP peers")
+
+
+def public_peers(tool, work, config, epoch, genesis_root, attempt_log=None):
     # The API node need not appear in its own peer list. Let beacon-peers
     # verify its identity even if its ENR has no usable consensus address.
     record, cache = work / "public.enr", work / "peer-cache"
     require(not cache.exists(), "expected a fresh public peer cache")
-    cmd = [tool.resolve(), "--cache", cache, "--role", "consensus", "--config", config,
-           "--epoch", str(epoch), "--genesis-root", genesis_root]
+    base = [tool.resolve(), "--cache", cache, "--config", config, "--epoch", str(epoch),
+            "--genesis-root", genesis_root]
+    cmd = [*base, "--role", "consensus"]
     identity = subprocess.run([*cmd, "--beacon", SOURCE], capture_output=True, timeout=30)
     require(identity.returncode == 0, "could not verify public node identity")
     result = json.loads(identity.stdout)
@@ -58,6 +77,12 @@ def public_peers(tool, work, config, epoch, genesis_root):
     candidates = {p["peer_id"] for p in result["peers"]
                   if any("/tcp/" in a for a in p["multiaddrs"])}
     require(candidates, "no compatible public TCP peers")
+    if attempt_log is not None:
+        # A fresh consensus peer may lack the custody metadata required
+        # by automatic range selection. Apply the same C++ filter first.
+        custody = json.loads(subprocess.check_output([*base, "--role", "custody"], timeout=30))
+        check_fresh([p["node_id"] for p in custody["peers"] if p["peer_id"] in candidates],
+                    attempt_log)
     return cache, candidates
 
 
@@ -87,10 +112,12 @@ def run(args):
     work.mkdir(mode=0o700)
     if args.public_peers:
         cache, candidates = public_peers(args.public_peers, work, args.config, head // 32,
-                                         genesis["genesis_validators_root"])
+                                         genesis["genesis_validators_root"], args.attempt_log or work / "attempts")
     else:
         cache, candidates = args.peer_cache, {args.peer_id}
     selection = peer_selection(args.peer_id, args.attempt_log, work)
+    if args.dial_timeout_ms is not None:
+        selection = [*selection, "--dial-timeout-ms", str(args.dial_timeout_ms)]
     db, archive, target = work / "db", work / "archive", work / "target.ssz"
     copy_snapshot(args.execution_snapshot, db)
     require(digest(db / "chain.sqlite") == args.snapshot_sha256, "wrong execution snapshot")
@@ -148,6 +175,8 @@ def run(args):
                   range_sync_sha256=digest(args.range_sync), eth_cpp_sha256=digest(args.execution),
                   closed_db_sha256=digest(db / "chain.sqlite"))
     verify_public_execution(result)
+    if args.dial_timeout_ms is not None:
+        result.update(dial_timeout_ms=args.dial_timeout_ms)
     if args.public_peers:
         result.update(public_peer_records=len(candidates),
                       custody_providers=int(rows["custody_providers"][0]),
@@ -169,6 +198,7 @@ if __name__ == "__main__":
                         help="copy an earlier archive range for safe and finalized label lookup")
     parser.add_argument("--resume-slot", type=int, required=True)
     parser.add_argument("--end-slot", type=int)
+    parser.add_argument("--dial-timeout-ms", type=int, help="cap native connection setup within 45000 ms")
     parser.add_argument("--snapshot-sha256", required=True)
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--peer-cache", type=Path)
@@ -179,6 +209,8 @@ if __name__ == "__main__":
     parser.add_argument("--peer-id")
     parser.set_defaults(jobs=4)
     args = parser.parse_args()
+    if args.dial_timeout_ms is not None and not 1 <= args.dial_timeout_ms <= 45000:
+        parser.error("--dial-timeout-ms must be 1..45000")
     if bool(args.peer_cache) != (args.peer_id is not None) or args.peer_id == "":
         parser.error("--peer-cache and --peer-id must be supplied together")
     run(args)

@@ -263,8 +263,31 @@ def connected_peers(binary, tmp, records):
                 expected = {own["enr"]} | {p["enr"] for p in items if p["state"] == "connected" and p["enr"]}
                 require({p["enr"] for p in saved["peers"]} == expected, "wrong signed cache")
         require(server.paths == paths * (len(cases) - 1) + paths[:1], server.paths)
+        server.reply = {path: (200, json.dumps({"data": data}).encode())
+                        for path, data in zip(paths, (node, []))}
+        with tempfile.TemporaryDirectory(dir=tmp) as folder:
+            log = Path(folder) / "empty"
+            log.touch()
+            try:
+                orb2_native.public_peers(binary, Path(folder), config, 29696, HOLESKY, log)
+            except ValueError as exc:
+                require(str(exc) == "no fresh signed public TCP peers", exc)
+            else:
+                raise AssertionError("pre-Fulu record selected for custody")
 
     log = tmp / "prior-attempts"
+    tcp = records[QUIC]["node_id"]
+    orb2_native.check_fresh([tcp], log)
+    reserved = (tcp + "\n").encode()
+    log.write_bytes(reserved)
+    orb2_native.check_fresh([tcp, records[TCP]["node_id"]], log)
+    try:
+        orb2_native.check_fresh([tcp], log)
+    except ValueError as exc:
+        require(str(exc) == "no fresh signed public TCP peers", exc)
+    else:
+        raise AssertionError("accepted exhausted public peer list")
+    require(log.read_bytes() == reserved, "preflight changed reservations")
     for explicit in (None, PEER):
         flags = ["--peer-id", explicit] if explicit else ["--retry-columns"]
         require(orb2_native.peer_selection(explicit, log, tmp) == [*flags, "--peer-attempt-log", log],

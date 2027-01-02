@@ -64,6 +64,7 @@ void check_skipped_standby(const fs::path &vectors, const fs::path &setup) {
     using Trace = std::vector<std::pair<usize, rpc::Protocol>>;
     Trace seen;
     std::set<usize> incomplete{0};
+    bool partial_reset = false;
     auto peer = [&](usize id) -> RangeExchange {
         return [&, id](rpc::Protocol method, View raw, const std::function<void(View)> &send) {
             seen.emplace_back(id, method);
@@ -75,8 +76,18 @@ void check_skipped_standby(const fs::path &vectors, const fs::path &setup) {
                 reply.head_slot = target.slot;
                 send(out.write(reply));
             } else if (method == BlocksByRange) {
+                auto range = std::get<wire::BlocksByRange>(req.params);
                 for (const auto &[slot, b] : blocks)
-                    send(out.write(b));
+                    if (slot >= range.start_slot && slot - range.start_slot < range.count)
+                        send(out.write(b));
+            } else if (method == ColumnsByRoot) {
+                const auto &query = std::get<rpc::Columns>(req.params).at(0);
+                const auto slot = query.block_root == target.block ? 2 : 1;
+                for (auto index : query.columns) {
+                    if (!id && (!partial_reset || index))
+                        throw RangeDisconnected("column stream reset");
+                    send(out.write(columns.at({slot, index})));
+                }
             } else {
                 ensure(method == ColumnsByRange, "unexpected handoff request");
                 const auto &batch = std::get<rpc::ColumnRange>(req.params);
@@ -117,6 +128,39 @@ void check_skipped_standby(const fs::path &vectors, const fs::path &setup) {
                !resumed.contributions[2].columns && resumed.contributions[3].columns == 64,
            "lost healthy partial after full standby failure");
     std::cout << "Healthy partial resumed after a second failure without reusing any discarded columns\n";
+
+    // Reproduce a native by-root reset. Skip an incomplete reserve and
+    // require the new connection to serve slot 2 without a second Status.
+    seen.clear();
+    config.retry_ranges = config.defer_reserves = false;
+    config.column_range_slots = 0;
+    config.slots_per_request = 1;
+    config.retry_columns = true;
+    config.peer_custody = {left | right, left, left | right};
+    config.sync_peers.pop_back();
+    auto by_root = [&] {
+        return sync_range(spec, load_state_file(spec, dir / "anchor_state.ssz_snappy"),
+                          root, target, peer(0), config);
+    };
+    auto switched = by_root();
+    const Trace prefix{{0, StatusV2}, {0, BlocksByRange}, {0, ColumnsByRoot}};
+    ensure(seen == Trace{{0, StatusV2}, {0, BlocksByRange}, {0, ColumnsByRoot},
+                         {2, StatusV2}, {2, ColumnsByRoot}, {2, BlocksByRange}, {2, ColumnsByRoot}} &&
+               switched.selected_peer == 2 && switched.column_fallbacks == 1 &&
+               switched.rejected_column_responses == 1 && switched.verified_columns == 128,
+           "wrong by-root reset handoff");
+    for (bool partial : {true, false}) {
+        seen.clear();
+        partial_reset = partial;
+        config.retry_columns = partial;
+        try {
+            by_root();
+            throw Invalid("accepted failed by-root stream");
+        } catch (const RangeDisconnected &) {
+            ensure(seen == prefix, "retried a partial or non-retryable by-root stream");
+        }
+    }
+    std::cout << "By-root reset switched full providers only before the first chunk\n";
 }
 
 struct Temporary {

@@ -648,6 +648,22 @@ The following restart stopped when a dedicated proof peer returned
 peer](RANGE-CLI.md#rotate-unavailable-proof-services) after a complete
 code 3 frame and clean end of stream.
 
+Two more attempts started from 16,002,272. The first ran out of
+replacements following peer disconnects. The second used a three-second
+[dial deadline](RANGE-CLI.md#limit-the-time-spent-connecting) and
+reached a request starting at 16,002,545 before receiving a disconnected
+range. Neither published a checkpoint. With `--retry-ranges`, the
+requester now checks the first parent while the entire reply is still
+staged. A [signed Fulu test](../tests/range_fulu_columns.py) omits
+the first block, recovers both blocks from another provider and checks
+that the failed provider receives no credit. It also checks rollback
+when both replies omit the first block.
+
+The next public run from the same checkpoint exhausted its replacements
+after a Goodbye during column retrieval for slot 16,002,464. It published
+no state. The last independently cross-checked native candidate in this
+series remains 16,002,342.
+
 ### Two rounds from public Hegotá 1 archives
 
 On January 1, 2027 the [multi-round requester](RANGE-CLI.md#follow-consecutive-finalized-ranges)

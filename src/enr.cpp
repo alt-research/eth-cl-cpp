@@ -8,6 +8,9 @@
 #include <openssl/ec.h>
 #include <openssl/evp.h>
 #include <openssl/params.h>
+#ifdef CL_LIGHT_LAZY_CRYPTO
+#include "light_crypto.hpp"
+#endif
 
 namespace cl {
 namespace {

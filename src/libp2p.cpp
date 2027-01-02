@@ -146,7 +146,7 @@ struct Connection {
 struct Session {
     Endpoint endpoint;
     Bytes<33> key;
-    u64 timeout;
+    u64 timeout, dial_timeout = 0;
     Spec network;
     Root genesis;
     u64 now;
@@ -163,7 +163,8 @@ struct Session {
     }
     void exchange(rpc::Protocol method, View request, const std::function<void(View)> &receive) {
         ensure(!failed, "libp2p connection already failed");
-        auto end = Clock::now() + std::chrono::milliseconds(timeout);
+        const auto start = Clock::now();
+        const auto end = start + std::chrono::milliseconds(timeout);
         const char *stage = "TCP connect";
         usize replies = 0;
         bool started = false;
@@ -171,10 +172,13 @@ struct Session {
             if (!active) {
                 ensure(method == rpc::Protocol::StatusV1 || method == rpc::Protocol::StatusV2,
                        "first libp2p request must be Status");
-                active = std::make_unique<Connection>(endpoint, key, end, stage, network, genesis,
+                // Bound TCP, Noise and mux setup together. A fast connection
+                // leaves the rest of the original stream budget for Status.
+                const auto dial_end = dial_timeout ? start + std::chrono::milliseconds(dial_timeout) : end;
+                active = std::make_unique<Connection>(endpoint, key, dial_end, stage, network, genesis,
                                                       now, method, request, slot_clock, mesh);
-            } else
-                active->tcp.set_deadline(end);
+            }
+            active->tcp.set_deadline(end);
             std::visit([&](auto &mux) {
                 stage = "RPC negotiation";
                 if constexpr (std::is_same_v<std::remove_reference_t<decltype(mux)>, Yamux>) {
@@ -393,8 +397,10 @@ std::vector<Enr> Targets::resolve(const Spec &s, u64 epoch, const Root &genesis,
 
 RangeExchange requester(const Enr &peer, bool loopback, u64 timeout_ms, const Spec &network,
                         const Root &genesis, u64 now, std::function<u64()> slot_clock,
-                        InboundFactory mesh) {
+                        InboundFactory mesh, u64 dial_timeout_ms) {
     auto session = std::make_shared<Session>(peer, loopback, timeout_ms, network, genesis, now);
+    ensure(dial_timeout_ms <= timeout_ms, "dial timeout exceeds stream timeout");
+    session->dial_timeout = dial_timeout_ms;
     session->slot_clock = std::move(slot_clock);
     session->mesh = std::move(mesh);
     return [session](rpc::Protocol method, View request, const std::function<void(View)> &receive) {

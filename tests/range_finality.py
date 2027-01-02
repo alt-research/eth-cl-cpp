@@ -172,6 +172,11 @@ def interrupt_greeting(listener, mode):
             conn.sendall(greeting[:1])
         elif mode == "malformed":
             conn.sendall(b"\x04bad\n")
+        elif mode == "stall":
+            # Keep TCP open until the client abandons Noise negotiation.
+            # The stream timeout is longer than this listener's timeout.
+            conn.settimeout(5)
+            require(conn.recv(1) == b"", "expected the dial deadline to close the connection")
         else:
             require(mode == "eof", mode)
 
@@ -239,7 +244,10 @@ def proof_batches(binary, peer, common, start, tmp, expected, verified):
             rows = log.read_text().splitlines()
             require(len(rows) == len(set(rows)) == total and rows == sorted(rows), rows)
         for flags, error in ((["--proof-batches", "2"], "requires --split-finality"),
-                             (["--proof-batches", "4"], "must be 1..3")):
+                             (["--proof-batches", "4"], "must be 1..3"),
+                             (["--dial-timeout-ms", "0"], "--dial-timeout-ms requires"),
+                             (["--dial-timeout-ms", "301", "--timeout-ms", "300"],
+                              "--dial-timeout-ms requires")):
             result = subprocess.run([*args, *flags, start], text=True, capture_output=True, timeout=30)
             require(result.returncode == 1 and error in result.stderr and not out.exists(), result)
     require(sorted(len(trace.result()) for _, trace in hosts) == [0] * 8 + [1, 2],
@@ -269,7 +277,8 @@ def proof_batches(binary, peer, common, start, tmp, expected, verified):
                              ("closed", "libp2p TCP connect /eth2/beacon_chain/req/status/2/"),
                              ("eof", "Noise negotiation"), ("reset", "Noise negotiation"),
                              ("partial", "truncated range stream"),
-                             ("malformed", "wrong libp2p multistream version")):
+                             ("malformed", "wrong libp2p multistream version"),
+                             ("stall", "range stream timed out")):
             if mode == "closed":
                 preferred.close()
             if mode == "eof":
@@ -283,12 +292,13 @@ def proof_batches(binary, peer, common, start, tmp, expected, verified):
                     listeners.append(server)
             # A partial or invalid greeting on peer one must block rotation
             # even if the final proof peer closes without sending any bytes.
-            reject = mode in ("partial", "malformed")
+            reject = mode in ("partial", "malformed", "stall")
             replies = [workers.submit(interrupt_greeting, server, fault)
                        for server, fault in zip(listeners, (mode, "eof" if reject else mode))]
             log, out = tmp / f"{mode}.log", tmp / f"{mode}.ssz"
             result = subprocess.run([*common, "--peer-cache", cache, "--allow-loopback", "--split-finality",
                                      "--peer-attempt-log", log, "--proof-peers", "2", "--proof-batches", "2",
+                                     "--dial-timeout-ms", "500" if mode == "stall" else "3000",
                                      "--out", out, start],
                                     text=True, capture_output=True, timeout=60)
             for reply in replies:
@@ -316,7 +326,7 @@ def proof_batches(binary, peer, common, start, tmp, expected, verified):
     require(sum(len(trace.result()) for _, trace in hosts) == 2
             and sorted(len(trace.result()) for _, trace in healthy) == [0, 8, 12],
             "unexpected successful proof batch trace")
-    print("Native proof batches recovered from refusal, EOF and reset but stopped on partial or invalid greetings")
+    print("Native proof batches recovered from refusal, EOF and reset but stopped on partial, stalled or invalid greetings")
 
 
 def attested_rounds(args, start, tmp, expected, candidate, verified, attempts):
@@ -607,6 +617,8 @@ def exercise(build, data, tmp, native=None):
         run("from-genesis", [status(0), proof_step, (0, RANGE, interval(1, 16), None), payload],
             slot=0, success=True)
         run("from-fulu", [status(15), proof_step, advance, payload], success=True)
+        run("unix-dial-timeout", [], extra=("--dial-timeout-ms", "2000"),
+            error="--dial-timeout-ms requires native peers")
         # Only Status failure permits a switch of primary. Fetch proof, reverse
         # ancestry and the selected Gloas envelope from the same second peer.
         run("status-fallback", [status(15, b""), status(15, provider=1), (1, FINAL, b"", None),

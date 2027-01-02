@@ -785,6 +785,21 @@ and from 5.59 to 4.88 MB on [eight](results/light-packed-vs-compact-8.jsonl).
 Elapsed time was mixed, moving from 55.40 to 54.65 ms and from 21.81 to
 21.94 ms respectively. Ethrex still used less memory in every packed pair.
 
+Deferring OpenSSL loading reduced peak RSS in all 48 finality advance
+pairs against a fresh packed build. The [one-CPU comparison](results/light-lazy-vs-packed-1.jsonl)
+went from 5.13 to 4.61 MB and 54.92 to 54.29 ms. The [eight-CPU comparison](results/light-lazy-vs-packed-8.jsonl)
+went from 4.77 to 4.34 MB and 22.36 to 21.63 ms. Across the six new
+[Ethrex comparisons](RESULTS.md#signed-sepolia-updates-against-ethrex),
+C++ won on elapsed time and CPU time and lost on peak RSS in all 144
+pairs. The [eight-CPU advance](results/ethrex-light-lazy-advance-1round-8cpu-x86_64.jsonl)
+took 22.18 vs 137.83 ms and peaked at 4.37 vs 2.70 MB. These runs
+exclude the cost of loading network libraries when a connection opens.
+
+With [size optimization](results/ethrex-light-size-advance-1round-8cpu-x86_64.jsonl)
+the same eight-CPU advance peaked at 3.77 vs 2.77 MB and took 23.66 vs
+134.98 ms. Both network transports passed the fixture checks with these
+flags. The regular `light-lazy` build remains faster on these files.
+
 The advance checks three signed updates. It skips replay of intervening
 blocks. The compact build keeps both transports and loads libcurl only
 for HTTP. The repeated-head case reuses committee keys. The [static
@@ -833,7 +848,7 @@ workloads and cannot be added to estimate a slot budget.
 | Public mainnet sync | [96 signed blocks across two discovered peers](results/mainnet-15985120-native.json). The second peer also served finality. Both states matched Sigma Prime. HTTP supplied 5,504 columns. [Earlier attempts](LIBP2P.md#public-mainnet-observations) ended with zero chunks. | Time to an independent head with execution enabled, steady-state lag and recovery after peer loss. |
 | Engine and restart | [39 Orb restarts](results/orb-12064-paired.jsonl) with eth-cpp covered 2,647 signed blocks and 159,872 sidecars. [Two attempts](ORBIT.md) needed another run after a timeout and an HTTP 500. The [mainnet archive](ENGINE-CHECKPOINT.md#derive-a-mainnet-execution-target) reached 24,575 and rejected a target outside its extension limit. | Mainnet execution sync, Engine latency distribution and recovery time under equivalent load. |
 | Discovery and gossip | [Discovery queries](results/discovery-2026-12-30.json) returned signed records. [Four loopback replays](results/mainnet-15982658-mesh.jsonl) each delivered two signed proposals over one subscription through Yamux or Mplex. | Persistent peer retention, bandwidth, propagation delay and fork-choice latency under competing branches. |
-| Beacon REST | [74 of 94 operations routed](BEACON-API-COVERAGE.md). [216 of 251 historical requests](UPSTREAM-REST.md) matched Nimbus or Lodestar expectations against Grandine genesis. | Equivalent endpoints at equal concurrency, requests per second, errors and p50/p95/p99 latency while syncing. |
+| Beacon REST | [76 of 94 operations routed](BEACON-API-COVERAGE.md). [216 of 251 historical requests](UPSTREAM-REST.md) matched Nimbus or Lodestar expectations against Grandine genesis. | Equivalent endpoints at equal concurrency, requests per second, errors and p50/p95/p99 latency while syncing. |
 | Validator duties | For Orb validator 45221 the [12,949 vote was absent](results/orb-missed-12949.json) and the [13,441 vote was included at 13,442](results/orb-included-13441.json). A [second next-block inclusion at 14,774](results/orb-included-14773.json) was verified through finalized slot 14,784. | Representative duty counts, inclusion delays, missed proposals and signing latency. These observations cannot establish a success rate. |
 | Storage and pruning | [In-memory pruning](PRUNING.md) retained 60 of 178 entries after the 192-slot replay with identical terminal roots. [Offline retention](ARCHIVE-RETENTION.md) exports and replays a retained archive without deleting the source. | Disk growth per day, write amplification, compaction stalls, restart time and peak memory during stalled finality. |
 | Conformance | [96,365 release cases and 1,587 supplemental checks](CONFORMANCE.md) passed. [Upstream fixtures](results/client-audit-76.txt) test selected compatibility cases. | Full upstream suites and equal-work timings for individual verification paths. Passing a fixture gives no speed ranking. |

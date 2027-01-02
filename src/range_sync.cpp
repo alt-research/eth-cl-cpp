@@ -475,7 +475,28 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                             indices[columns.size() - before] = c.index;
                             columns.push_back(std::move(c));
                         };
-                        request({ColumnsByRoot, rpc::Columns{id}}, collect, source, &room);
+                        for (;;) {
+                            try {
+                                request({ColumnsByRoot, rpc::Columns{id}}, collect, source, &room);
+                                break;
+                            } catch (const RangeDisconnected &failure) {
+                                // Native sessions cannot be reused after a reset.
+                                // Only replace a sole provider before any bytes
+                                // arrived. Never stitch together a broken reply.
+                                if (!settings.retry_columns || custodians.size() != 1 ||
+                                    columns.size() != before || before)
+                                    throw;
+                                if (settings.rejected_peer)
+                                    settings.rejected_peer(selected_peer, ColumnsByRoot, slot, 1,
+                                                           failure.what());
+                                if (!replace_source(selected_peer))
+                                    throw;
+                                source = primary;
+                                ++column_requests;
+                                ++fallbacks;
+                                ++rejected;
+                            }
+                        }
                         const auto fresh = std::span(columns).subspan(before);
                         if (providers == 1 && !extend_custody)
                             ensure(fresh.size() == id.columns.size(), "incomplete column response");
@@ -721,7 +742,7 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                 // Initial providers must cover the same interval as a
                 // standby. Otherwise cursor advancement can hide the first
                 // parent from every later retry, even on a complete peer.
-                if (settings.retry_ranges && !proof_only &&
+                if ((settings.retry_ranges || (reserve_only && !needed)) && !proof_only &&
                     candidate.earliest_available_slot.value_or(0) > initial_slot + 1)
                     throw Invalid(ready ? "reserve history pruned" : "provider history pruned");
             } catch (const Invalid &failure) {
@@ -911,12 +932,18 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
             if (used == reserves.size() && !advertised.empty())
                 select_peer(proof_count, Search::Joint);
         };
-    if (settings.retry_columns)
+    if (settings.retry_columns) {
+        prepare_reserve = [&](usize failed) {
+            // A replacement must also serve later blocks and envelopes.
+            // Search::Reserve requires the entire original custody selection.
+            select_peer(failed + 1, Search::Reserve);
+        };
         extend_custody = [&](const CustodyMask &missing) {
             const auto before = custodians.size();
             select_peer(selected_peer + 1, Search::Reserve, &missing);
             return custodians.size() > before;
         };
+    }
     std::optional<CheckpointFile> restart;
     auto stage_restart = [&] {
         if (settings.finalized_output.empty() || !proof || state.slot != proof->header.slot)
@@ -1109,6 +1136,13 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                             request(q, receive, primary, &room);
                             ensure(!fresh.empty() || count < target.slot - cursor,
                                    "required range block unavailable");
+                            // A clean suffix can omit the block that joins
+                            // this window to our checked branch. Reject it
+                            // before crediting the source or moving the cursor.
+                            // A conflicting signed target remains fatal below.
+                            if (valid_target && !fresh.empty())
+                                ensure(fresh.front().hint.parent == chain.head,
+                                       "disconnected range response");
                             break;
                         } catch (const Invalid &failure) {
                             if (settings.rejected_peer)

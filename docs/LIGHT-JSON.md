@@ -25,6 +25,16 @@ discards unused sections and packs relative relocations. The tested
 glibc binary requires `GLIBC_ABI_DT_RELR`. It retains HTTP and native
 libp2p. See the [paired memory measurements](PERFORMANCE-COVERAGE.md#light-client-verification).
 
+On the same Linux toolchain, `make -j4 build/light-lazy` uses OpenSSL 3
+headers and loads `libcrypto.so.3` at runtime for signed peer records,
+Noise and Izar. The loader checks all required symbols on first use and
+keeps the handle open for the process lifetime. The HTTP path loads
+`libcurl.so.4` as needed. For file verification of the Sepolia Gloas
+capture, neither library is required. Check that case and the two
+missing-library errors with
+`python3 -B tests/ethrex_light.py build/light-lazy ../eth-cl-refs --without-transports`.
+The normal `build/light` target is unchanged.
+
 ## Accepted files
 
 - The bootstrap is one object with `version` and `data`. Each update file can contain a single versioned full, finality or optimistic update. The two shorter formats are expanded with the [fork's SSZ defaults](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/light-client/sync-protocol.md#process_light_client_finality_update).

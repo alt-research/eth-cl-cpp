@@ -95,6 +95,8 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/validator/register_validator` | POST signed JSON or SSZ [builder registrations](#pre-gloas-builder-registrations) to a configured loopback Builder API. |
 | `v1/validator/beacon_committee_selections` | POST partial proofs for one epoch of attester duties to [distributed validator middleware](#distributed-validator-selections). |
 | `v1/validator/sync_committee_selections` | POST partial proofs for current-slot sync subcommittees to [distributed validator middleware](#distributed-validator-selections). |
+| `v1/validator/beacon_committee_subscriptions` | POST attester duties and aggregator flags to a [local subnet service](#committee-subscriptions). |
+| `v1/validator/sync_committee_subscriptions` | POST sync committee seats and their exclusive expiry to a [local subnet service](#committee-subscriptions). |
 | `v1/validator/duties/proposer/{epoch}`, `v2/validator/duties/proposer/{epoch}` | Both versions serve this epoch. V2 also serves the next epoch from Fulu when the lookahead covers it. |
 | `v1/validator/duties/attester/{epoch}` | POST decimal validator index strings for current or next epoch duties in slot, committee and position order. |
 | `v1/validator/duties/sync/{epoch}` | POST decimal validator index strings for all positions assigned to each participating validator in the current or following sync period. |
@@ -368,6 +370,47 @@ The [loopback test](../tests/rest.py) with `--replay-fork` uses a
 synthetic Fulu registries and a disposable local HTTP receiver. It checks
 both encodings, filtering, invalid signatures, domain changes, redirects
 and builder status handling.
+
+### Committee subscriptions
+
+Use `--subscription-port PORT` with a trusted subnet service on the same
+machine and network. Both POST routes return 501 by default. As in
+[Lighthouse's API](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/beacon_node/http_api/src/validator/mod.rs#L1133-L1186),
+the listener hands subscriptions to a separate networking component.
+Here it sends the checked batch to the same route on `127.0.0.1:PORT`.
+That service must implement subnet discovery, gossip membership and
+aggregation. The REST process has no peer network of its own.
+
+The checkpoint must be in the current wall-clock epoch, at or before the
+current slot. A stale or future checkpoint returns 503. Subnet preparation
+can use an optimistic checkpoint. It never authorizes signing.
+
+- [Beacon subscriptions](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/validator/beacon_committee_subscriptions.yaml)
+  use `validator_index`, `slot`, `committee_index` and `committees_at_slot`
+  from the attester duty plus a boolean `is_aggregator` from the caller.
+  The listener checks membership for the specified committee and slot
+  from the current slot through the known next epoch. It preserves every
+  validator even if several share a subnet. Send one entry per validator
+  per epoch. The caller determines aggregator eligibility.
+- [Sync subscriptions](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/validator/sync_committee_subscriptions.yaml)
+  use `validator_index`, a nonempty array of distinct `sync_committee_indices`
+  and an exclusive `until_epoch`. The listener checks every seat against the
+  current or next sync committee at `until_epoch - 1`. Send one entry per
+  validator per period. [Lighthouse](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/validator_client/validator_services/src/sync_committee_service.rs#L663-L677)
+  sets this expiry to the first epoch of the following period.
+
+POST a JSON array of at most 2,048 entries and 256 KiB. Use decimal
+strings for integers. Any local client can call an enabled listener.
+A loopback Host is required and an Origin header returns 403. The server
+checks the entire array before forwarding it once without caller headers,
+proxies or redirects. An empty array succeeds locally. Otherwise a 200
+requires the service to acknowledge the batch within four seconds. This
+cannot establish peer connectivity. The server propagates 400 and 503
+from the service and maps other failures to 500.
+
+The [loopback tests](../tests/rest_selections.py) exercise both routes
+against published Altair duties and a disposable HTTP receiver. They
+check invalid seats, duplicate fields, expiry, redirects and stale states.
 
 ### Distributed validator selections
 

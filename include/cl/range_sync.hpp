@@ -129,7 +129,8 @@ struct RangeSyncOptions {
     // may require several compatible peers to cover a single selection.
     std::vector<CustodyMask> peer_custody;
     // After a clean, short by-root response, ask fresh Status peers
-    // only for the selected indices that are still missing.
+    // only for the selected indices that are still missing. A disconnect
+    // before any response bytes can replace a sole full provider.
     bool retry_columns = false;
     // Forward Fulu only. Request at most this many consecutive slots of
     // columns per stream. Zero keeps per-block requests by root.

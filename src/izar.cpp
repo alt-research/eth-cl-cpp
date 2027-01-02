@@ -3,6 +3,9 @@
 #include "cl/transition.hpp"
 #include <ethash/keccak.h>
 #include <openssl/evp.h>
+#ifdef CL_LIGHT_LAZY_CRYPTO
+#include "light_crypto.hpp"
+#endif
 
 namespace cl {
 namespace {
