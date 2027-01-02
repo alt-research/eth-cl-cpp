@@ -329,6 +329,30 @@ including process startup and SSZ I/O. The Prysm adapter checks the
 proposer before calling the transition API. The comparison excludes
 peer sync, fork choice, data availability and execution.
 
+### Reuse the execution payload header
+
+From Bellatrix through Fulu, C++ now hashes a view of the block body
+with the freshly computed payload header. This uses the SSZ equivalence
+of full and blinded blocks to avoid hashing transactions and withdrawals
+again when updating the state. The view lasts for one call. Gloas and
+later blocks carry a bid and use their original path.
+
+The [100 signed blocks](results/mainnet-16001988.sha256) start after
+the missed slot at 16,001,888. Each row used four alternating pairs on
+CPUs 0–7 with the same initial state, a byte comparison of the final
+SSZ and an invalid proposer signature control. Live retrieval used
+separate cores. These offline timings exclude networking and execution.
+
+| Reference | Median wall s, C++ / reference | CPU s, C++ / reference | Peak MB, C++ / reference |
+| --- | ---: | ---: | ---: |
+| [Previous C++](results/mainnet-16001988-header-previous_cpp.jsonl) | 13.646 / 14.019 | 67.69 / 67.98 | 623.62 / 621.93 |
+| [Rattle v0.5.1](results/mainnet-16001988-header-rattle.jsonl) | 13.507 / 16.484 | 67.36 / 45.52 | 623.36 / 1,171.53 |
+
+Wall time improved in all eight pairs. Against the previous build,
+median wall time fell 2.7% and peak memory rose 1.7 MB. C++ used less
+memory than Rattle in all four pairs but consumed 48% more CPU time at
+the median. Header reuse alone leaves most of the CPU gap open.
+
 ### Two signed candidate rounds
 
 Rattle's lower CPU cost on cold replay motivated a test of repeated

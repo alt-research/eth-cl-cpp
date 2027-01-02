@@ -1,0 +1,150 @@
+{
+  "network": "orb-devnet-2",
+  "slot": 2688,
+  "block_root": "0xfc098cd994f8b9c00c21af1eadc2918e71a194a846ba3263bcb6764695c27333",
+  "state_root": "0x755a23990c12c686bba42d54318228a0228c7cc5a1e7b4a7afce450586eb9544",
+  "engine_checked": true,
+  "finality_source": "https://beacon.orb-devnet-2.ethpandaops.io",
+  "mode": "signed_replay",
+  "start": 2656,
+  "labels_before": {
+    "latest": [
+      2649,
+      "0xcbec964fac46b65aa60e85cc8959ae74eec61aeab404452e6dd393b7be3d084d"
+    ],
+    "safe": [
+      2585,
+      "0xca2439a4c39b1034c51cc4d5a0fb919d0ae297694d4cd4b39730d6ad04717a31"
+    ],
+    "finalized": [
+      2585,
+      "0xca2439a4c39b1034c51cc4d5a0fb919d0ae297694d4cd4b39730d6ad04717a31"
+    ]
+  },
+  "resume_slot": 2656,
+  "last_canonical_execution": 2681,
+  "canonical_transactions": 5012,
+  "canonical_gas": 1432170660,
+  "canonical_transactions_sha256": "41c51c6dc3816683f2ccd1524218c26d5f81de8c8eff7b51a592e4b18757b8f2",
+  "executed": 33,
+  "first_execution": 2650,
+  "last_execution": 2682,
+  "labels_after_restart": {
+    "latest": [
+      2681,
+      "0x027df94f128b918f1be96baea0735fac3662ad603c0eea2d8fee673833a6d8e8"
+    ],
+    "safe": [
+      2585,
+      "0xca2439a4c39b1034c51cc4d5a0fb919d0ae297694d4cd4b39730d6ad04717a31"
+    ],
+    "finalized": [
+      2585,
+      "0xca2439a4c39b1034c51cc4d5a0fb919d0ae297694d4cd4b39730d6ad04717a31"
+    ]
+  },
+  "eth_cpp_sha256": "7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd",
+  "blocks": 32,
+  "envelopes": 33,
+  "columns": 896,
+  "cell_proofs": 6976,
+  "blob_recoveries": [
+    {
+      "slot": 2656,
+      "root": "0x52171d4415fef99409d4721328681b39aabb62025158a928ec63a9756fafa011",
+      "blobs": 2,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2657,
+      "root": "0x633b99314ff161cb581b43c83a678afdca009958d53509312865c637c8e749c1",
+      "blobs": 5,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2659,
+      "root": "0xb3c289f06b2b3b00d962252ae12527a12a710e84c9d971526a0e27411e01a988",
+      "blobs": 10,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2661,
+      "root": "0xb58023d1088ae8313ac91dd998e9348a9ef9eff399eea53445fbdbbf2e5ffe8e",
+      "blobs": 9,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2663,
+      "root": "0x45b88531bb25a015bd43b4c2f35dd5f843aa572300cd649a8e66a16470584a75",
+      "blobs": 3,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2664,
+      "root": "0xd408a3c8a170e3cac10abbfdeb720ddcfa3cce6265bb4c22998b986915c9e61a",
+      "blobs": 7,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2667,
+      "root": "0xdb134b5e142e643929003f8ded6eb39a1d59885670a3909eb47c9070b1b22ef9",
+      "blobs": 10,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2671,
+      "root": "0x968954903acdc58ef9c6a2d647d65e2eb1a71ce12d1569c31a719260b7eed1bf",
+      "blobs": 9,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2674,
+      "root": "0xc188d8d3fc0c20c562fa9b2f19d51ac9145a8a7c3abbc76581154c349c410490",
+      "blobs": 10,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2676,
+      "root": "0xd00dbbfc21d082fc78f82fe82db399d1c92d6f08793fd149ecf9b190f9d665eb",
+      "blobs": 10,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2678,
+      "root": "0x069540147598a94ddaa6077b1b007d603a5e765923b9aa587cee232db6a8e5a0",
+      "blobs": 10,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2682,
+      "root": "0x469f0c23cde1e7236fb3fb5e1fca5780c5a6b6683be896d90868caad511821f8",
+      "blobs": 10,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2684,
+      "root": "0x591c0f6a165341f11f4abd80231528890fc198bec65f860fe7ea70cae4d0651c",
+      "blobs": 4,
+      "restored_columns": 50
+    },
+    {
+      "slot": 2687,
+      "root": "0x3c2b35e25b83e5500022f6d99ae2c9d7c3f0ce058a5fbe66dbdd305e616cdcfd",
+      "blobs": 10,
+      "restored_columns": 50
+    }
+  ],
+  "archive_checked": true,
+  "chain_id": 708091751,
+  "public_el_hashes_checked": [
+    0,
+    2585,
+    2649,
+    2681
+  ],
+  "sha256": "a8dc1ab1cfe4276945c6ba27869e7a71737d61c719d9193ed3c01f64451c141f",
+  "beacon_sha256": "1c85f6965ac4d335d6005eebf88ee3c0d4be3f9d232fc7b0edc339427c19a844",
+  "sampled_head": 2770,
+  "closed_db_sha256": "df76c2d87649a8b9c73d051c00251d9bae5f6f0667c6af3c548db77454f490aa",
+  "closed_db_bytes": 1668751360
+}

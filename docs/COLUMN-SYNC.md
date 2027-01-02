@@ -80,6 +80,24 @@ An empty list, a malformed response or a bad proof still fails the import.
 `recovery_blobs` reports the number of full blobs used and
 `recovered_columns` reports how many indices were reconstructed.
 
+### Derive all selected columns from blobs
+
+When the debug sidecar API is unavailable, use
+`beacon follow --by-root --require-columns SETUP --columns-from-blobs`
+on a Gloas or later checkpoint. This explicitly selects the blob endpoint
+for the entire replay. It never requests sidecars. It cannot be combined
+with column prefetch or either partial recovery option. Fulu requires
+header inclusion proofs which this path does not supply.
+
+The client groups distinct bid commitments in order of first appearance,
+requests at most six versioned hashes per GET and requires exactly one
+full blob per requested hash in that order. It checks each commitment,
+restores repeated rows at their original positions and verifies
+the complete selection before archival or Engine submission. A successful
+`source_blobs` line records the input count for each `verified_columns`
+line. These columns were derived locally. They provide no measurement
+of how many sidecars peers could serve.
+
 ## Offline command
 
 ```sh

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 #include "cl/node.hpp"
 #include "cl/execution.hpp"
+#include "cl/builder.hpp"
 #include <atomic>
 #include <cstdlib>
 #include <fstream>
@@ -1160,7 +1161,30 @@ void check_execution() {
         p.transactions.push_back(Transaction(std::move(tx)));
     }
     auto check = [&](Fork fork, const char *expected) {
-        ensure(hex(execution_hash(Spec(false, fork), req)) == expected, "execution header mismatch");
+        const Spec s(false, fork);
+        ensure(hex(execution_hash(s, req)) == expected, "execution header mismatch");
+        auto body = zero<BeaconBlockBody>(s);
+        if (s.has(Fork::Gloas)) {
+            const ExecutionPayloadHeader header{};
+            rejects([&] { hash_tree_root(s, builder::BlindedBodyView{body, header}); });
+            return;
+        }
+        body.execution_payload = p;
+        if (s.has(Fork::Deneb))
+            body.blob_kzg_commitments.push_back(Pubkey{0x81});
+        if (s.has(Fork::Electra))
+            body.execution_requests = req.execution_requests;
+        auto header = execution_header(s, body.execution_payload);
+        const builder::BlindedBodyView view{body, header};
+        const auto original = hash_tree_root(s, body);
+        ensure(hash_tree_root(s, view) == original, "blinded body changed the SSZ root");
+
+        body.execution_payload.transactions.edit(199).edit(1) ^= 1;
+        const auto changed = hash_tree_root(s, body);
+        ensure(changed != original && hash_tree_root(s, view) == original,
+               "blinded body did not commit to the supplied transaction root");
+        header = execution_header(s, body.execution_payload);
+        ensure(hash_tree_root(s, view) == changed, "blinded body ignored the updated header");
     };
     check(Fork::Bellatrix, "0x33ae12e22cfee539420823b73464325df4d86120febe6eab2b91df89bf9247da");
     for (u64 i = 0; i < 16; ++i) {

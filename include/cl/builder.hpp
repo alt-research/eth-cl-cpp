@@ -71,6 +71,16 @@ struct BlindedBody {
         BeaconBlockBody::visit(s, x.consensus, fields);
     }
 };
+// Hash a full block body using its freshly computed payload header without
+// copying the body or its transaction lists into a wire container.
+struct BlindedBodyView {
+    const BeaconBlockBody &consensus;
+    const ExecutionPayloadHeader &execution_payload_header;
+    static constexpr bool progressive = BlindedBody::progressive;
+    template <class Self, class V> static void visit(const Spec &s, Self &x, V &v) {
+        BlindedBody::visit(s, x, v);
+    }
+};
 struct BlindedBeaconBlock {
     u64 slot{}, proposer_index{};
     Root parent_root{}, state_root{};

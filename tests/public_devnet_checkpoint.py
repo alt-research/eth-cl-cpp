@@ -220,7 +220,9 @@ def verify_archive(args, tmp, result, anchor, root, expected, log):
 def run(args, tmp):
     orb = args.network == "orb-devnet-2"
     recover_blobs = getattr(args, "recover_blobs", False)
-    require(not recover_blobs or args.setup, "blob recovery requires a trusted setup")
+    from_blobs = getattr(args, "columns_from_blobs", False)
+    require(not (recover_blobs and from_blobs), "choose one blob mode")
+    require(not (recover_blobs or from_blobs) or args.setup, "blob modes require a trusted setup")
     pair = (args.execution, args.execution_genesis, args.execution_snapshot)
     require(not args.verify_archive or args.setup, "archive replay requires a trusted setup")
     if args.verify_public_el:
@@ -279,8 +281,13 @@ def run(args, tmp):
             require(sha256(anchor.read_bytes()).hexdigest() == orb2.GENESIS, "wrong genesis bytes")
         cmd = ["follow", *common, "--state-root", root, "--source", source, "--by-root",
                "--finalized-slot", str(end), "--require-columns", args.setup,
-               "--recover-blobs" if recover_blobs else "--recover-columns",
-               "--prefetch-ancestry", "3", "--prefetch-envelopes", "2", "--prefetch-columns", "2", anchor]
+               "--prefetch-ancestry", "3", "--prefetch-envelopes", "2"]
+        if from_blobs:
+            cmd.append("--columns-from-blobs")
+        else:
+            cmd.extend(["--recover-blobs" if recover_blobs else "--recover-columns",
+                        "--prefetch-columns", "2"])
+        cmd.append(anchor)
         if args.resume_slot is not None:
             cmd[-1:-1] = ["--retry-root-reads", "--retry-envelopes"]
         if args.verify_archive:
@@ -303,6 +310,15 @@ def run(args, tmp):
         result.update(blocks=int(counts[1]), envelopes=int(counts[2]),
                       columns=sum(int(c) for c, _ in columns),
                       cell_proofs=sum(int(c) * int(b) for c, b in columns))
+        if from_blobs:
+            sourced = re.findall(r"^source_blobs (\d+) (0x[0-9a-f]{64}) count (\d+) commitments (\d+)$",
+                                 log, re.M)
+            checked = re.findall(r"^verified_columns (\d+) (0x[0-9a-f]{64}) count 64 blobs (\d+)$",
+                                 log, re.M)
+            require([(s, r, n) for s, r, b, n in sourced if 0 < int(b) <= int(n)] == checked
+                    and len(sourced) == len(checked) == len(columns), "inconsistent blob source")
+            result.update(blob_payloads=len(sourced), source_blobs=sum(int(b) for _, _, b, _ in sourced),
+                          blob_batches=sum((int(b) + 5) // 6 for _, _, b, _ in sourced))
         if recover_blobs:
             def recoveries(label):
                 rows = re.findall(rf"^{label} (\d+) (0x[0-9a-f]{{64}}) count (\d+)$", log, re.M)
@@ -328,6 +344,8 @@ if __name__ == "__main__":
     parser.add_argument("--setup", type=Path)
     parser.add_argument("--recover-blobs", action="store_true",
                         help="rebuild missing columns from full blobs instead of spare columns")
+    parser.add_argument("--columns-from-blobs", action="store_true",
+                        help="derive all selected Gloas+ columns from blobs by versioned hash")
     parser.add_argument("--verify-archive", action="store_true",
                         help="repeat signed replay offline with the archived columns and envelopes")
     parser.add_argument("--verify-public-el", action="store_true",

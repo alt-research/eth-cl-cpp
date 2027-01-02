@@ -1,0 +1,35 @@
+rejected_peer 0 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p Noise negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)
+rejected_peer 1 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p RPC negotiation /eth2/beacon_chain/req/status/2/ssz_snappy yamux GOAWAY (code 0) (accepted chunks 0)
+rejected_peer 2 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p RPC negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)
+rejected_peer 3 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p TCP connect /eth2/beacon_chain/req/status/2/ssz_snappy cannot establish stream (accepted chunks 0)
+rejected_peer 4 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p TCP connect /eth2/beacon_chain/req/status/2/ssz_snappy range stream timed out (accepted chunks 0)
+rejected_peer 5 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p Noise negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)
+rejected_peer 7 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p response /eth2/beacon_chain/req/status/2/ssz_snappy peer Goodbye (reason 129) (accepted chunks 0)
+rejected_peer 8 protocol /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy start 16001937 count 3 reason libp2p RPC negotiation /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy peer Goodbye (reason 129) (accepted chunks 0)
+rejected_peer 9 protocol /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy start 16001940 count 3 reason libp2p RPC negotiation /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy peer Goodbye (reason 129) (accepted chunks 0)
+rejected_peer 10 protocol /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy start 16001953 count 3 reason libp2p response /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy peer Goodbye (reason 129) (accepted chunks 0)
+rejected_peer 11 protocol /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy start 16001988 count 3 reason libp2p response /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy peer Goodbye (reason 129) (accepted chunks 0)
+rejected_peer 12 protocol /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy start 16002016 count 1 reason libp2p response /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy peer Goodbye (reason 129) (accepted chunks 0)
+verified_finality 16002080 0x7c3cd8e0cde2a30aab9e6e492887a29e9dd8cec784de23b3682360a7cc1408db signature_slot 16002172 participants 511
+finalized_state_root 0xd4ac610562f87a93c5f3cc3b7d3d353ca9594827a4cbcdf4fd4c79815977bd9a
+attested_head 16002171 0x6425a7da0949dc69e5d0531efcebb04b152d4017e40a6ae984aa01aa9812f675 unfinalized
+slot 16002171
+block_root 0x6425a7da0949dc69e5d0531efcebb04b152d4017e40a6ae984aa01aa9812f675
+state_root 0x585d256834a2648855bc21e4d8f08c44fd5f5df6a0890048f56e24fedd744aa8
+blocks 250 envelopes 0 engine unchecked
+exchanges 123 peak_buffered_bytes 11334880
+libp2p_finality_peer 16Uiu2HAmJ6CQjf4cqiYbKrUqspmwc4opgR6J7xB4qtqTvwEQF9Wj
+libp2p_peer 16Uiu2HAkvYLv9svmGCF63u42Fdb1BexdY6UjE5bjBH7mcRjcHi9r
+status_requests 14 selected_peer 13
+custody_indices 2,3,4,6,7,9,10,11,12,13,14,15,16,17,19,21,22,23,24,28,30,31,32,33,35,36,37,39,40,42,43,44,45,47,48,49,51,52,53,55,56,57,58,59,60,61,63,65,66,68,69,70,71,72,73,74,75,76,77,78,80,84,85,87
+custody_providers 1
+verified_columns 14336 column_requests 92
+column_fallbacks 5 rejected_column_responses 5
+range_requests 16 range_fallbacks 0 rejected_range_responses 0
+range_provider 8 blocks 32 columns 896 peer_id 16Uiu2HAmAH6WP7kECsw7iyJbQuGC476GqTtRpCUsqiqkrAk5Vg1A
+range_provider 9 blocks 0 columns 128 peer_id 16Uiu2HAm31m3pMULbwxZ3hNikeee59WdgfJAMKWRrfGhaBcxVSL2
+range_provider 10 blocks 16 columns 768 peer_id 16Uiu2HAmSqUUNFj2Rh4eHAVKgxHf7ouyETThrBbzSK6SrJ3b8k8Y
+range_provider 11 blocks 32 columns 1600 peer_id 16Uiu2HAmLfVWQQsLZDxUjpeedvCMaRK88p43gPvDZiaWFbZS1bvB
+range_provider 12 blocks 15 columns 1728 peer_id 16Uiu2HAm1GEo3WxKYJF9UoiyHkyeRZhtqT5GQTUBWmMnKMPkakk4
+range_provider 13 blocks 155 columns 9216 peer_id 16Uiu2HAkvYLv9svmGCF63u42Fdb1BexdY6UjE5bjBH7mcRjcHi9r
+finality_round 1 cached_signers 644039

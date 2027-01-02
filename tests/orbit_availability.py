@@ -29,6 +29,11 @@ FINALIZED = "/eth/v1/beacon/headers/finalized"
 BLOCKS = "/eth/v2/beacon/blocks/"
 ENVELOPES = "/eth/v1/beacon/execution_payload_envelopes/"
 COLUMNS = "/eth/v1/debug/beacon/data_column_sidecars/"
+BLOB_PATH = "/eth/v1/beacon/blobs/"
+BLOB_ERRORS = {
+    "swapped": "recovered blob commitment mismatch",
+    "truncated": "wrong recovery blob response size",
+}
 INDICES = "?indices=" + ",".join(map(str, range(64)))
 ERRORS = {
     "root": "column belongs to another block",
@@ -59,6 +64,44 @@ def sidecars(path, slot):
     ordered = [columns[i] for i in range(128)]
     require(sha256(b"".join(ordered[:64])).hexdigest() == DIGESTS[slot], f"wrong sidecars at {slot}")
     return ordered
+
+
+def blob_batches(state, block, columns, bad_slot, fault):
+    # The Izar checkpoint's fixed section ends with the bid and expected
+    # withdrawals offsets, the 96 x 32 PTC window, the sets offset and balance.
+    fixed, = struct.unpack_from("<I", state, 176 + 8192 * 64)
+    start, end = struct.unpack_from("<II", state, fixed - 20 - 96 * 32 * 8)
+    bids = {7813: state[start:end]}
+
+    # In the signed child, the bid follows the VRF, graffiti and three list offsets.
+    def field(raw, pos=0):
+        return raw[struct.unpack_from("<I", raw, pos)[0]:]
+
+    body = field(field(block), 80)
+    start, end = struct.unpack_from("<II", body, 33 * 40 + 32 + 3 * 4)
+    bids[7814] = field(body[start:end])
+    batches = {}
+    for slot, bid in bids.items():
+        commitments = field(bid, 188)
+        require(struct.unpack_from("<Q", bid, 164)[0] == slot and
+                len(commitments) == BLOBS[slot] * 48, f"wrong bid at {slot}")
+        hashes = ["0x01" + sha256(commitments[i:i+48]).hexdigest()[2:]
+                  for i in range(0, len(commitments), 48)]
+        # Rebuild each raw blob from the pinned systematic cells. No c-kzg
+        # computations or network responses from the client under test are used.
+        blobs = [b"".join(row[i:i+2048] for row in columns[slot][:64])
+                 for i in range(56, 56 + 2048 * BLOBS[slot], 2048)]
+        for i in range(0, len(hashes), 6):
+            path = BLOB_PATH + ROOTS[slot] + "?versioned_hashes=" + ",".join(hashes[i:i+6])
+            batch = blobs[i:i+6]
+            if slot == bad_slot and i == 6:
+                if fault == "swapped":
+                    require(len(batch) == 2 and batch[0] != batch[1], "need distinct final blobs")
+                    batch.reverse()
+                elif fault == "truncated":
+                    batch[-1] = batch[-1][:-1]
+            batches[path] = slot, b"".join(batch)
+    return batches
 
 
 def response(columns, fault):
@@ -109,14 +152,21 @@ def check_options(cmd, setup, state, out, archive):
                 and "Sanitizer" not in result.stderr and "runtime error:" not in result.stderr
                 and out.read_bytes() == previous and not archive.exists(),
                 f"wrong column prefetch rejection {flags} {result.stderr}")
+    option = "--columns-from-blobs"
+    for flags in (["--by-root"], ["--require-columns", setup], [*required, option],
+                  [*required, flag, "1"], [*required, "--recover-columns"], [*required, "--recover-blobs"]):
+        result = subprocess.run([*cmd, option, *flags, state], capture_output=True, text=True, timeout=15)
+        require(result.returncode == 1 and option in result.stderr and out.read_bytes() == previous
+                and not archive.exists(), f"wrong blob option rejection {flags} {result.stderr}")
 
 
 def trial(args, columns, mode, bad_slot=None, fault=None, *, archive=None, prefetch=None):
     empty = mode == "empty"
-    by_root = mode in ("by-root", "columns-only", "empty")
+    from_blobs = mode == "blobs"
+    by_root = mode in ("by-root", "columns-only", "empty", "blobs")
     enabled = mode != "disabled"
     pending = fault == "pending"
-    engine = prefetch is not None and not empty
+    engine = from_blobs or (prefetch is not None and not empty)
     anchor, slot, root, post = ((GENESIS, 1, FIRST, FIRST_POST) if empty else
                                 (ANCHOR, 7814, BLOCK, POST))
     state = args.cache / "cl/genesis.ssz" if empty else args.columns / "parent.ssz"
@@ -126,7 +176,7 @@ def trial(args, columns, mode, bad_slot=None, fault=None, *, archive=None, prefe
     files = {block_path: block, ENVELOPES + root: envelope}
     if not empty:
         files[ENVELOPES + PARENT] = args.columns / "parent-envelope.ssz"
-    routes = {COLUMNS + r + INDICES: s for s, r in ROOTS.items()} if enabled and not empty else {}
+    routes = {COLUMNS + r + INDICES: s for s, r in ROOTS.items()} if enabled and not empty and not from_blobs else {}
     message = dict(slot=str(slot), state_root=post)
     header = dict(root=root, header=dict(message=message), canonical=True)
     target = json.dumps(dict(finalized=True, execution_optimistic=False, data=header)).encode()
@@ -157,6 +207,8 @@ def trial(args, columns, mode, bad_slot=None, fault=None, *, archive=None, prefe
                 return self.send_error(404)
             if self.path in files:
                 return self.reply(files[self.path].read_bytes())
+            if self.path in batches:
+                return self.reply(batches[self.path][1])
             if self.path not in routes:
                 return self.send_error(404)
             at = routes[self.path]
@@ -206,6 +258,7 @@ def trial(args, columns, mode, bad_slot=None, fault=None, *, archive=None, prefe
         if archive is None:
             archive = Path(folder) / "archive"
         previous = state.read_bytes()
+        batches = blob_batches(previous, block.read_bytes(), columns, bad_slot, fault) if from_blobs else {}
         out.write_bytes(previous)
         url = f"http://127.0.0.1:{server.server_port}"
         base = [args.binary, "follow", "--config", args.cache / "cl/config.yaml",
@@ -220,6 +273,8 @@ def trial(args, columns, mode, bad_slot=None, fault=None, *, archive=None, prefe
             cmd.extend(["--prefetch", "2"])
         if enabled:
             cmd.extend(["--require-columns", args.setup])
+        if from_blobs:
+            cmd.append("--columns-from-blobs")
         if prefetch:
             cmd.extend(["--prefetch-columns", str(prefetch)])
         if engine:
@@ -239,9 +294,12 @@ def trial(args, columns, mode, bad_slot=None, fault=None, *, archive=None, prefe
             worker.join()
         lines = result.stdout.splitlines()
         require("Sanitizer" not in result.stderr and "runtime error:" not in result.stderr, result.stderr)
-        queued = [at for at in routes.values() if barrier or not bad_slot or at <= bad_slot]
-        expected = [(COLUMNS + ROOTS[s] + INDICES, "application/octet-stream") for s in queued]
-        actual = [(path, accept) for path, accept in requests if path.startswith(COLUMNS)]
+        sources = ROOTS if from_blobs else routes.values()
+        queued = [at for at in sources if barrier or not bad_slot or at <= bad_slot]
+        paths = ([path for path, (at, _) in batches.items() if at in queued] if from_blobs else
+                 [COLUMNS + ROOTS[s] + INDICES for s in queued])
+        expected = [(path, "application/octet-stream") for path in paths]
+        actual = [(path, accept) for path, accept in requests if path.startswith((COLUMNS, BLOB_PATH))]
         if barrier:
             require(anchor_sent.wait(1) and completed == [7814, 7813],
                     f"{name} expected concurrent terminal-first replies {completed} {result.stderr}")
@@ -257,13 +315,15 @@ def trial(args, columns, mode, bad_slot=None, fault=None, *, archive=None, prefe
                     f"{name} unexpected Beacon requests {paths}")
         # Prefetched envelopes may arrive in either order. For each accepted
         # bid, the successful column check must precede its payload trace.
-        trace = [line if line.startswith("verified_columns ") else " ".join(line.split()[:2])
-                 for line in lines if line.startswith(("verified_columns ", "payload "))]
+        trace = [" ".join(line.split()[:2]) if line.startswith("payload ") else line
+                 for line in lines if line.startswith(("source_blobs ", "verified_columns ", "payload "))]
         expected = []
         for s in ([1] if empty else ROOTS):
             if s == bad_slot or (pending and s == slot):
                 break
             if s in queued:
+                if from_blobs:
+                    expected.append(f"source_blobs {s} {ROOTS[s]} count {BLOBS[s]} commitments {BLOBS[s]}")
                 expected.append(f"verified_columns {s} {ROOTS[s]} count 64 blobs {BLOBS[s]}")
             expected.append(f"payload {s}")
         require(trace == expected, f"{name} unexpected verification order {trace} {result.stderr}")
@@ -278,7 +338,8 @@ def trial(args, columns, mode, bad_slot=None, fault=None, *, archive=None, prefe
         ranges = list((archive / "ranges").glob("*"))
         require(not list(archive.glob(".stage-*")), f"{name} left staged data")
         if bad_slot:
-            require(result.returncode == 1 and ERRORS[fault] in result.stderr,
+            errors = BLOB_ERRORS if from_blobs else ERRORS
+            require(result.returncode == 1 and errors[fault] in result.stderr,
                     f"{name} wrong error {result.returncode} {result.stderr}")
             require(not ranges and not list(archive.rglob("columns/*.ssz"))
                     and out.read_bytes() == previous and "source_finalized " not in result.stdout,
@@ -323,12 +384,16 @@ def run(args):
         outputs = list(pool.map(lambda case: trial(args, columns, *case), cases))
         results = list(pool.map(lambda case: trial(args, columns, *case[1:], prefetch=case[0]),
                                 prefetched))
+        blobs = list(pool.map(lambda case: trial(args, columns, "blobs", *case),
+                              [(), (7813, "truncated"), (7814, "swapped")]))
     require(outputs[0] == outputs[2] == outputs[3] == outputs[4], "column checks changed the checkpoint")
+    require(blobs == [outputs[0], None, None], "blob-derived columns changed the checkpoint")
     require(results == [outputs[0]] * 4 + [None, None, outputs[0], outputs[1]],
             "column prefetch changed a checkpoint")
     print("Orb slots 7813 and 7814 verified 64 columns each, 7 and 8 blobs, numeric and by root.")
     print("Reordered, disabled and blob-free controls passed. Rejected 12 bad responses without publication.")
     print("Column windows 1–4 preserved proof and Engine order, rollback and pending terminal handling.")
+    print("Blob batches 6+1 and 6+2 reproduced archived columns. Rejected truncated and swapped tails.")
 
 
 if __name__ == "__main__":

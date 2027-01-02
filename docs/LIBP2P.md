@@ -604,6 +604,21 @@ were unfinalized when sampled. Both finalized states matched Sigma
 Prime byte for byte. The requester did not validate mainnet execution.
 At public finality 16,001,984, the [candidate at 16,001,953](results/mainnet-16001953-finalized.json)
 had finalized with both roots unchanged.
+At public finality 16,002,016, [16,001,988](results/mainnet-16001988-finalized.json)
+also matched both original roots.
+
+The next two attempts from 16,001,920 stopped on a peer Goodbye during
+column retrieval and a stream reset during block retrieval. With fresh
+peers, 16-slot block requests and three-slot column windows, the
+[next round](results/mainnet-16002171-native.txt) verified finality at
+16,002,080 with 511 participants. Its finalized SSZ matched Sigma Prime.
+Six data providers supplied [250 signed blocks](results/mainnet-16002171.sha256)
+and 14,336 columns. The requester replaced five failed column responses.
+Slot 16,002,012 was missed and all 68 overlapping signed blocks matched.
+[PublicNode](results/mainnet-16002171-headers.json) confirmed the
+candidate at 16,002,171 at head 16,002,181. It was still unfinalized.
+The following round stopped on a column stream reset at 16,002,150
+without replacing that checkpoint. Mainnet execution remains unchecked.
 
 ### Two rounds from public Hegotá 1 archives
 

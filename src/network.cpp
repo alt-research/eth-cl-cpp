@@ -276,11 +276,17 @@ Buffer beacon_columns(const std::string &base, const Root &root, std::span<const
     thread_local Http client;
     return client.request(url, true, {}, {}, false, timeout_ms, nullptr, limit);
 }
-Buffer beacon_blobs(const std::string &base, const Root &root, usize limit) {
+Buffer beacon_blobs(const std::string &base, const Root &root, usize limit,
+                    std::span<const Root> versioned_hashes) {
     ensure(limit && limit <= (64u << 20), "invalid blob request bounds");
+    auto url = base + "/eth/v1/beacon/blobs/" + hex(root);
+    ensure(versioned_hashes.size() <= 6, "too many blob filters");
+    for (usize i = 0; i < versioned_hashes.size(); ++i) {
+        url += i ? "," : "?versioned_hashes=";
+        url += hex(versioned_hashes[i]);
+    }
     thread_local Http client;
-    return client.request(base + "/eth/v1/beacon/blobs/" + hex(root), true, {}, {}, false, 45000,
-                          nullptr, limit);
+    return client.request(url, true, {}, {}, false, 45000, nullptr, limit);
 }
 void submit_izar_attestation(const std::string &url, View bytes, long timeout_ms) {
     ensure(!bytes.empty(), "empty attestation");

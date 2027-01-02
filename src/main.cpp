@@ -41,6 +41,7 @@ beacon execution-target --state-root HASH [--threads N] STATE FORK:FINALITY_UPDA
   --column-indices LIST  comma-separated selection of 64 distinct indices (default 0..63)
   --recover-columns      recover a partial list using one extra request for other indices
   --recover-blobs        recover a partial list from full blobs instead of spare columns
+  --columns-from-blobs   derive Gloas+ columns from blobs by versioned hash (--by-root)
   --prefetch-columns N  concurrent column reads with --by-root and --require-columns (1..4)
   --archive-dir DIR     store checked block and envelope SSZ ranges (blocks, follow)
   --payload-dir DIR     verify signed Gloas envelopes DIR/SLOT.ssz
@@ -180,6 +181,7 @@ int main(int argc, char *argv[]) {
         bool selected_columns = false;
         bool recover_columns = false;
         bool recover_blobs = false;
+        bool columns_from_blobs = false;
         bool verify_finality = false;
         bool selected_poll = false;
         std::string proof_source;
@@ -272,6 +274,9 @@ int main(int argc, char *argv[]) {
             } else if (flag == "--recover-blobs") {
                 ensure(mode == "follow" && !recover_blobs, "expected one --recover-blobs in follow");
                 recover_blobs = true;
+            } else if (flag == "--columns-from-blobs") {
+                ensure(mode == "follow" && !columns_from_blobs, "expected one --columns-from-blobs in follow");
+                columns_from_blobs = true;
             } else if (flag == "--prefetch-columns") {
                 ensure(mode == "follow" && !opts.column_prefetch,
                        "expected one --prefetch-columns in follow");
@@ -426,6 +431,9 @@ int main(int argc, char *argv[]) {
                "--recover-columns requires --require-columns");
         ensure(!recover_blobs || (!column_setup.empty() && !recover_columns),
                "--recover-blobs requires --require-columns without --recover-columns");
+        ensure(!columns_from_blobs || (opts.by_root && !column_setup.empty() && !opts.column_prefetch &&
+                                        !recover_columns && !recover_blobs),
+               "--columns-from-blobs requires --by-root and --require-columns without column prefetch or recovery");
         ensure(!opts.envelope_prefetch || opts.by_root, "--prefetch-envelopes requires --by-root");
         ensure(!opts.column_prefetch || (opts.by_root && !column_setup.empty()),
                "--prefetch-columns requires --by-root and --require-columns");
@@ -464,9 +472,14 @@ int main(int argc, char *argv[]) {
                     return offline_columns(opts.column_dir, slot);
                 };
             }
-            chain.check_columns = require_columns(
-                chain.fetch_columns, std::make_shared<Kzg>(column_setup), opts.column_indices,
-                recover_columns || recover_blobs ? opts.source : std::string{}, recover_blobs);
+            auto kzg = std::make_shared<Kzg>(column_setup);
+            if (columns_from_blobs) {
+                ensure(s.has(Fork::Gloas), "--columns-from-blobs requires a Gloas or later checkpoint");
+                chain.check_columns = derive_columns(opts.source, kzg, opts.column_indices);
+            } else {
+                chain.check_columns = require_columns(chain.fetch_columns, kzg, opts.column_indices,
+                    recover_columns || recover_blobs ? opts.source : std::string{}, recover_blobs);
+            }
         }
         if (!opts.engine.empty())
             chain.execute = engine_client(opts, false, opts.update_forkchoice ? &chain.notify : nullptr);

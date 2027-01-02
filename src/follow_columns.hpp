@@ -6,6 +6,80 @@
 #include <iostream>
 
 namespace cl {
+inline void extend_checked_rows(std::span<Kzg::Extension> rows, View blobs,
+                                std::span<const Pubkey> keys, const Kzg &kzg) {
+    constexpr usize bytes = 4096 * 32;
+    ensure(rows.size() == keys.size() && blobs.size() == keys.size() * bytes,
+           "wrong recovery blob response size");
+    parallel_for(keys.size(), [&](usize lo, usize hi) {
+        for (usize i = lo; i < hi; ++i) {
+            rows[i] = kzg.extend_blob(blobs.subspan(i * bytes, bytes));
+            ensure(rows[i].commitment == keys[i], "recovered blob commitment mismatch");
+        }
+    });
+}
+
+// Gloas bids bind the ordered commitments directly. Some Beacon APIs can
+// serve blobs by versioned hash but cannot serve any historical sidecars.
+inline CheckColumns derive_columns(std::string source, std::shared_ptr<Kzg> kzg,
+                                   const ColumnSelection &indices) {
+    check_column_indices(indices);
+    return [source = std::move(source), kzg = std::move(kzg), indices](
+               const Spec &s, const Root &root, u64 slot, std::span<const Pubkey> keys,
+               const SignedBeaconBlockHeader *fulu, const ColumnSink &save) {
+        ensure(!fulu, "cannot derive Fulu inclusion proofs from blobs");
+        auto width = column_sidecar_width(s, root, slot, keys);
+        ensure(width + 4 <= (64u << 20) / indices.size(), "oversized derived column list");
+        // A filtered endpoint can return a blob just once even when the
+        // signed bid includes it repeatedly. Group identical commitments
+        // across batch boundaries and restore every original row below.
+        std::vector<Pubkey> unique;
+        std::vector<usize> positions;
+        for (const auto &key : keys) {
+            auto it = std::find(unique.begin(), unique.end(), key);
+            positions.push_back(it - unique.begin());
+            if (it == unique.end())
+                unique.push_back(key);
+        }
+        std::vector<DataColumnSidecar> columns(indices.size());
+        for (usize i = 0; i < indices.size(); ++i) {
+            columns[i].index = indices[i];
+            columns[i].slot = slot;
+            columns[i].beacon_block_root = root;
+            columns[i].column = std::vector<Cell>(keys.size());
+            columns[i].kzg_proofs = std::vector<Pubkey>(keys.size());
+        }
+        // Bound each response to six blobs for servers enforcing the Deneb
+        // list limit. Keep just the requested cells between batches.
+        for (usize start = 0; start < unique.size();) {
+            auto batch = std::span<const Pubkey>(unique).subspan(start, std::min<usize>(6, unique.size() - start));
+            std::vector<Root> hashes;
+            for (const auto &key : batch)
+                hashes.push_back(versioned_hash(key));
+            auto blobs = beacon_blobs(source, root, batch.size() * 131072, hashes);
+            std::vector<Kzg::Extension> rows(batch.size());
+            extend_checked_rows(rows, blobs, batch, *kzg);
+            for (usize i = 0; i < positions.size(); ++i) {
+                if (positions[i] < start || positions[i] >= start + batch.size())
+                    continue;
+                const auto &row = rows[positions[i] - start];
+                for (auto &c : columns) {
+                    c.column.edit(i) = row.cells.at(c.index);
+                    c.kzg_proofs.edit(i) = row.proofs.at(c.index);
+                }
+            }
+            start += batch.size();
+        }
+        verify_column_subset(s, root, slot, keys, indices, columns, *kzg, nullptr);
+        if (save)
+            save(columns);
+        std::cout << "source_blobs " << slot << " " << hex(root) << " count " << unique.size()
+                  << " commitments " << keys.size() << "\n"
+                  << "verified_columns " << slot << " " << hex(root) << " count " << indices.size()
+                  << " blobs " << keys.size() << "\n";
+    };
+}
+
 // A Beacon node can return a well-formed partial list if its local store
 // lacks an index. Verify every supplied sidecar before requesting parity or blobs.
 // Reconstruct the original selection so archive readers need no new policy.
@@ -44,13 +118,7 @@ complete_columns(const Spec &s, const Root &root, u64 slot, std::span<const Pubk
         constexpr usize bytes = 4096 * 32;
         ensure(keys.size() <= (64u << 20) / bytes, "oversized recovery blob request");
         auto blobs = fetch(root, keys.size() * bytes);
-        ensure(blobs.size() == keys.size() * bytes, "wrong recovery blob response size");
-        parallel_for(keys.size(), [&](usize lo, usize hi) {
-            for (usize i = lo; i < hi; ++i) {
-                rows[i] = kzg.extend_blob(View(blobs).subspan(i * bytes, bytes));
-                ensure(rows[i].commitment == keys[i], "recovered blob commitment mismatch");
-            }
-        });
+        extend_checked_rows(rows, blobs, keys, kzg);
     } else {
         std::vector<u64> spare;
         for (usize i = 0; i < wanted.size() && spare.size() < missing.size(); ++i)

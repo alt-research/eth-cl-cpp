@@ -34,15 +34,16 @@ void Step::process_block(const BeaconBlock &block) {
     if (this->s.has(Fork::Gloas)) {
         this->process_parent_execution_payload(block);
     }
-    this->process_block_header(block);
+    auto payload_header = this->commit_block_header(block);
     if (this->s.has(Fork::Gloas)) {
         this->process_expected_withdrawals();
         this->process_execution_payload_bid(body.signed_execution_payload_bid);
-    } else if (this->s.has(Fork::Bellatrix) && this->is_execution_enabled(body)) {
+    } else if (payload_header && this->is_execution_enabled(body)) {
         if (this->s.has(Fork::Capella)) {
             this->process_withdrawals(body.execution_payload);
         }
-        this->process_execution_payload(body);
+        this->prepare_execution_payload(body);
+        state.latest_execution_payload_header = std::move(*payload_header);
     }
     this->process_randao(body);
     if (!this->s.has(Fork::Heze)) {
@@ -55,18 +56,30 @@ void Step::process_block(const BeaconBlock &block) {
 }
 
 void Step::process_block_header(const BeaconBlock &block) {
+    commit_block_header(block);
+}
+
+std::optional<ExecutionPayloadHeader> Step::commit_block_header(const BeaconBlock &block) {
     ensure(block.slot == this->state.slot, "a block is for another slot");
     ensure(block.slot > this->state.latest_block_header.slot, "a block isn't newer than the last one");
     ensure(block.proposer_index == this->proposer(), "a block has the wrong proposer");
     ensure(block.parent_root == hash_tree_root(this->s, this->state.latest_block_header),
            "a block has another parent");
     ensure(!this->validator(block.proposer_index).slashed, "a block's proposer is slashed");
+    // Only Bellatrix through Fulu embed the payload. Bind both roots to the
+    // same immutable block during this call, before any execution checks.
+    std::optional<ExecutionPayloadHeader> header;
+    if (s.has(Fork::Bellatrix) && !s.has(Fork::Gloas))
+        header = header_of(block.body.execution_payload);
+    auto body_root = header ? hash_tree_root(s, builder::BlindedBodyView{block.body, *header})
+                            : hash_tree_root(s, block.body);
     this->state.latest_block_header =
         BeaconBlockHeader{.slot = block.slot,
                           .proposer_index = block.proposer_index,
                           .parent_root = block.parent_root,
                           .state_root = Bytes<32>{},
-                          .body_root = hash_tree_root(this->s, block.body)};
+                          .body_root = body_root};
+    return header;
 }
 
 void Step::process_randao(const BeaconBlockBody &body) {

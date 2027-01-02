@@ -30,6 +30,11 @@ bool Step::is_execution_enabled(const BeaconBlockBody &body) {
 }
 
 void Step::process_execution_payload(const BeaconBlockBody &body) {
+    prepare_execution_payload(body);
+    state.latest_execution_payload_header = header_of(body.execution_payload);
+}
+
+void Step::prepare_execution_payload(const BeaconBlockBody &body) {
     const auto &payload = body.execution_payload;
     auto epoch = this->current_epoch();
     if (this->is_merge_complete()) {
@@ -58,8 +63,7 @@ void Step::process_execution_payload(const BeaconBlockBody &body) {
     }
     request.execution_requests = body.execution_requests;
     request.execution_payload = payload;
-    this->payload_request = request;
-    this->state.latest_execution_payload_header = this->header_of(payload);
+    this->payload_request = std::move(request);
 }
 
 ExecutionPayloadHeader execution_header(const Spec &s, const ExecutionPayload &payload) {

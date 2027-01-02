@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 // C++ port of eth-cl-rattle consensus rules. See NOTICE.
 #include "cl/transition.hpp"
+#include "cl/builder.hpp"
 namespace cl {
 #include "rules_step.inc"
 #include "rules_validators.inc"

@@ -378,6 +378,8 @@ struct Step {
     void process_operations(const BeaconBlockBody &body, u64 parent_slot);
 
   private:
+    std::optional<ExecutionPayloadHeader> commit_block_header(const BeaconBlock &);
+    void prepare_execution_payload(const BeaconBlockBody &);
     std::optional<BlockRewards> pending_rewards{};
 };
 } // namespace cl

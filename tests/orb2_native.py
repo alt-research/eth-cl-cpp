@@ -29,27 +29,45 @@ def digest(path):
     return h.hexdigest()
 
 
-def public_peers(tool, work):
-    # A load-balanced API can advertise a different peer on the next run.
-    # Keep the imported records separate from the operator's signed cache.
+def public_peers(tool, work, config, epoch, genesis_root):
+    # The API node need not appear in its own peer list. Let beacon-peers
+    # verify its identity even if its ENR has no usable consensus address.
+    record, cache = work / "public.enr", work / "peer-cache"
+    require(not cache.exists(), "expected a fresh public peer cache")
+    cmd = [tool.resolve(), "--cache", cache, "--role", "consensus", "--config", config,
+           "--epoch", str(epoch), "--genesis-root", genesis_root]
+    identity = subprocess.run([*cmd, "--beacon", SOURCE], capture_output=True, timeout=30)
+    require(identity.returncode == 0, "could not verify public node identity")
+    result = json.loads(identity.stdout)
+    advertised = {p["enr"]: p["peer_id"] for p in result["peers"]}
     peers = fetch(SOURCE + "/eth/v1/node/peers?state=connected")["data"]
-    advertised = {}
     for item in peers:
         enr = item.get("enr")
         if item["state"] != "connected" or not enr:
             continue
         require(isinstance(enr, str) and re.fullmatch(r"enr:[A-Za-z0-9_-]+", enr),
                 "invalid public ENR")
-        require(advertised.setdefault(enr, item["peer_id"]) == item["peer_id"],
-                "conflicting public peer IDs")
-    require(advertised, "no connected peers with signed records")
-    record, cache = work / "public.enr", work / "peer-cache"
+        peer_id = item.get("peer_id")
+        require(isinstance(peer_id, str) and peer_id, "missing public peer ID")
+        require(advertised.setdefault(enr, peer_id) == peer_id, "conflicting public peer IDs")
+    require(advertised, "no signed public peers")
     record.write_text("".join(enr + "\n" for enr in advertised))
-    result = json.loads(subprocess.check_output(
-        [tool.resolve(), "--cache", cache, record], timeout=30))
-    require(result["peers"] and all(advertised.get(p["enr"]) == p["peer_id"]
-                                    for p in result["peers"]), "signed ENR differs from public peer ID")
-    return cache, {p["peer_id"] for p in result["peers"]}
+    result = json.loads(subprocess.check_output([*cmd, record], timeout=30))
+    require(all(advertised.get(p["enr"]) == p["peer_id"] for p in result["peers"]),
+            "signed ENR differs from public peer ID")
+    candidates = {p["peer_id"] for p in result["peers"]
+                  if any("/tcp/" in a for a in p["multiaddrs"])}
+    require(candidates, "no compatible public TCP peers")
+    return cache, candidates
+
+
+def peer_selection(peer_id, attempt_log, work):
+    if peer_id is None:
+        return ["--retry-columns", "--peer-attempt-log", attempt_log or work / "attempts"]
+    flags = ["--peer-id", peer_id]
+    if attempt_log:
+        flags += ["--peer-attempt-log", attempt_log]
+    return flags
 
 
 def run(args):
@@ -67,11 +85,12 @@ def run(args):
     expected = fetch(SOURCE + "/eth/v2/debug/beacon/states/" + state, True)
     work = args.work_dir
     work.mkdir(mode=0o700)
-    cache, candidates = (public_peers(args.public_peers, work) if args.public_peers
-                         else (args.peer_cache, {args.peer_id}))
-    selection = ["--peer-id", args.peer_id]
     if args.public_peers:
-        selection = ["--retry-columns", "--peer-attempt-log", args.attempt_log or work / "attempts"]
+        cache, candidates = public_peers(args.public_peers, work, args.config, head // 32,
+                                         genesis["genesis_validators_root"])
+    else:
+        cache, candidates = args.peer_cache, {args.peer_id}
+    selection = peer_selection(args.peer_id, args.attempt_log, work)
     db, archive, target = work / "db", work / "archive", work / "target.ssz"
     copy_snapshot(args.execution_snapshot, db)
     require(digest(db / "chain.sqlite") == args.snapshot_sha256, "wrong execution snapshot")
@@ -154,14 +173,12 @@ if __name__ == "__main__":
     selection = parser.add_mutually_exclusive_group(required=True)
     selection.add_argument("--peer-cache", type=Path)
     selection.add_argument("--public-peers", type=Path, metavar="BEACON_PEERS",
-                           help="import connected peers' signed records with beacon-peers")
+                           help="import the public node and its connected peers with beacon-peers")
     parser.add_argument("--attempt-log", type=Path,
-                        help="reserve a fresh public peer batch across independent runs")
+                        help="exclude prior reservations in both automatic and pinned peer modes")
     parser.add_argument("--peer-id")
     parser.set_defaults(jobs=4)
     args = parser.parse_args()
-    if bool(args.peer_cache) != bool(args.peer_id):
+    if bool(args.peer_cache) != (args.peer_id is not None) or args.peer_id == "":
         parser.error("--peer-cache and --peer-id must be supplied together")
-    if args.attempt_log and not args.public_peers:
-        parser.error("--attempt-log requires --public-peers")
     run(args)

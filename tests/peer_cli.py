@@ -175,7 +175,8 @@ def identity():
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self):
             self.server.paths.append(self.path)
-            status, body = self.server.reply
+            reply = self.server.reply
+            status, body = reply[self.path] if isinstance(reply, dict) else reply
             self.send_response(status)
             self.send_header("Content-Type", "application/json")
             self.send_header("Content-Length", str(len(body)))
@@ -221,32 +222,55 @@ def api(binary, tmp, records):
         require(len(server.paths) == 10, "contacted hosts above the source cap")
 
 
-def connected_peers(binary, tmp):
+def connected_peers(binary, tmp, records):
     import orb2_native
 
-    good = dict(enr=TCP, peer_id=PEER, state="connected")
+    # Only the Holesky record has the matching digest at the selected epoch.
+    # It advertises both TCP and QUIC. The UDP bootnode is never a candidate.
+    config = tmp / "holesky.yaml"
+    node = dict(enr=QUIC, peer_id=records[QUIC]["peer_id"])
+    other = dict(enr=TCP, peer_id=PEER)
+    good = dict(node, state="connected")
     wrong = dict(good, peer_id=MARKER)
     disconnected = dict(wrong, state="disconnected")
+    boot = dict(enr=DISCOVERY, peer_id=records[DISCOVERY]["peer_id"], state="connected")
     cases = [
-        ([good, good, disconnected, dict(good, enr=None)], None),
-        ([wrong], "signed ENR differs from public peer ID"),
-        ([good, wrong], "conflicting public peer IDs"),
-        ([disconnected], "no connected peers with signed records"),
-        ([dict(good, enr=TCP + "\n" + QUIC)], "invalid public ENR"),
+        (node, [], None),
+        (node, [good, dict(other, state="disconnected")], None),
+        (other, [good, good, disconnected, dict(good, enr=None), boot], None),
+        (other, [boot, disconnected], "no compatible public TCP peers"),
+        (other, [wrong], "signed ENR differs from public peer ID"),
+        (node, [wrong], "conflicting public peer IDs"),
+        (other, [good, wrong], "conflicting public peer IDs"),
+        (node, [dict(good, enr=TCP + "\n" + QUIC)], "invalid public ENR"),
+        (node, [dict(good, peer_id=None)], "missing public peer ID"),
+        (dict(node, peer_id=MARKER), [good], "could not verify public node identity"),
     ]
-    with identity() as (server, url), patch.object(orb2_native, "SOURCE", url):
-        for items, error in cases:
-            server.reply = 200, json.dumps({"data": items}).encode()
+    paths = ["/eth/v1/node/identity", "/eth/v1/node/peers?state=connected"]
+    with identity() as (server, url), patch.object(orb2_native, "SOURCE", url), \
+            patch.dict(os.environ, NO_PROXY="*", no_proxy="*"):
+        for own, items, error in cases:
+            server.reply = {path: (200, json.dumps({"data": data}).encode())
+                            for path, data in zip(paths, (own, items))}
             with tempfile.TemporaryDirectory(dir=tmp) as folder:
                 try:
-                    cache, peers = orb2_native.public_peers(binary, Path(folder))
+                    cache, peers = orb2_native.public_peers(binary, Path(folder), config, 29696, HOLESKY)
                 except ValueError as exc:
                     require(str(exc) == error, exc)
                     continue
-                require(error is None and peers == {PEER}, (error, peers))
+                require(error is None and peers == {node["peer_id"]}, (error, peers))
                 saved = run(binary, "--cache", cache)
-                require([p["enr"] for p in saved["peers"]] == [TCP], "wrong signed cache")
-        require(server.paths == ["/eth/v1/node/peers?state=connected"] * len(cases), server.paths)
+                expected = {own["enr"]} | {p["enr"] for p in items if p["state"] == "connected" and p["enr"]}
+                require({p["enr"] for p in saved["peers"]} == expected, "wrong signed cache")
+        require(server.paths == paths * (len(cases) - 1) + paths[:1], server.paths)
+
+    log = tmp / "prior-attempts"
+    for explicit in (None, PEER):
+        flags = ["--peer-id", explicit] if explicit else ["--retry-columns"]
+        require(orb2_native.peer_selection(explicit, log, tmp) == [*flags, "--peer-attempt-log", log],
+                "lost prior reservations")
+    require(orb2_native.peer_selection(None, None, tmp) ==
+            ["--retry-columns", "--peer-attempt-log", tmp / "attempts"], "missing automatic reservation")
 
 
 def public_lists(binary, refs):
@@ -271,7 +295,7 @@ if __name__ == "__main__":
         peers = local(args.binary, root)
         cache_checks(args.binary, root)
         api(args.binary, root, peers)
-        connected_peers(args.binary, root)
+        connected_peers(args.binary, root, peers)
         if args.refs:
             public_lists(args.binary, args.refs)
     print("Checked signed peer roles, cache quarantine and loopback Beacon identity binding")

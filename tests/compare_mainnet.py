@@ -391,6 +391,22 @@ def verify_signer_cache(joined):
                          name: binary},
             "signature_control": {**third["signature_control"], "outcomes": {"cpp": "rejected", name: "rejected"}},
         }, "changed 99-block replay inputs or build")
+    for name, binary, digest in (
+            ("previous_cpp", "1c85f6965ac4d335d6005eebf88ee3c0d4be3f9d232fc7b0edc339427c19a844",
+             "876283db5199cb5c524260c992e07d2f2821c3fe3d04af2806945524f22dca4c"),
+            ("rattle", third["binaries"]["rattle"],
+             "7589498ca1abe3f1c3c249e95d08440b2797914c07ae0d8dc84ab43560206a90")):
+        trial, _ = verify_pairs(LOG.with_name(f"mainnet-16001988-header-{name}.jsonl"),
+                                digest, 100, "BLS", 4)
+        check(trial == {
+            **third, "blocks": 100, "first": "00000000000016001889.ssz", "last": "00000000000016001988.ssz",
+            "start": "5746886d2b8f8abfc3f91ad12e2e11b37d8acf07849bda0d9cec631288bef6d1",
+            "expected": "8b49c190607965dd59e43ffd4bea517d62ba6a1b15d2bd94df135ee547446d56",
+            "binaries": {"cpp": "eb5bf3a7657878b391119bf44d9777b0112f0d60cc0aa244290f3c1e3d74e665",
+                         name: binary},
+            "signature_control": {"kind": "BLS", "outcomes": {"cpp": "rejected", name: "rejected"},
+                                  "sha256": "445c9e0de7a7b64669b27a1d1043d6b2bbe23e153f98f667344d4aa552aae8d8"},
+        }, "changed payload header comparison inputs or build")
 
 
 def verify_custody_restart(seen):
@@ -451,7 +467,7 @@ def verify_custody_restart(seen):
     check(overlap == LOG.with_name("mainnet-16001410.sha256").read_bytes().splitlines()[:66],
           "second public round changed signed history")
     for tip in (16001378, 16001410, 16001507, 16001539, 16001666, 16001701,
-                16001803, 16001827, 16001893, 16001953):
+                16001803, 16001827, 16001893, 16001953, 16001988):
         now = json.loads(LOG.with_name(f"mainnet-{tip}-finalized.json").read_bytes())["headers"]
         then = json.loads(LOG.with_name(f"mainnet-{tip}-headers.json").read_bytes())["headers"]
         check(now[str(tip)] == [*then[str(tip)][:3], True], "signed candidate changed at finalization")
@@ -533,8 +549,19 @@ def verify_custody_restart(seen):
     check(LOG.with_name("mainnet-16001953.sha256").read_bytes().splitlines()[-65:] ==
           LOG.with_name("mainnet-16001988.sha256").read_bytes().splitlines()[:65],
           "second round changed the signed history after a missed slot")
+    smaller, replacements = verify_public_round(
+        next_checkpoint, 16002171, {16002012}, 511, 14336, 1, 644039,
+        "b886f8c524bea3a2fa035858cc316a5877653f35226500470bc3ff545702e8c1")
+    check(smaller[0] == 16002080 and len(replacements) == 7
+          and replacements.isdisjoint(used | fallback | next_ids)
+          and "column_fallbacks 5 rejected_column_responses 5" in
+          LOG.with_name("mainnet-16002171-native.txt").read_text().splitlines(),
+          "wrong checkpoint or provider changes in shorter windows")
+    check(LOG.with_name("mainnet-16001988.sha256").read_bytes().splitlines()[-68:] ==
+          LOG.with_name("mainnet-16002171.sha256").read_bytes().splitlines()[:68],
+          "shorter windows changed overlapping signed blocks")
     sets = []
-    for tip in (16001666, 16001701, 16001803, 16001827, 16001893, 16001953, 16001988):
+    for tip in (16001666, 16001701, 16001803, 16001827, 16001893, 16001953, 16001988, 16002171):
         lines = LOG.with_name(f"mainnet-{tip}-native.txt").read_text().splitlines()
         encoded, = (line.split()[1] for line in lines if line.startswith("custody_indices "))
         indices = list(map(int, encoded.split(",")))

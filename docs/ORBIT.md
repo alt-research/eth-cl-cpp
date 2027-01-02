@@ -354,6 +354,37 @@ and safe and finalized were 2,585. The public execution hashes and
 offline archive replay matched. This was HTTP recovery with local
 execution. The sidecar count includes reconstructed data.
 
+The [next HTTP resume](results/orb-2-2688-resume.json) reached finalized
+slot 2,688 at sampled head 2,770. It checked 32 signed blocks, 896
+selected columns and 6,976 cell proofs. Eth-cpp executed 33 payloads
+at heights 2,650–2,682. Restart preserved latest 2,681 and safe and
+finalized 2,585. Offline archive replay and public execution hashes matched.
+
+The [native session through 2,720](results/orb-2-2720-native.json)
+started from that closed snapshot at sampled head 2,792. Of 48 eligible
+TCP peers, one provider served 32 signed blocks, 33 envelopes and 704
+columns in 17 exchanges including Status. Eth-cpp executed all 33
+payloads. After restart latest was 2,713 and safe and finalized were
+2,649. The public API supplied the target and comparison state. The
+checkpoint bytes and public execution hashes matched.
+
+The [second native session](results/orb-2-2752-native.json) used a
+different peer to advance from 2,720 to 2,752 at sampled head 2,832.
+It verified 32 signed blocks and 768 columns in 18 exchanges. Eth-cpp
+executed 33 payloads and reopened at latest 2,745 with safe and finalized
+2,681. Public checkpoint bytes and execution hashes matched again.
+These were bounded sessions with public finalized targets. Neither ran
+validator duties.
+
+The next native attempt stopped before dialing because the remaining
+peers could not cover 64 indices. The client kept all 43 prior reservations.
+A separate [HTTP run to 2,784](results/orb-2-2784-resume.json) started
+from the closed 2,752 snapshot at sampled head 2,874. C++ checked 32
+signed blocks and 6,976 cell proofs across 1,088 columns, including 850
+reconstructed from blobs. Eth-cpp executed 33 payloads at heights
+2,746–2,778. Restart preserved latest 2,777 and safe and finalized
+2,681. Offline archive replay and public execution hashes matched.
+
 To repeat a native session, use a signed peer cache, an explicit peer ID
 and a paired checkpoint. The [runner](../tests/orb2_native.py) copies the
 closed database into a new private directory. Supply earlier archive
@@ -372,8 +403,11 @@ ETHCPP_NATIVE_BOGOTA=1 python3 -B tests/orb2_native.py build/range-sync \
 
 For automatic selection replace `--peer-cache "$cache" --peer-id "$peer"`
 with `--public-peers build/beacon-peers --attempt-log "$attempts"`.
-The runner imports connected peers into a fresh cache, checks the peer
-IDs against their signed records and enables [by-root column retries](RANGE-CLI.md#fill-gaps-in-by-root-column-responses).
+The runner imports the public node's identity and connected peers into
+a fresh cache. It checks signed identities, the consensus fork at the
+sampled head epoch and TCP availability in the records. Automatic
+selection enables [by-root column retries](RANGE-CLI.md#fill-gaps-in-by-root-column-responses).
+The explicit peer mode also accepts `--attempt-log`.
 Reuse the attempt log across runs to exclude previously reserved peers.
 Use a new work directory for each invocation.
 
