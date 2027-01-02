@@ -368,6 +368,22 @@ interval. The latest hash also matched the [safe hash from eth-cpp's
 separate peer test](https://github.com/alt-research/eth-cpp/blob/bc7ec34448fb8503bddcabe9919074580493aaca/docs/hegota-devnet-1-peer-25236.json).
 All four public execution hashes and the offline replay state matched.
 
+The [next HTTP replay](results/hegota-1-25344-resume.json) reached
+finalized slot 25,344 at sampled head 25,436. It checked 64 signed blocks
+and 65 envelopes, derived 4,160 columns from 514 blobs and checked 33,152
+cell proofs. Eth-cpp executed heights 25,200–25,264. On restart the latest
+height was 25,263 and safe and finalized were 25,199. The interval held
+7,518 canonical transactions. All four public execution hashes matched.
+The offline replay produced the same state bytes.
+
+With signer reuse enabled, the [following run](results/hegota-1-25408-resume.json)
+reached finalized slot 25,408 at sampled head 25,480. It verified 64
+blocks and 65 envelopes and checked 35,328 cell proofs across 4,160
+columns derived from 547 blobs. Eth-cpp executed heights 25,264–25,328.
+After restart latest was 25,327 and safe and finalized were 25,263.
+The interval contained 7,594 canonical transactions. Four public
+execution hashes and the replayed state bytes matched.
+
 ### Earlier checkpoint and restart checks
 
 The public [finalized header at 21,024](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/21024)

@@ -1,0 +1,65 @@
+{
+  "network": "orb-devnet-2",
+  "slot": 3744,
+  "block_root": "0x8865a91a1a41da745636fa40de3f48de80c79004f44d118159988f5be7b79afb",
+  "state_root": "0x11710e1123f273eead69a1cd0d850972845c7b7ddb9f437b8643c64ed7ab24b0",
+  "engine_checked": true,
+  "finality_source": "https://beacon.orb-devnet-2.ethpandaops.io",
+  "mode": "signed_replay",
+  "start": 3680,
+  "labels_before": {
+    "latest": [
+      3672,
+      "0x3af74af4c443c6e6dbca02c759dd7423f5e124fc90462b99e5fe76607ba2a716"
+    ],
+    "safe": [
+      3608,
+      "0x1017abad1c4fcc2bd55ae3130709baaa78c25654ce97d95254f93d9fdd38ab2c"
+    ],
+    "finalized": [
+      3608,
+      "0x1017abad1c4fcc2bd55ae3130709baaa78c25654ce97d95254f93d9fdd38ab2c"
+    ]
+  },
+  "resume_slot": 3680,
+  "last_canonical_execution": 3734,
+  "canonical_transactions": 10701,
+  "canonical_gas": 3040154422,
+  "canonical_transactions_sha256": "6dbbd7fbc9c9ddff9e71899842afa085381c00b18170439d64602c97e70ec156",
+  "executed": 63,
+  "first_execution": 3673,
+  "last_execution": 3735,
+  "labels_after_restart": {
+    "latest": [
+      3734,
+      "0xcee4cfe178b0dcaa07eb4bd911e80b4263c1f40b0699d030131811c9648abb26"
+    ],
+    "safe": [
+      3672,
+      "0x3af74af4c443c6e6dbca02c759dd7423f5e124fc90462b99e5fe76607ba2a716"
+    ],
+    "finalized": [
+      3672,
+      "0x3af74af4c443c6e6dbca02c759dd7423f5e124fc90462b99e5fe76607ba2a716"
+    ]
+  },
+  "eth_cpp_sha256": "7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd",
+  "blocks": 62,
+  "envelopes": 63,
+  "columns": 1344,
+  "cell_proofs": 10944,
+  "blob_recoveries": [],
+  "archive_checked": true,
+  "chain_id": 708091751,
+  "public_el_hashes_checked": [
+    0,
+    3608,
+    3672,
+    3734
+  ],
+  "sha256": "d40f3187a11399ca5691d15df321ae04ed470b51060b4a9fa119cf5160dff761",
+  "beacon_sha256": "c60262d51b773cca07ecb49bb8647624fb6bb07e50395ed9394d9bb323004534",
+  "sampled_head": 3832,
+  "closed_db_sha256": "a1fff026652ba166441b892ca21e02d509bbc380c9a04a9bdf8b6e34e6baa323",
+  "closed_db_bytes": 2425700352
+}

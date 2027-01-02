@@ -1,0 +1,66 @@
+{
+  "network": "orb-devnet-2",
+  "source": "native libp2p",
+  "target_from": "https://beacon.orb-devnet-2.ethpandaops.io",
+  "sampled_head": 3907,
+  "anchor": 3808,
+  "end": 3840,
+  "block_root": "0x6c19493bf53a92bc406f157debb5dd3eb5814b1e7c2d69dcdf8a48bb6aaeeae1",
+  "state_root": "0xed678cf244030c148d33c7ae3507ec10fbc0d8eef8f14a05d0baa6d50cd4e1c1",
+  "sha256": "60c8a75a6364544d3bd6de2d2857cafee699ea515f9d557b15ea1edda3d51bf5",
+  "peer_id": "16Uiu2HAmRyprLVn4y59sntN7VPrmVuxyS1w29beu1knNpHetMDu8",
+  "blocks": 32,
+  "envelopes": 33,
+  "executed": 33,
+  "status_requests": 2,
+  "exchanges": 15,
+  "columns": 512,
+  "column_requests": 8,
+  "engine_checked": true,
+  "range_sync_sha256": "a7e96a884a22deea52f0b3e5ad33842603c5a5254324d5649c693588455594cd",
+  "eth_cpp_sha256": "7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd",
+  "closed_db_sha256": "f19fb854b789bc9d50d4a74c5eff38fe63a072308a2b51f997f1bf932a5b4d3e",
+  "chain_id": 708091751,
+  "public_el_hashes_checked": [
+    0,
+    3734,
+    3766,
+    3798,
+    3830
+  ],
+  "dial_timeout_ms": 3000,
+  "public_peer_records": 150,
+  "custody_providers": 1,
+  "column_fallbacks": 0,
+  "discovery_sha256": "c2d96be70b764bcd9ca9e34c71c77f711f1aadd4ca3ee7325bb0ac4562c7e88b",
+  "prior": {
+    "latest": [
+      3798,
+      "0x5ccfad201d67d69dcb9b9a1e50a7f620930892dde827a760cb5c09c9f5bcfc70"
+    ],
+    "safe": [
+      3734,
+      "0xcee4cfe178b0dcaa07eb4bd911e80b4263c1f40b0699d030131811c9648abb26"
+    ],
+    "finalized": [
+      3734,
+      "0xcee4cfe178b0dcaa07eb4bd911e80b4263c1f40b0699d030131811c9648abb26"
+    ]
+  },
+  "after_restart": {
+    "latest": [
+      3830,
+      "0x5a1b3cf51fafa678b5100447a714c6182c8550eec03e2265fc02d5b6666d6347"
+    ],
+    "safe": [
+      3766,
+      "0x026f5293d10b9b83204bf260eb464924c57f74491a1011e0ed121de1e606c6a4"
+    ],
+    "finalized": [
+      3766,
+      "0x026f5293d10b9b83204bf260eb464924c57f74491a1011e0ed121de1e606c6a4"
+    ]
+  },
+  "public_cl_match": true,
+  "public_el_match": true
+}

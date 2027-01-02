@@ -116,7 +116,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/execution_payload_envelopes/{block_id}` | Archived signed envelope in JSON or SSZ from Gloas onward. |
 | `v1/beacon/proposer_preferences` | [Signed proposer preferences](#signed-proposer-preferences) for a static Gloas or Heze checkpoint. |
 | `v1/beacon/pool/proposer_slashings` | GET imported evidence or enable [proposer slashing submission](#proposer-slashing-submission) and read acknowledged evidence. |
-| `v1/beacon/pool/bls_to_execution_changes` | [Operation pool](#operation-pools) verified against a static checkpoint. |
+| `v1/beacon/pool/bls_to_execution_changes` | GET imported operations or enable [BLS change submission](#bls-change-submission) and read acknowledged changes. |
 | `v1/beacon/pool/voluntary_exits`, `v2/beacon/pool/attester_slashings` | Signed exits and conflicting indexed attestations from [operation pools](#operation-pools). |
 | `v1/beacon/pool/payload_attestations` | Gloas and Heze payload attestations from a [verified pool](#operation-pools), with an optional `slot` filter. |
 | `v2/beacon/pool/attestations` | Signed [committee attestations](#committee-attestations) in file order. Filter by `slot`, `committee_index` or both. |
@@ -572,6 +572,40 @@ stale checkpoint or full pool returns 503.
 The pool starts empty on each snapshot, holds up to 1,024 proposers
 and lists records by ascending proposer index. Reads continue during
 publication. Submissions never change the checkpoint or its balances.
+
+### BLS change submission
+
+`--bls-change-publisher-port PORT` enables
+[POST /eth/v1/beacon/pool/bls_to_execution_changes](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/pool/bls_to_execution_changes.yaml)
+with a trusted Beacon API publisher on IPv4 loopback for the same chain.
+The default is 405. The flag conflicts with `--pool-bls-changes`. Any
+local non-browser process can submit signed operations when enabled.
+**Inclusion permanently sets the validator's withdrawal address.**
+
+The input is a JSON array of up to 512 signed changes and 256 KiB.
+Each entry has a `signature` and a `message` containing `validator_index`,
+`from_bls_pubkey` and `to_execution_address`. A current-epoch checkpoint
+from Capella through Heze is required. The server uses the
+[consensus checks](../src/rules_slashings.inc) to match the withdrawal
+key against the validator's BLS credentials and verify the signature
+over the destination and other message fields using the genesis domain.
+Execution optimism does not affect this check.
+
+Following [Lighthouse's handler](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/beacon_node/http_api/src/beacon/pool.rs#L54-L143),
+valid new changes in a mixed batch still go to the publisher. HTTP 400
+lists zero-based row indices under `failures` for invalid changes.
+Malformed JSON, duplicate keys and invalid nesting reject the whole
+request. Identical changes succeed without another publication.
+Conflicting changes for the same validator fail.
+
+The publisher receives a canonical array on the same path and handles
+gossip. HTTP 200 from the publisher makes the new entries visible to
+GET and HEAD, ordered by validator index. A timeout or other status
+returns 500 and leaves the local pool unchanged. The publisher may
+already have broadcast the changes. Each snapshot starts with an empty
+pool and holds up to 1,024 validators. An unavailable checkpoint, busy
+writer or insufficient pool capacity returns 503. Submissions never
+modify the checkpoint.
 
 ### Committee attestations
 

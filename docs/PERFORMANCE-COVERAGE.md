@@ -788,6 +788,28 @@ Together these changes cut median elapsed time by 19.5%, CPU time by
 14.5% and peak RSS by 21.1%. These are comparisons against the prior
 C++ build, separate from the Rattle block replay above.
 
+Following [Lighthouse's validator key lookup](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/beacon_node/beacon_chain/src/block_verification.rs#L2271),
+the sync committee verifier now checks whether the signer cache already
+contains a validated point for the exact 48-byte public key. Up to eight
+index probes are hints. A miss, sign mismatch or unusable index falls
+back to the ordinary decoder and subgroup check. No signature checks are
+skipped.
+
+In [four further pairs](results/mainnet-16001410-keyreuse.jsonl) against
+the combined build above, median elapsed time fell from 45.51 to 44.49 s
+(2.2%) and CPU time from 91.12 to 88.86 s (2.5%). Both improved in all
+four pairs. Median peak memory stayed near 3.047 GB. Only one pair used
+less memory. Each run reproduced the same 67 observations. Both builds
+rejected the substituted signature.
+
+In a [separate sequential replay](results/mainnet-16002171-keyreuse-rattle.jsonl)
+of 250 blocks on CPUs 0–7, C++ took 19.37 s and 694 MB versus 28.14 s
+and 1,175 MB for Rattle v0.5.1. C++ used **79.47 CPU seconds versus
+56.98**. All four pairs agreed on the direction of each difference.
+Both programs rejected the substituted signature and wrote the same
+state. This measures consensus replay from a saved checkpoint. The two
+commands do not run fork choice across competing heads.
+
 The validator index allocates the smallest power of two that fits the
 registry at its existing two-thirds occupancy limit. On this state the
 change saves 16 MiB of buckets. Rotating the registry or switching key
@@ -921,6 +943,41 @@ for HTTP. The repeated-head case reuses committee keys. The [static
 file-only build](LIGHT-JSON.md#test-coverage) omits network support.
 These results do not measure continuous full-node sync.
 
+### Decoding sync committee keys
+
+[Grandine's contiguous vector visitor](https://github.com/grandinetech/grandine/blob/22ffb10bd55688f8ccf75dbc4f19779a5bc39504/ssz/src/contiguous_vector.rs#L92-L115)
+provided a way to reduce the memory used by the JSON tree. Each committee
+key is now decoded into a contiguous buffer as it arrives. This releases
+each hex string before the next key arrives. The decoder checks the
+committee length and still rejects duplicate fields and malformed keys.
+
+The [paired benchmark](../tests/compare_light_json.py) alternated the
+previous and new decoders on GCP CPU 4. Both used the same benchmark
+object and checked the same SSZ digest after every decode. The first
+case uses the Ethrex Sepolia capture. The second repeats its two updates
+64 times to fill a 128-update page and checks every decoded pair.
+The repeated page measures parser load only. It does not model the
+consensus validity of a sequence of updates.
+
+| [Eight pairs per case](results/light-json-committee.jsonl) | Decodes per process after warmup | Median decode ms, old / new | Median peak MB, old / new |
+| --- | ---: | ---: | ---: |
+| Sepolia capture, 171,267 bytes | 200 | 2.274 / 2.039 | 7.02 / 6.76 |
+| Repeated page, 7,244,466 bytes | 4 | 99.39 / 88.46 | 29.95 / 21.42 |
+
+The new decoder used less time and peak memory in all 16 pairs. The
+full page needed 28.5% less peak memory. Decode time excludes file I/O,
+SSZ checks and signature verification. Peak RSS covers the entire
+benchmark process, including the input and output buffers.
+
+The memory gain depended on the input size. In direct signed finality
+advances against the preceding C++ build on [one CPU](results/light-compactkeys-vs-borrow-1.jsonl),
+median time fell from 54.14 to 53.82 ms, but peak RSS rose from 3.61 to
+3.66 MB. On [eight CPUs](results/light-compactkeys-vs-borrow-8.jsonl),
+median time fell from 18.78 to 18.64 ms and peak RSS from 3.61 to
+3.59 MB. The new build won 17 of 24 elapsed time pairs on one CPU and
+14 of 24 on eight. The [paired Ethrex measurements](RESULTS.md#signed-sepolia-updates-against-ethrex)
+still show a memory deficit on these signed inputs.
+
 ## Beacon REST at mainnet genesis
 
 The [server comparison](UPSTREAM-REST.md#compare-with-rattles-offline-server)
@@ -963,7 +1020,7 @@ workloads and cannot be added to estimate a slot budget.
 | Public mainnet sync | [96 signed blocks across two discovered peers](results/mainnet-15985120-native.json). The second peer also served finality. Both states matched Sigma Prime. HTTP supplied 5,504 columns. [Earlier attempts](LIBP2P.md#public-mainnet-observations) ended with zero chunks. | Time to an independent head with execution enabled, steady-state lag and recovery after peer loss. |
 | Engine and restart | [39 Orb restarts](results/orb-12064-paired.jsonl) with eth-cpp covered 2,647 signed blocks and 159,872 sidecars. [Two attempts](ORBIT.md) needed another run after a timeout and an HTTP 500. The [mainnet archive](ENGINE-CHECKPOINT.md#derive-a-mainnet-execution-target) reached 24,575 and rejected a target outside its extension limit. | Mainnet execution sync, Engine latency distribution and recovery time under equivalent load. |
 | Discovery and gossip | [Discovery queries](results/discovery-2026-12-30.json) returned signed records. [Four loopback replays](results/mainnet-15982658-mesh.jsonl) each delivered two signed proposals over one subscription through Yamux or Mplex. | Persistent peer retention, bandwidth, propagation delay and fork-choice latency under competing branches. |
-| Beacon REST | [76 of 94 operations routed](BEACON-API-COVERAGE.md). [216 of 251 historical requests](UPSTREAM-REST.md) matched Nimbus or Lodestar expectations against Grandine genesis. | Equivalent endpoints at equal concurrency, requests per second, errors and p50/p95/p99 latency while syncing. |
+| Beacon REST | [80 of 94 operations routed](BEACON-API-COVERAGE.md). [216 of 251 historical requests](UPSTREAM-REST.md) matched Nimbus or Lodestar expectations against Grandine genesis. | Equivalent endpoints at equal concurrency, requests per second, errors and p50/p95/p99 latency while syncing. |
 | Validator duties | For Orb validator 45221 the [12,949 vote was absent](results/orb-missed-12949.json) and the [13,441 vote was included at 13,442](results/orb-included-13441.json). A [second next-block inclusion at 14,774](results/orb-included-14773.json) was verified through finalized slot 14,784. | Representative duty counts, inclusion delays, missed proposals and signing latency. These observations cannot establish a success rate. |
 | Storage and pruning | [In-memory pruning](PRUNING.md) retained 60 of 178 entries after the 192-slot replay with identical terminal roots. [Offline retention](ARCHIVE-RETENTION.md) exports and replays a retained archive without deleting the source. | Disk growth per day, write amplification, compaction stalls, restart time and peak memory during stalled finality. |
 | Conformance | [96,365 release cases and 1,587 supplemental checks](CONFORMANCE.md) passed. [Upstream fixtures](results/client-audit-76.txt) test selected compatibility cases. | Full upstream suites and equal-work timings for individual verification paths. Passing a fixture gives no speed ranking. |

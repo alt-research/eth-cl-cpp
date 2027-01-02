@@ -149,15 +149,17 @@ class Inventory(unittest.TestCase):
                             source.replace("return submit_sync_messages(", "return unavailable(")]:
                 self.assertNotIn(("POST", path), TOOL["dispatch"](changed))
 
-    def test_proposer_slashing_requires_a_separate_post_handler(self):
+    def test_pool_submission_requires_a_separate_post_handler(self):
         source = (ROOT / "src/rest_main.cpp").read_text()
-        path = "/eth/v1/beacon/pool/proposer_slashings"
-        self.assertIn(("POST", path), TOOL["dispatch"](source))
-        for changed in [source.replace("req.path == slashing_route", "req.path.starts_with(slashing_route)"),
-                        source.replace("return submit_proposer_slashing(", "return unavailable(")]:
-            routes = TOOL["dispatch"](changed)
-            self.assertIn(("GET", path), routes)
-            self.assertNotIn(("POST", path), routes)
+        for route, handler, name in (("slashing_route", "submit_proposer_slashing", "proposer_slashings"),
+                                     ("change_route", "submit_bls_changes", "bls_to_execution_changes")):
+            path = "/eth/v1/beacon/pool/" + name
+            self.assertIn(("POST", path), TOOL["dispatch"](source))
+            for changed in [source.replace(f"req.path == {route}", f"req.path.starts_with({route})"),
+                            source.replace(f"return {handler}(", "return unavailable(")]:
+                routes = TOOL["dispatch"](changed)
+                self.assertIn(("GET", path), routes)
+                self.assertNotIn(("POST", path), routes)
 
     def test_unrecognized_method_gate(self):
         source = (ROOT / "src/rest_main.cpp").read_text()

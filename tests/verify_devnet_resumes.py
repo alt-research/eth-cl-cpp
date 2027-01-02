@@ -47,6 +47,33 @@ def verify(prefix, network, chain, anchor, label, stops, native_slots=()):
                   and 0 < row["columns"] <= 64 * row["column_requests"]
                   and row["column_requests"] + row["status_requests"] < row["exchanges"],
                   "inconsistent native custody counters")
+            if "discovery_sha256" in row:
+                check(re.fullmatch("[0-9a-f]{64}", row["discovery_sha256"]), "invalid discovery digest")
+            if prefix == "orb-2" and end == 3808:
+                audit = json.loads((RESULTS / "orb-2-3808-discovery.json").read_bytes())
+                check(audit["network"] == network and audit["anchor"] == slot and audit["end"] == end
+                      and audit["epoch"] == row["sampled_head"] // 32 and
+                      audit["discovery_sha256"] == row["discovery_sha256"] ==
+                      "c2d96be70b764bcd9ca9e34c71c77f711f1aadd4ca3ee7325bb0ac4562c7e88b",
+                      "different discovery cache or network")
+                start, udp, tcp = (a["count"] for a in audit["attempts"])
+                check(udp - start == audit["discovery_replies"] == 8 and audit["discovery_failures"] == 0
+                      and tcp - udp == row["status_requests"] == 1
+                      and audit["initial"]["columns"] == 21 and audit["combined"]["columns"] == 40
+                      and audit["connected_at_join"]["columns"] == 18
+                      and not audit["connected_at_join"]["includes_provider"]
+                      and not audit["combined"]["includes_provider"] and audit["discovered"]["includes_provider"]
+                      and audit["merged_at_join"] == audit["discovered"] ==
+                      dict(fresh=17, columns=128, includes_provider=True)
+                      and audit["remaining"] == dict(fresh=16, columns=128, includes_provider=False),
+                      "inconsistent discovery and reservation counts")
+            if prefix == "orb-2" and end == 3840:
+                prior = json.loads((RESULTS / "orb-2-3808-native.json").read_bytes())
+                check(row["discovery_sha256"] == prior["discovery_sha256"]
+                      and row["range_sync_sha256"] == prior["range_sync_sha256"]
+                      and row["peer_id"] != prior["peer_id"] and row["status_requests"] == 2
+                      and row["custody_providers"] == 1 and row["column_fallbacks"] == 0,
+                      "different restart cache, transport or peer handoff")
         else:
             before, after = row["labels_before"], row["labels_after_restart"]
             check(row["resume_slot"] == row["start"] == slot and row["slot"] == end
@@ -80,8 +107,8 @@ def verify(prefix, network, chain, anchor, label, stops, native_slots=()):
 if __name__ == "__main__":
     verify("orb-2", "orb-devnet-2", 708091751, "2048-native", "after_restart",
            [2080, 2144, 2240, 2272, 2304, 2400, 2464, 2560, 2656, 2688, 2720, 2752, 2784, 2848, 2912,
-            3008, 3136, 3264, 3296, 3360, 3456, 3520, 3616, 3680],
-           native_slots={2144, 2272, 2720, 2752, 2912, 3008, 3136, 3360, 3616})
+            3008, 3136, 3264, 3296, 3360, 3456, 3520, 3616, 3680, 3744, 3808, 3840],
+           native_slots={2144, 2272, 2720, 2752, 2912, 3008, 3136, 3360, 3616, 3808, 3840})
     verify("hegota-1", "hegota-devnet-1", 702633016, "22624-paired", "after",
            [22816, 22944, 23104, 23264, 23392, 23552, 23584, 23680, 23840, 24000, 24160, 24384, 24448,
-            24608, 24736, 24896, 25056, 25216, 25280])
+            24608, 24736, 24896, 25056, 25216, 25280, 25344, 25408])

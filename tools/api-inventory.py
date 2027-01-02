@@ -132,7 +132,7 @@ def dispatch(text):
     # instead of crediting both methods for a shared path.
     for guard in (
         'const bool ids_only = route == "validator_balances" || route == "validator_identities";',
-        'const bool collection = route == "validators" || ids_only || route == "builders" || slashings;',
+        'const bool collection = route == "validators" || ids_only || route == "builders" || slashings || changes;',
         'const bool post_only = attesters || liveness || ptc || sync || rewards || prepare || registrations || '
         'selections || subscriptions || sync_pool || route == "validator_identities" || route == "builders";',
         'const bool post = method == "POST";',
@@ -178,6 +178,9 @@ def dispatch(text):
     if ("const bool slashings = slashing_port && req.path == slashing_route;" in read and
             "if (slashings) return submit_proposer_slashing(snapshot, req, body, slashing_port);" in read):
         add(constants["slashing_route"], "POST")
+    if ("const bool changes = change_port && req.path == change_route;" in read and
+            "if (changes) return submit_bls_changes(snapshot, req, body, change_port);" in read):
+        add(constants["change_route"], "POST")
     # A single gate selects one of three cached archive responses. A route
     # needs both its gate and the corresponding response assignment.
     debug_routes = ("/eth/v2/debug/beacon/heads", "/eth/v2/debug/fork_choice",

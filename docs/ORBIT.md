@@ -493,6 +493,35 @@ finalized were 3,608. The interval contained 10,288 canonical transactions.
 Four public execution hashes matched and the archived replay produced
 the same SSZ bytes.
 
+The [following HTTP restart](results/orb-2-3744-resume.json) reached
+finalized slot 3,744 at sampled head 3,832. Two slots were empty. The
+client verified 62 signed blocks, 63 envelopes and 10,944 cell proofs
+across 1,344 columns. Eth-cpp executed heights 3,673–3,735. Latest
+reopened at 3,734 and safe and finalized at 3,672. The interval contained
+10,701 canonical transactions. All four public execution hashes matched,
+and offline replay reproduced the public state bytes. With previously
+contacted peers excluded, the live peer list still covered 21 columns.
+Combining 30 signed directory captures raised coverage to 40 of 64.
+
+Eight public discovery queries then returned enough signed records to
+[cover all 128 indices](results/orb-2-3808-discovery.json). At join time
+the connected list alone covered 18. The provider came from discovery
+and was absent from the connected list. The [native restart](results/orb-2-3808-native.json)
+used one new TCP identity and 34 libp2p exchanges. It verified 64 signed
+blocks, 65 envelopes and 1,536 columns through finalized slot 3,808
+at head 3,889. Eth-cpp executed all 65 payloads. Its database reopened
+at latest 3,798 with safe and finalized at 3,734. The public state bytes
+and four execution hashes matched. The public API still supplied the
+target. The remaining 16 unreserved peers advertised all 128 indices.
+
+The [second native restart](results/orb-2-3840-native.json) reused that
+discovery snapshot and the same attempt log. The first fresh peer sent
+Goodbye 129 at Status. A second peer served the range through finalized
+slot 3,840 at sampled head 3,907. The client verified 32 signed blocks,
+33 envelopes and 512 columns. Eth-cpp executed all 33 payloads. On
+restart latest was 3,830 and safe and finalized were 3,766. All five
+public execution hashes and the target state bytes matched.
+
 Run `python3 -B tests/verify_devnet_resumes.py` offline to check the
 published Orb 2 and Hegotá 1 reports. The check follows execution labels
 through native and HTTP restarts and compares hashes whenever a height
@@ -526,6 +555,16 @@ on-demand reservations each peer enters the log before its first
 exchange, leaving unused fallbacks eligible for the next restart.
 The explicit peer mode also accepts `--attempt-log`.
 Reuse the attempt log across runs to exclude previously reserved peers.
+When connected peers lack enough distinct columns, automatic mode also
+accepts `--discovered-enrs "$directory/peers.enr"` from
+[custody-aware discovery](DISCOVERY.md#keep-signed-custodians-available-for-sync).
+Use the same attempt log for discovery and sync, one command at a time.
+The runner checks the connected peers' signed IDs before importing extra
+records. The C++ directory then resolves sequences and conflicts and
+applies the configured fork and custody filters to the combined set.
+The report records the discovery file digest. `public_peer_records`
+counts all compatible TCP identities after merging, including reserved
+ones. The 64-column preflight counts only unreserved identities.
 Add `--dial-timeout-ms 3000` to cap connection setup at three seconds
 within the existing 45-second request budget.
 Use a new work directory for each invocation.

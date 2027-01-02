@@ -171,6 +171,32 @@ void boundaries(const fs::path &minimal) {
         item = 123;
         invalid(committee, "accepted numeric key");
     }
+    {
+        auto committee = update;
+        auto &keys = committee["data"]["next_sync_committee"]["pubkeys"];
+        const auto original = keys;
+        keys.push_back(original.front());
+        invalid(committee, "accepted oversized committee");
+        keys = J::array();
+        invalid(committee, "accepted empty committee");
+        keys = original;
+        keys.back() = J::array({original.back()});
+        invalid(J::array({update, committee}), "accepted nested key in later committee");
+        keys.back() = J::object();
+        invalid(committee, "accepted object as committee key");
+        keys = J{{"bytes", J::array()}, {"subtype", nullptr}};
+        invalid(committee, "accepted binary placeholder instead of a key array");
+
+        // Compare decoded member names, including JSON escapes, before
+        // packing the array. A second spelling cannot replace the first.
+        auto escaped = update.dump();
+        auto at = escaped.find(R"("pubkeys")");
+        escaped.replace(at, 9, R"("pub\u006beys")");
+        ensure(read_light_updates_json(s, escaped) == read_light_updates_json(s, update.dump()),
+               "escaped committee name changed decoded keys");
+        escaped.insert(at, R"("pubkeys":)" + original.dump() + ",");
+        rejects([&] { read_light_updates_json(s, escaped); }, "accepted duplicate committee arrays");
+    }
     bad = update;
     bad["data"]["sync_aggregate"]["sync_committee_bits"] = "0x00";
     invalid(bad, "accepted short committee bits");

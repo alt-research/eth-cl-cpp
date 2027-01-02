@@ -434,6 +434,12 @@ def verify_signer_cache(joined):
             check(dense == {**trial, "binaries": {
                 **trial["binaries"], "cpp": "c60262d51b773cca07ecb49bb8647624fb6bb07e50395ed9394d9bb323004534"
             }}, "different registry density replay inputs")
+            reuse, _ = verify_pairs(LOG.with_name("mainnet-16002171-keyreuse-rattle.jsonl"),
+                                    "407dbe5bbb6bec1ba63ccb609e55041a9772c3e00391f763ae8573d1126f1e3b",
+                                    250, "BLS", 4)
+            check(reuse == {**trial, "binaries": {
+                **trial["binaries"], "cpp": "87aaae5f2f6dc0421d39f5a407c883232bf4fe1a5740f85c168bbb33b6a48e73"
+            }}, "different signer reuse replay inputs")
             raw = LOG.with_name("mainnet-16002171-profile.txt").read_bytes()
             check(hashlib.sha256(raw).hexdigest() ==
                   "20f5105d19cf4f1d6ceae83b6ccb356e92e56d5f6099f732dcb1751f2859c9aa",
@@ -667,9 +673,22 @@ def verify_custody_restart(seen):
           "status_requests 8 selected_peer 11" in rows and
           "range_requests 13 range_fallbacks 0 rejected_range_responses 0" in rows,
           "unexpected fallback after the lag-bounded restart")
+    next_checkpoint, next_sources = verify_public_round(
+        newer, 16003182, set(), 511, 11968, 1, None,
+        "eea68f22409076a71ee54908762877d6ed39d1df741e2f83edaa97def4b82970")
+    check(next_checkpoint[0] == 16003104 and len(next_sources) == 4 and
+          next_sources.isdisjoint(sources) and
+          LOG.with_name("mainnet-16003019.sha256").read_bytes().splitlines()[-75:] ==
+          LOG.with_name("mainnet-16003182.sha256").read_bytes().splitlines()[:75],
+          "unexpected providers or signed history after discovery")
+    rows = LOG.with_name("mainnet-16003182-native.txt").read_text().splitlines()
+    check("column_fallbacks 2 rejected_column_responses 2" in rows and
+          "status_requests 8 selected_peer 7" in rows and
+          "range_requests 15 range_fallbacks 0 rejected_range_responses 0" in rows,
+          "unexpected fallback after discovery")
     sets = []
     for tip in (16001666, 16001701, 16001803, 16001827, 16001893, 16001953,
-                16001988, 16002171, 16002322, 16002342, 16002791, 16002907, 16003019):
+                16001988, 16002171, 16002322, 16002342, 16002791, 16002907, 16003019, 16003182):
         lines = LOG.with_name(f"mainnet-{tip}-native.txt").read_text().splitlines()
         encoded, = (line.split()[1] for line in lines if line.startswith("custody_indices "))
         indices = list(map(int, encoded.split(",")))
@@ -854,6 +873,9 @@ def main():
         check(binaries["before"] == base["after"] and binaries["after"] not in candidates,
               "changed fork-choice baseline or duplicate candidate")
         candidates.add(binaries["after"])
+    reuse = verify_fork_pairs("keyreuse", "6d362cecbceb5ca9aea31f3797f1a640f3f46f90ee6a82f63c11fe7a2f0b2271")
+    check(reuse["before"] == binaries["after"] and reuse["after"] not in candidates,
+          "key reuse needs the combined baseline and a new build")
     tool = runpy.run_path(str(TOOL))
     reject = tool["rejected_signature"]
     for diagnostic in ("invalid BLS signature", "signature verification failed",

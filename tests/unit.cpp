@@ -342,6 +342,38 @@ void check_signer_cache() {
     Validator validator;
     validator.pubkey = key;
     {
+        // A direct child can inherit an index and a different set of
+        // validated points. Opposite signs collide in the index.
+        auto opposite = key;
+        opposite[0] ^= 0x20;
+        Validators both(std::vector<Validator>(2, validator));
+        both.edit(1).pubkey = opposite;
+        constexpr std::array<u64, 1> first{0};
+        constexpr std::array<u64, 2> pair{0, 1};
+        for (bool complete : {false, true}) {
+            Shared previous;
+            ensure(previous.place(both, opposite) == 1, "missing colliding sync key");
+            if (complete)
+                previous.sum_indices(both, pair);
+            else
+                previous.sum_indices(Validators(std::vector<Validator>(1, validator)), first);
+            ValidatorIndex index;
+            SignerPoints points;
+            previous.swap_index(index);
+            previous.swap_signers(points);
+            Shared child;
+            child.swap_index(index);
+            child.swap_signers(points);
+            // Exercise the parallel lookup and preserve repeated positions.
+            std::vector<Pubkey> committee(129, opposite);
+            std::fill_n(committee.begin(), 64, key);
+            ensure(child.aggregate_key(committee) == opposite, "wrong cached sync aggregate");
+            // The invalid encoding also has the same hash as a cached key.
+            committee.back()[0] &= 0x7f;
+            rejects([&] { return child.aggregate_key(committee); });
+        }
+    }
+    {
         // Compare one cold or replaced point and its warm hit against blst.
         Validators single(std::vector<Validator>(1, validator));
         constexpr std::array<u64, 1> index{0};

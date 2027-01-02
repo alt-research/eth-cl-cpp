@@ -1,0 +1,65 @@
+{
+  "network": "orb-devnet-2",
+  "source": "native libp2p",
+  "target_from": "https://beacon.orb-devnet-2.ethpandaops.io",
+  "sampled_head": 3889,
+  "anchor": 3744,
+  "end": 3808,
+  "block_root": "0x12f4d0484124a11e86903e1b87b73727f85c1e5a3b17785a5b6e93a7fd9e877e",
+  "state_root": "0xbc8d4b955da27e3c4b6f164bfa71189574eb9b8a46639a8f86958b6754af8642",
+  "sha256": "e5a2511eeda3233f3a58c022200f2a9ba1cb33ca02f441df79b1641f66af9ef1",
+  "peer_id": "16Uiu2HAm5esVz9wbuLZcGSRVyg1dq2wnKFJ2KbYhJfrvna6S2UT9",
+  "blocks": 64,
+  "envelopes": 65,
+  "executed": 65,
+  "status_requests": 1,
+  "exchanges": 34,
+  "columns": 1536,
+  "column_requests": 24,
+  "engine_checked": true,
+  "range_sync_sha256": "a7e96a884a22deea52f0b3e5ad33842603c5a5254324d5649c693588455594cd",
+  "eth_cpp_sha256": "7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd",
+  "closed_db_sha256": "82df86479700b344b7bbb7c0c18693cffa5e1b4828d4ee3f5097c2858be9a8e4",
+  "chain_id": 708091751,
+  "public_el_hashes_checked": [
+    0,
+    3672,
+    3734,
+    3798
+  ],
+  "dial_timeout_ms": 3000,
+  "public_peer_records": 150,
+  "custody_providers": 1,
+  "column_fallbacks": 0,
+  "discovery_sha256": "c2d96be70b764bcd9ca9e34c71c77f711f1aadd4ca3ee7325bb0ac4562c7e88b",
+  "prior": {
+    "latest": [
+      3734,
+      "0xcee4cfe178b0dcaa07eb4bd911e80b4263c1f40b0699d030131811c9648abb26"
+    ],
+    "safe": [
+      3672,
+      "0x3af74af4c443c6e6dbca02c759dd7423f5e124fc90462b99e5fe76607ba2a716"
+    ],
+    "finalized": [
+      3672,
+      "0x3af74af4c443c6e6dbca02c759dd7423f5e124fc90462b99e5fe76607ba2a716"
+    ]
+  },
+  "after_restart": {
+    "latest": [
+      3798,
+      "0x5ccfad201d67d69dcb9b9a1e50a7f620930892dde827a760cb5c09c9f5bcfc70"
+    ],
+    "safe": [
+      3734,
+      "0xcee4cfe178b0dcaa07eb4bd911e80b4263c1f40b0699d030131811c9648abb26"
+    ],
+    "finalized": [
+      3734,
+      "0xcee4cfe178b0dcaa07eb4bd911e80b4263c1f40b0699d030131811c9648abb26"
+    ]
+  },
+  "public_cl_match": true,
+  "public_el_match": true
+}

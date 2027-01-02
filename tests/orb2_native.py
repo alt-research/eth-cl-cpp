@@ -58,7 +58,7 @@ def check_coverage(peers, candidates, log):
     require(len(columns) >= 64, f"insufficient fresh custody coverage ({len(columns)}/64)")
 
 
-def public_peers(tool, work, config, epoch, genesis_root, attempt_log=None):
+def public_peers(tool, work, config, epoch, genesis_root, attempt_log=None, discovered=None):
     # The API node need not appear in its own peer list. Let beacon-peers
     # verify its identity even if its ENR has no usable consensus address.
     record, cache = work / "public.enr", work / "peer-cache"
@@ -85,6 +85,24 @@ def public_peers(tool, work, config, epoch, genesis_root, attempt_log=None):
     result = json.loads(subprocess.check_output([*cmd, record], timeout=30))
     require(all(advertised.get(p["enr"]) == p["peer_id"] for p in result["peers"]),
             "signed ENR differs from public peer ID")
+    if discovered is not None:
+        # Check the connected list independently before a newer discovery
+        # record could replace an advertised ENR. Only the C++ directory
+        # decides which signed records survive conflict and fork filtering.
+        directory = work / "discovered"
+        directory.mkdir(mode=0o700)
+        extra = directory / "peers.enr"
+        with discovered.open("rb") as f:
+            records = f.read(4 * 1024 * 1024 + 1)
+        require(0 < len(records) <= 4 * 1024 * 1024, "invalid discovery input size")
+        with extra.open("xb") as f:
+            f.write(records)
+        # Opening the copy as a cache checks its checksum, order and
+        # conflict witnesses before the ordinary file import below.
+        verified = subprocess.run([tool.resolve(), "--cache", directory, "--limit", "1"],
+                                  capture_output=True, timeout=30)
+        require(verified.returncode == 0, "invalid discovery cache")
+        result = json.loads(subprocess.check_output([*cmd, extra], timeout=30))
     candidates = {p["peer_id"] for p in result["peers"]
                   if any("/tcp/" in a for a in p["multiaddrs"])}
     require(candidates, "no compatible public TCP peers")
@@ -123,7 +141,8 @@ def run(args):
     work.mkdir(mode=0o700)
     if args.public_peers:
         cache, candidates = public_peers(args.public_peers, work, args.config, head // 32,
-                                         genesis["genesis_validators_root"], args.attempt_log or work / "attempts")
+                                         genesis["genesis_validators_root"], args.attempt_log or work / "attempts",
+                                         args.discovered_enrs)
     else:
         cache, candidates = args.peer_cache, {args.peer_id}
     selection = peer_selection(args.peer_id, args.attempt_log, work)
@@ -192,6 +211,8 @@ def run(args):
         result.update(public_peer_records=len(candidates),
                       custody_providers=int(rows["custody_providers"][0]),
                       column_fallbacks=int(rows["column_fallbacks"][0]))
+        if args.discovered_enrs:
+            result.update(discovery_sha256=digest(work / "discovered" / "peers.enr"))
     result.update(prior=result.pop("labels_before"), after_restart=result.pop("labels_after_restart"),
                   public_cl_match=True, public_el_match=True)
     record = json.dumps(result, indent=2)
@@ -217,9 +238,13 @@ if __name__ == "__main__":
                            help="import the public node and its connected peers with beacon-peers")
     parser.add_argument("--attempt-log", type=Path,
                         help="exclude prior reservations in both automatic and pinned peer modes")
+    parser.add_argument("--discovered-enrs", type=Path, metavar="FILE",
+                        help="merge a signed peers.enr from public discovery into automatic selection")
     parser.add_argument("--peer-id")
     parser.set_defaults(jobs=4)
     args = parser.parse_args()
+    if args.discovered_enrs and not (args.public_peers and args.attempt_log):
+        parser.error("--discovered-enrs requires --public-peers and --attempt-log")
     if args.dial_timeout_ms is not None and not 1 <= args.dial_timeout_ms <= 45000:
         parser.error("--dial-timeout-ms must be 1..45000")
     if bool(args.peer_cache) != (args.peer_id is not None) or args.peer_id == "":

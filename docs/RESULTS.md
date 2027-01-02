@@ -397,12 +397,12 @@ slot 11,393,472 and optimistic slot 11,393,552, including the block,
 state and execution hashes. Each client had to reject three substituted
 signatures, including substitutions in the final round.
 
-The 28 advance rows start from the [earlier proven committee](../tests/ethrex_finality.py)
+The 30 advance rows start from the [earlier proven committee](../tests/ethrex_finality.py)
 at slot 11,386,944. The last update must move the finalized head to
 11,393,472. The January 1 command took 60.79 / 135.33 ms on one CPU
 and 28.70 / 138.47 ms on eight, in C++ / Ethrex order. The other rows
 start at the published finalized header and only advance the optimistic
-head. Across all 2,304 pairs, C++ finished sooner and used less CPU time.
+head. Across all 2,448 pairs, C++ finished sooner and used less CPU time.
 
 Each row reports medians in C++ / Ethrex order after four warm-up pairs.
 The 24 measured pairs alternated launch order on the same logical CPUs.
@@ -415,6 +415,12 @@ memory samples. The table uses only the native launcher.
 
 | C++ build | CPUs | Rounds | Elapsed ms | Speedup | CPU ms | Peak MB | C++ wins |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [compactkeys](results/ethrex-light-compactkeys-1round-1cpu-x86_64.jsonl) | 1 | 1 | 53.76 / 135.26 | 2.52× | 53.53 / 135.00 | 3.67 / 2.78 | 24 / 24 / 0 |
+| [compactkeys](results/ethrex-light-compactkeys-1round-8cpu-x86_64.jsonl) | 8 | 1 | 18.91 / 135.74 | 7.18× | 56.23 / 137.87 | 3.64 / 2.74 | 24 / 24 / 0 |
+| [compactkeys](results/ethrex-light-compactkeys-8round-1cpu-x86_64.jsonl) | 1 | 8 | 88.89 / 750.95 | 8.45× | 88.17 / 750.43 | 3.67 / 2.69 | 24 / 24 / 0 |
+| [compactkeys](results/ethrex-light-compactkeys-8round-8cpu-x86_64.jsonl) | 8 | 8 | 52.89 / 746.11 | 14.11× | 90.47 / 753.61 | 3.64 / 2.72 | 24 / 24 / 0 |
+| [compactkeys-advance](results/ethrex-light-compactkeys-advance-1round-1cpu-x86_64.jsonl) | 1 | 1 | 53.69 / 135.34 | 2.52× | 53.47 / 135.05 | 3.67 / 2.68 | 24 / 24 / 0 |
+| [compactkeys-advance](results/ethrex-light-compactkeys-advance-1round-8cpu-x86_64.jsonl) | 8 | 1 | 19.02 / 137.74 | 7.24× | 56.49 / 139.76 | 3.60 / 2.68 | 24 / 24 / 0 |
 | [borrow](results/ethrex-light-borrow-1round-1cpu-x86_64.jsonl) | 1 | 1 | 54.44 / 135.57 | 2.49× | 54.23 / 135.28 | 3.65 / 2.68 | 24 / 24 / 0 |
 | [borrow](results/ethrex-light-borrow-1round-8cpu-x86_64.jsonl) | 8 | 1 | 19.16 / 135.30 | 7.06× | 56.55 / 137.36 | 3.60 / 2.74 | 24 / 24 / 0 |
 | [borrow](results/ethrex-light-borrow-8round-1cpu-x86_64.jsonl) | 1 | 8 | 87.87 / 746.23 | 8.49× | 87.64 / 745.22 | 3.61 / 2.68 | 24 / 24 / 0 |
@@ -541,6 +547,11 @@ separate the effects of file handling and worker count.
 The `bootstrap` build drops temporary committee data before parsing the
 updates. The [eight-CPU finality advance](results/ethrex-light-bootstrap-advance-1round-8cpu-x86_64.jsonl)
 took 19.34 ms versus 137.30 ms. Ethrex still used 0.89 MB less peak memory.
+
+The `compactkeys` build [packs committee keys](PERFORMANCE-COVERAGE.md#decoding-sync-committee-keys)
+as it parses the JSON. Its eight-CPU finality advance took 19.02 ms
+versus 137.74 ms for Ethrex. Ethrex used less peak memory in all
+144 pairs against this build.
 
 The `borrow` build uses a reference to the update during verification.
 Its [eight-CPU advance](results/ethrex-light-borrow-advance-1round-8cpu-x86_64.jsonl)

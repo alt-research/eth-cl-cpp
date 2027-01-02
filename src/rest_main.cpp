@@ -115,6 +115,7 @@ constexpr string_view sync_subscriptions_route = "/eth/v1/validator/sync_committ
 constexpr string_view sync_pool_route = "/eth/v1/beacon/pool/sync_committees";
 constexpr string_view contribution_proofs_route = "/eth/v1/validator/contribution_and_proofs";
 constexpr string_view slashing_route = "/eth/v1/beacon/pool/proposer_slashings";
+constexpr string_view change_route = "/eth/v1/beacon/pool/bls_to_execution_changes";
 constexpr string_view block_rewards_route = "/eth/v1/beacon/rewards/blocks/";
 constexpr string_view sync_rewards_route = "/eth/v1/beacon/rewards/sync_committee/";
 constexpr string_view attestation_rewards_route = "/eth/v1/beacon/rewards/attestations/";
@@ -733,6 +734,8 @@ struct Snapshot {
     ForkRecord signing_fork;
     mutable std::mutex slashing_writer, slashing_reader;
     mutable std::map<u64, string> published_slashings;
+    mutable std::mutex change_writer, change_reader;
+    mutable std::map<u64, string> published_changes;
     struct PayloadResponse {
         Buffer ssz;
         string json;
@@ -3668,9 +3671,133 @@ Response register_validators(const Snapshot &snapshot, const Request &req, strin
 #include "rest_sync_pool.hpp"
 #include "rest_proposer_slashings.hpp"
 
+Response published_bls_changes(const Snapshot &snap, const Request &req) {
+    ensure(req.query.empty(), "unexpected BLS change query");
+    if (!req.accepts("application/json"))
+        return Response::error(406, "Request application/json");
+    Response result;
+    result.body = R"({"data":[)";
+    std::lock_guard lock(snap.change_reader);
+    for (const auto &[id, row] : snap.published_changes) {
+        if (result.body.back() != '[')
+            result.body += ',';
+        result.body += row;
+    }
+    result.body += "]}";
+    return result;
+}
+
+SignedBlsToExecutionChange parse_bls_change(const Json &row) {
+    ensure(row.is_object() && row.size() == 2, "invalid signed BLS change fields");
+    const auto &message = row.at("message");
+    ensure(message.is_object() && message.size() == 3, "invalid BLS change fields");
+    auto read = [](const Json &field, auto &out) {
+        const auto &text = field.get_ref<const string &>();
+        ensure(text.starts_with("0x") && text.size() == 2 + 2 * out.size(), "invalid BLS change length");
+        const auto bytes = unhex(text);
+        std::copy(bytes.begin(), bytes.end(), out.begin());
+    };
+    SignedBlsToExecutionChange result;
+    auto &change = result.message;
+    const auto &index = message.at("validator_index").get_ref<const string &>();
+    change.validator_index = decimal(index);
+    ensure(index == to_string(change.validator_index), "invalid validator index");
+    read(message.at("from_bls_pubkey"), change.from_bls_pubkey);
+    read(message.at("to_execution_address"), change.to_execution_address);
+    read(row.at("signature"), result.signature);
+    return result;
+}
+
+Response submit_bls_changes(const Snapshot &snap, const Request &req, const string &body, u16 port) {
+    ensure(req.query.empty() && body.find('\0') == body.npos, "invalid BLS change request");
+    const auto &spec = snap.spec;
+    auto current = [&] {
+        using namespace std::chrono;
+        const auto seconds_now = duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
+        const auto slot = snap.wall_time().first;
+        return spec.checks_signatures && spec.has(Fork::Capella) && !spec.has(Fork::Izar) &&
+               seconds_now >= 0 && u64(seconds_now) >= snap.genesis_time && snap.slot <= slot &&
+               snap.slot / spec.slots_per_epoch == slot / spec.slots_per_epoch;
+    };
+    if (!current())
+        return Response::error(503, "Current Capella through Heze checkpoint required");
+    using Event = Json::parse_event_t;
+    std::array<std::set<string>, 2> fields;
+    auto guard = [&](int depth, Event event, Json &key) {
+        if (event == Event::array_start)
+            ensure(depth == 0, "nested BLS change array");
+        else if (event == Event::object_start) {
+            ensure(depth >= 1 && depth <= 2, "nested BLS change object");
+            fields[depth - 1].clear();
+        } else if (event == Event::key)
+            ensure(fields.at(depth - 2).insert(key.get_ref<const string &>()).second,
+                   "duplicate BLS change field");
+        return true;
+    };
+    const auto rows = Json::parse(body, guard, false);
+    ensure(rows.is_array(), "expected BLS change array");
+    if (rows.size() > 512)
+        return Response::error(413, "At most 512 BLS changes");
+    if (rows.empty())
+        return {};
+    std::unique_lock writer(snap.change_writer, std::try_to_lock);
+    if (!writer)
+        return Response::error(503, "BLS change publisher busy");
+
+    // Verify the withdrawal key and genesis-domain signature independently
+    // for each row. An invalid signature must not reserve the validator.
+    BeaconState basis;
+    basis.slot = snap.slot;
+    basis.fork = snap.signing_fork;
+    basis.genesis_validators_root = snap.genesis_validators_root;
+    basis.validators = snap.validators;
+    Shared cache;
+    std::map<u64, string> pending;
+    auto failures = Json::array();
+    string publish = "[";
+    for (usize i = 0; i < rows.size(); ++i) {
+        try {
+            const auto change = parse_bls_change(rows[i]);
+            const auto id = change.message.validator_index;
+            auto canonical = BlockJson(spec).field(change).dump();
+            const auto &pool = pending.contains(id) ? pending : snap.published_changes;
+            if (auto known = pool.find(id); known != pool.end()) {
+                ensure(known->second == canonical, "conflicting BLS change");
+                continue;
+            }
+            Step step(spec, basis, cache);
+            step.check_credentials_change(change);
+            step.settle();
+            if (snap.published_changes.size() + pending.size() >= 1024)
+                return Response::error(503, "BLS change pool full");
+            if (!pending.empty())
+                publish += ',';
+            publish += canonical;
+            pending.emplace(id, std::move(canonical));
+        } catch (const Invalid &error) {
+            failures.push_back({{"index", i}, {"message", error.what()}});
+        } catch (const Json::exception &) {
+            failures.push_back({{"index", i}, {"message", "invalid BLS change fields"}});
+        }
+    }
+    if (!pending.empty()) {
+        publish += ']';
+        if (!current())
+            return Response::error(503, "BLS change epoch expired");
+        if (local_post(port, change_route, publish) != 200)
+            return Response::error(500, "Publisher did not acknowledge the BLS changes");
+        std::lock_guard lock(snap.change_reader);
+        snap.published_changes.merge(pending);
+    }
+    if (!failures.empty())
+        return Response::json({{"code", 400}, {"message", "Invalid BLS changes"},
+                               {"failures", std::move(failures)}}, 400);
+    return {};
+}
+
 Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bool el_offline,
                       ProposerPreparations &preparations, u16 builder_port, u16 selection_port,
-                      u16 subscription_port, u16 sync_publisher_port, u16 slashing_port) {
+                      u16 subscription_port, u16 sync_publisher_port, u16 slashing_port, u16 change_port) {
     // Read one bounded request. There is no keepalive or pipelining.
     std::array<char, 16384> input{};
     string_view raw;
@@ -3714,6 +3841,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
     const bool subscriptions = req.path == beacon_subscriptions_route || req.path == sync_subscriptions_route;
     const bool sync_pool = req.path == sync_pool_route || req.path == contribution_proofs_route;
     const bool slashings = slashing_port && req.path == slashing_route;
+    const bool changes = change_port && req.path == change_route;
     const bool ptc = req.path.starts_with(ptc_route);
     const bool sync = req.path.starts_with(sync_route);
     const bool rewards =
@@ -3724,7 +3852,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
         split(route, "/");
     }
     const bool ids_only = route == "validator_balances" || route == "validator_identities";
-    const bool collection = route == "validators" || ids_only || route == "builders" || slashings;
+    const bool collection = route == "validators" || ids_only || route == "builders" || slashings || changes;
     const bool post_only = attesters || liveness || ptc || sync || rewards || prepare || registrations ||
                            selections || subscriptions || sync_pool || route == "validator_identities" ||
                            route == "builders";
@@ -3768,7 +3896,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
     }
     ensure(host || first == "HTTP/1.0", "missing host");
     const bool update = prepare || registrations || selections || subscriptions || sync_pool ||
-                        (slashings && post);
+                        ((slashings || changes) && post);
     if (update && (!host || origin))
         return Response::error(403, "Validator updates require a local non-browser client");
     if (!post) {
@@ -3777,6 +3905,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
             return event_request(req);
         if (slashings)
             return published_proposer_slashings(snapshot, req);
+        if (changes)
+            return published_bls_changes(snapshot, req);
         return snapshot.get(req, {}, el_offline);
     }
     if ((ids_only || rewards || route == "builders") && !length.value_or(0)) {
@@ -3813,6 +3943,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
         return submit_sync_messages(snapshot, req, body, sync_publisher_port);
     if (slashings)
         return submit_proposer_slashing(snapshot, req, body, slashing_port);
+    if (changes)
+        return submit_bls_changes(snapshot, req, body, change_port);
     if (prepare)
         return preparations.submit(snapshot, req, body);
     if (ptc)
@@ -3834,12 +3966,12 @@ class Views {
   public:
     std::optional<EventStreams> events;
     ProposerPreparations preparations;
-    const u16 builder_port, selection_port, subscription_port, sync_publisher_port, slashing_port;
+    const u16 builder_port, selection_port, subscription_port, sync_publisher_port, slashing_port, change_port;
     Views(std::shared_ptr<const Snapshot> start, bool follow, usize capacity, u16 relay, u16 middleware,
-          u16 subnets, u16 publisher, u16 slashings)
+          u16 subnets, u16 publisher, u16 slashings, u16 changes)
         : current(std::move(start)), preparations(capacity), builder_port(relay),
           selection_port(middleware), subscription_port(subnets), sync_publisher_port(publisher),
-          slashing_port(slashings) {
+          slashing_port(slashings), change_port(changes) {
         if (follow)
             events.emplace();
     }
@@ -3999,7 +4131,8 @@ void worker(int server, Views &views, u16 port) {
             auto [snapshot, el_offline] = views.request_view();
             auto response = read_request(peer.fd, *snapshot, head, port, el_offline,
                                          views.preparations, views.builder_port, views.selection_port,
-                                         views.subscription_port, views.sync_publisher_port, views.slashing_port);
+                                         views.subscription_port, views.sync_publisher_port,
+                                         views.slashing_port, views.change_port);
             if (response.event_topics) {
                 snapshot.reset();
                 if (views.events && views.events->subscribe(peer, response.event_topics))
@@ -4040,6 +4173,7 @@ void listen_local(Views &views, u16 port, const NetworkIdentity &identity, const
     ensure(port != views.subscription_port, "subscription and REST ports must differ");
     ensure(port != views.sync_publisher_port, "sync publisher and REST ports must differ");
     ensure(port != views.slashing_port, "slashing publisher and REST ports must differ");
+    ensure(port != views.change_port, "BLS change publisher and REST ports must differ");
     std::cout << "http://127.0.0.1:" << port << std::endl;
     std::vector<std::thread> workers;
     if (opts.watch) {
@@ -4072,6 +4206,7 @@ int main(int argc, char *argv[]) {
         u64 subscription_port = 0;
         u64 sync_publisher_port = 0;
         u64 slashing_port = 0;
+        u64 change_port = 0;
         string proof_source;
         u64 port = 5052;
         for (int i = 1; i < argc; ++i) {
@@ -4090,6 +4225,7 @@ int main(int argc, char *argv[]) {
                              "[--subscription-port PORT] "
                              "[--sync-publisher-port PORT] "
                              "[--slashing-publisher-port PORT] "
+                             "[--bls-change-publisher-port PORT] "
                              "[--pool-proposer-slashings FILE] [--pool-bls-changes FILE] "
                              "[--pool-voluntary-exits FILE] [--pool-attester-slashings FILE] "
                              "[--pool-payload-attestations FILE] [--pool-attestations FILE] "
@@ -4182,6 +4318,10 @@ int main(int argc, char *argv[]) {
                 slashing_port = decimal(value());
                 ensure(slashing_port && slashing_port <= 65535,
                        "expected a slashing publisher port of 1..65535");
+            } else if (arg == "--bls-change-publisher-port" && !change_port) {
+                change_port = decimal(value());
+                ensure(change_port && change_port <= 65535,
+                       "expected a BLS change publisher port of 1..65535");
             } else if (arg == "--builder-registration-port" && !builder_port) {
                 builder_port = decimal(value());
                 ensure(builder_port && builder_port <= 65535, "expected a builder port of 1..65535");
@@ -4308,13 +4448,16 @@ int main(int argc, char *argv[]) {
                "sync publisher conflicts with static sync messages");
         ensure(!slashing_port || inputs.slashings.empty(),
                "slashing publisher conflicts with static proposer slashings");
-        if (builder_port || selection_port || subscription_port || sync_publisher_port || slashing_port)
+        ensure(!change_port || inputs.changes.empty(),
+               "BLS change publisher conflicts with static BLS changes");
+        if (builder_port || selection_port || subscription_port || sync_publisher_port ||
+            slashing_port || change_port)
             ensure(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK, "cannot initialize local HTTP");
         Views views(std::make_shared<const Snapshot>(spec, identity, read_file(path), *expected,
                                                      std::move(signed_block), source, std::nullopt,
                                                      inputs),
                     opts.watch, preparation_capacity, u16(builder_port), u16(selection_port),
-                    u16(subscription_port), u16(sync_publisher_port), u16(slashing_port));
+                    u16(subscription_port), u16(sync_publisher_port), u16(slashing_port), u16(change_port));
         std::shared_ptr<Kzg> kzg;
         if (opts.watch && !setup.empty()) {
             const auto &s = views.get()->spec;

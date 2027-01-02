@@ -267,6 +267,28 @@ def connected_peers(binary, tmp, records):
                 expected = {own["enr"]} | {p["enr"] for p in items if p["state"] == "connected" and p["enr"]}
                 require({p["enr"] for p in saved["peers"]} == expected, "wrong signed cache")
         require(server.paths == paths * (len(cases) - 1) + paths[:1], server.paths)
+        # The public identity alone has no matching TCP candidate. A
+        # verified discovery record can supply one, but cannot mask an
+        # inconsistent peer ID from the public node.
+        records_file = tmp / "discovery.enr"
+        records_file.write_text(QUIC + "\n" + DISCOVERY + "\n")
+        run(binary, "--cache", tmp / "discovery", records_file)
+        discovered = tmp / "discovery" / "peers.enr"
+        for items, error in (([boot], None), ([wrong], "signed ENR differs from public peer ID"),
+                             ([boot], "invalid discovery cache")):
+            if error == "invalid discovery cache":
+                discovered.write_bytes(discovered.read_bytes().splitlines(keepends=True)[0] +
+                                       (QUIC + "\n").encode())
+            server.reply = {path: (200, json.dumps({"data": data}).encode())
+                            for path, data in zip(paths, (other, items))}
+            with tempfile.TemporaryDirectory(dir=tmp) as folder:
+                try:
+                    _, peers = orb2_native.public_peers(binary, Path(folder), config, 29696, HOLESKY,
+                                                       discovered=discovered)
+                except ValueError as exc:
+                    require(str(exc) == error, exc)
+                else:
+                    require(error is None and peers == {node["peer_id"]}, "wrong discovery candidates")
         server.reply = {path: (200, json.dumps({"data": data}).encode())
                         for path, data in zip(paths, (node, []))}
         with tempfile.TemporaryDirectory(dir=tmp) as folder:

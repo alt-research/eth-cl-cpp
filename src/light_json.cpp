@@ -9,22 +9,53 @@
 namespace cl {
 namespace {
 using Json = nlohmann::json;
-Json parse(std::string_view raw) {
+template <usize N> void read(const Spec &, const Json &, Bytes<N> &);
+Json parse(const Spec &network, std::string_view raw) {
     ensure(raw.size() <= max_light_json_bytes, "oversize light client JSON");
     ensure(raw.find('\0') == raw.npos, "unexpected NUL in light client JSON");
     // Catch duplicate keys before the JSON library replaces earlier values.
     // A full range of 128 mainnet committee updates uses under 100k events.
     std::vector<std::set<std::string>> keys;
+    bool expect_pubkeys = false;
+    std::optional<Buffer> pubkeys;
     usize events = 0;
     auto check = [&](int depth, Json::parse_event_t event, Json &item) {
         using Event = Json::parse_event_t;
         ensure(depth <= 12 && ++events <= 200000, "oversize light client JSON tree");
+        // Accumulate a contiguous committee like Grandine's vector visitor.
+        // Discard each hex string as soon as it is decoded. Text JSON cannot
+        // supply the binary node used internally for the completed array.
+        if (expect_pubkeys) {
+            ensure(event == Event::array_start, "expected a committee key array");
+            expect_pubkeys = false;
+            pubkeys.emplace();
+            return true;
+        }
+        if (pubkeys) {
+            if (event == Event::array_end) {
+                // Reject short lists before retaining their reserved capacity.
+                bounds(Shape::SyncCommitteeSize, network).check(pubkeys->size() / sizeof(Pubkey));
+                item = Json::binary(std::move(*pubkeys));
+                pubkeys.reset();
+                return true;
+            }
+            ensure(event == Event::value, "expected a committee key");
+            ensure(pubkeys->size() / sizeof(Pubkey) < network.sync_committee_size,
+                   "too many committee keys");
+            Pubkey key;
+            read(network, item, key);
+            if (pubkeys->empty())
+                pubkeys->reserve(sizeof(Pubkey) * std::min<u64>(network.sync_committee_size, 512));
+            pubkeys->insert(pubkeys->end(), key.begin(), key.end());
+            return false;
+        }
         if (event == Event::object_start)
             keys.emplace_back();
-        else if (event == Event::key)
-            ensure(keys.back().insert(item.get_ref<const std::string &>()).second,
-                   "duplicate light client JSON field");
-        else if (event == Event::object_end)
+        else if (event == Event::key) {
+            const auto &name = item.get_ref<const std::string &>();
+            ensure(keys.back().insert(name).second, "duplicate light client JSON field");
+            expect_pubkeys = name == "pubkeys";
+        } else if (event == Event::object_end)
             keys.pop_back();
         return true;
     };
@@ -99,6 +130,9 @@ template <Shape S> void read(const Spec &spec, const Json &value, Bits<S> &out) 
 template <class T, Shape S> void read(const Spec &spec, const Json &value, Seq<T, S> &out) {
     if constexpr (std::is_same_v<T, u8>) {
         Codec<Seq<T, S>>::read(spec, binary(value), out);
+    } else if constexpr (std::is_same_v<T, Pubkey> && S == Shape::SyncCommitteeSize) {
+        ensure(value.is_binary(), "expected packed committee keys");
+        Codec<Seq<T, S>>::read(spec, value.get_binary(), out);
     } else {
         ensure(value.is_array(), "expected a light client vector");
         bounds(S, spec).check(value.size());
@@ -169,7 +203,7 @@ std::pair<Fork, LightClientUpdate> update(const Spec &network, const Json &respo
 } // namespace
 std::pair<Fork, LightClientBootstrap> read_light_bootstrap_json(const Spec &network,
                                                                 std::string_view raw) {
-    auto response = parse(raw);
+    auto response = parse(network, raw);
     auto fork = version(response);
     LightClientBootstrap result;
     read(network.at(fork), response.at("data"), result);
@@ -177,7 +211,7 @@ std::pair<Fork, LightClientBootstrap> read_light_bootstrap_json(const Spec &netw
 }
 std::vector<std::pair<Fork, LightClientUpdate>>
 read_light_updates_json(const Spec &network, std::string_view raw, LightJsonResponse expected) {
-    auto response = parse(raw);
+    auto response = parse(network, raw);
     if (expected == LightJsonResponse::Range)
         ensure(response.is_array(), "expected updates-by-range array");
     if (expected == LightJsonResponse::Finality || expected == LightJsonResponse::Optimistic) {

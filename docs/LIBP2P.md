@@ -725,6 +725,18 @@ after finalization](results/mainnet-16003019-finalized.json) at finalized
 slot 16,003,040. This was a bounded consensus replay.
 It did not select the live head by fork choice or execute payloads.
 
+The first restart from 16,002,944 ended with Goodbye 129 during a column
+request. It reserved 21 identities and produced no checkpoint. After
+further custody-aware discovery, the [next run](results/mainnet-16003182-native.txt)
+used eight fresh identities. One proof peer supplied a 511-participant
+update and three data peers supplied [238 signed blocks](results/mainnet-16003182.sha256)
+and 11,968 columns. The client retried two column requests. The first
+75 signed blocks matched the previous replay. The finalized state at
+16,003,104 matched Sigma Prime byte for byte. The attested block and
+state roots at 16,003,182 matched [PublicNode](results/mainnet-16003182-headers.json)
+at sampled head 16,003,188. This candidate was unfinalized at that
+observation. The run did not use a mainnet execution engine.
+
 ### Two rounds from public Hegotá 1 archives
 
 On January 1, 2027 the [multi-round requester](RANGE-CLI.md#follow-consecutive-finalized-ranges)

@@ -174,6 +174,15 @@ static blst_p1_affine unpack(const Pubkey &encoded) {
            "invalid BLS public key");
     return p;
 }
+// Only after the full encoding, including its sign, matched a validated
+// key. Clear the three encoding flags only for conversion.
+static blst_p1_affine restore_point(Pubkey x, const blst_fp &y) {
+    blst_p1_affine point;
+    x[0] &= 0x1f;
+    blst_fp_from_bendian(&point.x, x.data());
+    point.y = y;
+    return point;
+}
 // Indices are sorted before aggregation. A single branch only appends
 // validators and keeps their public keys immutable through Heze.
 blst_p1_affine Shared::sum_indices(const Validators &vals, std::span<const u64> indices) {
@@ -220,14 +229,8 @@ blst_p1_affine Shared::sum_indices(const Validators &vals, std::span<const u64> 
                 if (slots[k] >= cached || entry.encoded != encoded) {
                     point = unpack(encoded);
                     entry = {encoded, point.y};
-                } else {
-                    // The full encoding, including its sign, matched a validated
-                    // key. Clear the three encoding flags only for conversion.
-                    Pubkey x = entry.encoded;
-                    x[0] &= 0x1f;
-                    blst_fp_from_bendian(&point.x, x.data());
-                    point.y = entry.y;
-                }
+                } else
+                    point = restore_point(entry.encoded, entry.y);
                 blst_p1_add_or_double_affine(&acc, &acc, &point);
             }
             sums[j] = acc;
@@ -265,9 +268,33 @@ blst_p1_affine Shared::sum(std::span<const Pubkey> pubs) {
             missing.push_back(key);
     if (!missing.empty()) {
         std::vector<blst_p1_affine> fresh(missing.size());
+        // As in Lighthouse's ValidatorPubkeyCache::get_or_decompress,
+        // sync committee keys can reuse points validated for attestations.
+        // The index is only a hint: it and the sparse points can come from
+        // different branches. Limit collision work before normal validation.
+        auto resolve = [&](const Pubkey &key) {
+            if (!index.pq && !index.slots.empty() && !signers.points.empty()) {
+                const auto mask = index.slots.size() - 1;
+                const auto start = KeyHash{}(key) & mask;
+                for (usize j = 0; j < 8; ++j) {
+                    auto row = index.slots[(start + j) & mask];
+                    if (!row)
+                        break;
+                    if (row > signers.point_slots.size())
+                        continue;
+                    auto slot = signers.point_slots[row - 1];
+                    if (!slot)
+                        continue;
+                    const auto &entry = signers.points[slot - 1];
+                    if (entry.encoded == key)
+                        return restore_point(entry.encoded, entry.y);
+                }
+            }
+            return unpack(key);
+        };
         auto work = [&](usize lo, usize hi) {
             for (usize i = lo; i < hi; ++i)
-                fresh[i] = unpack(missing[i]);
+                fresh[i] = resolve(missing[i]);
         };
         if (missing.size() >= 128)
             parallel_for(missing.size(), work);
