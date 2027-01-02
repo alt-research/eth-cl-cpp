@@ -82,8 +82,8 @@ void Step::upgrade_to_izar(u64 quorum) {
         const auto &a = state.validators[source], &b = state.validators[target];
         if (a.activation_epoch > epoch || a.slashed || b.exit_epoch != FAR_FUTURE || !registered[target])
             continue;
-        auto room = saturating_sub(b.pq().max_effective_balance, state.balances[target]);
-        auto free = saturating_sub(state.balances[source], reserved[source]);
+        auto room = saturating_sub(b.pq().max_effective_balance, state.balances.lookup(target));
+        auto free = saturating_sub(state.balances.lookup(source), reserved[source]);
         auto amount = min(room, free);
         decrease_balance(source, amount);
         increase_balance(target, amount);

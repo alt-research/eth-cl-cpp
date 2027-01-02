@@ -811,6 +811,44 @@ void check_pages() {
             Seq<u64, Shape::Registry> plain(balances.to_vec());
             ensure(hash_tree_root(s, balances) == hash_tree_root(s, plain), "packed cache mismatch");
         }
+        // A block should detach only the pages containing rewards or
+        // withdrawals. Exercise both storage and progressive SSZ boundaries.
+        const auto parent_root = hash_tree_root(s, balances);
+        auto child_balances = balances;
+        ensure(child_balances.data() == balances.data(), "copied all balances for a snapshot");
+        Seq<u64, Shape::Registry> reference(balances.to_vec());
+        for (usize i : {0, 83, 84, 255, 256, 339, 340, 511, 9999, 10006}) {
+            const auto amount = UINT64_MAX - i;
+            child_balances.set(i, amount);
+            reference.set(i, amount);
+        }
+        ensure(&child_balances.lookup(85) != &balances.lookup(85) &&
+                   &child_balances.lookup(512) == &balances.lookup(512) &&
+                   child_balances.to_vec() == reference.items() &&
+                   hash_tree_root(s, child_balances) == hash_tree_root(s, reference),
+               "wrong sparse balance snapshot");
+        auto sibling_balances = child_balances;
+        sibling_balances.set(84, sibling_balances.lookup(255));
+        ensure(child_balances.lookup(84) == reference[84] &&
+                   sibling_balances.lookup(84) == reference[255] &&
+                   &sibling_balances.lookup(256) == &child_balances.lookup(256),
+               "balance page replacement leaked into sibling");
+        ensure(encode(s, child_balances) == encode(s, reference) &&
+                   &child_balances.at(256) == child_balances.data() + 256,
+               "contiguous balance view differs");
+        child_balances.set(84, child_balances.at(255));
+        ensure(hash_tree_root(s, sibling_balances) == hash_tree_root(s, child_balances),
+               "stale balance view after update");
+        auto &escaped = child_balances.edit(84);
+        const auto isolated_balances = child_balances;
+        escaped = 7;
+        ensure(isolated_balances.lookup(84) == reference[255] &&
+                   hash_tree_root(s, isolated_balances) != hash_tree_root(s, child_balances),
+               "escaped balance reference modified a snapshot");
+        sibling_balances.push_back(71);
+        ensure(sibling_balances.pop() == 71 && sibling_balances == isolated_balances &&
+                   hash_tree_root(s, balances) == parent_root,
+               "resizing a balance snapshot changed its ancestors");
     }
 }
 void check_attesting_set_cache() {

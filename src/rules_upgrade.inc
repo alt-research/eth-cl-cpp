@@ -105,7 +105,7 @@ void Step::upgrade_to_electra() {
     this->state.consolidation_balance_to_consume = this->consolidation_churn();
     std::sort(waiting.begin(), waiting.end());
     for (const auto &[eligibility, place] : waiting) {
-        auto balance = this->state.balances.at(place);
+        auto balance = this->state.balances.lookup(place);
         this->state.balances.set(place, 0);
         auto &validator = this->state.validators.edit_in_step(place);
         validator.effective_balance = 0;

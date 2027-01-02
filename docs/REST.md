@@ -117,7 +117,8 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v1/beacon/proposer_preferences` | [Signed proposer preferences](#signed-proposer-preferences) for a static Gloas or Heze checkpoint. |
 | `v1/beacon/pool/proposer_slashings` | GET imported evidence or enable [proposer slashing submission](#proposer-slashing-submission) and read acknowledged evidence. |
 | `v1/beacon/pool/bls_to_execution_changes` | GET imported operations or enable [BLS change submission](#bls-change-submission) and read acknowledged changes. |
-| `v1/beacon/pool/voluntary_exits`, `v2/beacon/pool/attester_slashings` | Signed exits and conflicting indexed attestations from [operation pools](#operation-pools). |
+| `v1/beacon/pool/voluntary_exits` | GET imported exits or enable [voluntary exit submission](#voluntary-exit-submission) and read acknowledged exits. |
+| `v2/beacon/pool/attester_slashings` | Conflicting indexed attestations from [operation pools](#operation-pools). |
 | `v1/beacon/pool/payload_attestations` | Gloas and Heze payload attestations from a [verified pool](#operation-pools), with an optional `slot` filter. |
 | `v2/beacon/pool/attestations` | Signed [committee attestations](#committee-attestations) in file order. Filter by `slot`, `committee_index` or both. |
 | `v1/beacon/blinded_blocks/{block_id}` | Deprecated companion route through Fulu. Returns 404 from Gloas. |
@@ -606,6 +607,32 @@ already have broadcast the changes. Each snapshot starts with an empty
 pool and holds up to 1,024 validators. An unavailable checkpoint, busy
 writer or insufficient pool capacity returns 503. Submissions never
 modify the checkpoint.
+
+### Voluntary exit submission
+
+`--exit-publisher-port PORT` enables
+[POST /eth/v1/beacon/pool/voluntary_exits](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/pool/voluntary_exits.yaml)
+with a trusted Beacon API publisher on IPv4 loopback for the same chain.
+By default POST returns 405. The flag conflicts with `--pool-voluntary-exits`.
+Any local non-browser process can submit a signed exit when enabled.
+**An included exit permanently ends this validator's participation.**
+
+Each request carries one JSON object up to 16 KiB with a `signature`
+and a `message` containing decimal strings `epoch` and `validator_index`.
+The server requires a current-epoch checkpoint from Phase 0 through
+Heze. It [checks](../src/rules_slashings.inc) the requested epoch,
+active period, exit eligibility, pending partial withdrawals from
+Electra and signature domain. Invalid exits return 400.
+
+Following [Lighthouse](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/beacon_node/http_api/src/beacon/pool.rs#L210-L256),
+only the first valid exit per validator goes to the publisher for
+gossip. The publisher receives a canonical JSON object on the same
+path. HTTP 200 makes the exit visible to GET and HEAD in validator
+index order. Other responses or timeouts return 500 and allow retry,
+even if the publisher already broadcast the exit. Each snapshot starts
+with an empty pool and holds up to 1,024 exits. An unavailable checkpoint,
+busy writer or full pool returns 503. Publication leaves the checkpoint
+unchanged.
 
 ### Committee attestations
 

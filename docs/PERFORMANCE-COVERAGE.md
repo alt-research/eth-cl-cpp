@@ -810,6 +810,28 @@ Both programs rejected the substituted signature and wrote the same
 state. This measures consensus replay from a saved checkpoint. The two
 commands do not run fork choice across competing heads.
 
+### Sharing balance pages between fork-choice states
+
+[Prysm](https://github.com/OffchainLabs/prysm/blob/24cc458b58fcd0a5c054d9f7f0313974d06ec1f4/beacon-chain/state/state-native/setters_validator.go#L91-L104)
+stores balance changes separately across state copies. In C++ a sync
+reward now detaches only the affected pages of 256 balances. SSZ hashing
+reads those pages directly. Epoch processing still creates a private
+vector when it needs to update the whole registry.
+
+In [four alternating pairs](results/mainnet-16001410-balances-paged.jsonl)
+on CPUs 0–3 the 64-block fork-choice run used **35.7% less peak RSS**
+(3.047 to 1.958 GB). Median elapsed time fell from 44.42 to 43.65 s
+and CPU time from 88.87 to 88.27 s. All three improved in every pair.
+Both C++ builds reproduced the same 67 observations and rejected the
+altered signature. The run assumed availability and omitted execution.
+
+In [250 signed blocks against Rattle](results/mainnet-16002171-balances-paged-rattle.jsonl)
+on CPUs 0–7, the new C++ build finished in 19.19 s versus 28.04 s
+(1.46×) with 694 versus 1,173 MB peak RSS. **Rattle used less CPU**
+at 56.56 versus 79.00 CPU seconds. All four pairs agreed on each
+outcome and the final state bytes matched. This is a sequential replay
+with no competing branches.
+
 The validator index allocates the smallest power of two that fits the
 registry at its existing two-thirds occupancy limit. On this state the
 change saves 16 MiB of buckets. Rotating the registry or switching key
@@ -978,6 +1000,26 @@ median time fell from 18.78 to 18.64 ms and peak RSS from 3.61 to
 14 of 24 on eight. The [paired Ethrex measurements](RESULTS.md#signed-sepolia-updates-against-ethrex)
 still show a memory deficit on these signed inputs.
 
+### Light client link order
+
+To reduce the RSS gap with Ethrex, the optional Linux
+[`light-grouped` build](LIGHT-JSON.md) places file verification code
+ahead of the transports. With identical objects, peak RSS fell in
+47 of 48 paired finality advances. The next comparison enabled GCC
+link-time optimization (LTO), following the
+[Ethrex release profile](https://github.com/lambdaclass/ethrex/blob/bf2962772cfb218d11bd0379dc0b3415a99244d0/Cargo.toml#L71).
+The resulting binary shrank from 2,401,344 to 2,159,904 bytes.
+
+| Change | CPUs | Median elapsed ms | Median peak MB | Wins, time / RSS |
+| --- | ---: | ---: | ---: | ---: |
+| [Group verifier](results/light-grouped-vs-ungrouped-1.jsonl) | 1 | 54.21 → 54.41 | 3.65 → 3.38 | 8 / 24 |
+| [Group verifier](results/light-grouped-vs-ungrouped-8.jsonl) | 8 | 18.90 → 19.12 | 3.62 → 3.34 | 11 / 23 |
+| [Add LTO](results/light-lto-vs-grouped-1.jsonl) | 1 | 53.77 → 54.23 | 3.35 → 3.09 | 3 / 24 |
+| [Add LTO](results/light-lto-vs-grouped-8.jsonl) | 8 | 18.61 → 19.11 | 3.31 → 3.03 | 1 / 24 |
+
+Each row has 24 alternating pairs. Both changes traded higher median
+elapsed time for lower peak RSS, so both remain optional.
+
 ## Beacon REST at mainnet genesis
 
 The [server comparison](UPSTREAM-REST.md#compare-with-rattles-offline-server)
@@ -1020,7 +1062,7 @@ workloads and cannot be added to estimate a slot budget.
 | Public mainnet sync | [96 signed blocks across two discovered peers](results/mainnet-15985120-native.json). The second peer also served finality. Both states matched Sigma Prime. HTTP supplied 5,504 columns. [Earlier attempts](LIBP2P.md#public-mainnet-observations) ended with zero chunks. | Time to an independent head with execution enabled, steady-state lag and recovery after peer loss. |
 | Engine and restart | [39 Orb restarts](results/orb-12064-paired.jsonl) with eth-cpp covered 2,647 signed blocks and 159,872 sidecars. [Two attempts](ORBIT.md) needed another run after a timeout and an HTTP 500. The [mainnet archive](ENGINE-CHECKPOINT.md#derive-a-mainnet-execution-target) reached 24,575 and rejected a target outside its extension limit. | Mainnet execution sync, Engine latency distribution and recovery time under equivalent load. |
 | Discovery and gossip | [Discovery queries](results/discovery-2026-12-30.json) returned signed records. [Four loopback replays](results/mainnet-15982658-mesh.jsonl) each delivered two signed proposals over one subscription through Yamux or Mplex. | Persistent peer retention, bandwidth, propagation delay and fork-choice latency under competing branches. |
-| Beacon REST | [80 of 94 operations routed](BEACON-API-COVERAGE.md). [216 of 251 historical requests](UPSTREAM-REST.md) matched Nimbus or Lodestar expectations against Grandine genesis. | Equivalent endpoints at equal concurrency, requests per second, errors and p50/p95/p99 latency while syncing. |
+| Beacon REST | [81 of 94 operations routed](BEACON-API-COVERAGE.md). [216 of 251 historical requests](UPSTREAM-REST.md) matched Nimbus or Lodestar expectations against Grandine genesis. | Equivalent endpoints at equal concurrency, requests per second, errors and p50/p95/p99 latency while syncing. |
 | Validator duties | For Orb validator 45221 the [12,949 vote was absent](results/orb-missed-12949.json) and the [13,441 vote was included at 13,442](results/orb-included-13441.json). A [second next-block inclusion at 14,774](results/orb-included-14773.json) was verified through finalized slot 14,784. | Representative duty counts, inclusion delays, missed proposals and signing latency. These observations cannot establish a success rate. |
 | Storage and pruning | [In-memory pruning](PRUNING.md) retained 60 of 178 entries after the 192-slot replay with identical terminal roots. [Offline retention](ARCHIVE-RETENTION.md) exports and replays a retained archive without deleting the source. | Disk growth per day, write amplification, compaction stalls, restart time and peak memory during stalled finality. |
 | Conformance | [96,365 release cases and 1,587 supplemental checks](CONFORMANCE.md) passed. [Upstream fixtures](results/client-audit-76.txt) test selected compatibility cases. | Full upstream suites and equal-work timings for individual verification paths. Passing a fixture gives no speed ranking. |

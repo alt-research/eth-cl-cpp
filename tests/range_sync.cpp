@@ -65,6 +65,8 @@ void check_skipped_standby(const fs::path &vectors, const fs::path &setup) {
     Trace seen;
     std::set<usize> incomplete{0};
     bool partial_reset = false;
+    enum class Drop { None, Initial, Partial, Later, Both };
+    auto drop = Drop::None;
     auto peer = [&](usize id) -> RangeExchange {
         return [&, id](rpc::Protocol method, View raw, const std::function<void(View)> &send) {
             seen.emplace_back(id, method);
@@ -77,14 +79,19 @@ void check_skipped_standby(const fs::path &vectors, const fs::path &setup) {
                 send(out.write(reply));
             } else if (method == BlocksByRange) {
                 auto range = std::get<wire::BlocksByRange>(req.params);
+                if (drop == Drop::Both || (!id && ((drop == Drop::Initial && range.start_slot == 1) ||
+                                                   (drop == Drop::Later && range.start_slot == 2))))
+                    throw RangeDisconnected("block stream reset");
                 for (const auto &[slot, b] : blocks)
                     if (slot >= range.start_slot && slot - range.start_slot < range.count)
                         send(out.write(b));
+                if (!id && drop == Drop::Partial)
+                    throw RangeDisconnected("block stream reset after data");
             } else if (method == ColumnsByRoot) {
                 const auto &query = std::get<rpc::Columns>(req.params).at(0);
                 const auto slot = query.block_root == target.block ? 2 : 1;
                 for (auto index : query.columns) {
-                    if (!id && (!partial_reset || index))
+                    if (!id && drop == Drop::None && (!partial_reset || index))
                         throw RangeDisconnected("column stream reset");
                     send(out.write(columns.at({slot, index})));
                 }
@@ -161,6 +168,33 @@ void check_skipped_standby(const fs::path &vectors, const fs::path &setup) {
         }
     }
     std::cout << "By-root reset switched full providers only before the first chunk\n";
+    seen.clear();
+    config.retry_columns = true;
+    drop = Drop::Initial;
+    auto early = by_root();
+    ensure(seen == Trace{{0, StatusV2}, {0, BlocksByRange}, {2, StatusV2}, {2, BlocksByRange},
+                         {2, ColumnsByRoot}, {2, BlocksByRange}, {2, ColumnsByRoot}} &&
+               early.selected_peer == 2 && early.range_requests == 3 && early.range_fallbacks == 1 &&
+               early.rejected_range_responses == 1 && !early.column_fallbacks &&
+               early.verified_columns == 128 && early.blocks == 2,
+           "wrong first block handoff for a pinned by-root replay");
+    for (auto fault : {Drop::Initial, Drop::Partial, Drop::Later, Drop::Both}) {
+        seen.clear();
+        drop = fault;
+        config.retry_columns = fault != Drop::Initial;
+        try {
+            by_root();
+            throw Invalid("unexpected block stream recovery");
+        } catch (const RangeDisconnected &) {
+            Trace expected{{0, StatusV2}, {0, BlocksByRange}};
+            if (fault == Drop::Later)
+                expected.insert(expected.end(), {{0, ColumnsByRoot}, {0, BlocksByRange}});
+            if (fault == Drop::Both)
+                expected.insert(expected.end(), {{2, StatusV2}, {2, BlocksByRange}});
+            ensure(seen == expected, "unexpected block retry after a partial, later or repeated failure");
+        }
+    }
+    std::cout << "Pinned replay replaced a disconnected custodian before the first block only\n";
 }
 
 struct Temporary {

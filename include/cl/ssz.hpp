@@ -138,7 +138,7 @@ template <Shape S> struct Codec<Bits<S>> {
     }
 };
 // Most blocks leave validators, inactivity scores, slashing totals and
-// Izar attesting sets unchanged. Balances change frequently and remain private.
+// Izar attesting sets unchanged. Sync rewards change a subset of balances.
 // Snapshots may share rows, but never a writable reference or a Merkle cache.
 // A vector moved in from outside may also have outstanding references.
 template <class T> class RegistryRows {
@@ -174,8 +174,9 @@ template <class T> class RegistryRows {
     }
 };
 
-// A single exit in a retained fork-choice state would otherwise copy
-// every validator. Share untouched rows and detach only the edited pages.
+// A single exit or sync aggregate in a retained fork-choice state would
+// otherwise copy every validator or balance. Like Prysm's MultiValueBalances,
+// share untouched rows across snapshots. Detach only the edited pages.
 // Contiguous readers share one materialization per immutable snapshot.
 template <class T> class ValidatorRows {
     using Rows = std::vector<T>;
@@ -214,12 +215,38 @@ template <class T> class ValidatorRows {
                 return (*page)[i % width];
         return base.read()[i];
     }
+    // Epoch rewards need a private working vector, not a second retained
+    // contiguous copy of the previous slot's sparse balances.
+    Rows snapshot() const {
+        auto out = base.read();
+        if (changes)
+            changes->apply(out);
+        return out;
+    }
+    void packed(std::span<Root> out, usize first) const
+        requires std::is_same_v<T, u64>
+    {
+        // A progressive SSZ page starts at chunk 21, so it can span two
+        // storage pages. Clear the final chunk for a partial list tail.
+        constexpr usize pack = sizeof(Root) / sizeof(T);
+        usize i = first * pack;
+        auto remaining = std::min(size() - i, out.size() * pack);
+        auto *dest = reinterpret_cast<u8 *>(out.data());
+        out.back() = {};
+        while (remaining) {
+            const auto rows = window(i);
+            const auto count = std::min(remaining, rows.size());
+            std::memcpy(dest, rows.data(), count * sizeof(T));
+            dest += count * sizeof(T);
+            i += count;
+            remaining -= count;
+        }
+    }
     const Rows &read() const {
         if (!changes)
             return base.read();
         std::call_once(changes->once, [&] {
-            changes->contiguous = base.read();
-            changes->apply(changes->contiguous);
+            changes->contiguous = snapshot();
         });
         return changes->contiguous;
     }
@@ -336,9 +363,11 @@ template <class T, Shape S, bool Track> class Sequence {
     static constexpr bool history =
         Track && std::is_same_v<T, Root> && (S == Shape::RandaoMixes || S == Shape::HistoricalRootCount);
     static constexpr bool validators = Track && S == Shape::Registry && std::is_same_v<T, Validator>;
-    static constexpr bool shared = history || shared_numbers || validators;
+    static constexpr bool balances = Track && S == Shape::Registry && std::is_same_v<T, u64>;
+    static constexpr bool paged = validators || balances;
+    static constexpr bool shared = history || shared_numbers || paged;
     using Rows = std::conditional_t<history, HistoryRows,
-                                    std::conditional_t<validators, ValidatorRows<T>, RegistryRows<T>>>;
+                                    std::conditional_t<paged, ValidatorRows<T>, RegistryRows<T>>>;
     std::conditional_t<shared, Rows, std::vector<T>> data_;
     std::vector<T> &write(bool escape = false) {
         if constexpr (shared)
@@ -372,17 +401,23 @@ template <class T, Shape S, bool Track> class Sequence {
     {
         ensure(i < size(), "sequence edit out of range");
         touch(i);
-        if constexpr (validators)
+        if constexpr (paged)
             return data_.edit(i);
         return write()[i];
     }
     // Only for a newly constructed vector with no surviving aliases.
     void replace_in_step(std::vector<T> v)
-        requires(Track && !shared)
+        requires(Track && (!shared || balances))
     {
         pages_.reset();
-        data_ = std::move(v);
-        pages_.exposed = false;
+        if constexpr (balances) {
+            Rows fresh;
+            fresh.write(false) = std::move(v);
+            data_ = std::move(fresh);
+        } else {
+            data_ = std::move(v);
+            pages_.exposed = false;
+        }
     }
     void touch(usize i) {
         if constexpr (Track)
@@ -411,7 +446,7 @@ template <class T, Shape S, bool Track> class Sequence {
     }
     bool operator==(const Sequence &x) const { return items() == x.items(); }
     usize size() const {
-        if constexpr (history || validators)
+        if constexpr (history || paged)
             return data_.size();
         return items().size();
     }
@@ -423,7 +458,7 @@ template <class T, Shape S, bool Track> class Sequence {
     // Sparse reads need no contiguous view. The reference is valid until
     // mutation of the sequence. Use at() for references into items().
     const T &lookup(usize i) const
-        requires validators
+        requires paged
     {
         ensure(i < size(), "sequence index out of range");
         return data_.lookup(i);
@@ -437,7 +472,11 @@ template <class T, Shape S, bool Track> class Sequence {
         return data_.at(i);
     }
     const T &operator[](usize i) const { return at(i); }
-    std::vector<T> to_vec() const { return items(); }
+    std::vector<T> to_vec() const {
+        if constexpr (balances)
+            return data_.snapshot();
+        return items();
+    }
     auto begin() const { return items().begin(); }
     auto end() const { return items().end(); }
     const T *data() const { return items().data(); }
@@ -454,6 +493,8 @@ template <class T, Shape S, bool Track> class Sequence {
         touch(i);
         if constexpr (history)
             data_.set(i, val);
+        else if constexpr (balances)
+            data_.edit(i) = T(val);
         else if constexpr (validators)
             // val may refer to an overlay that write() releases.
             write()[i] = T(val);
@@ -555,7 +596,7 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
                 if (n)
                     std::memcpy(rows.data(), data.data(), data.size());
             };
-            if constexpr (L::history || L::shared_numbers) {
+            if constexpr (L::shared) {
                 // The input can refer to a materialized view of x. Keep
                 // it alive and avoid cloning rows we're about to replace.
                 L fresh;
@@ -628,7 +669,11 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
         constexpr usize pack = L::basic ? 32 / sizeof(T) : 1;
         usize n = ceil_div(x.size(), pack);
         auto leaf = [&](usize i) -> Root {
-            if constexpr (L::basic) {
+            if constexpr (L::balances) {
+                Root out;
+                x.data_.packed(std::span(&out, 1), i);
+                return out;
+            } else if constexpr (L::basic) {
                 usize off = i * 32, bytes = x.size() * sizeof(T);
                 return chunk(
                     {reinterpret_cast<const u8 *>(x.data()) + off, std::min<usize>(32, bytes - off)});
@@ -657,6 +702,8 @@ template <class T, Shape S, bool Track> struct Codec<Sequence<T, S, Track>> {
                         validator_leaves(rows.first(len), page);
                 } else if constexpr (L::history)
                     x.data_.page(page, first, len);
+                else if constexpr (L::balances)
+                    x.data_.packed(std::span(page).first(len), first);
                 else if constexpr (L::basic || std::is_same_v<T, Root>) {
                     page[len - 1] = {};
                     std::memcpy(page.data(), reinterpret_cast<const u8 *>(x.data()) + first * 32,

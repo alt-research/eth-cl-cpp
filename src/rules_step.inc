@@ -105,12 +105,12 @@ std::optional<usize> Step::find(const Pubkey &pubkey) {
 }
 
 void Step::increase_balance(usize place, u64 amount) {
-    const auto &balance = add(this->state.balances.at(place), amount);
+    const auto &balance = add(this->state.balances.lookup(place), amount);
     this->state.balances.set(place, balance);
 }
 
 void Step::decrease_balance(usize place, u64 amount) {
-    auto balance = saturating_sub(this->state.balances.at(place), amount);
+    auto balance = saturating_sub(this->state.balances.lookup(place), amount);
     this->state.balances.set(place, balance);
 }
 

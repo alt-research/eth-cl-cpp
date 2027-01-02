@@ -74,6 +74,11 @@ def verify(prefix, network, chain, anchor, label, stops, native_slots=()):
                       and row["peer_id"] != prior["peer_id"] and row["status_requests"] == 2
                       and row["custody_providers"] == 1 and row["column_fallbacks"] == 0,
                       "different restart cache, transport or peer handoff")
+            if prefix == "orb-2" and end >= 3936:
+                check(0 <= row["rejected_range_responses"] == row["range_fallbacks"] <= 1
+                      and row["range_requests"] > row["range_fallbacks"]
+                      and row["status_requests"] + row["range_requests"] + row["column_requests"]
+                      < row["exchanges"], "inconsistent block retry counters")
         else:
             before, after = row["labels_before"], row["labels_after_restart"]
             check(row["resume_slot"] == row["start"] == slot and row["slot"] == end
@@ -107,8 +112,8 @@ def verify(prefix, network, chain, anchor, label, stops, native_slots=()):
 if __name__ == "__main__":
     verify("orb-2", "orb-devnet-2", 708091751, "2048-native", "after_restart",
            [2080, 2144, 2240, 2272, 2304, 2400, 2464, 2560, 2656, 2688, 2720, 2752, 2784, 2848, 2912,
-            3008, 3136, 3264, 3296, 3360, 3456, 3520, 3616, 3680, 3744, 3808, 3840],
-           native_slots={2144, 2272, 2720, 2752, 2912, 3008, 3136, 3360, 3616, 3808, 3840})
+            3008, 3136, 3264, 3296, 3360, 3456, 3520, 3616, 3680, 3744, 3808, 3840, 3936],
+           native_slots={2144, 2272, 2720, 2752, 2912, 3008, 3136, 3360, 3616, 3808, 3840, 3936})
     verify("hegota-1", "hegota-devnet-1", 702633016, "22624-paired", "after",
            [22816, 22944, 23104, 23264, 23392, 23552, 23584, 23680, 23840, 24000, 24160, 24384, 24448,
-            24608, 24736, 24896, 25056, 25216, 25280, 25344, 25408])
+            24608, 24736, 24896, 25056, 25216, 25280, 25344, 25408, 25504, 25568])

@@ -384,6 +384,22 @@ After restart latest was 25,327 and safe and finalized were 25,263.
 The interval contained 7,594 canonical transactions. Four public
 execution hashes and the replayed state bytes matched.
 
+The [HTTP restart through 25,504](results/hegota-1-25504-resume.json)
+sampled head 25,580 and verified 96 signed blocks and 97 envelopes.
+It checked 49,664 cell proofs across 6,080 columns derived from 766
+blobs. Eth-cpp executed 97 payloads. Latest reopened at 25,423 and
+safe and finalized at 25,359. The interval held 11,317 canonical
+transactions. Five public execution hashes and the offline replay
+state bytes matched.
+
+The [next HTTP restart](results/hegota-1-25568-resume.json) continued
+to finalized slot 25,568 at sampled head 25,634. C++ checked 64 blocks,
+65 envelopes and 31,936 cell proofs across 4,032 columns from 496 blobs.
+Eth-cpp executed heights 25,424–25,488. Latest reopened at 25,487
+and safe and finalized at 25,423. The interval contained 7,533 canonical
+transactions. The offline state bytes and four public execution hashes
+matched.
+
 ### Earlier checkpoint and restart checks
 
 The public [finalized header at 21,024](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/21024)

@@ -206,8 +206,12 @@ def run(args, root):
                         f"exchanges {statuses + count + intervals} peak_buffered_bytes " in result.stdout, problem)
             elif native:
                 require(f"status_requests {expected_statuses} selected_peer {selected}" in lines
-                        and f"exchanges {expected_statuses + count + 1} peak_buffered_bytes " in result.stdout
+                        and f"exchanges {expected_statuses + count + 1 + block_retries} peak_buffered_bytes "
+                        in result.stdout
                         and not any(l.startswith("range_provider ") for l in lines), problem)
+                if retry_columns:
+                    require(f"range_requests {1 + block_retries} range_fallbacks {block_retries} "
+                            f"rejected_range_responses {block_retries}" in lines, problem)
             elif column_slots is not None:
                 # One Status, one block range and only the expected column ranges.
                 require(f"exchanges {count + 2} peak_buffered_bytes " in result.stdout, problem)
@@ -550,6 +554,26 @@ def run(args, root):
                                "by-root logged primary")
             check_native_trace(spare_trace, [], "by-root unused standby")
             print("By-root custody reserved one dial and preserved the unused peer")
+            # Orb 2 lost its only provider immediately after Status. A
+            # single response byte must still prevent a second block dial.
+            for mux in ("--both", "--mplex"):
+                for fault in ("--goodbye-range", "--reset-range", "--partial-range"):
+                    partial = fault == "--partial-range"
+                    with ExitStack() as stack:
+                        ready, first_trace = stack.enter_context(service([
+                            args.native_libp2p, peer, fork_id, mux, fault, "--custody-groups", "128"]))
+                        primary = custody_peer(ready, 128)
+                        spare, spare_trace = host(stack, peer, 128)
+                        sync(native=[primary, spare], retry_columns=True, indices=range(64),
+                             expected_statuses=2, selected=1, count=2, fallbacks=0, rejected=0,
+                             block_retries=1, failures=[] if partial else [(0, RANGE, 1, 2)],
+                             error="peer Goodbye (reason 0)" if partial else None)
+                    require(first_trace.result() == [f"1 {status[1:-1].decode()} 1\n",
+                                                     f"2 {RANGE[1:-1].decode()} 1\n"],
+                            "unexpected requests to disconnected block provider")
+                    check_native_trace(spare_trace, [] if partial else
+                                       [hello, blocks, first_request, second_request], "first block standby")
+            print("Pinned target survived a first block disconnect and rejected partial replies on both muxes")
             short_row = b"".join(context + frame(columns[1][i]) for i in reversed(range(64)) if i != 17)
             bad_cell = context + frame(changed(columns[1][17], -1))
             for retry_enabled, reply, error in (

@@ -500,6 +500,17 @@ advertise all 64 selected indices. It receives the same by-root request
 and serves subsequent requests. This path never retains part of a
 broken stream or replaces a group of cooperating custodians.
 
+For a caller-supplied target, the same option permits one retry if
+the sole custodian disconnects before sending any bytes of the first
+block reply. The replacement must cover the selected indices and the
+original history. It receives the identical block request after Status.
+No retry takes place after a partial reply or on a later block request.
+The summary reports these attempts as `range_requests`, `range_fallbacks`
+and `rejected_range_responses`, separately from the column counters.
+The [native loopback cases](../tests/range_fulu_columns.py) exercise
+Goodbye and stream reset before the first response on Yamux and Mplex.
+After a partial response the standby receives no request.
+
 The `column_fallbacks` counter counts requests to these extra peers.
 Truncated data, malformed replies, failed proofs and exhausted coverage
 still stop the replay. This option also works for Gloas and later

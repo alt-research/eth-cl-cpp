@@ -440,6 +440,12 @@ def verify_signer_cache(joined):
             check(reuse == {**trial, "binaries": {
                 **trial["binaries"], "cpp": "87aaae5f2f6dc0421d39f5a407c883232bf4fe1a5740f85c168bbb33b6a48e73"
             }}, "different signer reuse replay inputs")
+            paged, _ = verify_pairs(LOG.with_name("mainnet-16002171-balances-paged-rattle.jsonl"),
+                                    "de193f20ed02d629cc88b612259f2275206ecd8d80a795ac371290b0e0a2654e",
+                                    250, "BLS", 4)
+            check(paged == {**trial, "binaries": {
+                **trial["binaries"], "cpp": "7efec813c0eba6e625e244d9217966e5468a0967ade72736cf8c793c7bae0aac"
+            }}, "different paged balance replay inputs")
             raw = LOG.with_name("mainnet-16002171-profile.txt").read_bytes()
             check(hashlib.sha256(raw).hexdigest() ==
                   "20f5105d19cf4f1d6ceae83b6ccb356e92e56d5f6099f732dcb1751f2859c9aa",
@@ -517,7 +523,7 @@ def verify_custody_restart(seen):
           "second public round changed signed history")
     for tip in (16001378, 16001410, 16001507, 16001539, 16001666, 16001701,
                 16001803, 16001827, 16001893, 16001953, 16001988, 16002171, 16002322, 16002342,
-                16002791, 16002907, 16003019):
+                16002791, 16002907, 16003019, 16003182, 16003284):
         now = json.loads(LOG.with_name(f"mainnet-{tip}-finalized.json").read_bytes())["headers"]
         then = json.loads(LOG.with_name(f"mainnet-{tip}-headers.json").read_bytes())["headers"]
         check(now[str(tip)] == [*then[str(tip)][:3], True], "signed candidate changed at finalization")
@@ -686,9 +692,22 @@ def verify_custody_restart(seen):
           "status_requests 8 selected_peer 7" in rows and
           "range_requests 15 range_fallbacks 0 rejected_range_responses 0" in rows,
           "unexpected fallback after discovery")
+    resumed_again, restarted_ids = verify_public_round(
+        next_checkpoint, 16003284, {16003198}, 511, 9024, 1, 643311,
+        "d1f3e7ade34647d7ae56feac782e9a16586202de744b38e4d44a7d118605dbd8")
+    check(resumed_again[0] == 16003200 and len(restarted_ids) == 2 and
+          restarted_ids.isdisjoint(next_sources) and
+          LOG.with_name("mainnet-16003182.sha256").read_bytes().splitlines()[-78:] ==
+          LOG.with_name("mainnet-16003284.sha256").read_bytes().splitlines()[:78],
+          "unexpected replay after the two-round restart")
+    rows = LOG.with_name("mainnet-16003284-native.txt").read_text().splitlines()
+    check("status_requests 6 selected_peer 8" in rows and
+          "range_requests 13 range_fallbacks 1 rejected_range_responses 1" in rows and
+          "column_fallbacks 0 rejected_column_responses 0" in rows,
+          "different handoff during first round")
     sets = []
     for tip in (16001666, 16001701, 16001803, 16001827, 16001893, 16001953,
-                16001988, 16002171, 16002322, 16002342, 16002791, 16002907, 16003019, 16003182):
+                16001988, 16002171, 16002322, 16002342, 16002791, 16002907, 16003019, 16003182, 16003284):
         lines = LOG.with_name(f"mainnet-{tip}-native.txt").read_text().splitlines()
         encoded, = (line.split()[1] for line in lines if line.startswith("custody_indices "))
         indices = list(map(int, encoded.split(",")))
@@ -876,6 +895,9 @@ def main():
     reuse = verify_fork_pairs("keyreuse", "6d362cecbceb5ca9aea31f3797f1a640f3f46f90ee6a82f63c11fe7a2f0b2271")
     check(reuse["before"] == binaries["after"] and reuse["after"] not in candidates,
           "key reuse needs the combined baseline and a new build")
+    paged = verify_fork_pairs("balances-paged", "a1dd635ecd83bf2fdde95efd8727443c5635a72fa81f109b8e5605b644623f54")
+    check(paged["before"] == reuse["after"] and paged["after"] != paged["before"],
+          "paged balances need the key reuse baseline and a new build")
     tool = runpy.run_path(str(TOOL))
     reject = tool["rejected_signature"]
     for diagnostic in ("invalid BLS signature", "signature verification failed",

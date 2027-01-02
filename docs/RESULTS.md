@@ -397,12 +397,15 @@ slot 11,393,472 and optimistic slot 11,393,552, including the block,
 state and execution hashes. Each client had to reject three substituted
 signatures, including substitutions in the final round.
 
-The 30 advance rows start from the [earlier proven committee](../tests/ethrex_finality.py)
+The 34 advance rows start from the [earlier proven committee](../tests/ethrex_finality.py)
 at slot 11,386,944. The last update must move the finalized head to
 11,393,472. The January 1 command took 60.79 / 135.33 ms on one CPU
 and 28.70 / 138.47 ms on eight, in C++ / Ethrex order. The other rows
 start at the published finalized header and only advance the optimistic
-head. Across all 2,448 pairs, C++ finished sooner and used less CPU time.
+head. Across all 2,736 pairs, C++ finished sooner and used less CPU time.
+Ethrex used less peak memory by median in all 12 grouped and LTO rows.
+In the eight-CPU finality advance, [link-time optimization](PERFORMANCE-COVERAGE.md#light-client-link-order)
+reduced the C++ median to 3.05 MB against Ethrex's 2.72 MB.
 
 Each row reports medians in C++ / Ethrex order after four warm-up pairs.
 The 24 measured pairs alternated launch order on the same logical CPUs.
@@ -415,6 +418,18 @@ memory samples. The table uses only the native launcher.
 
 | C++ build | CPUs | Rounds | Elapsed ms | Speedup | CPU ms | Peak MB | C++ wins |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [lto](results/ethrex-light-lto-1round-1cpu-x86_64.jsonl) | 1 | 1 | 55.46 / 137.44 | 2.48× | 55.22 / 136.53 | 3.09 / 2.74 | 24 / 24 / 0 |
+| [lto](results/ethrex-light-lto-1round-8cpu-x86_64.jsonl) | 8 | 1 | 19.44 / 135.93 | 6.99× | 56.88 / 138.05 | 3.04 / 2.68 | 24 / 24 / 1 |
+| [lto](results/ethrex-light-lto-8round-1cpu-x86_64.jsonl) | 1 | 8 | 88.95 / 750.94 | 8.44× | 88.71 / 750.40 | 3.07 / 2.77 | 24 / 24 / 0 |
+| [lto](results/ethrex-light-lto-8round-8cpu-x86_64.jsonl) | 8 | 8 | 53.53 / 746.59 | 13.95× | 91.43 / 754.29 | 3.01 / 2.70 | 24 / 24 / 0 |
+| [lto-advance](results/ethrex-light-lto-advance-1round-1cpu-x86_64.jsonl) | 1 | 1 | 55.05 / 136.92 | 2.49× | 54.83 / 136.62 | 3.10 / 2.78 | 24 / 24 / 0 |
+| [lto-advance](results/ethrex-light-lto-advance-1round-8cpu-x86_64.jsonl) | 8 | 1 | 19.58 / 137.42 | 7.02× | 57.41 / 139.50 | 3.05 / 2.72 | 24 / 24 / 0 |
+| [grouped](results/ethrex-light-grouped-1round-1cpu-x86_64.jsonl) | 1 | 1 | 54.38 / 136.23 | 2.51× | 54.13 / 135.94 | 3.38 / 2.75 | 24 / 24 / 0 |
+| [grouped](results/ethrex-light-grouped-1round-8cpu-x86_64.jsonl) | 8 | 1 | 18.96 / 135.49 | 7.15× | 56.47 / 137.65 | 3.32 / 2.65 | 24 / 24 / 0 |
+| [grouped](results/ethrex-light-grouped-8round-1cpu-x86_64.jsonl) | 1 | 8 | 87.77 / 754.02 | 8.59× | 87.52 / 753.48 | 3.37 / 2.68 | 24 / 24 / 0 |
+| [grouped](results/ethrex-light-grouped-8round-8cpu-x86_64.jsonl) | 8 | 8 | 53.14 / 740.76 | 13.94× | 90.80 / 748.32 | 3.31 / 2.78 | 24 / 24 / 0 |
+| [grouped-advance](results/ethrex-light-grouped-advance-1round-1cpu-x86_64.jsonl) | 1 | 1 | 54.12 / 135.46 | 2.50× | 53.90 / 135.15 | 3.39 / 2.77 | 24 / 24 / 0 |
+| [grouped-advance](results/ethrex-light-grouped-advance-1round-8cpu-x86_64.jsonl) | 8 | 1 | 18.98 / 135.63 | 7.15× | 56.60 / 137.66 | 3.34 / 2.75 | 24 / 24 / 0 |
 | [compactkeys](results/ethrex-light-compactkeys-1round-1cpu-x86_64.jsonl) | 1 | 1 | 53.76 / 135.26 | 2.52× | 53.53 / 135.00 | 3.67 / 2.78 | 24 / 24 / 0 |
 | [compactkeys](results/ethrex-light-compactkeys-1round-8cpu-x86_64.jsonl) | 8 | 1 | 18.91 / 135.74 | 7.18× | 56.23 / 137.87 | 3.64 / 2.74 | 24 / 24 / 0 |
 | [compactkeys](results/ethrex-light-compactkeys-8round-1cpu-x86_64.jsonl) | 1 | 8 | 88.89 / 750.95 | 8.45× | 88.17 / 750.43 | 3.67 / 2.69 | 24 / 24 / 0 |

@@ -884,7 +884,7 @@ int main(int argc, char *argv[]) {
                 std::cout << "head_requests " << result.head_requests << " head_fallbacks "
                           << result.head_fallbacks << " rejected_head_responses "
                           << result.rejected_head_responses << "\n";
-            if (!opts.range_peers.empty() || opts.retry_ranges)
+            if (!opts.range_peers.empty() || opts.retry_ranges || opts.retry_columns)
                 std::cout << "range_requests " << result.range_requests << " range_fallbacks "
                           << result.range_fallbacks << " rejected_range_responses "
                           << result.rejected_range_responses << "\n";

@@ -16,6 +16,26 @@ from orbit import require
 RESULTS = Path(__file__).resolve().parents[1] / "docs/results"
 # SHA-256 of each complete JSONL, keyed by (rounds per process, CPU count).
 LOGS = {
+    "ethrex-light-lto": {
+        (1, 1): "0a1e179fc65ac9f706607cb9061c93d513aca9e982664bdca8b22c7ba3d6810b",
+        (1, 8): "9a0e23b89b4c6b0b1dcd6dacf08d5b6957c9d95c8e29b61f3e55ec7df702dba0",
+        (8, 1): "b03bf45766963d1368ca9d4f6948677de80350f45987aa16cf2bb89a72a1cb8c",
+        (8, 8): "7d92315cd90cc088329777f50fba96030ac05c42419c9bfc32c4eaf932cb8ef7",
+    },
+    "ethrex-light-lto-advance": {
+        (1, 1): "f8a7cbb000619436a0b0989ce51c4a3305ba8eaec3852c9cde9caf0a615bf6a1",
+        (1, 8): "f4d6bf801e5bf2cc749ddafda2953decf5d7f5b2b3ef8f71b5b5e0778d0e217e",
+    },
+    "ethrex-light-grouped": {
+        (1, 1): "4c34dbb5943f98d3e13871965a21b8abbb24c89d8f1eac6c55c97abe359a5e57",
+        (1, 8): "036f7208f8b1b8b9f6403d0a860b298889a0f0eeebb243be74bb218023622277",
+        (8, 1): "580d6e7948fae17834f3d25b04aa4285c736273d2a9ff8e68cfacbd1ff738a4f",
+        (8, 8): "fc6f9f8192481f4ab13bc325d353b347f0e067615dc4e283e721ab1a505cb346",
+    },
+    "ethrex-light-grouped-advance": {
+        (1, 1): "344a43221cb6bea96d78a2637678bb262b468871ddf5574a5a0e42216d0f6d80",
+        (1, 8): "d3f427ac38fa08250a023bc519e168362b8085e331bb958d837d8f80ce6aa0f8",
+    },
     "ethrex-light-compactkeys": {
         (1, 1): "266be09a3812e6f615b414a02d8c245cd9af8d6884e8f0b6d8e8e5b8a354abb1",
         (1, 8): "5486de172ef929e31ad05a20fa8d63727cb22b109ae631c47aaf3cd1fb9f00d3",
@@ -351,7 +371,16 @@ def check(directory, table):
         reference = pair
         builds_by_name[name] = binaries["cpp"]
     packed_control = "c72dbd3c26e6acec88ae2e50e1cfad485c131a44ce8eb92b50ac7437ab5229be"
+    ungrouped = "c76df479cdbb73d3a3dd39b20e2a209001091d5b68d97fa4f0b9928a32732a19"
     for candidate, control, baseline, cpus, digest in (
+        ("lto", "grouped", builds_by_name["ethrex-light-grouped"], 1,
+         "fa66a3976cb456933706e187bf358aafdb7e24eb1af05ba94951a1cb794fdb81"),
+        ("lto", "grouped", builds_by_name["ethrex-light-grouped"], 8,
+         "6135714e73b8f60bdc6cddccdbf50eaf95ffa060f359efd7932fd24d56fa86b7"),
+        ("grouped", "ungrouped", ungrouped, 1,
+         "8b0f64faac74ef0cbbc42e0fd389128fd3d78569c1034b21b423895d19471daf"),
+        ("grouped", "ungrouped", ungrouped, 8,
+         "0cc343c93c784d33a059771902c059a2add26dab53d54e6d72de80d3074aaa61"),
         ("compactkeys", "borrow", builds_by_name["ethrex-light-borrow"], 1,
          "b33e532078013eb0ab3248487e42274c3084ad9773957e9d11a6f1ab9f9f01be"),
         ("compactkeys", "borrow", builds_by_name["ethrex-light-borrow"], 8,
@@ -393,7 +422,8 @@ def check(directory, table):
         }, "direct comparison changed builds")
         samples(rows, last, clients)
     print(f"Verified {2 * PAIRS} pairs each for packed / compact, lazy / packed, stdio / size, "
-          "affinity / stdio, bootstrap / affinity, borrow / bootstrap and compactkeys / borrow")
+          "affinity / stdio, bootstrap / affinity, borrow / bootstrap, compactkeys / borrow, "
+          "grouped / ungrouped and lto / grouped")
     count = sum(map(len, LOGS.values()))
     print(f"Verified {count} C++ / Ethrex light records, {count * PAIRS} pairs and {count * 6} signature rejections")
 

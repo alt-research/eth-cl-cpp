@@ -171,7 +171,14 @@ def run(args):
                "--target-root", block, "--target-state-root", state, "--require-columns", args.setup,
                "--column-indices", "custody", "--archive-dir", archive, "--out", target,
                "--update-forkchoice", *auth, args.anchor]
-        log = subprocess.check_output(cmd, text=True, timeout=600)
+        try:
+            log = subprocess.check_output(cmd, text=True, timeout=600)
+        except subprocess.CalledProcessError as exc:
+            # Keep range-sync's peer diagnostic, without echoing Engine
+            # connection arguments in an exception traceback.
+            raise RuntimeError(f"native replay failed with exit {exc.returncode}") from None
+        except subprocess.TimeoutExpired:
+            raise RuntimeError("native replay timed out") from None
         (work / "peer.log").write_text(log)
         rows = {row.split()[0]: row.split()[1:] for row in log.splitlines() if row.strip()}
         peer, = rows["libp2p_peer"]
@@ -208,7 +215,13 @@ def run(args):
     if args.dial_timeout_ms is not None:
         result.update(dial_timeout_ms=args.dial_timeout_ms)
     if args.public_peers:
+        requests, fallback_label, retries, rejected_label, failures = rows["range_requests"]
+        require(fallback_label == "range_fallbacks" and rejected_label == "rejected_range_responses"
+                and 0 <= int(retries) == int(failures) <= 1 and int(requests) > int(retries),
+                "inconsistent first block retry")
         result.update(public_peer_records=len(candidates),
+                      range_requests=int(requests), range_fallbacks=int(retries),
+                      rejected_range_responses=int(failures),
                       custody_providers=int(rows["custody_providers"][0]),
                       column_fallbacks=int(rows["column_fallbacks"][0]))
         if args.discovered_enrs:

@@ -152,7 +152,8 @@ class Inventory(unittest.TestCase):
     def test_pool_submission_requires_a_separate_post_handler(self):
         source = (ROOT / "src/rest_main.cpp").read_text()
         for route, handler, name in (("slashing_route", "submit_proposer_slashing", "proposer_slashings"),
-                                     ("change_route", "submit_bls_changes", "bls_to_execution_changes")):
+                                     ("change_route", "submit_bls_changes", "bls_to_execution_changes"),
+                                     ("exit_route", "submit_voluntary_exit", "voluntary_exits")):
             path = "/eth/v1/beacon/pool/" + name
             self.assertIn(("POST", path), TOOL["dispatch"](source))
             for changed in [source.replace(f"req.path == {route}", f"req.path.starts_with({route})"),

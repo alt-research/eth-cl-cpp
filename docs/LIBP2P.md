@@ -734,8 +734,20 @@ and 11,968 columns. The client retried two column requests. The first
 75 signed blocks matched the previous replay. The finalized state at
 16,003,104 matched Sigma Prime byte for byte. The attested block and
 state roots at 16,003,182 matched [PublicNode](results/mainnet-16003182-headers.json)
-at sampled head 16,003,188. This candidate was unfinalized at that
-observation. The run did not use a mainnet execution engine.
+at sampled head 16,003,188. The [later finalized observation](results/mainnet-16003182-finalized.json)
+confirmed both roots at finalized slot 16,003,200.
+
+The next two-round request committed [one round](results/mainnet-16003284-native.txt).
+The first block provider disconnected. A reserve served
+[179 signed blocks](results/mainnet-16003284.sha256), skipping 16,003,198,
+and 9,024 columns. The first 78 blocks matched the previous range.
+The 511-participant update finalized 16,003,200. Its state matched
+Sigma Prime byte for byte and the block and state roots of the candidate
+at 16,003,284 matched [PublicNode](results/mainnet-16003284-headers.json)
+at sampled head 16,003,288. [Both roots matched after finalization](results/mainnet-16003284-finalized.json)
+at 16,003,296. The second round failed after a Goodbye 3
+during column retrieval. It published no new checkpoint. Neither run
+used a mainnet execution engine.
 
 ### Two rounds from public Hegotá 1 archives
 

@@ -116,6 +116,7 @@ constexpr string_view sync_pool_route = "/eth/v1/beacon/pool/sync_committees";
 constexpr string_view contribution_proofs_route = "/eth/v1/validator/contribution_and_proofs";
 constexpr string_view slashing_route = "/eth/v1/beacon/pool/proposer_slashings";
 constexpr string_view change_route = "/eth/v1/beacon/pool/bls_to_execution_changes";
+constexpr string_view exit_route = "/eth/v1/beacon/pool/voluntary_exits";
 constexpr string_view block_rewards_route = "/eth/v1/beacon/rewards/blocks/";
 constexpr string_view sync_rewards_route = "/eth/v1/beacon/rewards/sync_committee/";
 constexpr string_view attestation_rewards_route = "/eth/v1/beacon/rewards/attestations/";
@@ -736,6 +737,8 @@ struct Snapshot {
     mutable std::map<u64, string> published_slashings;
     mutable std::mutex change_writer, change_reader;
     mutable std::map<u64, string> published_changes;
+    mutable std::mutex exit_writer, exit_reader;
+    mutable std::map<u64, string> published_exits;
     struct PayloadResponse {
         Buffer ssz;
         string json;
@@ -3671,14 +3674,14 @@ Response register_validators(const Snapshot &snapshot, const Request &req, strin
 #include "rest_sync_pool.hpp"
 #include "rest_proposer_slashings.hpp"
 
-Response published_bls_changes(const Snapshot &snap, const Request &req) {
-    ensure(req.query.empty(), "unexpected BLS change query");
+Response published_operations(const Request &req, std::mutex &reader, const std::map<u64, string> &pool) {
+    ensure(req.query.empty(), "unexpected operation pool query");
     if (!req.accepts("application/json"))
         return Response::error(406, "Request application/json");
     Response result;
     result.body = R"({"data":[)";
-    std::lock_guard lock(snap.change_reader);
-    for (const auto &[id, row] : snap.published_changes) {
+    std::lock_guard lock(reader);
+    for (const auto &[id, row] : pool) {
         if (result.body.back() != '[')
             result.body += ',';
         result.body += row;
@@ -3687,54 +3690,117 @@ Response published_bls_changes(const Snapshot &snap, const Request &req) {
     return result;
 }
 
+bool current_bls_checkpoint(const Snapshot &snap) {
+    using namespace std::chrono;
+    const auto seconds_now = duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
+    const auto slot = snap.wall_time().first;
+    const auto &spec = snap.spec;
+    return spec.checks_signatures && !spec.has(Fork::Izar) &&
+           seconds_now >= 0 && u64(seconds_now) >= snap.genesis_time && snap.slot <= slot &&
+           snap.slot / spec.slots_per_epoch == slot / spec.slots_per_epoch;
+}
+
+// A single signed exit or a batch of signed credential changes. Each
+// object has exactly one message layer below the signature envelope.
+Json pool_json(const string &body, bool batch) {
+    ensure(body.find('\0') == body.npos, "invalid operation body");
+    using Event = Json::parse_event_t;
+    std::array<std::set<string>, 2> fields;
+    auto guard = [&](int depth, Event event, Json &key) {
+        const int level = depth - int(batch);
+        if (event == Event::array_start)
+            ensure(batch && depth == 0, "unexpected operation array");
+        else if (event == Event::object_start) {
+            ensure(level == 0 || level == 1, "nested operation object");
+            fields[level].clear();
+        } else if (event == Event::key)
+            ensure(fields.at(level - 1).insert(key.get_ref<const string &>()).second,
+                   "duplicate operation field");
+        return true;
+    };
+    return Json::parse(body, guard, false);
+}
+
+u64 pool_number(const Json &field) {
+    const auto &text = field.get_ref<const string &>();
+    const auto n = decimal(text);
+    ensure(text == to_string(n), "invalid operation integer");
+    return n;
+}
+
+void pool_hex(const Json &field, auto &out) {
+    const auto &text = field.get_ref<const string &>();
+    ensure(text.starts_with("0x") && text.size() == 2 + 2 * out.size(), "invalid operation length");
+    const auto bytes = unhex(text);
+    std::copy(bytes.begin(), bytes.end(), out.begin());
+}
+
+Response submit_voluntary_exit(const Snapshot &snap, const Request &req, const string &body, u16 port) {
+    ensure(req.query.empty(), "unexpected voluntary exit query");
+    if (!current_bls_checkpoint(snap))
+        return Response::error(503, "Current pre-Izar checkpoint required");
+    SignedVoluntaryExit proof;
+    try {
+        const auto row = pool_json(body, false);
+        ensure(row.is_object() && row.size() == 2, "invalid signed voluntary exit fields");
+        const auto &message = row.at("message");
+        ensure(message.is_object() && message.size() == 2, "invalid voluntary exit fields");
+        proof.message.epoch = pool_number(message.at("epoch"));
+        proof.message.validator_index = pool_number(message.at("validator_index"));
+        pool_hex(row.at("signature"), proof.signature);
+    } catch (const Json::exception &) {
+        throw Invalid("invalid voluntary exit JSON");
+    }
+    std::unique_lock writer(snap.exit_writer, std::try_to_lock);
+    if (!writer)
+        return Response::error(503, "Voluntary exit publisher busy");
+    BeaconState basis;
+    basis.slot = snap.slot;
+    basis.fork = snap.signing_fork;
+    basis.genesis_validators_root = snap.genesis_validators_root;
+    basis.validators = snap.validators;
+    // Electra blocks exits while any partial withdrawal amount is pending.
+    if (!snap.partial_withdrawal_bytes.empty())
+        basis.pending_partial_withdrawals =
+            decode<decltype(basis.pending_partial_withdrawals)>(snap.spec, snap.partial_withdrawal_bytes);
+    Shared cache;
+    Step step(snap.spec, basis, cache);
+    const auto id = step.check_voluntary_exit(proof);
+    step.settle();
+    if (snap.published_exits.contains(id))
+        return {};
+    if (snap.published_exits.size() >= 1024)
+        return Response::error(503, "Voluntary exit pool full");
+    std::map<u64, string> pending;
+    pending.emplace(id, BlockJson(snap.spec).field(proof).dump());
+    if (!current_bls_checkpoint(snap))
+        return Response::error(503, "Voluntary exit epoch expired");
+    if (local_post(port, exit_route, pending.begin()->second) != 200)
+        return Response::error(500, "Publisher did not acknowledge the voluntary exit");
+    std::lock_guard lock(snap.exit_reader);
+    snap.published_exits.merge(pending);
+    return {};
+}
+
 SignedBlsToExecutionChange parse_bls_change(const Json &row) {
     ensure(row.is_object() && row.size() == 2, "invalid signed BLS change fields");
     const auto &message = row.at("message");
     ensure(message.is_object() && message.size() == 3, "invalid BLS change fields");
-    auto read = [](const Json &field, auto &out) {
-        const auto &text = field.get_ref<const string &>();
-        ensure(text.starts_with("0x") && text.size() == 2 + 2 * out.size(), "invalid BLS change length");
-        const auto bytes = unhex(text);
-        std::copy(bytes.begin(), bytes.end(), out.begin());
-    };
     SignedBlsToExecutionChange result;
     auto &change = result.message;
-    const auto &index = message.at("validator_index").get_ref<const string &>();
-    change.validator_index = decimal(index);
-    ensure(index == to_string(change.validator_index), "invalid validator index");
-    read(message.at("from_bls_pubkey"), change.from_bls_pubkey);
-    read(message.at("to_execution_address"), change.to_execution_address);
-    read(row.at("signature"), result.signature);
+    change.validator_index = pool_number(message.at("validator_index"));
+    pool_hex(message.at("from_bls_pubkey"), change.from_bls_pubkey);
+    pool_hex(message.at("to_execution_address"), change.to_execution_address);
+    pool_hex(row.at("signature"), result.signature);
     return result;
 }
 
 Response submit_bls_changes(const Snapshot &snap, const Request &req, const string &body, u16 port) {
-    ensure(req.query.empty() && body.find('\0') == body.npos, "invalid BLS change request");
+    ensure(req.query.empty(), "unexpected BLS change query");
     const auto &spec = snap.spec;
-    auto current = [&] {
-        using namespace std::chrono;
-        const auto seconds_now = duration_cast<seconds>(system_clock::now().time_since_epoch()).count();
-        const auto slot = snap.wall_time().first;
-        return spec.checks_signatures && spec.has(Fork::Capella) && !spec.has(Fork::Izar) &&
-               seconds_now >= 0 && u64(seconds_now) >= snap.genesis_time && snap.slot <= slot &&
-               snap.slot / spec.slots_per_epoch == slot / spec.slots_per_epoch;
-    };
-    if (!current())
+    if (!spec.has(Fork::Capella) || !current_bls_checkpoint(snap))
         return Response::error(503, "Current Capella through Heze checkpoint required");
-    using Event = Json::parse_event_t;
-    std::array<std::set<string>, 2> fields;
-    auto guard = [&](int depth, Event event, Json &key) {
-        if (event == Event::array_start)
-            ensure(depth == 0, "nested BLS change array");
-        else if (event == Event::object_start) {
-            ensure(depth >= 1 && depth <= 2, "nested BLS change object");
-            fields[depth - 1].clear();
-        } else if (event == Event::key)
-            ensure(fields.at(depth - 2).insert(key.get_ref<const string &>()).second,
-                   "duplicate BLS change field");
-        return true;
-    };
-    const auto rows = Json::parse(body, guard, false);
+    const auto rows = pool_json(body, true);
     ensure(rows.is_array(), "expected BLS change array");
     if (rows.size() > 512)
         return Response::error(413, "At most 512 BLS changes");
@@ -3782,7 +3848,7 @@ Response submit_bls_changes(const Snapshot &snap, const Request &req, const stri
     }
     if (!pending.empty()) {
         publish += ']';
-        if (!current())
+        if (!current_bls_checkpoint(snap))
             return Response::error(503, "BLS change epoch expired");
         if (local_post(port, change_route, publish) != 200)
             return Response::error(500, "Publisher did not acknowledge the BLS changes");
@@ -3797,7 +3863,8 @@ Response submit_bls_changes(const Snapshot &snap, const Request &req, const stri
 
 Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bool el_offline,
                       ProposerPreparations &preparations, u16 builder_port, u16 selection_port,
-                      u16 subscription_port, u16 sync_publisher_port, u16 slashing_port, u16 change_port) {
+                      u16 subscription_port, u16 sync_publisher_port, u16 slashing_port, u16 change_port,
+                      u16 exit_port) {
     // Read one bounded request. There is no keepalive or pipelining.
     std::array<char, 16384> input{};
     string_view raw;
@@ -3842,6 +3909,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
     const bool sync_pool = req.path == sync_pool_route || req.path == contribution_proofs_route;
     const bool slashings = slashing_port && req.path == slashing_route;
     const bool changes = change_port && req.path == change_route;
+    const bool exits = exit_port && req.path == exit_route;
+    const bool pool_update = slashings || changes || exits;
     const bool ptc = req.path.starts_with(ptc_route);
     const bool sync = req.path.starts_with(sync_route);
     const bool rewards =
@@ -3852,7 +3921,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
         split(route, "/");
     }
     const bool ids_only = route == "validator_balances" || route == "validator_identities";
-    const bool collection = route == "validators" || ids_only || route == "builders" || slashings || changes;
+    const bool collection = route == "validators" || ids_only || route == "builders" || pool_update;
     const bool post_only = attesters || liveness || ptc || sync || rewards || prepare || registrations ||
                            selections || subscriptions || sync_pool || route == "validator_identities" ||
                            route == "builders";
@@ -3896,7 +3965,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
     }
     ensure(host || first == "HTTP/1.0", "missing host");
     const bool update = prepare || registrations || selections || subscriptions || sync_pool ||
-                        ((slashings || changes) && post);
+                        (pool_update && post);
     if (update && (!host || origin))
         return Response::error(403, "Validator updates require a local non-browser client");
     if (!post) {
@@ -3906,7 +3975,9 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
         if (slashings)
             return published_proposer_slashings(snapshot, req);
         if (changes)
-            return published_bls_changes(snapshot, req);
+            return published_operations(req, snapshot.change_reader, snapshot.published_changes);
+        if (exits)
+            return published_operations(req, snapshot.exit_reader, snapshot.published_exits);
         return snapshot.get(req, {}, el_offline);
     }
     if ((ids_only || rewards || route == "builders") && !length.value_or(0)) {
@@ -3915,7 +3986,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
     }
     ensure(length && (*length || registrations) && initial.size() <= *length, "invalid body length");
     const auto max_body = collection || ptc || sync || rewards || update ? 262144u : 65536u;
-    if (*length > (slashings ? 16384u : max_body))
+    if (*length > (slashings || exits ? 16384u : max_body))
         return Response::error(413, "Request body too large");
     string body(initial);
     body.resize(*length);
@@ -3945,6 +4016,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
         return submit_proposer_slashing(snapshot, req, body, slashing_port);
     if (changes)
         return submit_bls_changes(snapshot, req, body, change_port);
+    if (exits)
+        return submit_voluntary_exit(snapshot, req, body, exit_port);
     if (prepare)
         return preparations.submit(snapshot, req, body);
     if (ptc)
@@ -3966,12 +4039,13 @@ class Views {
   public:
     std::optional<EventStreams> events;
     ProposerPreparations preparations;
-    const u16 builder_port, selection_port, subscription_port, sync_publisher_port, slashing_port, change_port;
+    const u16 builder_port, selection_port, subscription_port, sync_publisher_port;
+    const u16 slashing_port, change_port, exit_port;
     Views(std::shared_ptr<const Snapshot> start, bool follow, usize capacity, u16 relay, u16 middleware,
-          u16 subnets, u16 publisher, u16 slashings, u16 changes)
+          u16 subnets, u16 publisher, u16 slashings, u16 changes, u16 exits)
         : current(std::move(start)), preparations(capacity), builder_port(relay),
           selection_port(middleware), subscription_port(subnets), sync_publisher_port(publisher),
-          slashing_port(slashings), change_port(changes) {
+          slashing_port(slashings), change_port(changes), exit_port(exits) {
         if (follow)
             events.emplace();
     }
@@ -4132,7 +4206,7 @@ void worker(int server, Views &views, u16 port) {
             auto response = read_request(peer.fd, *snapshot, head, port, el_offline,
                                          views.preparations, views.builder_port, views.selection_port,
                                          views.subscription_port, views.sync_publisher_port,
-                                         views.slashing_port, views.change_port);
+                                         views.slashing_port, views.change_port, views.exit_port);
             if (response.event_topics) {
                 snapshot.reset();
                 if (views.events && views.events->subscribe(peer, response.event_topics))
@@ -4174,6 +4248,7 @@ void listen_local(Views &views, u16 port, const NetworkIdentity &identity, const
     ensure(port != views.sync_publisher_port, "sync publisher and REST ports must differ");
     ensure(port != views.slashing_port, "slashing publisher and REST ports must differ");
     ensure(port != views.change_port, "BLS change publisher and REST ports must differ");
+    ensure(port != views.exit_port, "exit publisher and REST ports must differ");
     std::cout << "http://127.0.0.1:" << port << std::endl;
     std::vector<std::thread> workers;
     if (opts.watch) {
@@ -4207,6 +4282,7 @@ int main(int argc, char *argv[]) {
         u64 sync_publisher_port = 0;
         u64 slashing_port = 0;
         u64 change_port = 0;
+        u64 exit_port = 0;
         string proof_source;
         u64 port = 5052;
         for (int i = 1; i < argc; ++i) {
@@ -4226,6 +4302,7 @@ int main(int argc, char *argv[]) {
                              "[--sync-publisher-port PORT] "
                              "[--slashing-publisher-port PORT] "
                              "[--bls-change-publisher-port PORT] "
+                             "[--exit-publisher-port PORT] "
                              "[--pool-proposer-slashings FILE] [--pool-bls-changes FILE] "
                              "[--pool-voluntary-exits FILE] [--pool-attester-slashings FILE] "
                              "[--pool-payload-attestations FILE] [--pool-attestations FILE] "
@@ -4322,6 +4399,9 @@ int main(int argc, char *argv[]) {
                 change_port = decimal(value());
                 ensure(change_port && change_port <= 65535,
                        "expected a BLS change publisher port of 1..65535");
+            } else if (arg == "--exit-publisher-port" && !exit_port) {
+                exit_port = decimal(value());
+                ensure(exit_port && exit_port <= 65535, "expected an exit publisher port of 1..65535");
             } else if (arg == "--builder-registration-port" && !builder_port) {
                 builder_port = decimal(value());
                 ensure(builder_port && builder_port <= 65535, "expected a builder port of 1..65535");
@@ -4450,14 +4530,16 @@ int main(int argc, char *argv[]) {
                "slashing publisher conflicts with static proposer slashings");
         ensure(!change_port || inputs.changes.empty(),
                "BLS change publisher conflicts with static BLS changes");
+        ensure(!exit_port || inputs.exits.empty(), "exit publisher conflicts with static voluntary exits");
         if (builder_port || selection_port || subscription_port || sync_publisher_port ||
-            slashing_port || change_port)
+            slashing_port || change_port || exit_port)
             ensure(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK, "cannot initialize local HTTP");
         Views views(std::make_shared<const Snapshot>(spec, identity, read_file(path), *expected,
                                                      std::move(signed_block), source, std::nullopt,
                                                      inputs),
                     opts.watch, preparation_capacity, u16(builder_port), u16(selection_port),
-                    u16(subscription_port), u16(sync_publisher_port), u16(slashing_port), u16(change_port));
+                    u16(subscription_port), u16(sync_publisher_port), u16(slashing_port), u16(change_port),
+                    u16(exit_port));
         std::shared_ptr<Kzg> kzg;
         if (opts.watch && !setup.empty()) {
             const auto &s = views.get()->spec;

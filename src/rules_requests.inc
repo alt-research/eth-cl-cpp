@@ -65,7 +65,7 @@ void Step::process_withdrawal_request(const WithdrawalRequest &request) {
         }
         return;
     }
-    auto balance = this->state.balances.at(place);
+    auto balance = this->state.balances.lookup(place);
     auto least = this->s.min_activation_balance;
     auto bound = add(least, pending);
     if (((s.has(Fork::Izar) || is_compounding(validator.withdrawal_credentials)) &&
@@ -83,7 +83,7 @@ void Step::process_withdrawal_request(const WithdrawalRequest &request) {
 
 void Step::queue_excess_balance(usize place) {
     auto least = this->s.min_activation_balance;
-    auto balance = this->state.balances.at(place);
+    auto balance = this->state.balances.lookup(place);
     if (balance > least) {
         this->state.balances.set(place, least);
         this->queue_balance_as_deposit(place, balance - least);
@@ -118,7 +118,7 @@ void Step::process_consolidation_request(const ConsolidationRequest &request) {
             return;
         // Orbit measurements v1.7.5 removes the combined balance cap at admission.
         if (!s.orb_devnet_2 &&
-            add(state.balances[source], state.balances[*target]) >
+            add(state.balances.lookup(source), state.balances.lookup(*target)) >
                 add(state.validators[*target].pq().max_effective_balance, s.effective_balance_increment))
             return;
         return initiate_consolidation(source, *target);

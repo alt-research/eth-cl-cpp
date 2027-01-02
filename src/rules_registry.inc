@@ -114,7 +114,7 @@ void Step::process_pending_consolidations() {
             if (validator.withdrawable_epoch > next_epoch) {
                 break;
             }
-            auto balance = this->state.balances.at(source);
+            auto balance = this->state.balances.lookup(source);
             auto amount = min(balance, validator.effective_balance);
             this->decrease_balance(source, amount);
             this->increase_balance(target, amount);

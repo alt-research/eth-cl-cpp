@@ -1,0 +1,23 @@
+rejected_peer 0 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p TCP connect /eth2/beacon_chain/req/status/2/ssz_snappy range stream timed out (accepted chunks 0)
+rejected_peer 1 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p TCP connect /eth2/beacon_chain/req/status/2/ssz_snappy cannot establish stream (accepted chunks 0)
+rejected_peer 6 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p Noise negotiation /eth2/beacon_chain/req/status/2/ssz_snappy range stream receive failed (accepted chunks 0)
+rejected_peer 7 protocol /eth2/beacon_chain/req/beacon_blocks_by_range/2/ssz_snappy start 16003105 count 16 reason libp2p response /eth2/beacon_chain/req/beacon_blocks_by_range/2/ssz_snappy range stream receive failed (accepted chunks 0)
+verified_finality 16003200 0xbd194999305069f549662c96c1908aeb480d94faab0301a6272df89d86dc8988 signature_slot 16003285 participants 511
+finalized_state_root 0x5dc3b705e7c080e2ab0cbd22734c52145339d3841467484f230598e4837a12b5
+attested_head 16003284 0x02d08a9884a991c36da9743f8adf77d97ecceb3a3520ae2b6e4a92ad760c7d53 unfinalized
+slot 16003284
+block_root 0x02d08a9884a991c36da9743f8adf77d97ecceb3a3520ae2b6e4a92ad760c7d53
+state_root 0x3068d360e2312cad9e10186711c8a0574de9aa86c5a735b61c9d0a2a0bb14df7
+blocks 179 envelopes 0 engine unchecked
+exchanges 63 peak_buffered_bytes 7575113
+libp2p_finality_peer 16Uiu2HAm5KVco2J7CPfJt3aq13KY4cQDkyXs4JbYvuxhD3kPzdDy
+libp2p_peer 16Uiu2HAmT4fMeJdedFTBJpZihkq1M8pGLE6RUbEieVEmKtfCH25k
+libp2p_remote_topics 203 frames 1
+status_requests 6 selected_peer 8
+custody_indices 2,5,7,9,10,11,12,13,15,16,17,18,19,20,21,23,27,28,29,30,32,34,35,36,37,38,39,40,41,42,43,44,45,46,47,50,51,52,53,54,55,56,57,60,62,64,66,68,69,70,72,73,75,77,78,79,80,81,82,83,84,85,86,87
+custody_providers 1
+verified_columns 9024 column_requests 43
+column_fallbacks 0 rejected_column_responses 0
+range_requests 13 range_fallbacks 1 rejected_range_responses 1
+range_provider 8 blocks 179 columns 9024 peer_id 16Uiu2HAmT4fMeJdedFTBJpZihkq1M8pGLE6RUbEieVEmKtfCH25k
+finality_round 1 cached_signers 643311

@@ -522,6 +522,16 @@ slot 3,840 at sampled head 3,907. The client verified 32 signed blocks,
 restart latest was 3,830 and safe and finalized were 3,766. All five
 public execution hashes and the target state bytes matched.
 
+The next peer sent Goodbye 3 before the first block reply. That run
+committed no range. The requester now permits [one first-block retry](RANGE-CLI.md#fill-gaps-in-by-root-column-responses)
+for a pinned target. A [new run from 3,840](results/orb-2-3936-native.json)
+used a fresh provider that served all six block requests without a
+retry. It reached finalized slot 3,936 at head 4,007, with 94 signed
+blocks, 95 envelopes and 2,240 columns. Eth-cpp executed 95 payloads.
+After restart latest reached 3,924 and safe and finalized reached
+3,861. The public state bytes and all five public execution hashes
+matched. The successful public run did not exercise the retry.
+
 Run `python3 -B tests/verify_devnet_resumes.py` offline to check the
 published Orb 2 and Hegotá 1 reports. The check follows execution labels
 through native and HTTP restarts and compares hashes whenever a height

@@ -13,7 +13,7 @@ from branch_bids_gossip import chunks, fields, pair, tree
 from branch_slashing_gossip import GENESIS, GROUP_SHA, message, pinned, root, uncompressed
 from orbit import require
 from rest_block_rewards import request, serve
-from rest_operation_pool import hexstr, reject
+from rest_operation_pool import EXIT, hexstr, reject, row as operation_row, submission
 from rest_rewards import JSON, SSZ, uint
 
 EXITS = "/eth/v1/beacon/pool/voluntary_exits"
@@ -150,21 +150,21 @@ def exits(build, vectors, work, genesis):
                                    genesis / "state.ssz_snappy", "512"], text=True, timeout=90)
     trusted, = re.findall(r"^state_root (0x[0-9a-f]{64})$", log, re.M)
     path = work / "exits.ssz"
-    common = [build / "beacon-rest", "--config", config, "--state-root", trusted, "--port", "0", state]
+    common = [build / "beacon-rest", "--config", config, "--port", "0", "--state-root", trusted, state]
     cmd = [*common, EXIT_FLAG, path]
     with serve(common) as port:
         request(port, "", 404, route=EXITS)
     group = vectors / "minimal/fulu/networking/gossip_voluntary_exit/pyspec_tests"
+    signed = {}
     for case, digest in EXIT_PINS.items():
         folder = group / ("gossip_voluntary_exit__" + case)
         raw = uncompressed((folder / f"voluntary_exit_0x{digest}.ssz_snappy").read_bytes())
         require(len(raw) == 112 and pair(tree(fields(raw[:16], 8, 8)), chunks(raw[16:])).hex() == digest,
                 "wrong signed exit")
         path.write_bytes(raw)
+        signed[case] = raw
         if case.startswith("valid"):
-            row = {"message": {"epoch": str(uint(raw, 0)), "validator_index": str(uint(raw, 8))},
-                   "signature": hexstr(raw[16:])}
-            check_response(cmd, path, EXITS, [row])
+            check_response(cmd, path, EXITS, [operation_row("fulu", EXIT, raw)])
             path.write_bytes(raw * 2)
             reject(cmd, "duplicate validator in operation pool")
         elif case.startswith("reject"):
@@ -174,6 +174,9 @@ def exits(build, vectors, work, genesis):
     path.write_bytes(b"")
     check_response(cmd, path, EXITS, [])
     reject([*cmd, "--follow-source", "http://127.0.0.1:1"], "operation pools conflict")
+    invalid = [operation_row("fulu", EXIT, raw) for key, raw in signed.items() if not key.startswith("valid")]
+    submission(common, work, "fulu", EXIT, signed["valid"], path, invalid)
+    submission(common, work, "fulu", EXIT, signed["valid_previous_epoch"], path, invalid)
     print(f"Fulu verified {len(EXIT_PINS)} signed exit fixtures at slot 512")
 
 

@@ -35,6 +35,18 @@ missing-library errors with
 `python3 -B tests/ethrex_light.py build/light-lazy ../eth-cl-refs --without-transports`.
 The normal `build/light` target is unchanged.
 
+The optional `build/light-grouped` target links the same objects as
+`build/light-lazy` with the file verifier first. It has the same loader
+requirements. To reproduce the [Linux size comparisons](PERFORMANCE-COVERAGE.md#light-client-link-order)
+with GCC, use separate build directories for each set of flags.
+
+```sh
+make -j4 BUILD=slim CXXFLAGS='-Os -g0 -Wall -Wextra -ffunction-sections -fdata-sections' \
+  slim/light-lazy slim/light-grouped
+make -j4 BUILD=slim-lto CXXFLAGS='-Os -flto=4 -g0 -Wall -Wextra -ffunction-sections -fdata-sections' \
+  LDFLAGS='-Os -flto=4 -Wl,--gc-sections,-z,pack-relative-relocs' slim-lto/light-grouped
+```
+
 ## Accepted files
 
 - The bootstrap is one object with `version` and `data`. Each update file can contain a single versioned full, finality or optimistic update. The two shorter formats are expanded with the [fork's SSZ defaults](https://github.com/ethereum/consensus-specs/blob/f6c5571616b2e22b1975a7da6757a026f909c49b/specs/altair/light-client/sync-protocol.md#process_light_client_finality_update).

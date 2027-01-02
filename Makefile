@@ -60,7 +60,7 @@ $(BUILD)/compact/light_sync.o: src/light_sync.cpp $(RECOMPILE_DEP) | .deps/blst.
 # RELR needs a recent Linux loader. Keep the portable compact binary
 # available and reuse the same objects for an apples-to-apples comparison.
 LIGHT_COMPACT := $(subst /src/light_sync.o,/compact/light_sync.o,$(LIGHT_OBJS))
-$(BUILD)/light-packed $(BUILD)/light-lazy: LDFLAGS += -Wl,--gc-sections,-z,pack-relative-relocs
+$(BUILD)/light-packed $(BUILD)/light-lazy $(BUILD)/light-grouped: LDFLAGS += -Wl,--gc-sections,-z,pack-relative-relocs
 $(BUILD)/light-compact $(BUILD)/light-packed: $(LIGHT_COMPACT) $(LIBS)
 	$(CXX) $(LDFLAGS) -pthread -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL $^ -Wl,-Bstatic -lcrypto -Wl,-Bdynamic -ldl -o $@
 # File verification needs neither OpenSSL nor curl. Only these three units
@@ -69,7 +69,14 @@ LIGHT_CRYPTO := $(addprefix $(BUILD)/src/,enr.o libp2p_noise.o izar.o)
 $(BUILD)/lazy/%.o: src/%.cpp $(RECOMPILE_DEP) | .deps/blst.ready .deps/ethash.ready
 	@mkdir -p $(@D)
 	$(COMPILER_CACHE) $(CXX) $(CPPFLAGS) $(NET_INCLUDES) -I.deps/ethash/include $(CXXFLAGS) -DCL_LIGHT_LAZY_CRYPTO -std=c++20 -pthread -MMD -MP -c $< -o $@
-$(BUILD)/light-lazy: $(filter-out $(LIGHT_CRYPTO),$(LIGHT_COMPACT)) $(subst /src/,/lazy/,$(LIGHT_CRYPTO)) $(LIBS)
+LIGHT_LAZY := $(filter-out $(LIGHT_CRYPTO),$(LIGHT_COMPACT)) $(subst /src/,/lazy/,$(LIGHT_CRYPTO))
+# Keep CLI, JSON, config and verification code together so that file
+# verification faults fewer pages containing transport code. Both link
+# orders retain every transport and use exactly the same object files.
+LIGHT_FILE_OBJS := $(addprefix $(BUILD)/src/,light_main.o light_json.o light.o proof.o consensus.o hash.o io.o config.o) $(YAML)
+$(BUILD)/light-lazy: $(LIGHT_LAZY) $(LIBS)
+$(BUILD)/light-grouped: $(LIGHT_FILE_OBJS) $(filter-out $(LIGHT_FILE_OBJS),$(LIGHT_LAZY)) $(LIBS)
+$(BUILD)/light-lazy $(BUILD)/light-grouped:
 	$(CXX) $(LDFLAGS) -pthread -static-libstdc++ -static-libgcc -Wl,--exclude-libs,ALL $^ -ldl -o $@
 # Same file inputs and verification as light, without network transports.
 # Separate sections let the linker select the BLS and Merkle proof routines

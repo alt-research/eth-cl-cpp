@@ -12,17 +12,17 @@ Dispatch found for at least one operation on **76 of 86 paths**.
 | Events | 1 | 1 | 0 |
 | Light client | 4 | 4 | 0 |
 | Node | 8 | 7 | 1 |
-| Operation pool | 13 | 9 | 4 |
+| Operation pool | 13 | 10 | 3 |
 | Rewards | 3 | 3 | 0 |
 | States | 20 | 20 | 0 |
 | Validator | 23 | 18 | 5 |
-| **Total** | **94** | **80** | **14** |
+| **Total** | **94** | **81** | **13** |
 
-Inventory SHA-256 `bd579cc628268b1bf7f264cd4507ae310ae5c4674b4e059d5c24dfd3cd7138ad`
+Inventory SHA-256 `cef2b2fb4a9c8038c563312beae8b693dd45a2dde10583dfe0da684ee4eb4c67`
 
 ## Main gaps
 
-- **Validator and pool** operations account for nine unmatched entries. These include block production, aggregate attestation submission and four pool submissions. [Imported pools](REST.md#operation-pools) support six GET operations. [Proposer slashings](REST.md#proposer-slashing-submission), [BLS changes](REST.md#bls-change-submission), [sync committee messages](REST.md#sync-committee-message-submission) and [signed contributions](REST.md#signed-sync-contribution-submission) require an external loopback publisher for gossip. Aggregate and sync contribution lookups use signed votes for the loaded checkpoint and return 503 for a matching optimistic head. [Committee subscriptions](REST.md#committee-subscriptions) require a separate loopback service for subnet discovery and gossip. [Distributed validator selections](REST.md#distributed-validator-selections) require local middleware to combine partial proofs. Payload attestation data requires a local observation for the requested slot. The [unsigned envelope](REST.md#local-validator-envelope) requires a static self-build request. [Proposer preparation](REST.md#preparing-pre-gloas-proposers) keeps fee recipients in memory on an explicitly enabled local listener. [Validator registration](REST.md#pre-gloas-builder-registrations) checks signed messages and forwards eligible registrations to a configured loopback builder before Gloas.
+- **Validator and pool** operations account for eight unmatched entries. These include block production, aggregate attestation submission and three pool submissions. [Imported pools](REST.md#operation-pools) support six GET operations. [Proposer slashings](REST.md#proposer-slashing-submission), [BLS changes](REST.md#bls-change-submission), [voluntary exits](REST.md#voluntary-exit-submission), [sync committee messages](REST.md#sync-committee-message-submission) and [signed contributions](REST.md#signed-sync-contribution-submission) require an external loopback publisher for gossip. Aggregate and sync contribution lookups use signed votes for the loaded checkpoint and return 503 for a matching optimistic head. [Committee subscriptions](REST.md#committee-subscriptions) require a separate loopback service for subnet discovery and gossip. [Distributed validator selections](REST.md#distributed-validator-selections) require local middleware to combine partial proofs. Payload attestation data requires a local observation for the requested slot. The [unsigned envelope](REST.md#local-validator-envelope) requires a static self-build request. [Proposer preparation](REST.md#preparing-pre-gloas-proposers) keeps fee recipients in memory on an explicitly enabled local listener. [Validator registration](REST.md#pre-gloas-builder-registrations) checks signed messages and forwards eligible registrations to a configured loopback builder before Gloas.
 - **Blocks and payloads** lack publication of full or blinded blocks, execution bids and envelopes. The [proposer preferences query](REST.md#signed-proposer-preferences) requires an imported snapshot.
 - **Node** supports [network identity](#network-identity) and [peer lists, individual peers and counts](#peer-snapshots) from static captures. The V2 version endpoint remains unavailable. The pinned [client code list](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/types/primitive.yaml) has no entry for this client.
 

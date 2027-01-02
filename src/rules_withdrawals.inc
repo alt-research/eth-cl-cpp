@@ -76,7 +76,7 @@ void Step::add_partial_withdrawals(Expected &expected) {
         }
         auto index = request.validator_index;
         const auto &validator = this->validator(index);
-        auto balance = this->state.balances.at(static_cast<usize>(index));
+        auto balance = this->state.balances.lookup(static_cast<usize>(index));
         balance = subtract(balance, expected.withdrawn(index));
         auto least = this->s.min_activation_balance;
         if (((validator.exit_epoch == FAR_FUTURE) && (validator.effective_balance >= least)) &&
@@ -142,7 +142,7 @@ void Step::sweep_validators(Expected &expected) {
     u64 seen = 0;
     while ((seen < most) && (expected.withdrawals.size() < limit)) {
         const auto &validator = this->validator(index);
-        auto balance = this->state.balances.at(static_cast<usize>(index));
+        auto balance = this->state.balances.lookup(static_cast<usize>(index));
         balance = subtract(balance, expected.withdrawn(index));
         if (has_execution_credentials(this->s, validator)) {
             const auto &credentials = validator.withdrawal_credentials;

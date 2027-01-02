@@ -19,8 +19,8 @@ from orbit import require
 from rest_block_rewards import request, serve
 from rest_rewards import JSON, SSZ, uint
 
-SLASHING, CHANGE = "proposer_slashing", "bls_to_execution_change"
-FLAGS = {SLASHING: "--pool-proposer-slashings", CHANGE: "--pool-bls-changes"}
+SLASHING, CHANGE, EXIT = "proposer_slashing", "bls_to_execution_change", "voluntary_exit"
+FLAGS = {SLASHING: "--pool-proposer-slashings", CHANGE: "--pool-bls-changes", EXIT: "--pool-voluntary-exits"}
 ROUTES = {name: "/eth/v1/beacon/pool/" + name + "s" for name in FLAGS}
 
 
@@ -29,6 +29,10 @@ def hexstr(raw):
 
 
 def row(fork, name, raw):
+    if name == EXIT:
+        require(fork == "fulu" and len(raw) == 112, "wrong exit width")
+        return {"message": {"epoch": str(uint(raw, 0)), "validator_index": str(uint(raw, 8))},
+                "signature": hexstr(raw[16:])}
     if name == CHANGE:
         require(fork == "fulu" and len(raw) == 172, "wrong BLS change width")
         return {"message": {"validator_index": str(uint(raw, 0)), "from_bls_pubkey": hexstr(raw[8:56]),
@@ -123,11 +127,22 @@ def change_batch(send, relay, port, valid):
     send([changed], 400)
 
 
-def submission(common, work, fork, name, raw, pool):
+def pending_partial(state, validator):
+    # Minimal Fulu ends its fixed section with a consolidation offset
+    # and 16 proposer indices. Both final variable queues start empty.
+    fixed = uint(state, 176 + 128 * 32, 4)
+    pos = fixed - 16 * 8 - 4
+    require(uint(state, pos - 4, 4) == uint(state, pos, 4) == len(state), "unexpected withdrawal queues")
+    partial = b"".join(n.to_bytes(8, "little") for n in (validator, 1, 65))
+    return state[:pos] + (len(state) + len(partial)).to_bytes(4, "little") + state[pos + 4:] + partial
+
+
+def submission(common, work, fork, name, raw, pool, invalid_exits=()):
     from rest_selections import Middleware
 
     change_flag = "--bls-change-publisher-port"
-    flag = change_flag if name == CHANGE else "--slashing-publisher-port"
+    exit_flag = "--exit-publisher-port"
+    flag = {CHANGE: change_flag, EXIT: exit_flag, SLASHING: "--slashing-publisher-port"}[name]
     path = ROUTES[name]
     proof = row(fork, name, raw)
     payload = [proof] if name == CHANGE else proof
@@ -145,16 +160,24 @@ def submission(common, work, fork, name, raw, pool):
         finally:
             conn.close()
 
-    # Keep fork versions, validators and the signed operations intact. Only
-    # move the clock origin of this disposable genesis into the current epoch.
+    # Keep fork versions, validators and the signed operations intact.
+    # Move the clock origin of this disposable state into the current epoch.
     binary, config = common[0], common[2]
-    state = uncompressed(common[-1].read_bytes())
-    require(uint(state, 40) == 0, "expected a genesis fixture")
+    state = common[-1].read_bytes()
+    if name != EXIT:
+        state = uncompressed(state)
+    slot = uint(state, 40)
+    require(slot == (512 if name == EXIT else 0), "unexpected operation checkpoint")
     current = work / f"{fork}-live.ssz"
-    current.write_bytes((int(time.time()) - 1).to_bytes(8, "little") + state[8:])
-    report = subprocess.check_output([binary.with_name("beacon"), "state", "--config", config, current],
-                                     text=True, timeout=20)
-    trusted, = re.findall(r"^state_root (0x[0-9a-f]{64})$", report, re.M)
+    current.write_bytes((int(time.time()) - 1 - slot * 6).to_bytes(8, "little") + state[8:])
+
+    def state_root(path):
+        report = subprocess.check_output([binary.with_name("beacon"), "state", "--config", config, path],
+                                         text=True, timeout=20)
+        trusted, = re.findall(r"^state_root (0x[0-9a-f]{64})$", report, re.M)
+        return trusted
+
+    trusted = state_root(current)
     command = [*common[:-2], trusted, current]
     for value in ("0", "65536"):
         reject([*command, flag, value], "publisher port of 1..65535")
@@ -170,16 +193,22 @@ def submission(common, work, fork, name, raw, pool):
         relay.calls, relay.observed, relay.result = [], [], {}
         publish = [flag, str(relay.server_port)]
         if fork == "izar":
-            publish += [change_flag, str(relay.server_port)]
+            publish += [change_flag, str(relay.server_port), exit_flag, str(relay.server_port)]
         thread = threading.Thread(target=relay.serve_forever, args=(0.05,), daemon=True)
         thread.start()
         try:
             with serve([*common, *publish]) as port:
                 send(payload, 503)
+            if name == EXIT:
+                delayed = work / "pending.ssz"
+                delayed.write_bytes(pending_partial(current.read_bytes(), int(proof["message"]["validator_index"])))
+                with serve([*common[:-2], state_root(delayed), delayed, *publish]) as port:
+                    send(proof, 400)
             with serve([*command, *publish]) as port:
                 empty = {"data": []}
                 if fork == "izar":
                     send([], 503, route=ROUTES[CHANGE])
+                    send({}, 503, route=ROUTES[EXIT])
                 require(request(port, "", route=path)[0] == empty, "initial operation pool not empty")
                 send(payload, 403, Origin="null")
                 send(payload, 415, **{"Content-Type": SSZ})
@@ -187,6 +216,23 @@ def submission(common, work, fork, name, raw, pool):
                 send(b"", 413, **{"Content-Length": "262145" if name == CHANGE else "16385"})
                 if name == CHANGE:
                     change_batch(send, relay, port, proof)
+                elif name == EXIT:
+                    msg = proof["message"]
+                    for key in ("message", "signature", "epoch", "validator_index"):
+                        duplicate = json.dumps(proof).replace(f'"{key}":', f'"{key}":null,"{key}":')
+                        send(duplicate.encode(), 400)
+                    for bad in ([proof], {}, dict(proof, extra=True), dict(proof, signature="0x01"),
+                                dict(proof, message=dict(msg, epoch=0)), dict(proof, message=dict(msg, epoch="01")),
+                                dict(proof, message=dict(msg, validator_index="9999")), *invalid_exits):
+                        send(bad, 400)
+                    require(not relay.calls, "invalid exit reached publisher")
+                    for code in (307, 400, 500):
+                        relay.code = code
+                        send(proof, 500)
+                    relay.code = 200
+                    send(dict(proof, signature="0x" + proof["signature"][2:].upper()))
+                    send(proof)
+                    send(dict(proof, signature="0x" + "00" * 96), 400)
                 else:
                     one, two = proof["signed_header_1"], proof["signed_header_2"]
                     signature = "pq_signature" if fork == "izar" else "signature"

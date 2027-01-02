@@ -1206,10 +1206,29 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                     try {
                         request(q, receive);
                         handoff = eligible && blocks.empty() && count == target.slot - cursor;
-                    } catch (const RangeDisconnected &) {
-                        if (!eligible || !blocks.empty())
+                    } catch (const RangeDisconnected &failure) {
+                        if (!blocks.empty())
                             throw;
-                        handoff = true;
+                        if (eligible) {
+                            handoff = true;
+                        } else {
+                            // A pinned target may lose its only custodian
+                            // immediately after Status. Retry the identical
+                            // first request once, before any replay or
+                            // execution. Keep the selected column indices.
+                            if (proof || range_requests != 1 || !settings.retry_columns ||
+                                custodians.size() != 1)
+                                throw;
+                            if (settings.rejected_peer)
+                                settings.rejected_peer(selected_peer, BlocksByRange, cursor + 1,
+                                                       count, failure.what());
+                            if (!replace_source(selected_peer))
+                                throw;
+                            ++range_requests;
+                            ++range_fallbacks;
+                            ++rejected_ranges;
+                            request(q, receive);
+                        }
                     }
                     break;
                 }

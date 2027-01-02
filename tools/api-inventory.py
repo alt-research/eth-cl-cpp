@@ -132,7 +132,8 @@ def dispatch(text):
     # instead of crediting both methods for a shared path.
     for guard in (
         'const bool ids_only = route == "validator_balances" || route == "validator_identities";',
-        'const bool collection = route == "validators" || ids_only || route == "builders" || slashings || changes;',
+        'const bool pool_update = slashings || changes || exits;',
+        'const bool collection = route == "validators" || ids_only || route == "builders" || pool_update;',
         'const bool post_only = attesters || liveness || ptc || sync || rewards || prepare || registrations || '
         'selections || subscriptions || sync_pool || route == "validator_identities" || route == "builders";',
         'const bool post = method == "POST";',
@@ -181,6 +182,9 @@ def dispatch(text):
     if ("const bool changes = change_port && req.path == change_route;" in read and
             "if (changes) return submit_bls_changes(snapshot, req, body, change_port);" in read):
         add(constants["change_route"], "POST")
+    if ("const bool exits = exit_port && req.path == exit_route;" in read and
+            "if (exits) return submit_voluntary_exit(snapshot, req, body, exit_port);" in read):
+        add(constants["exit_route"], "POST")
     # A single gate selects one of three cached archive responses. A route
     # needs both its gate and the corresponding response assignment.
     debug_routes = ("/eth/v2/debug/beacon/heads", "/eth/v2/debug/fork_choice",
