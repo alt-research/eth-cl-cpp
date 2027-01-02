@@ -157,7 +157,7 @@ LightHead verified_finality(const Spec &network, const BeaconState &anchor,
            "stale or conflicting finalized block");
     return head;
 }
-LightStore::Candidate LightStore::verify(Fork schema, const Update &u, u64 now) {
+LightStore::Verified LightStore::verify(Fork schema, const Update &u, u64 now) {
     ensure(schema < Fork::Izar &&
                network.fork_at(u.signature_slot / network.slots_per_epoch) < Fork::Izar,
            "Izar has no sync committee updates");
@@ -175,7 +175,7 @@ LightStore::Candidate LightStore::verify(Fork schema, const Update &u, u64 now) 
     ensure(signed_at == p || (signed_at == p + 1 && next), "unknown signing committee");
     ensure(a.slot > final_head.beacon.slot || (!next && has_next(u) && attested_at == p),
            "stale update");
-    Candidate result{u, verify_header(s, u.attested_header), {}};
+    Verified result{verify_header(s, u.attested_header), {}};
     auto fork = s.fork_at(a.slot / s.slots_per_epoch);
     const auto empty = zero<LightClientHeader>(s);
     if (has_finality(u)) {
@@ -210,10 +210,9 @@ LightStore::Candidate LightStore::verify(Fork schema, const Update &u, u64 now) 
            "bad sync committee signature");
     return result;
 }
-void LightStore::advance(const Candidate &candidate) {
+void LightStore::advance(const Update &u, const Verified &candidate) {
     auto p = period(network, final_head.beacon.slot);
     auto to = period(network, candidate.finalized.beacon.slot);
-    const auto &u = candidate.update;
     if (!next || to == p + 1) {
         ensure(next || to == p, "cannot skip sync committee");
         if (next) {
@@ -232,18 +231,21 @@ void LightStore::advance(const Candidate &candidate) {
         optimistic_head = final_head;
 }
 void LightStore::apply(Fork schema, const Update &u, u64 now) {
-    auto candidate = verify(schema, u, now);
-    if (!best || better_update(network, u, best->update))
-        best = candidate;
+    const auto candidate = verify(schema, u, now);
+    const auto finalized = candidate.finalized.beacon.slot;
+    const bool learned = !next && has_next(u) && has_finality(u) &&
+                         period(network, finalized) == period(network, candidate.attested.beacon.slot);
+    const bool apply_now = enough(u) && (finalized > final_head.beacon.slot || learned);
+    // An immediately applied update clears best. Borrow its authenticated
+    // committee and proofs instead of copying them just to discard them.
+    if (!apply_now && (!best || better_update(network, u, best->update)))
+        best = Candidate{u, candidate};
     current_max = std::max(current_max, votes(u));
     if (votes(u) > std::max(previous_max, current_max) / 2 &&
         candidate.attested.beacon.slot > optimistic_head.beacon.slot)
         optimistic_head = candidate.attested;
-    auto finalized = candidate.finalized.beacon.slot;
-    bool learned = !next && has_next(u) && has_finality(u) &&
-                   period(network, finalized) == period(network, candidate.attested.beacon.slot);
-    if (enough(u) && (finalized > final_head.beacon.slot || learned)) {
-        advance(candidate);
+    if (apply_now) {
+        advance(u, candidate);
         best.reset();
     }
 }
@@ -253,10 +255,10 @@ void LightStore::timeout(u64 now) {
     auto delay = multiply(network.slots_per_epoch, network.epochs_per_sync_committee_period);
     if (!best || now <= saturating_add(final_head.beacon.slot, delay))
         return;
-    auto candidate = *best;
+    auto candidate = best->heads;
     if (candidate.finalized.beacon.slot <= final_head.beacon.slot)
         candidate.finalized = candidate.attested;
-    advance(candidate);
+    advance(best->update, candidate);
     best.reset();
 }
 } // namespace cl

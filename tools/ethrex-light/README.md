@@ -79,6 +79,8 @@ same CPU set. The worker cap never changes the process affinity.
 For the bootstrap lifetime comparison, build the parent at `4bac435`
 and the revised command with those same size flags. Pass the parent
 as the second executable with `--advance --rounds 1 --reference-label affinity`.
+For the borrowed update comparison use `5be3bf8` as the second
+executable with `--advance --rounds 1 --reference-label bootstrap`.
 
 To reproduce the
 intermediate offline build that still uses shared libc, use

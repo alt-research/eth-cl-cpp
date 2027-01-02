@@ -4,8 +4,12 @@
 namespace cl {
 namespace {
 struct BalanceView {
-    std::vector<u64> all, voting, scores;
+    // Slashed balances contribute to possible weight but never to votes.
+    // Keep one exact Gwei amount per validator, even on a missed boundary.
+    std::vector<u64> all, scores;
+    std::vector<bool> slashed;
     u64 total = 0, per_slot = 0;
+    u64 voting(usize id) const { return slashed[id] ? 0 : all[id]; }
 };
 struct Weight {
     u64 total = 0, known = 0;
@@ -58,18 +62,24 @@ const Confirmation &ForkChoice::confirm_slot() {
         auto &v = state.validators;
         BalanceView b;
         b.all.resize(v.size());
-        b.voting.resize(v.size());
+        b.slashed.resize(v.size());
         b.scores.resize(entries.size());
         u64 active = 0;
+        const auto at_epoch = epoch(state.slot);
         auto count = [&](usize i) {
             if (i >= v.size())
                 return;
-            auto amount = v[i].effective_balance;
+            // Read sparse checkpoint pages without flattening the registry.
+            const auto &validator = v.lookup(i);
+            if (!izar && !is_active(validator, at_epoch))
+                return;
+            auto amount = validator.effective_balance;
             b.all[i] = amount;
             b.total = add(b.total, amount);
-            if (v[i].slashed)
+            if (validator.slashed) {
+                b.slashed[i] = true;
                 return;
-            b.voting[i] = amount;
+            }
             active = add(active, amount);
             if (i < messages.size() && !messages[i].equivocating && messages[i].place != none)
                 b.scores[messages[i].place] += amount;
@@ -77,12 +87,11 @@ const Confirmation &ForkChoice::confirm_slot() {
         if (izar) {
             Shared shared;
             Step step(spec, state, shared);
-            for (auto id : step.attesting_set(epoch(state.slot)).core.items())
+            for (auto id : step.attesting_set(at_epoch).core.items())
                 count(id);
         } else
             for (usize i = 0; i < v.size(); ++i)
-                if (is_active(v[i], epoch(state.slot)))
-                    count(i);
+                count(i);
         b.per_slot = std::max(active, spec.effective_balance_increment) / slots;
         b.total = std::max(b.total, spec.effective_balance_increment);
         for (usize i = entries.size(); i-- > 1;)
@@ -90,6 +99,12 @@ const Confirmation &ForkChoice::confirm_slot() {
         return b;
     };
     Shared committee_cache;
+    // Like Lighthouse's shuffling cache, reuse the block import's work.
+    // Step still checks epoch and decision root. Izar reads per-slot
+    // checkpoints instead of this head state, so keep those lookups local.
+    const bool borrow = !izar && shuffle_parent == entries[h].root;
+    if (borrow)
+        committee_cache.cache.swap(recent_shuffles);
     std::map<u64, std::vector<u64>> committees;
     auto members = [&](u64 first_slot, u64 last_slot, const auto &apply) {
         if (last_slot < first_slot)
@@ -142,12 +157,12 @@ const Confirmation &ForkChoice::confirm_slot() {
         if (start < block.slot) {
             auto last = block.slot - 1;
             members(start, last, [&](usize id) {
-                if (id >= messages.size() || id >= b.voting.size())
+                if (id >= messages.size() || id >= b.all.size())
                     return;
                 auto &m = messages[id];
                 if (!m.equivocating && m.place == p &&
                     (!split() || m.slot <= entries[p].slot || usize(m.full) == block.kind))
-                    discount += b.voting[id];
+                    discount += b.voting(id);
             });
             discount = saturating_sub(discount, weigh(b, start, last).dishonest(percent));
         }
@@ -164,11 +179,11 @@ const Confirmation &ForkChoice::confirm_slot() {
             auto b = balances({e, entries[h].root});
             auto weight = weigh(b, first(e), end, false);
             u64 votes = 0;
-            for (usize i = 0; i < std::min(b.voting.size(), messages.size()); ++i) {
+            for (usize i = 0; i < std::min(b.all.size(), messages.size()); ++i) {
                 auto &m = messages[i];
                 if (m.place != none && !m.equivocating && epoch(m.slot) == e &&
                     (target == none || ancestor(m.place, first(e)) == target))
-                    votes += b.voting[i];
+                    votes += b.voting(i);
             }
             auto left = saturating_sub(b.total, weight.total) / 100 * (100 - percent);
             cached = {{add(saturating_sub(votes, weight.dishonest(percent)), left), b.total}};
@@ -236,6 +251,11 @@ const Confirmation &ForkChoice::confirm_slot() {
     }
     c.confirmed = entries[at].root;
     c.safe = split() ? entries[at].execution_parent : entries[at].execution;
+    if (borrow) {
+        while (committee_cache.cache.size() > 2)
+            committee_cache.cache.pop_front();
+        recent_shuffles.swap(committee_cache.cache);
+    }
     confirmation_ = c;
     observed_tip = std::pair{current, Branch(status(h))};
     return confirmation_;

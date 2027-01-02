@@ -1,18 +1,23 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-only
-"""Check read-only operation pools against signed Fulu and Izar networking vectors."""
+"""Check operation imports and proposer slashing submissions with signed Fulu and Izar vectors."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from http.client import HTTPConnection
+from http.server import HTTPServer
+import json
 from pathlib import Path
 import re
 import subprocess
 import tempfile
+import threading
+import time
 
 from branch_operations_gossip import GROUPS, diagnostic
 from branch_slashing_gossip import GENESIS, message, pinned, root, uncompressed
 from orbit import require
 from rest_block_rewards import request, serve
-from rest_rewards import SSZ, uint
+from rest_rewards import JSON, SSZ, uint
 
 SLASHING, CHANGE = "proposer_slashing", "bls_to_execution_change"
 FLAGS = {SLASHING: "--pool-proposer-slashings", CHANGE: "--pool-bls-changes"}
@@ -82,6 +87,101 @@ def fixtures(binary, vectors, work, fork, name):
     return valid
 
 
+def submission(common, work, fork, raw, pool):
+    from rest_selections import Middleware
+
+    flag = "--slashing-publisher-port"
+    path = ROUTES[SLASHING]
+    proof = row(fork, SLASHING, raw)
+    one, two = proof["signed_header_1"], proof["signed_header_2"]
+    signature = "pq_signature" if fork == "izar" else "signature"
+
+    def send(obj, expected=200, suffix="", **headers):
+        conn = HTTPConnection("127.0.0.1", port, timeout=10)
+        try:
+            body = obj if isinstance(obj, bytes) else json.dumps(obj).encode()
+            conn.request("POST", path + suffix, body, {"Content-Type": JSON, "X-Local": "private", **headers})
+            response = conn.getresponse()
+            data = response.read()
+            require(response.status == expected and (expected != 200 or not data),
+                    f"{fork} slashing got {response.status} expected {expected}: {data[:120]}")
+        finally:
+            conn.close()
+
+    # Keep fork versions, validators and the signed headers intact. Only
+    # move the clock origin of this disposable genesis into the current epoch.
+    binary, config = common[0], common[2]
+    state = uncompressed(common[-1].read_bytes())
+    require(uint(state, 40) == 0, "expected a genesis fixture")
+    current = work / f"{fork}-live.ssz"
+    current.write_bytes((int(time.time()) - 1).to_bytes(8, "little") + state[8:])
+    report = subprocess.check_output([binary.with_name("beacon"), "state", "--config", config, current],
+                                     text=True, timeout=20)
+    trusted, = re.findall(r"^state_root (0x[0-9a-f]{64})$", report, re.M)
+    command = [*common[:-2], trusted, current]
+    for value in ("0", "65536"):
+        reject([*command, flag, value], "expected a slashing publisher port")
+    reject([*command, flag, "1", FLAGS[SLASHING], pool], "conflicts with static proposer slashings")
+
+    class Publisher(Middleware):
+        def do_POST(self):
+            # The previous version must remain available until acknowledgment.
+            self.server.observed.append(request(port, "", route=path)[0])
+            super().do_POST()
+
+    with HTTPServer(("127.0.0.1", 0), Publisher) as relay:
+        relay.calls, relay.observed, relay.result = [], [], {}
+        publish = [flag, str(relay.server_port)]
+        thread = threading.Thread(target=relay.serve_forever, args=(0.05,), daemon=True)
+        thread.start()
+        try:
+            with serve([*common, *publish]) as port:
+                send(proof, 503)
+            with serve([*command, *publish]) as port:
+                empty = {"data": []}
+                require(request(port, "", route=path)[0] == empty, "initial slashing pool not empty")
+                send(proof, 403, Origin="null")
+                send(proof, 415, **{"Content-Type": SSZ})
+                send(proof, 400, suffix="?extra=1")
+                send(b" " * 16385, 413)
+                for key in ("signed_header_1", "message", "proposer_index"):
+                    duplicate = json.dumps(proof).replace(f'"{key}":', f'"{key}":null,"{key}":')
+                    send(duplicate.encode(), 400)
+                wrong = dict(one, **{signature: two[signature]})
+                altered = [one, dict(two, message=dict(two["message"], proposer_index="9999")),
+                           dict(two, message=dict(two["message"], slot="01")),
+                           dict(two, message=dict(two["message"], slot=0)),
+                           dict(two, message=dict(two["message"], slot="9999")),
+                           dict(two, **{signature: one[signature]}),
+                           dict(two, **{signature: "0x01"}), dict(two, extra=True)]
+                for bad in ([proof], {}, dict(proof, signed_header_1=wrong), dict(proof, extra=True),
+                            *(dict(proof, signed_header_2=header) for header in altered)):
+                    send(bad, 400)
+                require(not relay.calls, "invalid evidence reached publisher")
+                for code in (307, 400, 500):
+                    relay.code = code
+                    send(proof, 500)
+                    require(request(port, "", route=path)[0] == empty, "unacknowledged slashing leaked")
+                relay.code = 200
+                send(proof)
+                send(proof)
+                send(dict(signed_header_1=two, signed_header_2=one))
+                send(dict(proof, signed_header_1=wrong), 400)
+                require(relay.calls == [(path, JSON, None, proof)] * 4 and relay.observed == [empty] * 4,
+                        "unexpected publish, caller header leakage or premature pool update")
+                data, size = request(port, "", route=path)
+                require(data == {"data": [proof]}, "wrong acknowledged slashing")
+                require(request(port, "", method="HEAD", route=path) == size, "wrong pool HEAD length")
+                request(port, "", 406, accept=SSZ, route=path)
+                request(port, "?extra=1", 400, route=path)
+                root_response = request(port, "", route="/eth/v1/beacon/states/head/root")[0]
+                require(root_response["data"]["root"] == trusted, "slashing changed the checkpoint")
+        finally:
+            relay.shutdown()
+            thread.join(timeout=5)
+    print(f"{fork} verified signed proposer evidence, indexed pool, publish retries and duplicate handling")
+
+
 def check(binary, vectors, work, fork):
     items = {}
     for name in ([SLASHING, CHANGE] if fork == "fulu" else [SLASHING]):
@@ -94,6 +194,8 @@ def check(binary, vectors, work, fork):
         path.write_bytes(raw)
         reject([*common, FLAGS[name], path, "--follow-source", "http://127.0.0.1:1"],
                "operation pools conflict")
+        if name == SLASHING:
+            submission(common, work, fork, raw, path)
         if fork == "izar":
             reject([*common, FLAGS[CHANGE], path], "BLS changes require Capella through Heze")
     cmd = [*common, *(flag for name, (path, _) in items.items() for flag in (FLAGS[name], path))]

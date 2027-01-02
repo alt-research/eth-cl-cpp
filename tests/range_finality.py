@@ -484,7 +484,7 @@ def attested_head(build, peer, config, tmp, native, states, trusted, roots, veri
 
     forward = ["--peer-finality", "--stream-socket", peer]
     check("signed-forward", 15, forward)
-    check("signed-both", 15, forward, save_final=True)
+    check("signed-both", 15, [*forward, "--max-attested-lag", "1"], save_final=True)
     check("signed-reverse", 16, [*forward, "--by-head"], save_final=True)
     if native:
         from libp2p_replay import service
@@ -666,6 +666,12 @@ def exercise(build, data, tmp, native=None):
         minority = proof[:AGGREGATE] + u64((1 << 21) - 1)[:4] + proof[AGGREGATE + 4:]
         run("minority", [status(15), (0, FINAL, b"", packet(minority))], error="supermajority")
         candidate = ("--attested-head",)
+        lag = (*candidate, "--max-attested-lag", "1")
+        for label, flags in (("mode", ("--max-attested-lag", "1")),
+                             ("zero", (*candidate, "--max-attested-lag", "0"))):
+            run("lag-" + label, [], fresh=True, extra=flags, error="--max-attested-lag requires")
+        run("lag-stale", [status(15), proof_step], clock=40, fresh=True, extra=lag,
+            error="attested head lag 2 exceeds 1 slots")
         run("candidate-clobber", [], extra=candidate, error="new output path")
         # Reject invalid output combinations before any peer I/O. The
         # snapshot check in run() includes both files and any staging links.
@@ -737,6 +743,12 @@ def exercise(build, data, tmp, native=None):
             alternate=True)
         split("advance", [*selected, data_step, payload_step], success=True)
         pool = ("--proof-peers", "2")
+        # A valid but old proof can yield to the second proof service.
+        # Never ask the data peer, or hide a signature failure as lag.
+        split("lag-stale", [*before, status(15, provider=1), (1, FINAL, b"", None)],
+              extra=(*pool, *lag), providers=2, clock=40, fresh=True, error="attested head lag 2")
+        split("lag-forged", [status(15), (0, FINAL, b"", packet(damaged(proof, -9)))],
+              extra=(*pool, *lag), providers=2, clock=40, fresh=True, error="bad sync committee signature")
         data_two = [status(15, provider=2), (2, RANGE, advance[2], None),
                     (2, ENVELOPES, payload[2], None)]
         split("proof-pool-skip", [*before, *data_two], extra=pool, providers=2, success=True)

@@ -39,9 +39,13 @@ LightHead verified_finality(const Spec &network, const BeaconState &anchor,
 // Retain verified roots in a fork-independent representation. Proofs are
 // checked with the wire schema before converting to this representation.
 class LightStore {
+    struct Verified {
+        LightHead attested, finalized;
+    };
+    // Only a timeout can outlive the caller's update.
     struct Candidate {
         LightClientUpdate update;
-        LightHead attested, finalized;
+        Verified heads;
     };
     Spec network;
     Root genesis;
@@ -51,8 +55,8 @@ class LightStore {
     std::optional<Candidate> best;
     usize previous_max = 0, current_max = 0;
     LightHead final_head, optimistic_head;
-    void advance(const Candidate &);
-    Candidate verify(Fork schema, const LightClientUpdate &, u64 now);
+    void advance(const LightClientUpdate &, const Verified &);
+    Verified verify(Fork schema, const LightClientUpdate &, u64 now);
     LightStore(const Spec &, const BeaconState &, const Root &);
     friend LightHead verified_finality(const Spec &, const BeaconState &, const Root &, Fork,
                                        const LightClientUpdate &, u64);

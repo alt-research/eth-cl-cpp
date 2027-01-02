@@ -73,6 +73,8 @@ def check_arguments(binary):
     reject("--reserve-on-dial", reason="--reserve-on-dial requires automatic")
     reject("--reserve-on-dial", "--peer-cache", "unused", "--column-indices", "custody",
            "--defer-reserves", reason="--reserve-on-dial requires automatic")
+    reject("--reserve-on-dial", "--peer-cache", "unused", "--column-indices", "custody",
+           "--retry-columns", reason="--reserve-on-dial requires automatic")
     reject("--peer-limit", "5", "--peer-cache", "unused", "--peer-attempt-log", "unused",
            "--column-indices", "custody", "--split-finality", "--proof-peers", "4",
            "--defer-reserves", reason="--peer-limit must leave two data candidates")
@@ -125,7 +127,9 @@ def run(args, root):
                         "--genesis-root", "0x" + anchor[8:40].hex(), "--role", "custody", listing
                     ], timeout=30))
                     nodes = {row["peer_id"]: row["node_id"] for row in report["peers"]}
-                    argv += ["--peer-cache", cache, "--peer-attempt-log", log, "--peer-limit", str(limit)]
+                    argv += ["--peer-cache", cache, "--peer-attempt-log", log]
+                    if not retry_columns:
+                        argv += ["--peer-limit", str(limit)]
                 else:
                     for _, record, _ in native:
                         argv += ["--peer-enr", record]
@@ -534,6 +538,18 @@ def run(args, root):
             first_request = (BY_ROOT, request(FIRST))
             second_request = (BY_ROOT, request(HEAD))
             gap = (BY_ROOT, request(FIRST, [17]))
+            # The full provider serves the whole replay. Preserve the
+            # unused by-root fallback for a later checkpoint restart.
+            with ExitStack() as stack:
+                primary, first_trace = host(stack, peer, 128)
+                spare, spare_trace = host(stack, peer, 4)
+                sync(native=[primary, spare], limit=8, on_dial=True, reserved=[primary],
+                     retry_columns=True, indices=range(64), expected_statuses=1,
+                     selected=0, count=2, fallbacks=0, rejected=0)
+            check_native_trace(first_trace, [hello, blocks, first_request, second_request],
+                               "by-root logged primary")
+            check_native_trace(spare_trace, [], "by-root unused standby")
+            print("By-root custody reserved one dial and preserved the unused peer")
             short_row = b"".join(context + frame(columns[1][i]) for i in reversed(range(64)) if i != 17)
             bad_cell = context + frame(changed(columns[1][17], -1))
             for retry_enabled, reply, error in (

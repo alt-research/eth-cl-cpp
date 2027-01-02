@@ -417,6 +417,28 @@ against 78.760 s for C++. The C++ peak was lower in both pairs, with a
 median of 710.30 MB against 1,093.69 MB. The eight-CPU throughput win
 depends on parallelism.
 
+The [denser registry build](results/mainnet-16002171-density-rattle.jsonl)
+repeated this 250-block test on eight CPUs. C++ finished sooner and used
+less peak memory in all four alternating pairs. Medians were 19.039 s
+and 694.25 MB for C++ versus 28.199 s and 1,173.06 MB for Rattle v0.5.1.
+Rattle used less CPU time in every pair, 56.90 s versus 79.11 s.
+Both rejected a substituted signature and reproduced the reference SSZ.
+
+To locate the CPU cost, a separate [one-worker diagnostic run](results/mainnet-16002171-profile.txt)
+measured thread CPU time inside `Shared::sum_indices` on these 250 blocks.
+Of 80.03 CPU seconds through the last block, 61.03 went to aggregation,
+including 12.77 for public key decompression and infinity checks and
+41.46 for individual subgroup checks. The first 32 blocks accounted
+for 643,878 of 644,039 first-use keys. The remaining 218 blocks added
+only 161. The resulting SSZ matched the same reference. This instrumented
+run includes clock reads and does not time Rattle's implementation.
+
+Each row starts with `profile` and a block count. The next four fields
+are cumulative thread CPU nanoseconds for the process's main thread,
+aggregation, decompression and subgroup checks. The last three count
+new entries, changed keys and cache hits. The checks use the same blst
+calls and preserve the rejection of invalid public keys.
+
 ### Two signed candidate rounds
 
 Rattle's lower CPU cost on cold replay motivated a test of repeated
@@ -748,6 +770,37 @@ observations. The test assumed availability and excluded execution.
 Elapsed time fell 9.9% and CPU time fell 5.5%. Peak RSS increased by
 10.4 MB. Both columns measure C++ builds.
 
+### Validator index and fast confirmation
+
+Three experiments used the same 64 blocks and baseline binary as the
+cached-weight build. Each used four alternating pairs, checked the
+same 67 observations and rejected a substituted signature. Availability
+was assumed and execution excluded. The table compares each candidate
+with its own paired baseline. The measurements are on a shared GCP guest.
+
+| C++ change | Elapsed s, before → after | CPU s, before → after | Peak GB, before → after | Wins, elapsed / CPU / peak |
+| --- | ---: | ---: | ---: | ---: |
+| [Denser key index](results/mainnet-16001410-density.jsonl) | 57.873 → 57.231 | 107.84 → 107.22 | 3.863 → 3.847 | 3 / 3 / 4 |
+| [Fast confirmation](results/mainnet-16001410-confirm.jsonl) | 56.874 → 46.333 | 106.82 → 92.19 | 3.864 → 3.064 | 4 / 4 / 4 |
+| [Both changes](results/mainnet-16001410-combined.jsonl) | 56.889 → 45.802 | 106.95 → 91.44 | 3.864 → 3.047 | 4 / 4 / 4 |
+
+Together these changes cut median elapsed time by 19.5%, CPU time by
+14.5% and peak RSS by 21.1%. These are comparisons against the prior
+C++ build, separate from the Rattle block replay above.
+
+The validator index allocates the smallest power of two that fits the
+registry at its existing two-thirds occupancy limit. On this state the
+change saves 16 MiB of buckets. Rotating the registry or switching key
+types still resets the lookup table.
+
+For fast confirmation, the client reuses at most two committee shuffles
+from a matching pre-Izar head, following Lighthouse's shuffling cache.
+It reads paged validators without flattening the checkpoint and keeps
+a slashing bitmap alongside the exact balance amounts. The pruning test
+compares observations against a second store with the shuffles removed.
+During part of the confirmation-only comparison a native replay used CPUs 8–15, separate
+from the measured CPUs 0–3 and their siblings.
+
 ### Reusing shuffles on direct children
 
 On January 1, 2027, two C++ builds imported consecutive signed Fulu blocks
@@ -851,6 +904,16 @@ On [one CPU](results/light-bootstrap-vs-affinity-1.jsonl), RSS rose from
 3.62 to 3.66 MB and elapsed time fell from 54.17 to 54.08 ms. These
 measurements include code layout and page residency effects. Ethrex
 used less memory in all 144 comparisons against this build.
+
+Following [Ethrex's borrowed update](https://github.com/lambdaclass/ethrex/blob/bf2962772cfb218d11bd0379dc0b3415a99244d0/tooling/partial/src/light_client/sync.rs#L319-L438),
+the verifier returns just the authenticated heads. The store copies an
+update only when retaining it for a possible timeout. This avoids copying
+512 public keys on immediate application. In direct finality advances,
+the change did not reduce median elapsed time or peak RSS. On
+[one CPU](results/light-borrow-vs-bootstrap-1.jsonl) time rose from
+53.97 to 54.07 ms and peak RSS from 3.64 to 3.66 MB. On
+[eight CPUs](results/light-borrow-vs-bootstrap-8.jsonl) time rose from
+18.76 to 19.03 ms and peak RSS from 3.61 to 3.62 MB.
 
 The advance checks three signed updates. It skips replay of intervening
 blocks. The compact build keeps both transports and loads libcurl only

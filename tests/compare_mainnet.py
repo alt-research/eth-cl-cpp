@@ -428,6 +428,28 @@ def verify_signer_cache(joined):
                                      "70399eaec54dfbfc0f1b26fd0f6dab4cbaf299adf55b79f04e55f70acff82fe6",
                                      250, "BLS", 2, threads=1)
             check(single == {**trial, "threads": 1, "cpus": [0]}, "different single CPU inputs")
+            dense, _ = verify_pairs(LOG.with_name("mainnet-16002171-density-rattle.jsonl"),
+                                    "e1564d521f38dfb10e25baf1cbde9960c0d1ab3eedd36070f106279f0c8a1359",
+                                    250, "BLS", 4)
+            check(dense == {**trial, "binaries": {
+                **trial["binaries"], "cpp": "c60262d51b773cca07ecb49bb8647624fb6bb07e50395ed9394d9bb323004534"
+            }}, "different registry density replay inputs")
+            raw = LOG.with_name("mainnet-16002171-profile.txt").read_bytes()
+            check(hashlib.sha256(raw).hexdigest() ==
+                  "20f5105d19cf4f1d6ceae83b6ccb356e92e56d5f6099f732dcb1751f2859c9aa",
+                  "changed single-worker aggregation profile")
+            previous = [0] * 8
+            lines = raw.decode().splitlines()
+            check(len(lines) == 4, "incomplete aggregation profile")
+            for line, count in zip(lines, (1, 32, 64, 250)):
+                label, *fields = line.split()
+                row = list(map(int, fields))
+                blocks, total, aggregate, decode, subgroup, fresh, changed, hits = row
+                check(label == "profile" and blocks == count and changed == 0 and
+                      all(a <= b for a, b in zip(previous, row)) and
+                      0 < decode + subgroup <= aggregate <= total and fresh and hits,
+                      "inconsistent diagnostic counters")
+                previous = row
 
 
 def verify_custody_restart(seen):
@@ -489,7 +511,7 @@ def verify_custody_restart(seen):
           "second public round changed signed history")
     for tip in (16001378, 16001410, 16001507, 16001539, 16001666, 16001701,
                 16001803, 16001827, 16001893, 16001953, 16001988, 16002171, 16002322, 16002342,
-                16002791):
+                16002791, 16002907, 16003019):
         now = json.loads(LOG.with_name(f"mainnet-{tip}-finalized.json").read_bytes())["headers"]
         then = json.loads(LOG.with_name(f"mainnet-{tip}-headers.json").read_bytes())["headers"]
         check(now[str(tip)] == [*then[str(tip)][:3], True], "signed candidate changed at finalization")
@@ -633,9 +655,21 @@ def verify_custody_restart(seen):
           "column_fallbacks 1 rejected_column_responses 1" in log and
           "range_requests 13 range_fallbacks 1 rejected_range_responses 1" in log,
           "wrong on-demand reservations or fallback counters")
+    newer, sources = verify_public_round(
+        resumed, 16003019, {16002926}, 511, 10496, 1, None,
+        "7b22a16a599e8f75d6d261be80ebaea0a1e44f52fb1103c71ffa40976f5655f7")
+    check(newer[0] == 16002944 and len(sources) == 7 and sources.isdisjoint(set(ids)) and
+          LOG.with_name("mainnet-16002907.sha256").read_bytes().splitlines()[-91:] ==
+          LOG.with_name("mainnet-16003019.sha256").read_bytes().splitlines()[:91],
+          "changed signed overlap or providers after the lag-bounded restart")
+    rows = LOG.with_name("mainnet-16003019-native.txt").read_text().splitlines()
+    check("column_fallbacks 5 rejected_column_responses 5" in rows and
+          "status_requests 8 selected_peer 11" in rows and
+          "range_requests 13 range_fallbacks 0 rejected_range_responses 0" in rows,
+          "unexpected fallback after the lag-bounded restart")
     sets = []
     for tip in (16001666, 16001701, 16001803, 16001827, 16001893, 16001953,
-                16001988, 16002171, 16002322, 16002342, 16002791, 16002907):
+                16001988, 16002171, 16002322, 16002342, 16002791, 16002907, 16003019):
         lines = LOG.with_name(f"mainnet-{tip}-native.txt").read_text().splitlines()
         encoded, = (line.split()[1] for line in lines if line.startswith("custody_indices "))
         indices = list(map(int, encoded.split(",")))
@@ -773,6 +807,7 @@ def verify_fork_pairs(experiment, digest):
         wins = sum(a < b for a, b in zip(samples["after"], samples["before"]))
         check(wins == summary["after_wins"][field], "incorrect fork-choice pair count")
     print(f"Verified four alternating fork-choice pairs for {experiment} with 67 observations per run")
+    return cfg["binaries"]
 
 
 def verify_attested_rounds():
@@ -808,7 +843,17 @@ def main():
     verify_fork_pairs("signers", "63ac86035ba38a2ca32e574e2a71f05972d025d13d4472dd0899b3cb2f98124e")
     verify_fork_pairs("pages", "8ed8c4577c5c0cb6aceb7733cef0eb8066af2357dd11c431c918ad8657928fab")
     verify_fork_pairs("index", "14aeffa40b98f2bc545b8453ec1f8f0e366fd8ae4798fe5f656b43b81a69a169")
-    verify_fork_pairs("balances", "bd6d6d07c905c88b7fbbec6072522a6a954b40a2a07da640a9b76beeee1dfa0b")
+    base = verify_fork_pairs("balances", "bd6d6d07c905c88b7fbbec6072522a6a954b40a2a07da640a9b76beeee1dfa0b")
+    candidates = set()
+    for name, digest in (
+        ("density", "d6531a40b1ddefd6ca252c24a0e25ee047feec26e7feb4a120cf4e759cd3f792"),
+        ("confirm", "6efce4b8a59e06edfdb97301762e1cd67122bf96484b418c84195a3f6aca2b79"),
+        ("combined", "ec42417eee32107024541f3f0cc209fa450cc1665a098d12195fe07b370aa891"),
+    ):
+        binaries = verify_fork_pairs(name, digest)
+        check(binaries["before"] == base["after"] and binaries["after"] not in candidates,
+              "changed fork-choice baseline or duplicate candidate")
+        candidates.add(binaries["after"])
     tool = runpy.run_path(str(TOOL))
     reject = tool["rejected_signature"]
     for diagnostic in ("invalid BLS signature", "signature verification failed",

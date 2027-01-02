@@ -108,6 +108,9 @@ struct RangeSyncOptions {
     // Replay through the sync committee's attested header. This is a
     // candidate head only and cannot drive an Engine fork-choice update.
     bool attested_head = false;
+    // Inclusive limit at proof selection, measured against the trusted
+    // clock. Never use the peer's advertised head as a freshness signal.
+    std::optional<u64> max_attested_lag;
     // Also save the proven finalized post-state for a later restart.
     // Both paths must be new and distinct in attested mode.
     fs::path finalized_output;

@@ -269,10 +269,30 @@ void exercise(const fs::path &dir, bool devnet) {
         u64 slot = period ? 72 : 0;
         auto seed = bootstrap(slot);
         const auto root = roots.at(slot);
-        auto apply = [&] { LightStore(spec, genesis, root, seed).apply(spec.fork, update, end); };
-        apply();
+        LightStore store(spec, genesis, root, seed);
+        store.apply(spec.fork, update, end);
         update.sync_aggregate.sync_committee_signature[0] ^= 1;
-        rejects(apply);
+        rejects([&] { store.apply(spec.fork, update, end); });
+        if (period == 1) {
+            // The six-vote update must survive a failed replacement, the
+            // caller reusing the wire object and an independent store copy.
+            const auto expected = update.finalized_header.beacon.slot > slot
+                                      ? update.finalized_header.beacon
+                                      : update.attested_header.beacon;
+            update = {};
+            auto copy = store;
+            const auto deadline = slot + spec.slots_per_epoch * spec.epochs_per_sync_committee_period;
+            store.timeout(deadline);
+            ensure(store.finalized().beacon.slot == slot && !store.has_next_committee(),
+                   "minority update advanced before timeout");
+            store.timeout(deadline + 1);
+            ensure(copy.finalized().beacon.slot == slot && !copy.has_next_committee(),
+                   "timeout mutated another store");
+            copy.timeout(deadline + 1);
+            ensure(store.finalized().beacon == expected && store.has_next_committee() &&
+                       copy.finalized().beacon == expected && copy.has_next_committee(),
+                   "timeout lost the retained update");
+        }
         seed.current_sync_committee_branch.edit(0)[0] ^= 1;
         rejects([&] { LightStore invalid(spec, genesis, root, seed); });
     }

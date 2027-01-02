@@ -341,6 +341,33 @@ checked 83,008 cell proofs. Eth-cpp executed heights 24,656–24,816.
 After restart, latest was 24,815 and safe and finalized were 24,751.
 All five public execution hashes and the offline replay state matched.
 
+The [next HTTP restart](results/hegota-1-25056-resume.json) reached
+finalized slot 25,056 at sampled head 25,209. The first attempt hit
+the 600-second timeout before publishing a checkpoint. A fresh copy of
+the closed database completed within the revised 1,280-second limit.
+The CL verified 160 signed blocks and 161 envelopes, derived 10,240
+columns from 1,316 blobs and checked 85,312 cell proofs. Eth-cpp
+executed heights 24,816–24,976. Restart preserved latest 24,975 and
+safe and finalized 24,911. Offline replay reproduced the state bytes
+and all five public execution hashes matched.
+
+From there the [HTTP follower](results/hegota-1-25216-resume.json)
+reached finalized slot 25,216 at sampled head 25,288. It checked 160
+signed blocks and 161 envelopes, derived 10,304 columns from 1,246 blobs
+and checked 80,448 cell proofs. Eth-cpp executed heights 24,976–25,136.
+Latest reopened at 25,135 and safe and finalized at 25,071. Five public
+execution hashes matched. The offline replay reproduced the public state.
+
+The [following restart](results/hegota-1-25280-resume.json) used the
+denser validator index. It reached finalized slot 25,280 at sampled
+head 25,359. It verified 64 signed blocks, 65 envelopes and 33,920 cell
+proofs across 4,160 columns derived from 518 blobs. Eth-cpp executed
+heights 25,136–25,200. The reopened database reported latest 25,199,
+safe and finalized 25,135 and 7,552 canonical transactions in the
+interval. The latest hash also matched the [safe hash from eth-cpp's
+separate peer test](https://github.com/alt-research/eth-cpp/blob/bc7ec34448fb8503bddcabe9919074580493aaca/docs/hegota-devnet-1-peer-25236.json).
+All four public execution hashes and the offline replay state matched.
+
 ### Earlier checkpoint and restart checks
 
 The public [finalized header at 21,024](https://beacon.hegota-devnet-1.ethpandaops.io/eth/v1/beacon/headers/21024)

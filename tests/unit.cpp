@@ -285,6 +285,26 @@ void check_committee_selection() {
     }
 }
 
+void check_registry_growth() {
+    Validators vals;
+    Shared shared;
+    Pubkey missing{};
+    missing[8] = 0xff;
+    ensure(!shared.place(vals, missing), "unexpected validator on empty registry");
+    // The keys share a hash. Probe past the last bucket and grow through
+    // several powers of two, checking that duplicates keep the first ID.
+    for (usize i = 0; i < 96; ++i) {
+        Validator row{};
+        row.pubkey = missing;
+        row.pubkey[0] = u8(1 + i % 43);
+        vals.push_back(row);
+        ensure(shared.place(vals, row.pubkey) == i % 43, "validator index after append");
+        ensure(!shared.place(vals, missing), "missing key matched a hash collision");
+        for (usize j = 0; j <= i; ++j)
+            ensure(shared.place(vals, vals.lookup(j).pubkey) == j % 43, "validator index after resize");
+    }
+}
+
 void check_dense_attesters() {
     const Spec s(true, Fork::Fulu);
     auto state = zero<BeaconState>(s);
@@ -1475,6 +1495,7 @@ int main() {
         check_epoch_snapshots();
         check_checkpoint_writer();
         check_committee_selection();
+        check_registry_growth();
         check_dense_attesters();
         check_signer_cache();
         check_signer_reduction();

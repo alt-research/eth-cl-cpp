@@ -108,6 +108,8 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
     const bool prove = native_proof || settings.read_finality;
     ensure(!settings.attested_head || (native_proof && !settings.notify),
            "attested head requires peer proof without Engine fork choice");
+    ensure(!settings.max_attested_lag || (settings.attested_head && *settings.max_attested_lag),
+           "attested lag requires attested head and a positive slot count");
     ensure(!settings.previous_attested_slot ||
                (settings.attested_head && *settings.previous_attested_slot > state.slot),
            "invalid previous attested slot");
@@ -851,6 +853,23 @@ RangeSyncResult sync_range(const Spec &spec, BeaconState state, const Root &trus
                     attested = target;
                 }
                 pending = validate(candidate, proof_only);
+                // The proof, its target and the corresponding Status are all
+                // verified before considering freshness. A lagging signed
+                // head may yield to another dedicated service in this pool,
+                // but it is not a transport failure that permits a new batch.
+                if (settings.max_attested_lag && observed - target.slot > *settings.max_attested_lag) {
+                    const auto reason = "attested head lag " + std::to_string(observed - target.slot) +
+                                        " exceeds " + std::to_string(*settings.max_attested_lag) + " slots";
+                    if (settings.rejected_peer)
+                        settings.rejected_peer(i, LightFinality, 0, 0, reason);
+                    if (!proof_only || last_candidate)
+                        throw Invalid(reason);
+                    only_unavailable = false;
+                    proof.reset();
+                    attested.reset();
+                    target = {};
+                    continue;
+                }
                 finality_peer = i;
             }
             if (!reused) {

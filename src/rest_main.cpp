@@ -114,6 +114,7 @@ constexpr string_view beacon_subscriptions_route = "/eth/v1/validator/beacon_com
 constexpr string_view sync_subscriptions_route = "/eth/v1/validator/sync_committee_subscriptions";
 constexpr string_view sync_pool_route = "/eth/v1/beacon/pool/sync_committees";
 constexpr string_view contribution_proofs_route = "/eth/v1/validator/contribution_and_proofs";
+constexpr string_view slashing_route = "/eth/v1/beacon/pool/proposer_slashings";
 constexpr string_view block_rewards_route = "/eth/v1/beacon/rewards/blocks/";
 constexpr string_view sync_rewards_route = "/eth/v1/beacon/rewards/sync_committee/";
 constexpr string_view attestation_rewards_route = "/eth/v1/beacon/rewards/attestations/";
@@ -729,6 +730,9 @@ struct Snapshot {
     std::vector<PayloadEpoch> payload_epochs;
     std::optional<std::map<u64, SignedProposerPreferences>> preferences;
     string slashing_pool, change_pool, exit_pool, attester_pool;
+    ForkRecord signing_fork;
+    mutable std::mutex slashing_writer, slashing_reader;
+    mutable std::map<u64, string> published_slashings;
     struct PayloadResponse {
         Buffer ssz;
         string json;
@@ -771,6 +775,7 @@ struct Snapshot {
         genesis = {{"genesis_time", to_string(genesis_time)},
                    {"genesis_validators_root", hex(state.genesis_validators_root)},
                    {"genesis_fork_version", hex(spec.version(Fork::Phase0))}};
+        signing_fork = state.fork;
         fork = fork_record(state.fork);
         finality = {{"previous_justified", checkpoint(state.previous_justified_checkpoint)},
                     {"current_justified", checkpoint(justified)},
@@ -3661,10 +3666,11 @@ Response register_validators(const Snapshot &snapshot, const Request &req, strin
 #include "rest_selections.hpp"
 #include "rest_subscriptions.hpp"
 #include "rest_sync_pool.hpp"
+#include "rest_proposer_slashings.hpp"
 
 Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bool el_offline,
                       ProposerPreparations &preparations, u16 builder_port, u16 selection_port,
-                      u16 subscription_port, u16 sync_publisher_port) {
+                      u16 subscription_port, u16 sync_publisher_port, u16 slashing_port) {
     // Read one bounded request. There is no keepalive or pipelining.
     std::array<char, 16384> input{};
     string_view raw;
@@ -3707,6 +3713,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
     const bool selections = req.path == beacon_selections_route || req.path == sync_selections_route;
     const bool subscriptions = req.path == beacon_subscriptions_route || req.path == sync_subscriptions_route;
     const bool sync_pool = req.path == sync_pool_route || req.path == contribution_proofs_route;
+    const bool slashings = slashing_port && req.path == slashing_route;
     const bool ptc = req.path.starts_with(ptc_route);
     const bool sync = req.path.starts_with(sync_route);
     const bool rewards =
@@ -3717,7 +3724,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
         split(route, "/");
     }
     const bool ids_only = route == "validator_balances" || route == "validator_identities";
-    const bool collection = route == "validators" || ids_only || route == "builders";
+    const bool collection = route == "validators" || ids_only || route == "builders" || slashings;
     const bool post_only = attesters || liveness || ptc || sync || rewards || prepare || registrations ||
                            selections || subscriptions || sync_pool || route == "validator_identities" ||
                            route == "builders";
@@ -3760,13 +3767,16 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
             throw Invalid("unexpected body framing");
     }
     ensure(host || first == "HTTP/1.0", "missing host");
-    const bool update = prepare || registrations || selections || subscriptions || sync_pool;
+    const bool update = prepare || registrations || selections || subscriptions || sync_pool ||
+                        (slashings && post);
     if (update && (!host || origin))
         return Response::error(403, "Validator updates require a local non-browser client");
     if (!post) {
         ensure(!length.value_or(0) && initial.empty(), "unexpected body");
         if (req.path == events_route)
             return event_request(req);
+        if (slashings)
+            return published_proposer_slashings(snapshot, req);
         return snapshot.get(req, {}, el_offline);
     }
     if ((ids_only || rewards || route == "builders") && !length.value_or(0)) {
@@ -3774,7 +3784,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
         return snapshot.get(req, string_view{});
     }
     ensure(length && (*length || registrations) && initial.size() <= *length, "invalid body length");
-    if (*length > (collection || ptc || sync || rewards || update ? 262144 : 65536))
+    const auto max_body = collection || ptc || sync || rewards || update ? 262144u : 65536u;
+    if (*length > (slashings ? 16384u : max_body))
         return Response::error(413, "Request body too large");
     string body(initial);
     body.resize(*length);
@@ -3800,6 +3811,8 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
         return committee_subscriptions(snapshot, req, body, subscription_port);
     if (sync_pool)
         return submit_sync_messages(snapshot, req, body, sync_publisher_port);
+    if (slashings)
+        return submit_proposer_slashing(snapshot, req, body, slashing_port);
     if (prepare)
         return preparations.submit(snapshot, req, body);
     if (ptc)
@@ -3821,11 +3834,12 @@ class Views {
   public:
     std::optional<EventStreams> events;
     ProposerPreparations preparations;
-    const u16 builder_port, selection_port, subscription_port, sync_publisher_port;
+    const u16 builder_port, selection_port, subscription_port, sync_publisher_port, slashing_port;
     Views(std::shared_ptr<const Snapshot> start, bool follow, usize capacity, u16 relay, u16 middleware,
-          u16 subnets, u16 publisher)
+          u16 subnets, u16 publisher, u16 slashings)
         : current(std::move(start)), preparations(capacity), builder_port(relay),
-          selection_port(middleware), subscription_port(subnets), sync_publisher_port(publisher) {
+          selection_port(middleware), subscription_port(subnets), sync_publisher_port(publisher),
+          slashing_port(slashings) {
         if (follow)
             events.emplace();
     }
@@ -3985,7 +3999,7 @@ void worker(int server, Views &views, u16 port) {
             auto [snapshot, el_offline] = views.request_view();
             auto response = read_request(peer.fd, *snapshot, head, port, el_offline,
                                          views.preparations, views.builder_port, views.selection_port,
-                                         views.subscription_port, views.sync_publisher_port);
+                                         views.subscription_port, views.sync_publisher_port, views.slashing_port);
             if (response.event_topics) {
                 snapshot.reset();
                 if (views.events && views.events->subscribe(peer, response.event_topics))
@@ -4025,6 +4039,7 @@ void listen_local(Views &views, u16 port, const NetworkIdentity &identity, const
     ensure(port != views.selection_port, "middleware and REST ports must differ");
     ensure(port != views.subscription_port, "subscription and REST ports must differ");
     ensure(port != views.sync_publisher_port, "sync publisher and REST ports must differ");
+    ensure(port != views.slashing_port, "slashing publisher and REST ports must differ");
     std::cout << "http://127.0.0.1:" << port << std::endl;
     std::vector<std::thread> workers;
     if (opts.watch) {
@@ -4056,6 +4071,7 @@ int main(int argc, char *argv[]) {
         u64 selection_port = 0;
         u64 subscription_port = 0;
         u64 sync_publisher_port = 0;
+        u64 slashing_port = 0;
         string proof_source;
         u64 port = 5052;
         for (int i = 1; i < argc; ++i) {
@@ -4073,6 +4089,7 @@ int main(int argc, char *argv[]) {
                              "[--selection-middleware-port PORT] "
                              "[--subscription-port PORT] "
                              "[--sync-publisher-port PORT] "
+                             "[--slashing-publisher-port PORT] "
                              "[--pool-proposer-slashings FILE] [--pool-bls-changes FILE] "
                              "[--pool-voluntary-exits FILE] [--pool-attester-slashings FILE] "
                              "[--pool-payload-attestations FILE] [--pool-attestations FILE] "
@@ -4161,6 +4178,10 @@ int main(int argc, char *argv[]) {
                 sync_publisher_port = decimal(value());
                 ensure(sync_publisher_port && sync_publisher_port <= 65535,
                        "expected a sync publisher port of 1..65535");
+            } else if (arg == "--slashing-publisher-port" && !slashing_port) {
+                slashing_port = decimal(value());
+                ensure(slashing_port && slashing_port <= 65535,
+                       "expected a slashing publisher port of 1..65535");
             } else if (arg == "--builder-registration-port" && !builder_port) {
                 builder_port = decimal(value());
                 ensure(builder_port && builder_port <= 65535, "expected a builder port of 1..65535");
@@ -4285,13 +4306,15 @@ int main(int argc, char *argv[]) {
             signed_block = read_file(block);
         ensure(!sync_publisher_port || inputs.sync_messages.empty(),
                "sync publisher conflicts with static sync messages");
-        if (builder_port || selection_port || subscription_port || sync_publisher_port)
+        ensure(!slashing_port || inputs.slashings.empty(),
+               "slashing publisher conflicts with static proposer slashings");
+        if (builder_port || selection_port || subscription_port || sync_publisher_port || slashing_port)
             ensure(curl_global_init(CURL_GLOBAL_DEFAULT) == CURLE_OK, "cannot initialize local HTTP");
         Views views(std::make_shared<const Snapshot>(spec, identity, read_file(path), *expected,
                                                      std::move(signed_block), source, std::nullopt,
                                                      inputs),
                     opts.watch, preparation_capacity, u16(builder_port), u16(selection_port),
-                    u16(subscription_port), u16(sync_publisher_port));
+                    u16(subscription_port), u16(sync_publisher_port), u16(slashing_port));
         std::shared_ptr<Kzg> kzg;
         if (opts.watch && !setup.empty()) {
             const auto &s = views.get()->spec;

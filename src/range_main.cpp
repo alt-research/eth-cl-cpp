@@ -189,7 +189,7 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --peer-limit N           reserve 2..64 automatic candidates for deferred custody retries
   --peer-id ID             cached libp2p ID (up to 8 peers, in Status order)
   --peer-attempt-log FILE  reserve selected cache IDs before dialing
-  --reserve-on-dial        log deferred cache peers only before their first exchange
+  --reserve-on-dial        log custody peers only before their first exchange
   --allow-loopback         restrict native libp2p to 127.0.0.1 or ::1
   --stream-socket PATH     primary Unix socket for negotiated streams
   --sync-peer PATH         alternative primary if Status fails (repeat up to
@@ -222,6 +222,7 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --state-root HASH        trusted starting state root
   --peer-finality          verify a sync committee proof from the selected peer
   --attested-head          replay through the peer proof's unfinalized signed head
+  --max-attested-lag N     require the signed head within N slots of the clock at selection
   --finalized-out FILE     also save the proven restart state (requires --attested-head and --out)
   --split-finality         separate proof service from block and column peers
   --proof-peers N          reserve first N split proof candidates (1..7, default 1)
@@ -325,6 +326,8 @@ int main(int argc, char *argv[]) {
                 opts.peer_finality = true;
             else if (flag == "--attested-head")
                 opts.attested_head = true;
+            else if (flag == "--max-attested-lag")
+                opts.max_attested_lag = number(value());
             else if (flag == "--split-finality")
                 opts.split_finality = true;
             else if (flag == "--proof-peers") {
@@ -445,9 +448,10 @@ int main(int argc, char *argv[]) {
                "--archive-column-bytes requires --archive-columns");
         const bool reserve_on_dial = seen.contains("--reserve-on-dial");
         if (reserve_on_dial)
-            ensure(targets.automatic() && custody && opts.defer_reserves && !attempt_path.empty(),
+            ensure(targets.automatic() && custody && !attempt_path.empty() &&
+                       (opts.defer_reserves || opts.retry_columns),
                    "--reserve-on-dial requires automatic --peer-cache, --peer-attempt-log, "
-                   "--column-indices custody and --defer-reserves");
+                   "--column-indices custody and either --defer-reserves or --retry-columns");
         if (seen.contains("--peer-limit")) {
             ensure(targets.automatic() && custody && opts.defer_reserves && !attempt_path.empty(),
                    "--peer-limit requires automatic --peer-cache, --peer-attempt-log, "
@@ -492,6 +496,8 @@ int main(int argc, char *argv[]) {
                 }
             }
         }
+        ensure(!opts.max_attested_lag || (opts.attested_head && *opts.max_attested_lag),
+               "--max-attested-lag requires --attested-head and a positive slot count");
         if (opts.attested_head) {
             ensure((opts.peer_finality || opts.split_finality) && !engine.update_forkchoice &&
                        (!seen.contains("--finality-rounds") || !opts.finalized_output.empty()),

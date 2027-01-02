@@ -473,6 +473,26 @@ and finalized at 3,449. The latest hash also matched the finalized
 block in [eth-cpp's separate two-database check](https://github.com/alt-research/eth-cpp/blob/12f866e2151f33f66a88759623fda05c1d7f59bc/docs/orb-devnet-2-peer-3578.json).
 The two observations used different chain tips.
 
+The [next native run](results/orb-2-3616-native.json) resumed from
+3,520 and reached finalized slot 3,616 at sampled head 3,685. The
+public Beacon API supplied the target. One public libp2p peer supplied
+96 signed blocks, 97 envelopes and 2,560 columns in 54 exchanges.
+Eth-cpp executed 97 payloads. Its reopened database reported latest
+3,608 and safe and finalized 3,544. The state bytes and all five
+sampled execution hashes matched the public endpoints.
+The latest execution hash at 3,608 also matched [eth-cpp's independent
+finalized hash](https://github.com/alt-research/eth-cpp/blob/42be785a444fae830813ef2efe21e123e58f9187/docs/orb-devnet-2-peer-3675.json).
+
+At the next attempt, fresh TCP peers advertised just 21 of the required
+64 distinct columns. The native runner stopped before dialing.
+A [separate HTTP restart](results/orb-2-3680-resume.json) reached
+finalized slot 3,680 at sampled head 3,748. It checked 64 signed blocks,
+65 envelopes, 1,536 columns and 12,800 cell proofs. Eth-cpp executed
+heights 3,609–3,673. After restart, latest was 3,672 and safe and
+finalized were 3,608. The interval contained 10,288 canonical transactions.
+Four public execution hashes matched and the archived replay produced
+the same SSZ bytes.
+
 Run `python3 -B tests/verify_devnet_resumes.py` offline to check the
 published Orb 2 and Hegotá 1 reports. The check follows execution labels
 through native and HTTP restarts and compares hashes whenever a height
@@ -499,7 +519,11 @@ with `--public-peers build/beacon-peers --attempt-log "$attempts"`.
 The runner imports the public node's identity and connected peers into
 a fresh cache. It checks signed identities, the consensus fork at the
 sampled head epoch and TCP availability in the records. Automatic
-selection enables [by-root column retries](RANGE-CLI.md#fill-gaps-in-by-root-column-responses).
+selection enables [by-root column retries](RANGE-CLI.md#fill-gaps-in-by-root-column-responses)
+and [on-demand reservations](RANGE-CLI.md#exclude-previously-selected-tcp-peers).
+The run to 3,616 reserved eight identities and used only one. With
+on-demand reservations each peer enters the log before its first
+exchange, leaving unused fallbacks eligible for the next restart.
 The explicit peer mode also accepts `--attempt-log`.
 Reuse the attempt log across runs to exclude previously reserved peers.
 Add `--dial-timeout-ms 3000` to cap connection setup at three seconds

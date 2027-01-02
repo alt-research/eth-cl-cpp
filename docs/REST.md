@@ -115,7 +115,8 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v2/debug/beacon/heads`, `v2/debug/fork_choice`, `v1/debug/fork_choice` | JSON leaves and node data from [archive fork choice](#archive-fork-choice). V1 supports pre-Gloas forks only. |
 | `v1/beacon/execution_payload_envelopes/{block_id}` | Archived signed envelope in JSON or SSZ from Gloas onward. |
 | `v1/beacon/proposer_preferences` | [Signed proposer preferences](#signed-proposer-preferences) for a static Gloas or Heze checkpoint. |
-| `v1/beacon/pool/proposer_slashings`, `v1/beacon/pool/bls_to_execution_changes` | [Operation pools](#operation-pools) verified against a static checkpoint. |
+| `v1/beacon/pool/proposer_slashings` | GET imported evidence or enable [proposer slashing submission](#proposer-slashing-submission) and read acknowledged evidence. |
+| `v1/beacon/pool/bls_to_execution_changes` | [Operation pool](#operation-pools) verified against a static checkpoint. |
 | `v1/beacon/pool/voluntary_exits`, `v2/beacon/pool/attester_slashings` | Signed exits and conflicting indexed attestations from [operation pools](#operation-pools). |
 | `v1/beacon/pool/payload_attestations` | Gloas and Heze payload attestations from a [verified pool](#operation-pools), with an optional `slot` filter. |
 | `v2/beacon/pool/attestations` | Signed [committee attestations](#committee-attestations) in file order. Filter by `slot`, `committee_index` or both. |
@@ -526,7 +527,7 @@ Attester slashings require the SSZ list offset table, including a four-byte offs
 
 The payload attestation pool accepts one aggregate per combination of payload presence and blob availability at the checkpoint head. It verifies the committee signatures and rejects overlapping voters across different aggregates. The response includes the fork version and supports SSZ as well as JSON. A different `slot` filter returns an empty list. The [fixture tests](../tests/rest_payload_attestation.py) use signed votes from the pinned fork-choice vectors. This route cannot determine when an envelope arrived or generate live votes.
 
-Payload attestations are limited to four fixed-size records. Other files are limited to 1,024 records and 1 MiB each. Any invalid import stops startup. A supplied empty file returns an empty array. A missing flag leaves that pool unavailable with status 404.
+Payload attestations are limited to four fixed-size records. Other files are limited to 1,024 records and 1 MiB each. Any invalid import stops startup. A supplied empty file returns an empty array. Without an import or an enabled publisher for that pool, GET returns 404.
 
 The imported lists remain fixed until restart. The server never applies the imported operations to the checkpoint or broadcasts them. The flags cannot be combined with `--follow-source`. The JSON layout follows the [Nimbus GET handlers](https://github.com/status-im/nimbus-eth2/blob/0608140f37b2abf9ac3a3bbc1d5579fc0904e019/beacon_chain/rpc/rest_beacon_api.nim#L1540-L1573) and the [Lighthouse slashing pool test](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/beacon_node/http_api/tests/tests.rs#L3715-L3726). Izar headers extend the pinned API.
 
@@ -539,7 +540,38 @@ python3 -B tests/rest_operation_pool.py build/beacon-rest ../eth-cl-refs/vectors
 python3 -B tests/rest_evidence_pool.py build ../eth-cl-refs/vectors/tests
 ```
 
-The [regression test](../tests/rest_operation_pool.py) uses signed Fulu and Izar gossip fixtures. It compares every JSON field to the input SSZ and checks invalid signatures, mismatched headers, duplicate validators, malformed files and immutable concurrent reads. The [exit and attester slashing tests](../tests/rest_evidence_pool.py) exercise both signature formats, malformed SSZ offsets, the slashing pause and signed Fulu exits after 512 empty slots.
+The [regression test](../tests/rest_operation_pool.py) uses signed Fulu and Izar gossip fixtures. It requires `beacon` alongside `beacon-rest` to compute the root of a disposable current checkpoint. It compares every JSON field to the input SSZ and checks invalid signatures, mismatched headers, duplicate validators, malformed files and concurrent reads during publication. The [exit and attester slashing tests](../tests/rest_evidence_pool.py) exercise both signature formats, malformed SSZ offsets, the slashing pause and signed Fulu exits after 512 empty slots.
+
+### Proposer slashing submission
+
+Use `--slashing-publisher-port PORT` with a trusted Beacon API publisher
+on the same network and IPv4 loopback. This enables
+[POST /eth/v1/beacon/pool/proposer_slashings](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/beacon/pool/proposer_slashings.yaml)
+and conflicts with `--pool-proposer-slashings`. By default POST returns
+405. Any local non-browser process can submit evidence when enabled.
+Valid evidence can lead to penalties if included on chain.
+
+Send one JSON object up to 16 KiB with `signed_header_1` and
+`signed_header_2`. Following [Lighthouse's handler](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/beacon_node/http_api/src/beacon/pool.rs#L277-L320),
+the server verifies the evidence, publishes the first valid proof for
+each proposer and stores it after acknowledgment. It uses the
+[gossip checks](../src/rules_slashings.inc) for conflicting headers at
+the same slot, slashability at the checkpoint epoch and both signatures.
+Izar uses `pq_signature` on each header as an extension. Only a checkpoint
+in the current epoch can accept submissions. Execution optimism does
+not affect this consensus check.
+
+The server sends a canonical JSON object to the publisher on the same
+path. HTTP 200 makes the evidence visible in GET and HEAD. Other replies
+or timeouts return 500 and leave the entry eligible for retry. The
+publisher handles gossip and may already have broadcast the evidence.
+Repeated valid submissions for that proposer succeed without another
+publication. Malformed or invalid submissions return 400. A busy writer,
+stale checkpoint or full pool returns 503.
+
+The pool starts empty on each snapshot, holds up to 1,024 proposers
+and lists records by ascending proposer index. Reads continue during
+publication. Submissions never change the checkpoint or its balances.
 
 ### Committee attestations
 

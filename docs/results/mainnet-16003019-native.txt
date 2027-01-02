@@ -1,0 +1,28 @@
+rejected_peer 5 protocol /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy start 16002830 count 3 reason libp2p response /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy peer Goodbye (reason 129) (accepted chunks 0)
+rejected_peer 6 protocol /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy start 16002837 count 4 reason libp2p RPC negotiation /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy peer Goodbye (reason 129) (accepted chunks 0)
+rejected_peer 7 protocol /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy start 16002887 count 3 reason libp2p response /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy peer Goodbye (reason 129) (accepted chunks 0)
+rejected_peer 8 protocol /eth2/beacon_chain/req/status/2/ssz_snappy start 0 count 0 reason libp2p response /eth2/beacon_chain/req/status/2/ssz_snappy peer Goodbye (reason 129) (accepted chunks 0)
+rejected_peer 9 protocol /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy start 16002891 count 3 reason libp2p RPC negotiation /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy peer Goodbye (reason 129) (accepted chunks 0)
+rejected_peer 10 protocol /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy start 16002973 count 4 reason libp2p response /eth2/beacon_chain/req/data_column_sidecars_by_range/1/ssz_snappy peer Goodbye (reason 129) (accepted chunks 0)
+verified_finality 16002944 0x5323bdd24343595387ef23b39d73a2502f65d23a2b4d7f851dcf7ed69f7e1a73 signature_slot 16003020 participants 511
+finalized_state_root 0x5e9d8816a1a5fdaf68a772c2ddc873ee8e59764718c10782c4e62ce86d2af14a
+attested_head 16003019 0x8539fee4c5068bd129a3c92a8ea927be83163306ab10befc98c96fabfcdd7fca unfinalized
+slot 16003019
+block_root 0x8539fee4c5068bd129a3c92a8ea927be83163306ab10befc98c96fabfcdd7fca
+state_root 0x4a40da6f33f75cb1e090efc1806401cee579c879659d81e3cddc3e881c560e34
+blocks 202 envelopes 0 engine unchecked
+exchanges 78 peak_buffered_bytes 9361760
+libp2p_finality_peer 16Uiu2HAmGDejR1weMXQ4oD74dsHVgvrqWbefbZwD6vF5EzbP1zj9
+libp2p_peer 16Uiu2HAmM2KqSKzB7PhyFA3f6xjFEY6wHeQuybe6V2pPPPzzZgaM
+status_requests 8 selected_peer 11
+custody_indices 1,2,5,7,8,9,10,12,13,15,16,19,20,21,23,28,29,33,34,36,37,39,42,44,45,46,50,51,52,53,55,56,57,58,60,61,62,63,64,65,66,67,69,71,72,77,78,82,84,85,86,87,88,89,91,93,94,95,97,98,100,101,102,103
+custody_providers 1
+verified_columns 10496 column_requests 56
+column_fallbacks 5 rejected_column_responses 5
+range_requests 13 range_fallbacks 0 rejected_range_responses 0
+range_provider 5 blocks 16 columns 704 peer_id 16Uiu2HAkvJqmCs5bxkx3X7rTnr64Duj5FmW4fa2jiVmE81Bcsh93
+range_provider 6 blocks 16 columns 384 peer_id 16Uiu2HAmRTbAqx7xFRoMbEX5ZAxBSye53g5aruEUzzahyLWzLK7D
+range_provider 7 blocks 48 columns 2624 peer_id 16Uiu2HAmR5gAB56vwHyyd4tzybWjqyNj73MWETaCRjscoaB3zSL5
+range_provider 9 blocks 0 columns 128 peer_id 16Uiu2HAkwqHLmyKrjpYxPsMErPM75sAMyZ7gA5EUMsqdxtCscvhM
+range_provider 10 blocks 79 columns 4160 peer_id 16Uiu2HAmERKgstugx7Cum3GUgPVEwbGyYcP7xWcyUKKjfRCr97ya
+range_provider 11 blocks 43 columns 2496 peer_id 16Uiu2HAmM2KqSKzB7PhyFA3f6xjFEY6wHeQuybe6V2pPPPzzZgaM

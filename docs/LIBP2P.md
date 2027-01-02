@@ -701,6 +701,8 @@ at 16,002,816. Its state matched Sigma Prime byte for byte.
 [PublicNode](results/mainnet-16002907-headers.json) confirmed the block and
 state roots at the candidate slot 16,002,907, six slots behind its head.
 Execution was unchecked and the candidate was still unfinalized.
+The block and state roots [matched again](results/mainnet-16002907-finalized.json)
+after finality advanced to 16,002,912.
 
 With [on-demand reservation](RANGE-CLI.md#exclude-previously-selected-tcp-peers)
 and a 64-peer limit, only [eight new identities](results/mainnet-16002907-reservations.json)
@@ -708,6 +710,20 @@ entered the log. Five were proof candidates and three supplied data.
 In the signed directory, 67 of 71 previously unreserved TCP custodians
 remained eligible by advertisement. Whether each would serve the required
 columns is unknown.
+
+The [next run](results/mainnet-16003019-native.txt) required the attested
+header to be [within eight slots](RANGE-CLI.md#replay-a-signed-candidate-head)
+of the trusted clock at proof selection. Starting at 16,002,816, it
+checked [202 signed blocks](results/mainnet-16003019.sha256), skipping
+slot 16,002,926. The first 91 block files matched the previous replay.
+Six data providers supplied 10,496 columns with five column retries.
+A 511-participant proof established finality at 16,002,944, where the
+restart state matched Sigma Prime byte for byte. The signed candidate
+at 16,003,019 matched [PublicNode](results/mainnet-16003019-headers.json)
+at sampled head 16,003,027. Its block and state roots [matched again
+after finalization](results/mainnet-16003019-finalized.json) at finalized
+slot 16,003,040. This was a bounded consensus replay.
+It did not select the live head by fork choice or execute payloads.
 
 ### Two rounds from public Hegotá 1 archives
 

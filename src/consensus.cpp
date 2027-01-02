@@ -135,7 +135,9 @@ std::optional<usize> Shared::place(const Validators &vals, const Pubkey &key, bo
     ensure(vals.size() < UINT32_MAX, "validator index capacity");
     if (scanned > vals.size() || vals.size() * 3 > registry.size() * 2 || registry.empty()) {
         scanned = 0;
-        registry.assign(std::bit_ceil(vals.size() * 2 + 1), 0);
+        // Match the two-thirds occupancy threshold above. Even a one-row
+        // table needs an empty bucket to terminate an unsuccessful search.
+        registry.assign(std::bit_ceil((vals.size() * 3 + 1) / 2), 0);
     }
     auto mask = registry.size() - 1;
     auto locate = [&](const Pubkey &k) {

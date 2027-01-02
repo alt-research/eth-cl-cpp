@@ -305,11 +305,12 @@ def connected_peers(binary, tmp, records):
     orb2_native.check_coverage(coverage, candidates | {"other"}, log)
     require(log.read_bytes() == reserved, "preflight changed reservations")
     for explicit in (None, PEER):
-        flags = ["--peer-id", explicit] if explicit else ["--retry-columns"]
+        flags = ["--peer-id", explicit] if explicit else ["--retry-columns", "--reserve-on-dial"]
         require(orb2_native.peer_selection(explicit, log, tmp) == [*flags, "--peer-attempt-log", log],
                 "lost prior reservations")
     require(orb2_native.peer_selection(None, None, tmp) ==
-            ["--retry-columns", "--peer-attempt-log", tmp / "attempts"], "missing automatic reservation")
+            ["--retry-columns", "--reserve-on-dial", "--peer-attempt-log", tmp / "attempts"],
+            "missing automatic reservation")
 
 
 def public_lists(binary, refs):

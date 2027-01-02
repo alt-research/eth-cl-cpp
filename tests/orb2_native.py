@@ -99,7 +99,7 @@ def public_peers(tool, work, config, epoch, genesis_root, attempt_log=None):
 
 def peer_selection(peer_id, attempt_log, work):
     if peer_id is None:
-        return ["--retry-columns", "--peer-attempt-log", attempt_log or work / "attempts"]
+        return ["--retry-columns", "--reserve-on-dial", "--peer-attempt-log", attempt_log or work / "attempts"]
     flags = ["--peer-id", peer_id]
     if attempt_log:
         flags += ["--peer-attempt-log", attempt_log]

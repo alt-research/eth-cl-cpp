@@ -1,0 +1,68 @@
+{
+  "network": "hegota-devnet-1",
+  "slot": 25056,
+  "block_root": "0x91c78795f3df26a04e4c52c024ad36cfb6b2ed1563b319c2c0b84d36730c6c55",
+  "state_root": "0x9064d853f2a1e48cf89ce8b7c9b43dd9d033f81c1fde6297215c11224ff2f3d0",
+  "engine_checked": true,
+  "finality_source": "https://beacon.hegota-devnet-1.ethpandaops.io",
+  "mode": "signed_replay",
+  "start": 24896,
+  "labels_before": {
+    "latest": [
+      24815,
+      "0xd3157c2b912b21dbdc2c53e044231bbe8715bbdbefe75c35a85ec925d860f835"
+    ],
+    "safe": [
+      24751,
+      "0xe9d91acef8811b8efe4e094cbf7706a4f2734b5549830ab3dbeb010dc9ea951c"
+    ],
+    "finalized": [
+      24751,
+      "0xe9d91acef8811b8efe4e094cbf7706a4f2734b5549830ab3dbeb010dc9ea951c"
+    ]
+  },
+  "resume_slot": 24896,
+  "last_canonical_execution": 24975,
+  "canonical_transactions": 18902,
+  "canonical_gas": 2827545199,
+  "canonical_transactions_sha256": "10824cb3f86b4c3fb2b0973596b54501fa99e8eb2e4798556f1b23e30d6c678f",
+  "executed": 161,
+  "first_execution": 24816,
+  "last_execution": 24976,
+  "labels_after_restart": {
+    "latest": [
+      24975,
+      "0xbfe10ec0439ad928e70c53ab539c3f70873a8fa02b1695eaa816c75b1c89e63b"
+    ],
+    "safe": [
+      24911,
+      "0xec5a4e5a8c4002ffb2f047a068ae15471b10b4861c0f74cbb24f63fd55c8d3b3"
+    ],
+    "finalized": [
+      24911,
+      "0xec5a4e5a8c4002ffb2f047a068ae15471b10b4861c0f74cbb24f63fd55c8d3b3"
+    ]
+  },
+  "eth_cpp_sha256": "7920a77a5b356965090a2e3d22fc52bd42d8e29430237167ce713848dfa17ebd",
+  "blocks": 160,
+  "envelopes": 161,
+  "columns": 10240,
+  "cell_proofs": 85312,
+  "blob_payloads": 160,
+  "source_blobs": 1316,
+  "blob_batches": 296,
+  "archive_checked": true,
+  "chain_id": 702633016,
+  "public_el_hashes_checked": [
+    0,
+    24751,
+    24815,
+    24911,
+    24975
+  ],
+  "sha256": "1104f8e28f9cf1bd5e38e5170f3692a4dfcdf6fb2088c2c5f064b6332c0de369",
+  "beacon_sha256": "a6f1a09462684e929b14823be9843aa025b49516347af6e2e692118bfa06d903",
+  "sampled_head": 25209,
+  "closed_db_sha256": "57b70596b08ab452fa3bda986acdc4c58c1ed1006e748f645f086d9877a39272",
+  "closed_db_bytes": 14379343872
+}

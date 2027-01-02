@@ -53,7 +53,8 @@ The records describe reservations. Use `status_requests` and the peer
 diagnostics to inspect actual negotiation.
 
 Add `--reserve-on-dial` for automatic custody selection with
-`--peer-attempt-log`, `--retry-ranges` and `--defer-reserves`. The
+`--peer-attempt-log` and either `--retry-columns` for by-root lookups
+or both `--retry-ranges` and `--defer-reserves` for range requests. The
 requester keeps the same exclusive lock but appends and syncs one
 identity just before its first exchange. A failed connection consumes
 that identity. Repeated requests on the session cost no further writes.
@@ -310,6 +311,16 @@ candidate requires a new output path and cannot overwrite an existing
 file. Replays may validate payloads with an Engine, but reject
 `--update-forkchoice`. A signed candidate can
 lag the network or lose fork choice.
+
+Use `--max-attested-lag 8` to accept only a signed candidate at most
+eight slots behind your clock at proof selection. The limit is optional
+and must be positive. The signature slot is later than the attested slot,
+so one slot is the tightest possible limit. Each proof must first pass
+all signature, finality and Status checks. If a valid proof is too old,
+split mode can try the next dedicated proof peer within this batch.
+Excess lag cannot trigger a fresh batch. If no proof meets the limit,
+the client stops before fetching blocks or publishing checkpoints.
+Replay takes additional time. The limit does not bound lag at completion.
 
 With `--finalized-out`, a successful run also prints `finalized_state_root`.
 Pass that value as the next `--state-root` and use `finalized.ssz` as the

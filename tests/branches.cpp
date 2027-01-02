@@ -97,6 +97,18 @@ struct PruneFixture {
         return std::tie(c.previous, c.current, c.greatest, c.previous_head, c.current_head, c.confirmed,
                         c.safe);
     }
+    static const Confirmation &confirm(ForkChoice &store) {
+        // Replay each minimal observation without the imported shuffles.
+        // Leave the warm cache in place for the next signed block.
+        auto cold = store;
+        cold.recent_shuffles.clear();
+        const auto &warm = store.confirm_slot();
+        ensure(observation(warm) == observation(cold.confirm_slot()),
+               "imported committees changed confirmation");
+        ensure(store.recent_shuffles.size() <= 2 && store.shuffle_parent == cold.shuffle_parent,
+               "confirmation changed shuffle ownership or exceeded cache bound");
+        return warm;
+    }
     static void reject_update(ForkChoice &store, std::string_view reason, bool confirmed = true) {
         try {
             if (confirmed)
@@ -393,8 +405,11 @@ void check_attestation_data(const Spec &s, ForkChoice &store, const Tip &tip, co
                snapshot.latest_block_header == header && snapshot.current_justified_checkpoint == source,
            "attestation data changed fork choice or head state");
 }
-void check(ForkChoice &store, const J &checks, const Spec *attestation_spec = nullptr) {
-    const Confirmation *c = checks.contains("confirmed_root") ? &store.confirm_slot() : nullptr;
+void check(ForkChoice &store, const J &checks, const Spec *attestation_spec = nullptr,
+           bool prune = false) {
+    const Confirmation *c = nullptr;
+    if (checks.contains("confirmed_root"))
+        c = prune ? &PruneFixture::confirm(store) : &store.confirm_slot();
     for (auto &[name, v] : checks.items()) {
         bool ok = false;
         if (c && name == "previous_epoch_observed_justified_checkpoint")
@@ -612,7 +627,7 @@ void spec_case(Spec s, const fs::path &dir, bool check_attestations, bool prune 
         try {
             if (row.contains("checks")) {
                 const auto &checks = row.at("checks");
-                check(store, checks, attestation_spec);
+                check(store, checks, attestation_spec, prune);
                 if (prune && checks.contains("safe_execution_block_hash"))
                     PruneFixture::labels(store, fixed(checks.at("safe_execution_block_hash")));
             } else {
