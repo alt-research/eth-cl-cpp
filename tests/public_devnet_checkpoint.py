@@ -154,8 +154,14 @@ def replay_execution(args, tmp, cmd, result):
         require(read("0x0")["hash"] == genesis, "wrong execution network")
         prior = labels(read)
         initial = execution_count(port)
-        log = subprocess.check_output([args.beacon.resolve(), *cmd[:-1], "--trace-payloads",
-                                       *options, *auth, cmd[-1]], text=True, timeout=600)
+        # Long intervals also fetch multiple blob batches per payload.
+        # Bound the whole run while keeping the per-request limits intact.
+        timeout = min(3600, max(600, 8 * (result["slot"] - result["start"])))
+        try:
+            log = subprocess.check_output([args.beacon.resolve(), *cmd[:-1], "--trace-payloads",
+                                           *options, *auth, cmd[-1]], text=True, timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise RuntimeError(f"paired replay exceeded {timeout}s") from None
         executed = execution_count(port) - initial
         rows = [line.split() for line in log.splitlines() if line.startswith("payload ")]
         require(rows and all(len(row) == 8 for row in rows) and

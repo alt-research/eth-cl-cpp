@@ -45,26 +45,32 @@ static std::string contents(const fs::path &path, usize limit) {
 static std::string response(const fs::path &path) {
     return contents(path, max_light_json_bytes);
 }
-static LightHeads local(const Spec &s, const Root &genesis, const Root &trusted, u64 now, bool json,
-                        std::span<const std::string_view> files) {
+// The store owns the authenticated committee. Release the decoded bootstrap
+// and its second copy of the keys before allocating any update buffers.
+static LightStore open_store(const Spec &s, const Root &genesis, const Root &trusted, u64 now,
+                             bool json, std::string_view file) {
     auto [fork, bootstrap] = [&] {
         if (json)
-            return read_light_bootstrap_json(s, response(files[0]));
-        auto [schema, data] = input(files[0]);
+            return read_light_bootstrap_json(s, response(file));
+        auto [schema, data] = input(file);
         return std::pair{schema, decode<LightClientBootstrap>(s.at(schema), data)};
     }();
-    ensure(now >= bootstrap.header.beacon.slot, "bootstrap is in the future");
-    auto fork_at = [&](u64 at) { return s.fork_at(at / s.slots_per_epoch); };
+    const auto slot = bootstrap.header.beacon.slot;
+    ensure(now >= slot, "bootstrap is in the future");
     if (json)
-        ensure(fork == fork_at(bootstrap.header.beacon.slot), "wrong bootstrap version");
-    LightStore store(s.at(fork), genesis, trusted, bootstrap);
+        ensure(fork == s.fork_at(slot / s.slots_per_epoch), "wrong bootstrap version");
+    return LightStore(s.at(fork), genesis, trusted, bootstrap);
+}
+static LightHeads local(const Spec &s, const Root &genesis, const Root &trusted, u64 now, bool json,
+                        std::span<const std::string_view> files) {
+    auto store = open_store(s, genesis, trusted, now, json, files.front());
     for (usize i = 1; i < files.size(); ++i) {
         if (json) {
             std::optional<u64> previous;
             for (const auto &[schema, update] : read_light_updates_json(s, response(files[i]))) {
-                ensure(schema == fork_at(update.attested_header.beacon.slot), "wrong update version");
-                auto period = update.attested_header.beacon.slot / s.slots_per_epoch /
-                              s.epochs_per_sync_committee_period;
+                const auto epoch = update.attested_header.beacon.slot / s.slots_per_epoch;
+                ensure(schema == s.fork_at(epoch), "wrong update version");
+                const auto period = epoch / s.epochs_per_sync_committee_period;
                 ensure(!previous || period == *previous + 1, "nonconsecutive light client updates");
                 previous = period;
                 store.apply(schema, update, now);

@@ -188,7 +188,8 @@ range-sync [options] --serve-fd FD STATE RANGE [RANGE ...]
   --peer-cache DIR         select compatible TCP peers from beacon-peers (default up to 8)
   --peer-limit N           reserve 2..64 automatic candidates for deferred custody retries
   --peer-id ID             cached libp2p ID (up to 8 peers, in Status order)
-  --peer-attempt-log FILE  reserve all selected cache IDs before dialing
+  --peer-attempt-log FILE  reserve selected cache IDs before dialing
+  --reserve-on-dial        log deferred cache peers only before their first exchange
   --allow-loopback         restrict native libp2p to 127.0.0.1 or ::1
   --stream-socket PATH     primary Unix socket for negotiated streams
   --sync-peer PATH         alternative primary if Status fails (repeat up to
@@ -314,6 +315,8 @@ int main(int argc, char *argv[]) {
                 targets.ids.emplace_back(value());
             else if (flag == "--peer-attempt-log")
                 attempt_path = value();
+            else if (flag == "--reserve-on-dial")
+                continue;
             else if (flag == "--allow-loopback")
                 targets.loopback = true;
             else if (flag == "--wall-clock")
@@ -440,6 +443,11 @@ int main(int argc, char *argv[]) {
                    "--dial-timeout-ms requires native peers and 1..--timeout-ms");
         ensure(!seen.contains("--archive-column-bytes") || !column_dir.empty(),
                "--archive-column-bytes requires --archive-columns");
+        const bool reserve_on_dial = seen.contains("--reserve-on-dial");
+        if (reserve_on_dial)
+            ensure(targets.automatic() && custody && opts.defer_reserves && !attempt_path.empty(),
+                   "--reserve-on-dial requires automatic --peer-cache, --peer-attempt-log, "
+                   "--column-indices custody and --defer-reserves");
         if (seen.contains("--peer-limit")) {
             ensure(targets.automatic() && custody && opts.defer_reserves && !attempt_path.empty(),
                    "--peer-limit requires automatic --peer-cache, --peer-attempt-log, "
@@ -730,6 +738,24 @@ int main(int argc, char *argv[]) {
                 };
                 auto rpc = p2p::requester(peers[i], targets.loopback, timeout, network, genesis, now,
                                          opts.slot_clock, std::move(mesh), dial_timeout);
+                if (reserve_on_dial) {
+                    // Copies of a requester share a single lazy session. Persist
+                    // the identity once, before even a failed connection attempt.
+                    auto pending = std::make_shared<bool>(true);
+                    rpc = [pending, &attempt_log, peer = peers[i], send = std::move(rpc)](
+                              rpc::Protocol method, View bytes, const std::function<void(View)> &receive) {
+                        if (*pending) {
+                            try {
+                                attempt_log.reserve(std::span(&peer, 1));
+                            } catch (const Invalid &error) {
+                                // A storage error must never trigger peer failover.
+                                throw std::runtime_error(error.what());
+                            }
+                            *pending = false;
+                        }
+                        send(method, bytes, receive);
+                    };
+                }
                 if (!i)
                     exchange = std::move(rpc);
                 else
@@ -779,11 +805,11 @@ int main(int argc, char *argv[]) {
             opts.peer_custody.clear();
             subscriptions.clear();
         };
-        // Native requesters are lazy. Reserve the entire selection before
-        // sync_range can start Status, including deferred fallback peers.
+        // The default reserves even unused fallback peers before sync.
         auto run = [&](const fs::path &checkpoint, u64 round) {
             for (u64 batch = 1;; ++batch) {
-                attempt_log.reserve(peers);
+                if (!reserve_on_dial)
+                    attempt_log.reserve(peers);
                 try {
                     return sync_range(spec, std::move(state), *trusted, target, exchange, opts);
                 } catch (const ProofPeersExhausted &failure) {

@@ -45,12 +45,21 @@ when selecting proof and custody peers. If you pin peers with `--peer-id`,
 one previously logged ID rejects the entire list before dialing.
 Omitting the option preserves ordinary peer selection.
 
-The requester reserves **every selected identity** in order before
+By default the requester reserves **every selected identity** in order before
 starting sync. This includes unused fallback peers and deferred reserves.
 A failed sync, an early validation failure during sync or a crash can
 therefore leave entries for peers that received no TCP connection.
 The records describe reservations. Use `status_requests` and the peer
 diagnostics to inspect actual negotiation.
+
+Add `--reserve-on-dial` for automatic custody selection with
+`--peer-attempt-log`, `--retry-ranges` and `--defer-reserves`. The
+requester keeps the same exclusive lock but appends and syncs one
+identity just before its first exchange. A failed connection consumes
+that identity. Repeated requests on the session cost no further writes.
+A storage failure aborts the run. This mode trades an extra sync per
+contact for keeping undialed peers available after a failed proof or a
+successful short replay. It never makes a previously logged ID eligible.
 
 Use a dedicated file outside the peer cache and output archive, separate
 from checkpoints, configuration and other inputs. Its parent directory
@@ -80,7 +89,8 @@ With automatic cache selection, `--split-finality` and a dedicated
 selection when the proof pool is unavailable. The default is one
 batch and the maximum is three. Each batch includes both proof and
 data candidates, up to eight identities by default. The log excludes
-the entire previous selection, including unused data peers.
+the entire previous selection by default. With `--reserve-on-dial` it
+excludes only identities already reserved before an exchange.
 
 The requester rotates only when every proof candidate was unavailable.
 It recognizes a refused or timed-out TCP dial, a close or reset before
@@ -121,7 +131,7 @@ and waits until at least the third slot after the next epoch boundary
 relative to the proof's signature slot. A historical proof can put that
 deadline in the past. Selection then excludes all prior reservations.
 
-With automatic custody selection and `--defer-reserves`, even unused
+With automatic custody selection and `--defer-reserves`, by default even unused
 reserves count as attempted. To keep providers available for later
 rounds, the requester divides the number of peers advertising at least
 64 columns by the number of remaining rounds, rounding up. It takes
@@ -567,8 +577,9 @@ Use `--peer-limit 12` to allow a larger automatic selection. The count
 can be 2 through 64 including any dedicated proof peers. Leave at least
 two places for data. This option requires `--peer-cache` without pinned
 IDs, `--peer-attempt-log`, `--column-indices custody`, `--retry-ranges`
-and `--defer-reserves`. Each proof batch in each round reserves up to
-the entire limit even when only one provider receives data requests.
+and `--defer-reserves`. Each proof batch in each round selects up to
+the entire limit. Without `--reserve-on-dial` the whole selection goes
+into the log even when only one provider receives data requests.
 Larger pools use more identities and can incur more stream timeouts.
 Explicit ENR and ID lists retain the eight-peer limit.
 

@@ -91,6 +91,7 @@ The supported operations follow the [pinned Beacon APIs](https://github.com/ethe
 | `v2/validator/aggregate_attestation` | Retrieve a [verified aggregate](#committee-attestations) by data root, slot and committee. An optimistic match returns 503. |
 | `v1/validator/sync_committee_contribution` | Retrieve a [sync committee contribution](#sync-committee-contributions) by slot, subcommittee and block root. An optimistic match returns 503. |
 | `v1/beacon/pool/sync_committees` | POST [signed sync committee messages](#sync-committee-message-submission) to an opt-in loopback publisher and retain acknowledged votes for contribution requests. |
+| `v1/validator/contribution_and_proofs` | POST [signed sync contributions](#signed-sync-contribution-submission) for local verification and forwarding to the same loopback publisher. |
 | `v1/validator/liveness/{epoch}` | POST validator indices for observed activity in the checkpoint epoch or its predecessor. |
 | `v1/validator/prepare_beacon_proposer` | POST fee recipients to the opt-in [pre-Gloas preparation cache](#preparing-pre-gloas-proposers). |
 | `v1/validator/register_validator` | POST signed JSON or SSZ [builder registrations](#pre-gloas-builder-registrations) to a configured loopback Builder API. |
@@ -592,6 +593,31 @@ the whole request. A publisher failure returns 500 and leaves local
 contributions unchanged. The external publisher may have processed a
 subset. Accepted contributions belong to this checkpoint and disappear
 on restart or snapshot replacement.
+
+### Signed sync contribution submission
+
+[POST /eth/v1/validator/contribution_and_proofs](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/apis/validator/sync_committee_contribution_and_proof.yaml)
+uses the same `--sync-publisher-port PORT`, snapshot requirements and
+batch limits. Send an array of `SignedContributionAndProof` objects.
+The checkpoint fixes the slot and block root. The next slot determines
+subcommittee membership, including on the last slot of a sync period.
+
+For each new contribution the server checks the aggregator's seat,
+selection threshold and selection proof, the signature on the wrapper,
+and the aggregate signature over the selected seats. At least one seat
+must participate. Each repeated seat contributes its key to verification.
+The [signed Altair regression](../tests/rest_sync_contribution.py) exercises
+a missed slot at a period boundary and rejects a proof using old seats.
+
+Following [Lighthouse's submission handler](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/beacon_node/http_api/src/sync_committees.rs#L309-L430),
+the server skips exact repeats and contributions covered by a known
+superset. A conflicting contribution from the same aggregator for the
+same subnet returns an indexed error. Valid new rows in a mixed batch
+still go to the loopback publisher. HTTP 200 from that service records
+the accepted proofs for duplicate suppression until the snapshot changes.
+A failed acknowledgment leaves them eligible for retry. The publisher
+owns network propagation and block inclusion. Submitted proofs never
+add individual votes to the contribution GET pool.
 
 ## Signed proposer preferences
 

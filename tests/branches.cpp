@@ -13,6 +13,48 @@ namespace cl {
 // unchanged before comparing its store with a compacted copy.
 struct PruneFixture {
     static usize signer_count(const ForkChoice &store) { return store.block_signers.size(); }
+    static void balance_probe(ForkChoice copy) {
+        const auto tip = copy.head();
+        const auto active = copy.voting_balances;
+        const auto per_slot = copy.per_slot;
+        ensure(copy.balance_source == copy.justified() && !active.empty(),
+               "missing justified voting balances");
+        // Model stale entries for a missed boundary and a sibling root.
+        // Neither half of the checkpoint alone identifies the cached state.
+        for (bool boundary : {true, false}) {
+            if (boundary)
+                copy.balance_source->epoch ^= 1;
+            else
+                copy.balance_source->root[0] ^= 1;
+            copy.voting_balances.clear();
+            copy.per_slot = 0;
+            copy.dirty = true;
+            ensure(copy.head() == tip && copy.balance_source == copy.justified() &&
+                       copy.voting_balances == active && copy.per_slot == per_slot,
+                   "stale justified voting balances");
+        }
+
+        // A synthetic one-vote tally isolates exact Gwei and live message
+        // eligibility from subtree propagation and proposer boost.
+        const auto id = active.front().first;
+        const auto place = copy.find(copy.justified().root);
+        const auto amount = add(copy.spec.effective_balance_increment, 1);
+        copy.checkpoint(copy.justified()).validators.edit(id).effective_balance = amount;
+        copy.balance_source.reset();
+        copy.boosted = ForkChoice::none;
+        copy.messages.clear();
+        copy.messages.resize(id + 1);
+        auto weight = [&] {
+            copy.dirty = true;
+            copy.tally();
+            return copy.scores.at(place).weight[ForkChoice::pending];
+        };
+        ensure(weight() == 0, "weight without a vote");
+        copy.messages[id].place = place;
+        ensure(weight() == amount, "rounded or stale vote weight");
+        copy.messages[id].equivocating = true;
+        ensure(weight() == 0, "cached an equivocating vote");
+    }
     static bool index_probe(const ForkChoice &store, const SignedBeaconBlock &block,
                             const ValidatePayload &valid) {
         const auto &b = block.message;
@@ -232,6 +274,7 @@ struct PruneFixture {
                    copy.boost_root() == original.boost_root() && copy.time_ms() == original.time_ms() &&
                    copy.finalized() == original.finalized() && copy.justified() == original.justified(),
                "prune changed fork choice");
+        balance_probe(copy);
         labels(copy, safe);
         for (const auto &[root, i] : original.index) {
             ensure(copy.contains(root) == kept(i), "incorrect finalized subtree");

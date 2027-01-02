@@ -457,6 +457,22 @@ same peer list the check avoids a 2.1 GiB database copy and 1.1 GiB of
 archive copies. The 64-column minimum is necessary but cannot guarantee
 that peers will serve their advertised columns.
 
+The [next HTTP restart](results/orb-2-3456-resume.json) used the same
+3,360 anchor and reached finalized slot 3,456 at sampled head 3,534.
+The client verified 96 blocks, 97 envelopes, 2,112 columns and 18,432
+cell proofs. Eth-cpp executed heights 3,354 through 3,450. On restart
+latest was 3,449 and safe and finalized were 3,385. Five public execution
+hashes matched, and offline replay produced the same state bytes.
+
+The [following HTTP run](results/orb-2-3520-resume.json) reached
+finalized slot 3,520 at sampled head 3,613. Across 64 slots, 63 signed
+blocks and 64 envelopes carried 1,216 columns and 10,176 cell proofs.
+Eth-cpp executed heights 3,450–3,513. The reopened database had 9,539
+canonical transactions in the interval, with latest at 3,512 and safe
+and finalized at 3,449. The latest hash also matched the finalized
+block in [eth-cpp's separate two-database check](https://github.com/alt-research/eth-cpp/blob/12f866e2151f33f66a88759623fda05c1d7f59bc/docs/orb-devnet-2-peer-3578.json).
+The two observations used different chain tips.
+
 Run `python3 -B tests/verify_devnet_resumes.py` offline to check the
 published Orb 2 and Hegotá 1 reports. The check follows execution labels
 through native and HTTP restarts and compares hashes whenever a height

@@ -113,6 +113,7 @@ constexpr string_view sync_selections_route = "/eth/v1/validator/sync_committee_
 constexpr string_view beacon_subscriptions_route = "/eth/v1/validator/beacon_committee_subscriptions";
 constexpr string_view sync_subscriptions_route = "/eth/v1/validator/sync_committee_subscriptions";
 constexpr string_view sync_pool_route = "/eth/v1/beacon/pool/sync_committees";
+constexpr string_view contribution_proofs_route = "/eth/v1/validator/contribution_and_proofs";
 constexpr string_view block_rewards_route = "/eth/v1/beacon/rewards/blocks/";
 constexpr string_view sync_rewards_route = "/eth/v1/beacon/rewards/sync_committee/";
 constexpr string_view attestation_rewards_route = "/eth/v1/beacon/rewards/attestations/";
@@ -745,6 +746,9 @@ struct Snapshot {
     // throughout signature checks and the bounded loopback request.
     mutable std::mutex sync_writer, sync_reader;
     mutable std::map<u64, Signature> published_sync;
+    // At most one acknowledged contribution per aggregator and subnet.
+    using SyncProofs = std::map<std::pair<u64, u64>, SignedContributionAndProof>;
+    mutable SyncProofs published_proofs;
     mutable SyncContributions sync_contributions;
     Root attester_anchor, proposer_anchor, proposer_v2_anchor;
     Json proposers;
@@ -3702,7 +3706,7 @@ Response read_request(int fd, const Snapshot &snapshot, bool &head, u16 port, bo
     const bool registrations = req.path == register_route;
     const bool selections = req.path == beacon_selections_route || req.path == sync_selections_route;
     const bool subscriptions = req.path == beacon_subscriptions_route || req.path == sync_subscriptions_route;
-    const bool sync_pool = req.path == sync_pool_route;
+    const bool sync_pool = req.path == sync_pool_route || req.path == contribution_proofs_route;
     const bool ptc = req.path.starts_with(ptc_route);
     const bool sync = req.path.starts_with(sync_route);
     const bool rewards =

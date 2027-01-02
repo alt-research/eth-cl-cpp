@@ -90,6 +90,10 @@ class ForkChoice {
     // at least one was timely for the payload timeliness committee.
     std::map<std::pair<u64, u64>, bool> prior_proposals;
     std::map<std::pair<Root, u64>, BeaconState> checkpoints;
+    // Only validator IDs and exact balances survive a tally. A vote's entry
+    // index may change on every prune, even with the same justification.
+    std::optional<Checkpoint> balance_source;
+    std::vector<std::pair<usize, u64>> voting_balances;
     std::vector<Message> messages;
     std::vector<Scores> scores;
     Checkpoint future_j{}, future_f{}, justified_{}, finalized_{};
@@ -114,6 +118,7 @@ class ForkChoice {
     void record_vote(usize, const AttestationData &, std::span<const u64>);
     void included_votes(const BeaconBlock &, BeaconState &, Shared &);
     usize prior_payload(usize) const;
+    void refresh_balances();
     void tally();
     bool equivocation(usize, bool timely_only = false) const;
     usize status(usize) const;

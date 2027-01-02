@@ -140,13 +140,14 @@ class Inventory(unittest.TestCase):
 
     def test_sync_message_submission(self):
         source = (ROOT / "src/rest_main.cpp").read_text()
-        path = "/eth/v1/beacon/pool/sync_committees"
         routes = TOOL["dispatch"](source)
-        self.assertIn(("POST", path), routes)
-        self.assertNotIn(("GET", path), routes)
-        for changed in [source.replace("req.path == sync_pool_route", "req.path.starts_with(sync_pool_route)"),
-                        source.replace("return submit_sync_messages(", "return unavailable(")]:
-            self.assertNotIn(("POST", path), TOOL["dispatch"](changed))
+        for name, path in [("sync_pool_route", "/eth/v1/beacon/pool/sync_committees"),
+                           ("contribution_proofs_route", "/eth/v1/validator/contribution_and_proofs")]:
+            self.assertIn(("POST", path), routes)
+            self.assertNotIn(("GET", path), routes)
+            for changed in [source.replace(f"req.path == {name}", f"req.path.starts_with({name})"),
+                            source.replace("return submit_sync_messages(", "return unavailable(")]:
+                self.assertNotIn(("POST", path), TOOL["dispatch"](changed))
 
     def test_unrecognized_method_gate(self):
         source = (ROOT / "src/rest_main.cpp").read_text()

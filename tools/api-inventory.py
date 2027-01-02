@@ -171,9 +171,10 @@ def dispatch(text):
             "if (subscriptions) return committee_subscriptions(snapshot, req, body, subscription_port);" in read):
         for route in ("beacon_subscriptions_route", "sync_subscriptions_route"):
             add(constants[route], "POST")
-    if ("const bool sync_pool = req.path == sync_pool_route;" in read and
+    if ("const bool sync_pool = req.path == sync_pool_route || req.path == contribution_proofs_route;" in read and
             "if (sync_pool) return submit_sync_messages(snapshot, req, body, sync_publisher_port);" in read):
         add(constants["sync_pool_route"], "POST")
+        add(constants["contribution_proofs_route"], "POST")
     # A single gate selects one of three cached archive responses. A route
     # needs both its gate and the corresponding response assignment.
     debug_routes = ("/eth/v2/debug/beacon/heads", "/eth/v2/debug/fork_choice",

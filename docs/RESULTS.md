@@ -397,12 +397,12 @@ slot 11,393,472 and optimistic slot 11,393,552, including the block,
 state and execution hashes. Each client had to reject three substituted
 signatures, including substitutions in the final round.
 
-The twenty-four advance rows start from the [earlier proven committee](../tests/ethrex_finality.py)
+The 26 advance rows start from the [earlier proven committee](../tests/ethrex_finality.py)
 at slot 11,386,944. The last update must move the finalized head to
 11,393,472. The January 1 command took 60.79 / 135.33 ms on one CPU
 and 28.70 / 138.47 ms on eight, in C++ / Ethrex order. The other rows
 start at the published finalized header and only advance the optimistic
-head. Across all 2,016 pairs, C++ finished sooner and used less CPU time.
+head. Across all 2,160 pairs, C++ finished sooner and used less CPU time.
 
 Each row reports medians in C++ / Ethrex order after four warm-up pairs.
 The 24 measured pairs alternated launch order on the same logical CPUs.
@@ -415,6 +415,12 @@ memory samples. The table uses only the native launcher.
 
 | C++ build | CPUs | Rounds | Elapsed ms | Speedup | CPU ms | Peak MB | C++ wins |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| [bootstrap](results/ethrex-light-bootstrap-1round-1cpu-x86_64.jsonl) | 1 | 1 | 54.01 / 135.14 | 2.50× | 53.78 / 134.83 | 3.65 / 2.73 | 24 / 24 / 0 |
+| [bootstrap](results/ethrex-light-bootstrap-1round-8cpu-x86_64.jsonl) | 8 | 1 | 19.12 / 135.86 | 7.11× | 56.66 / 137.92 | 3.60 / 2.78 | 24 / 24 / 0 |
+| [bootstrap](results/ethrex-light-bootstrap-8round-1cpu-x86_64.jsonl) | 1 | 8 | 87.56 / 745.53 | 8.51× | 87.32 / 744.97 | 3.66 / 2.77 | 24 / 24 / 0 |
+| [bootstrap](results/ethrex-light-bootstrap-8round-8cpu-x86_64.jsonl) | 8 | 8 | 52.71 / 741.56 | 14.07× | 90.22 / 749.04 | 3.60 / 2.73 | 24 / 24 / 0 |
+| [bootstrap-advance](results/ethrex-light-bootstrap-advance-1round-1cpu-x86_64.jsonl) | 1 | 1 | 54.16 / 135.80 | 2.51× | 53.94 / 135.54 | 3.62 / 2.68 | 24 / 24 / 0 |
+| [bootstrap-advance](results/ethrex-light-bootstrap-advance-1round-8cpu-x86_64.jsonl) | 8 | 1 | 19.34 / 137.30 | 7.10× | 57.15 / 139.43 | 3.61 / 2.72 | 24 / 24 / 0 |
 | [affinity](results/ethrex-light-affinity-1round-1cpu-x86_64.jsonl) | 1 | 1 | 54.01 / 134.88 | 2.50× | 53.80 / 134.63 | 3.64 / 2.68 | 24 / 24 / 0 |
 | [affinity](results/ethrex-light-affinity-1round-8cpu-x86_64.jsonl) | 8 | 1 | 19.38 / 136.73 | 7.06× | 56.92 / 138.88 | 3.86 / 2.68 | 24 / 24 / 0 |
 | [affinity](results/ethrex-light-affinity-8round-1cpu-x86_64.jsonl) | 1 | 8 | 88.70 / 753.01 | 8.49× | 88.47 / 752.56 | 3.67 / 2.70 | 24 / 24 / 0 |
@@ -525,6 +531,10 @@ by Linux. The [eight-CPU advance](results/ethrex-light-affinity-advance-1round-8
 took 19.36 ms versus 135.96 ms in Ethrex. Peak RSS was still higher
 at 3.87 versus 2.68 MB. [Direct measurements](PERFORMANCE-COVERAGE.md#light-client-verification)
 separate the effects of file handling and worker count.
+
+The `bootstrap` build drops temporary committee data before parsing the
+updates. The [eight-CPU finality advance](results/ethrex-light-bootstrap-advance-1round-8cpu-x86_64.jsonl)
+took 19.34 ms versus 137.30 ms. Ethrex still used 0.89 MB less peak memory.
 
 The [compact build](LIGHT-JSON.md) (`fd5e8d1998b2`) retains HTTP and
 libp2p. It loads libcurl on demand and links libcrypto and the C++

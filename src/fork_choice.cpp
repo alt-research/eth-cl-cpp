@@ -659,10 +659,12 @@ bool ForkChoice::equivocation(usize i, bool timely_only) const {
             return true;
     return false;
 }
-void ForkChoice::tally() {
-    if (!dirty)
+void ForkChoice::refresh_balances() {
+    // As in Lighthouse's JustifiedBalances, eligibility and effective
+    // balance are properties of the checkpoint. A missed boundary can
+    // reuse a block root at another epoch, so compare both fields.
+    if (balance_source == justified_)
         return;
-    scores.assign(entries.size(), {});
     auto &st = checkpoint(justified_);
     const auto &validators = st.validators;
     std::vector<bool> core;
@@ -674,16 +676,32 @@ void ForkChoice::tally() {
             if (i < core.size())
                 core[i] = true;
     }
+    // Reuse the allocation. A failure must leave no valid key for a
+    // partially rebuilt list. Keep full Gwei values without rounding.
+    balance_source.reset();
+    voting_balances.clear();
     u64 total = 0;
     for (usize i = 0; i < validators.size(); ++i) {
         const auto &v = validators.lookup(i);
         if (v.slashed || (spec.has(Fork::Izar) ? !core[i] : !is_active(v, justified_.epoch)))
             continue;
-        auto balance = v.effective_balance;
-        total = add(total, balance);
+        total = add(total, v.effective_balance);
+        if (v.effective_balance)
+            voting_balances.emplace_back(i, v.effective_balance);
+    }
+    per_slot = std::max(total, spec.effective_balance_increment) / spec.slots_per_epoch;
+    balance_source = justified_;
+}
+void ForkChoice::tally() {
+    if (!dirty)
+        return;
+    scores.assign(entries.size(), {});
+    refresh_balances();
+    // Messages, equivocations and proposer boost remain live on each tally.
+    for (const auto &[i, balance] : voting_balances) {
         if (i >= messages.size())
-            continue;
-        auto &m = messages[i];
+            break;
+        const auto &m = messages[i];
         if (m.place == none || m.equivocating)
             continue;
         auto &w = scores[m.place].weight;
@@ -691,7 +709,6 @@ void ForkChoice::tally() {
         if (split() && m.slot > entries[m.place].slot)
             w[m.full] += balance;
     }
-    per_slot = std::max(total, spec.effective_balance_increment) / spec.slots_per_epoch;
     for (usize i = entries.size(); i-- > 0;) {
         const auto &entry = entries[i];
         auto &score = scores[i];

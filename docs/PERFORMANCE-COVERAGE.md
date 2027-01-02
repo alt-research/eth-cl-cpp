@@ -722,6 +722,32 @@ Elapsed time fell 20.8% and CPU time fell 14.3%. Retaining the table
 cost about 33.5 MB of peak memory. This compares two C++ fork-choice
 builds. The single-state replay command already retained its index.
 
+### Caching justified balances
+
+[Lighthouse](https://github.com/sigp/lighthouse/blob/b31bb4ede94963a33392ab1925f530650dd70ea0/consensus/proto_array/src/justified_balances.rs#L7-L54)
+derives voting weights from the justified state. The C++ tally now
+keeps the nonzero weights and validator indices for one justified
+checkpoint. Either a root or epoch change rebuilds the weights. Every
+tally still reads current votes and equivocations. Pruning can change
+entry positions, so the cache holds no pointers or indices into the
+block tree.
+
+The [four alternating pairs](results/mainnet-16001410-balances.jsonl)
+used the same 64 signed Fulu blocks and four logical CPUs on a shared
+GCP guest. A native range request overlapped part of the benchmark on
+CPUs 8–15, separate from the measured CPUs 0–3 and their siblings.
+Both builds rejected a substituted signature and matched all 67
+observations. The test assumed availability and excluded execution.
+
+| Median cost | Scan registry | Cache weights | Pairs improved |
+| --- | ---: | ---: | ---: |
+| Elapsed seconds | 63.952 | 57.650 | 4/4 |
+| CPU seconds | 114.09 | 107.80 | 4/4 |
+| Peak RSS, GB | 3.853 | 3.864 | 0/4 |
+
+Elapsed time fell 9.9% and CPU time fell 5.5%. Peak RSS increased by
+10.4 MB. Both columns measure C++ builds.
+
 ### Reusing shuffles on direct children
 
 On January 1, 2027, two C++ builds imported consecutive signed Fulu blocks
@@ -815,6 +841,16 @@ versus 56.21 ms with 3.64 versus 4.12 MB peak RSS. On [eight CPUs](results/light
 it won 21 of 24 wall-time pairs at 19.07 versus 22.33 ms. Peak RSS
 increased from 3.74 to 3.87 MB. Ethrex still used less memory in all
 288 additional pairs against both builds.
+
+[Ethrex hands the bootstrap committee to its store](https://github.com/lambdaclass/ethrex/blob/bf2962772cfb218d11bd0379dc0b3415a99244d0/tooling/partial/src/light_client/sync.rs#L262-L301).
+The C++ file reader now destroys its decoded bootstrap as soon as the
+store owns the authenticated committee. On [eight CPUs](results/light-bootstrap-vs-affinity-8.jsonl),
+median peak RSS fell from 3.87 to 3.62 MB, with lower peaks in 22 of
+24 pairs. Elapsed time was nearly unchanged at 19.17 versus 19.12 ms.
+On [one CPU](results/light-bootstrap-vs-affinity-1.jsonl), RSS rose from
+3.62 to 3.66 MB and elapsed time fell from 54.17 to 54.08 ms. These
+measurements include code layout and page residency effects. Ethrex
+used less memory in all 144 comparisons against this build.
 
 The advance checks three signed updates. It skips replay of intervening
 blocks. The compact build keeps both transports and loads libcurl only

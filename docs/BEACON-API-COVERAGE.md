@@ -2,7 +2,7 @@
 
 The [inventory](../tools/api-inventory.py) compares the [pinned OpenAPI definition](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/beacon-node-oapi.yaml) with [beacon-rest dispatch](../src/rest_main.cpp). Each HTTP method and versioned path counts once. A match means the source contains a recognized dispatch branch. It says nothing about response correctness, supported forks, historical data, or live operation. For example, the event route serves only the [documented topics](REST.md#follow-events).
 
-Dispatch found for at least one operation on **75 of 86 paths**.
+Dispatch found for at least one operation on **76 of 86 paths**.
 
 | Group | Operations | Routed | Unmatched |
 | --- | ---: | ---: | ---: |
@@ -15,14 +15,14 @@ Dispatch found for at least one operation on **75 of 86 paths**.
 | Operation pool | 13 | 7 | 6 |
 | Rewards | 3 | 3 | 0 |
 | States | 20 | 20 | 0 |
-| Validator | 23 | 17 | 6 |
-| **Total** | **94** | **77** | **17** |
+| Validator | 23 | 18 | 5 |
+| **Total** | **94** | **78** | **16** |
 
-Inventory SHA-256 `b69d45153814e8d080b092f9956142827a745aeb25bfb1c690c01834cca763e4`
+Inventory SHA-256 `9359d283ccfd670d0ad501b4cbb72694167a8ab458f44d223d5f13fbab3dd47e`
 
 ## Main gaps
 
-- **Validator and pool** operations account for 12 unmatched entries. These include block production, aggregate submission, contribution submission and six pool submissions. [Imported pools](REST.md#operation-pools) support six GET operations. [Sync committee message submission](REST.md#sync-committee-message-submission) verifies individual signatures and requires an external loopback publisher for gossip. Aggregate and sync contribution lookups use signed votes for the loaded checkpoint and return 503 for a matching optimistic head. [Committee subscriptions](REST.md#committee-subscriptions) require a separate loopback service for subnet discovery and gossip. [Distributed validator selections](REST.md#distributed-validator-selections) require local middleware to combine partial proofs. Payload attestation data requires a local observation for the requested slot. The [unsigned envelope](REST.md#local-validator-envelope) requires a static self-build request. [Proposer preparation](REST.md#preparing-pre-gloas-proposers) keeps fee recipients in memory on an explicitly enabled local listener. [Validator registration](REST.md#pre-gloas-builder-registrations) checks signed messages and forwards eligible registrations to a configured loopback builder before Gloas.
+- **Validator and pool** operations account for 11 unmatched entries. These include block production, aggregate attestation submission and six pool submissions. [Imported pools](REST.md#operation-pools) support six GET operations. [Sync committee messages](REST.md#sync-committee-message-submission) and [signed contributions](REST.md#signed-sync-contribution-submission) require an external loopback publisher for gossip. Aggregate and sync contribution lookups use signed votes for the loaded checkpoint and return 503 for a matching optimistic head. [Committee subscriptions](REST.md#committee-subscriptions) require a separate loopback service for subnet discovery and gossip. [Distributed validator selections](REST.md#distributed-validator-selections) require local middleware to combine partial proofs. Payload attestation data requires a local observation for the requested slot. The [unsigned envelope](REST.md#local-validator-envelope) requires a static self-build request. [Proposer preparation](REST.md#preparing-pre-gloas-proposers) keeps fee recipients in memory on an explicitly enabled local listener. [Validator registration](REST.md#pre-gloas-builder-registrations) checks signed messages and forwards eligible registrations to a configured loopback builder before Gloas.
 - **Blocks and payloads** lack publication of full or blinded blocks, execution bids and envelopes. The [proposer preferences query](REST.md#signed-proposer-preferences) requires an imported snapshot.
 - **Node** supports [network identity](#network-identity) and [peer lists, individual peers and counts](#peer-snapshots) from static captures. The V2 version endpoint remains unavailable. The pinned [client code list](https://github.com/ethereum/beacon-APIs/blob/21bc2c853978ec286b85a98e0eaf07546048d4d5/types/primitive.yaml) has no entry for this client.
 

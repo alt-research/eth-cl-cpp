@@ -16,6 +16,16 @@ from orbit import require
 RESULTS = Path(__file__).resolve().parents[1] / "docs/results"
 # SHA-256 of each complete JSONL, keyed by (rounds per process, CPU count).
 LOGS = {
+    "ethrex-light-bootstrap": {
+        (1, 1): "288419aa08e7eb812a935da4993ea096fca3af65447ab010934152f1c96bfd5e",
+        (1, 8): "051c1cf834c9c1d5593c664c0843bf55ca96d84c2aea9973a6d8e924a14aab44",
+        (8, 1): "c07a669d44586cdeb2b12207ba737e7d82deaecf563afc665150c50f5f4cdba3",
+        (8, 8): "32dbe09ad1251d53d86625482cbc64f1b794e546a459368ec8b7dd90da30ebac",
+    },
+    "ethrex-light-bootstrap-advance": {
+        (1, 1): "86506495253b71915b48f1b2250649caa1ff3634c9a125e20c90162aa7c12aae",
+        (1, 8): "409d77fe5002cb6ffb4f2523576329162131d6c8ea1bd5bf3f5ae3913eab9300",
+    },
     "ethrex-light-affinity": {
         (1, 1): "70e41ed16ceebba307238677b8d7f2c38177b83a108d4cd9daf11c5c20de27ab",
         (1, 8): "d93d6320b5aec2a185d85ea86aca25c666d84be325149e95c97c3a09978f61d3",
@@ -322,6 +332,10 @@ def check(directory, table):
         builds_by_name[name] = binaries["cpp"]
     packed_control = "c72dbd3c26e6acec88ae2e50e1cfad485c131a44ce8eb92b50ac7437ab5229be"
     for candidate, control, baseline, cpus, digest in (
+        ("bootstrap", "affinity", builds_by_name["ethrex-light-affinity"], 1,
+         "0752b6e2000267a60a2509bd3fd636875ef04098d98aeaac5cbb0a2ad21a37e1"),
+        ("bootstrap", "affinity", builds_by_name["ethrex-light-affinity"], 8,
+         "074f76b1a10954c7fa555ca218f201f6e5ab8491489d8071d36c3aa61dd66c85"),
         ("affinity", "stdio", builds_by_name["ethrex-light-stdio"], 1,
          "4de0fb575ce356774c51cca9038a0fa600d88296a731995af88df83a33bb3719"),
         ("affinity", "stdio", builds_by_name["ethrex-light-stdio"], 8,
@@ -350,7 +364,8 @@ def check(directory, table):
             control: baseline,
         }, "direct comparison changed builds")
         samples(rows, last, clients)
-    print(f"Verified {2 * PAIRS} pairs each for packed / compact, lazy / packed, stdio / size and affinity / stdio")
+    print(f"Verified {2 * PAIRS} pairs each for packed / compact, lazy / packed, stdio / size, "
+          "affinity / stdio and bootstrap / affinity")
     count = sum(map(len, LOGS.values()))
     print(f"Verified {count} C++ / Ethrex light records, {count * PAIRS} pairs and {count * 6} signature rejections")
 

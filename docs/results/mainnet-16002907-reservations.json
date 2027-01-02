@@ -1,0 +1,25 @@
+{
+  "start": 16002720,
+  "tip": 16002907,
+  "epoch": 500090,
+  "cache_sha256": "449f77ac9b18d2241038d1fcde03be1e337a60f3dd89ac4a003ccb706ce655d3",
+  "selector_sha256": "5976093fd367a139190c6553e38606ff9bc85e2420197abc44d71885b4bf65d5",
+  "binary_sha256": "c4258e715eb5555fd2e83e6e452e2aa6b5a4f1904f03946fb2038c5278fc1807",
+  "before": 11020,
+  "after": 11028,
+  "before_sha256": "9876b2b49e6c0f43856133d77c859bcc03d9eaacba7e80d4fc66b2145dce9b4e",
+  "after_sha256": "867f0d21bc23d074ff094629a320ac9bdd9138e88c4bea585d3810ff5cff82f4",
+  "signed_tcp_custodians": 3281,
+  "unreserved_before": 71,
+  "unreserved_after": 67,
+  "reserved_peers": [
+    "16Uiu2HAmGfHLmSZHHFdTzt8bWxGVeeDa53ZMfEYhTUF7h2YTrdAy",
+    "16Uiu2HAmGtd5v6KFbwsFBuSJsooEU1CQLWYm3fYYME6TqCWx1jzD",
+    "16Uiu2HAmV2LAXX7q1rexXcCFN8feEZeoaFGz3fNVzmJePVyCFyfP",
+    "16Uiu2HAmHGxf6Gc7q7MEzAuzqhLq8bfyQYVrgHQtSHKZGdxdna67",
+    "16Uiu2HAkwK7HpTbry8w2p16BBAtNnn29nxGtbr72xFsiVVgu54Mh",
+    "16Uiu2HAm8AoeFc7pv2FHP47K1WwsTw4LpZiG4FDBvU6wuqvWN5MT",
+    "16Uiu2HAm1Mj5J1EwNbi8Jr6P9MK4HLt3U98qtnNT4HwQMy8dXPef",
+    "16Uiu2HAmUgpTX6Gz5Qgg5xMojMuh9LhLfXWEGP8SuC2rsLnMEQzi"
+  ]
+}

@@ -70,6 +70,9 @@ def check_arguments(binary):
     for limit in ("1", "65"):
         reject("--peer-limit", limit, reason="--peer-limit must be 2..64")
     reject("--peer-limit", "64", reason="--peer-limit requires automatic")
+    reject("--reserve-on-dial", reason="--reserve-on-dial requires automatic")
+    reject("--reserve-on-dial", "--peer-cache", "unused", "--column-indices", "custody",
+           "--defer-reserves", reason="--reserve-on-dial requires automatic")
     reject("--peer-limit", "5", "--peer-cache", "unused", "--peer-attempt-log", "unused",
            "--column-indices", "custody", "--split-finality", "--proof-peers", "4",
            "--defer-reserves", reason="--peer-limit must leave two data candidates")
@@ -97,7 +100,8 @@ def run(args, root):
              indices=None, fallbacks=2, range_peer=None, column_slots=None, reserves=(),
              selected=1, block_retries=0, split=False, native=(), defer=False,
              expected_statuses=None, failures=None, contributions=None, limit=None, custodians=1,
-             archive_bytes=None, reserved=None, retry_columns=False, empty_pages=0, max_gap=None):
+             archive_bytes=None, reserved=None, retry_columns=False, empty_pages=0, max_gap=None,
+             on_dial=False):
         with TemporaryDirectory(dir=root) as folder:
             dest, out = Path(folder) / "archive", Path(folder) / "received.ssz"
             out.write_bytes(anchor)
@@ -136,6 +140,8 @@ def run(args, root):
                 argv += ["--retry-columns"]
             if defer:
                 argv += ["--defer-reserves"]
+            if on_dial:
+                argv += ["--reserve-on-dial"]
             if split:
                 argv += ["--slots-per-request", "1"]
             if column_slots is not None:
@@ -437,17 +443,20 @@ def run(args, root):
                                check=True, timeout=30, stdout=subprocess.PIPE)
                 return cache, ids, logs
 
-            def reserve(cache, log, out, rounds):
+            def reserve(cache, log, out, rounds, *flags, full=False):
                 result = subprocess.run([
                     args.build / "range-sync", "--config", cfg, "--current-slot", "2",
                     "--peer-cache", cache, "--peer-attempt-log", log, "--allow-loopback",
                     "--split-finality", "--proof-peers", "2", "--proof-batches", "1",
                     "--peer-limit", "6", "--finality-rounds", str(rounds), "--retry-ranges",
                     "--defer-reserves", "--column-indices", "custody", "--column-range-slots", "2",
-                    "--require-columns", args.setup, "--out", out, "--state-root", ANCHOR, initial
+                    "--require-columns", args.setup, "--out", out, "--state-root", ANCHOR, *flags, initial
                 ], text=True, capture_output=True, timeout=30)
-                require(result.returncode == 1 and "no mutual multistream protocol" in result.stderr
+                reason = "peer attempt log full" if full else "no mutual multistream protocol"
+                require(result.returncode == 1 and reason in result.stderr
                         and not result.stdout and not out.exists(), result)
+                if full:
+                    require("rejected_peer " not in result.stderr, "log error treated as remote failure")
                 return log.read_text().splitlines()
 
             with ExitStack() as stack:
@@ -469,6 +478,27 @@ def run(args, root):
                 require(len(rows) == (len(cases) if groups in (4, 5) else 0)
                         and all("/status/2/" in row for row in rows), (groups, rows))
             print("Split rounds preserved reconstructing custodians and dialed only proof peers")
+
+            # Both proof attempts fail. Reopen the same log, skip the two
+            # contacted identities and retain every untouched data provider.
+            with ExitStack() as stack:
+                cache, ids, logs = proof_pool(stack, "ondial", (4, 5, 6, 7, 128, 96, 80, 64))
+                # A local storage failure must end the whole run without
+                # sending Status to any of the available proof peers.
+                full = root / "full.log"
+                previous = [f"0x{i:064x}" for i in range(65536)]
+                full.write_text("\n".join(previous) + "\n")
+                require(reserve(cache, full, root / "full.ssz", 1, "--reserve-on-dial", full=True)
+                        == previous, "changed full reservation log")
+                log = root / "ondial.log"
+                for n in (2, 4):
+                    rows = reserve(cache, log, root / f"ondial-{n}.ssz", 1, "--reserve-on-dial")
+                    require(rows == [ids[g] for g in range(4, 4 + n)], rows)
+            for groups, trace in logs.items():
+                rows = trace.result()
+                require(len(rows) == int(groups < 8) and all("/status/2/" in r for r in rows),
+                        (groups, rows))
+            print("Reservations followed actual proof attempts across restart")
 
             # Reopen one attempt log with three, two and one rounds left.
             # A greedy 6+6+3 split would leave no standby in the last batch.
@@ -739,7 +769,7 @@ def run(args, root):
                 script.append((0, column_range(1, 2, indices), first_row))
                 remaining = sorted(set(indices) - left_set)
                 sync(native=pool, indices=indices, column_slots=2, count=3, limit=args.pool_size,
-                     custodians=2, fallbacks=1, rejected=1, selected=dead + 1, defer=True,
+                     custodians=2, fallbacks=1, rejected=1, selected=dead + 1, defer=True, on_dial=True,
                      expected_statuses=args.pool_size,
                      failures=[(i, status, 0, 0) for i in range(dead)] + [(dead, BY_RANGE, 1, 2)],
                      contributions=[(dead, 2, 0), (dead + 1, 0, 2 * len(left_set)),
@@ -756,7 +786,8 @@ def run(args, root):
                 full, primary_trace = host(stack, broken, 128)
                 half, spare_trace = host(stack, peer, 32)
                 sync(native=[full, half], indices=list(range(64)), column_slots=2, limit=2, defer=True,
-                     error="incomplete column response", failures=[(0, BY_RANGE, 1, 2)])
+                     error="incomplete column response", failures=[(0, BY_RANGE, 1, 2)],
+                     on_dial=True, reserved=[full])
             check_native_trace(primary_trace, [hello, blocks, (BY_RANGE, both)], "failed full custodian")
             check_native_trace(spare_trace, [], "insufficient standby")
 

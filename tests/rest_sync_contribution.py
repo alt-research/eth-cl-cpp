@@ -75,19 +75,30 @@ def replay(build, folder, head, work):
     return cmd, checkpoint.read_bytes()
 
 
-def submission(build, work, common, state, votes, outside, answers):
+def signed_row(raw):
+    vote = dict(slot=str(uint(raw, 8)), beacon_block_root=root(raw[16:48]),
+                subcommittee_index=str(uint(raw, 48)), aggregation_bits=hexstr(raw[56:57]),
+                signature=hexstr(raw[57:153]))
+    message = dict(aggregator_index=str(uint(raw, 0)), selection_proof=hexstr(raw[153:249]),
+                   contribution=vote)
+    return dict(message=message, signature=hexstr(raw[249:]))
+
+
+def submission(build, work, common, state, votes, outside, answers, signed, old):
     from rest_selections import Middleware
 
     path = "/eth/v1/beacon/pool/sync_committees"
+    proofs = "/eth/v1/validator/contribution_and_proofs"
+    proof = signed_row(signed)
     rows = [dict(slot="127", beacon_block_root=root(vote[8:40]), validator_index=str(idx),
                  signature=hexstr(vote[48:])) for idx, vote in votes.items()]
     first, second = rows[:2]
 
-    def send(batch, expected=200, method="POST", suffix="", **headers):
+    def send(batch, expected=200, method="POST", suffix="", route=path, **headers):
         conn = HTTPConnection("127.0.0.1", port, timeout=10)
         try:
             body = batch if isinstance(batch, bytes) else json.dumps(batch).encode()
-            conn.request(method, path + suffix, body, {"Content-Type": JSON, "X-Local": "private", **headers})
+            conn.request(method, route + suffix, body, {"Content-Type": JSON, "X-Local": "private", **headers})
             reply = conn.getresponse()
             raw = reply.read()
             require(reply.status == expected, f"got {reply.status}, expected {expected}: {raw[:120]}")
@@ -114,6 +125,7 @@ def submission(build, work, common, state, votes, outside, answers):
     command = [common[0], "--config", config, "--port", "0", "--state-root", trusted, live]
     with serve(command) as port:
         send(rows, 501)
+        send([proof], 501, route=proofs)
     with HTTPServer(("127.0.0.1", 0), Middleware) as publisher:
         flag = ["--sync-publisher-port", str(publisher.server_port)]
         publisher.calls, publisher.code, publisher.result = [], 200, {}
@@ -122,6 +134,7 @@ def submission(build, work, common, state, votes, outside, answers):
         try:
             with serve([*common, *flag]) as port:
                 send(rows, 503)
+                send([proof], 503, route=proofs)
             with serve([*command, *flag]) as port:
                 send(b"", 405, method="GET")
                 send(rows, 403, Origin="null")
@@ -152,10 +165,50 @@ def submission(build, work, common, state, votes, outside, answers):
                         "duplicate publication, leaked caller headers or lost valid signatures")
                 for sub, expected in answers.items():
                     require(contribution(sub) == expected, "submitted contribution differs from signed import")
+                publisher.calls.clear()
+                send(b"", 405, method="GET", route=proofs)
+                send([proof], 403, Origin="null", route=proofs)
+                send([proof], 415, route=proofs, **{"Content-Type": SSZ})
+                send([proof], 400, suffix="?other=1", route=proofs)
+                send([], route=proofs)
+                send([{}] * 513, 413, route=proofs)
+                for key in ("message", "aggregator_index", "slot"):
+                    duplicate = json.dumps([proof]).replace(f'"{key}":', f'"{key}":null,"{key}":')
+                    send(duplicate.encode(), 400, route=proofs)
+                msg = proof["message"]
+                vote = msg["contribution"]
+
+                def change(**fields):
+                    return dict(proof, message=dict(msg, contribution=dict(vote, **fields)))
+
+                invalid = [signed_row(old), dict(proof, signature=vote["signature"]),
+                           dict(proof, message=dict(msg, selection_proof=vote["signature"])),
+                           dict(proof, message=dict(msg, aggregator_index=str(outside))),
+                           change(slot="126"), change(slot=127), change(subcommittee_index="4"),
+                           change(beacon_block_root=root(bytes(32))), change(aggregation_bits="0x00"),
+                           change(aggregation_bits="0x0001"), change(extra=True), dict(proof, extra=True)]
+                errors = send(invalid, 400, route=proofs)
+                failures = errors["failures"]
+                require([e["index"] for e in failures] == list(range(len(invalid))) and not publisher.calls,
+                        "lost contribution error indices or published malformed proofs")
+                require([e["message"] for e in failures[:3]] ==
+                        ["invalid aggregate sync signature", "invalid contribution proof signature",
+                         "invalid sync selection proof"], "wrong signature verification stage")
+                publisher.code = 307
+                send([proof], 500, route=proofs)
+                publisher.code = 200
+                errors = send([invalid[0], proof, proof, invalid[1]], 400, route=proofs)
+                require([e["index"] for e in errors["failures"]] == [0, 3], "wrong mixed batch errors")
+                send([proof], route=proofs)
+                require(publisher.calls == [(proofs, JSON, None, [proof])] * 2,
+                        "lost contribution on retry, redirect or duplicate publication")
+                for sub, expected in answers.items():
+                    require(contribution(sub) == expected, "proof changed the independent message pool")
         finally:
             publisher.shutdown()
             thread.join(timeout=5)
     print("Checked signed sync submissions, indexed failures, acknowledgment and contribution readback")
+    print("Checked signed contribution and proofs, committee rotation, three signature checks and retries")
 
 
 def check(build, vectors, fork, work):
@@ -177,7 +230,8 @@ def check(build, vectors, fork, work):
     # second wrapper uses its *old* position and fails as a contribution. Its
     # signature is valid for the validator and the new seat can be derived.
     votes = {uint(vote, 40): vote}
-    for proof in (signed, packet(caps, "reject, reason: invalid aggregate signature")):
+    old = packet(caps, "reject, reason: invalid aggregate signature")
+    for proof in (signed, old):
         require(proof[8:48] == vote[:40] and uint(proof, 0) in members, "wrong sync fixture")
         individual = proof[8:48] + proof[:8] + proof[57:153]
         require(votes.setdefault(uint(proof, 0), individual) == individual, "conflicting fixture vote")
@@ -231,7 +285,7 @@ def check(build, vectors, fork, work):
     a, b = list(votes.values())[:2]
     outside = next(i for i in range(64) if i not in members)
     if fork == "altair":
-        submission(build, work, common, raw, votes, outside, answers)
+        submission(build, work, common, raw, votes, outside, answers, signed, old)
     for data, error in ((a[:48] + b[48:] + b[:48] + a[48:], "invalid BLS signature"),
                         (a * 2, "duplicate sync message"),
                         (a[:40] + outside.to_bytes(8, "little") + a[48:], "not on sync committee"),

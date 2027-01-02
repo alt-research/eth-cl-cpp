@@ -5,8 +5,8 @@
 #include <sys/stat.h>
 
 namespace cl::peer_cache {
-// Reserve an entire batch before its first network request. A failed exchange or
-// cache rollback must never make a previously scheduled ID eligible again.
+// Reserve a batch or a single identity before its first network request.
+// A failed exchange or cache rollback must never restore a logged ID.
 struct AttemptLog {
     static constexpr usize width = 67; // 0x, 64 lowercase hex digits, LF
     int dir = -1, fd = -1;
